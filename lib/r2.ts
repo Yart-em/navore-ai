@@ -44,3 +44,19 @@ export async function putRawObject(tenantScope: string, msg: RawStorable): Promi
   }
   return `r2://${bucket}/${key}`;
 }
+
+/** Reads back a verbatim object by its r2:// reference (Zone 2 workers). */
+export async function getRawObject(rawRef: string): Promise<unknown> {
+  const accountId = process.env.R2_ACCOUNT_ID as string;
+  const match = rawRef.match(/^r2:\/\/([^/]+)\/(.+)$/);
+  if (!match) throw new Error(`Malformed raw_ref: ${rawRef}`);
+  const [, bucket, key] = match;
+
+  const res = await r2Client().fetch(
+    `https://${accountId}.r2.cloudflarestorage.com/${bucket}/${key}`,
+  );
+  if (!res.ok) {
+    throw new Error(`R2 GET failed (${res.status}) for ${rawRef}`);
+  }
+  return res.json();
+}
