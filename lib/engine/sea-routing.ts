@@ -65,6 +65,24 @@ function crossesSuezBarrier(a: string, b: string): boolean {
   );
 }
 
+// Panama barrier: Atlantic-Americas ↔ Pacific pairs may ONLY connect via
+// PANN↔PANS (same failure mode as Suez — caught USHOU→PANS bypass).
+const ATLANTIC_AMERICAS = new Set(["USHOU", "USNOR", "COCTG", "TRINIDAD", "RECIFE", "BRSSZ", "BRITZ", "ARBUE", "PANN"]);
+const PACIFIC_BASIN = new Set(["PANS", "CNSHA", "SGSIN", "MALACCA", "AUPHE"]);
+
+function crossesPanamaBarrier(a: string, b: string): boolean {
+  const pair = new Set([a, b]);
+  if (pair.has("PANN") && pair.has("PANS")) return false; // the canal itself
+  return (
+    (ATLANTIC_AMERICAS.has(a) && PACIFIC_BASIN.has(b)) ||
+    (ATLANTIC_AMERICAS.has(b) && PACIFIC_BASIN.has(a))
+  );
+}
+
+function crossesBarrier(a: string, b: string): boolean {
+  return crossesSuezBarrier(a, b) || crossesPanamaBarrier(a, b);
+}
+
 function greatCircleNm(a: [number, number], b: [number, number]): number {
   const R = 3440.065;
   const toRad = (d: number) => (d * Math.PI) / 180;
@@ -92,14 +110,14 @@ function buildGraph(): Adj {
   };
   for (let i = 0; i < names.length; i++) {
     for (let j = i + 1; j < names.length; j++) {
-      if (crossesSuezBarrier(names[i], names[j])) continue;
+      if (crossesBarrier(names[i], names[j])) continue;
       const nm = greatCircleNm(NODES[names[i]], NODES[names[j]]);
       if (nm <= AUTO_EDGE_MAX_NM) addEdge(names[i], names[j], nm);
     }
   }
   for (const [a, b, nm] of CANAL_EDGES) addEdge(a, b, nm);
   for (const [a, b] of EXCEPTION_EDGES) {
-    if (NODES[a] && NODES[b] && !crossesSuezBarrier(a, b)) addEdge(a, b, greatCircleNm(NODES[a], NODES[b]));
+    if (NODES[a] && NODES[b] && !crossesBarrier(a, b)) addEdge(a, b, greatCircleNm(NODES[a], NODES[b]));
   }
   cachedAdj = adj;
   return adj;
