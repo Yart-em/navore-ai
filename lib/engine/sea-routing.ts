@@ -44,6 +44,7 @@ const EXCEPTION_EDGES: [string, string][] = [
   ["MALACCA", "ADEN"], ["ZADUR", "ADEN"], ["USNOR", "GIB"], ["USHOU", "GIB"],
   ["CNSHA", "MALACCA"], ["GIB", "SUEZN"], ["TRINIDAD", "PANN"],
   ["BRSSZ", "GIB"], ["BRITZ", "GIB"], ["RECIFE", "GIB"], // trans-Atlantic
+  ["PANS", "CNSHA"], ["PANS", "SGSIN"], ["PANS", "AUPHE"], // transpacific
 ];
 
 const AUTO_EDGE_MAX_NM = 2800;
