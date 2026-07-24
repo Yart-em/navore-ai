@@ -7,6 +7,10 @@
     {
       "path": "/api/workers/resolve",
       "schedule": "41 * * * *"
+    },
+    {
+      "path": "/api/workers/anonymize",
+      "schedule": "57 * * * *"
     }
   ]
 }
