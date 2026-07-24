@@ -3,6 +3,10 @@
     {
       "path": "/api/workers/extract",
       "schedule": "23 * * * *"
+    },
+    {
+      "path": "/api/workers/resolve",
+      "schedule": "41 * * * *"
     }
   ]
 }
