@@ -43,9 +43,26 @@ const EXCEPTION_EDGES: [string, string][] = [
   ["ARBUE", "GOODHOPE"], ["BRSSZ", "GOODHOPE"], ["GOODHOPE", "AUPHE"],
   ["MALACCA", "ADEN"], ["ZADUR", "ADEN"], ["USNOR", "GIB"], ["USHOU", "GIB"],
   ["CNSHA", "MALACCA"], ["GIB", "SUEZN"], ["TRINIDAD", "PANN"],
+  ["BRSSZ", "GIB"], ["BRITZ", "GIB"], ["RECIFE", "GIB"], // trans-Atlantic
 ];
 
 const AUTO_EDGE_MAX_NM = 2800;
+
+// Canal barrier rules: pairs crossing a barrier may ONLY connect through the
+// canal nodes — otherwise Dijkstra invents land/chokepoint shortcuts and the
+// engine silently drops canal dues + war-risk exposure (caught in smoke test:
+// ADEN→EGALY direct edge bypassed Suez entirely).
+const MED_BASIN = new Set(["EGALY", "ILHFA", "TRISK", "RUGD", "NLRTM", "DEBRV", "GIB", "DOVER", "SKAW", "SUEZN", "BOSPH"]);
+const SOUTH_OF_SUEZ = new Set(["SUEZS", "ADEN", "HORMUZ", "AEFUJ", "INMUN", "SGSIN", "MALACCA", "CNSHA", "AUPHE", "ZADUR", "GOODHOPE"]);
+
+function crossesSuezBarrier(a: string, b: string): boolean {
+  const pair = new Set([a, b]);
+  if (pair.has("SUEZN") && pair.has("SUEZS")) return false; // the canal itself
+  return (
+    (MED_BASIN.has(a) && SOUTH_OF_SUEZ.has(b)) ||
+    (MED_BASIN.has(b) && SOUTH_OF_SUEZ.has(a))
+  );
+}
 
 function greatCircleNm(a: [number, number], b: [number, number]): number {
   const R = 3440.065;
@@ -74,13 +91,14 @@ function buildGraph(): Adj {
   };
   for (let i = 0; i < names.length; i++) {
     for (let j = i + 1; j < names.length; j++) {
+      if (crossesSuezBarrier(names[i], names[j])) continue;
       const nm = greatCircleNm(NODES[names[i]], NODES[names[j]]);
       if (nm <= AUTO_EDGE_MAX_NM) addEdge(names[i], names[j], nm);
     }
   }
   for (const [a, b, nm] of CANAL_EDGES) addEdge(a, b, nm);
   for (const [a, b] of EXCEPTION_EDGES) {
-    if (NODES[a] && NODES[b]) addEdge(a, b, greatCircleNm(NODES[a], NODES[b]));
+    if (NODES[a] && NODES[b] && !crossesSuezBarrier(a, b)) addEdge(a, b, greatCircleNm(NODES[a], NODES[b]));
   }
   cachedAdj = adj;
   return adj;
