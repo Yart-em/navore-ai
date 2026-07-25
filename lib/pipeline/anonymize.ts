@@ -11,6 +11,17 @@ import { appendAuditLog } from "@/lib/audit";
  *         re-runs never re-fetch the same 500-row backlog
  *   - #6  loud warning when zero cells aggregate (market_cell_id pipeline)
  *   - class-grain snapshots write vessel_class explicitly (no arbitrary cell)
+ *
+ * Starvation, round two (#4): the #9 cursor only advanced for rows that were
+ * published or explicitly dropped. `skipped_no_class` rows kept anonymized_at
+ * NULL, so they stayed candidates forever. Once vessels-without-a-class
+ * outnumbered BATCH, the oldest-first window filled entirely with rows that
+ * could never publish and fresh evidence never got anonymized at all — the
+ * exact failure #9 was supposed to end, re-entering through a different door.
+ *
+ * The cursor now advances for EVERY terminal outcome, and rows parked for a
+ * recoverable reason carry `anonymize_skip_reason` so phase 0 can re-open them
+ * when the reason lifts. "Skipped" is a park, not a discard.
  */
 
 const PUBLISHABLE_FACT_TYPES = ["quote", "open_tonnage", "fixture_report", "cargo_order"];
@@ -18,6 +29,16 @@ const DELAY_HOURS = 24;
 const K_MIN = 3;
 const METHOD_VERSION = "index-v0.2";
 const BATCH = 500;
+const REOPEN_BATCH = 2000;
+
+/**
+ * Why a candidate got a terminal anonymized_at without being published.
+ * Only NO_CLASS is recoverable — the vessel may gain a class later — so only it
+ * is re-opened. NOT_NUMERIC is a statement about the fact itself and will never
+ * become publishable.
+ */
+const SKIP_NO_CLASS = "no_vessel_class";
+const SKIP_NOT_NUMERIC = "not_numeric";
 
 function dwtBucket(dwt: number | null | undefined): string | null {
   if (!dwt) return null;
@@ -41,6 +62,8 @@ export interface AnonymizeStats {
   candidates: number;
   published: number;
   skipped_no_class: number;
+  /** Rows parked for a missing vessel class whose vessel has since gained one. */
+  reopened: number;
   snapshots_written: number;
   cells_suppressed: number;
   warnings: string[];
@@ -49,7 +72,55 @@ export interface AnonymizeStats {
 
 export async function runAnonymizer(): Promise<AnonymizeStats> {
   const db = supabaseAdmin();
-  const stats: AnonymizeStats = { candidates: 0, published: 0, skipped_no_class: 0, snapshots_written: 0, cells_suppressed: 0, warnings: [], errors: [] };
+  const stats: AnonymizeStats = { candidates: 0, published: 0, skipped_no_class: 0, reopened: 0, snapshots_written: 0, cells_suppressed: 0, warnings: [], errors: [] };
+
+  /** Advance the cursor. Errors go to stats — a stalled cursor starves the queue. */
+  const closeCandidate = async (id: string, reason: string | null): Promise<boolean> => {
+    const { error: updErr } = await db
+      .from("evidence")
+      .update({ anonymized_at: new Date().toISOString(), anonymize_skip_reason: reason })
+      .eq("id", id);
+    if (updErr) {
+      stats.errors.push(`${id}: cursor update failed: ${updErr.message}`);
+      return false;
+    }
+    return true;
+  };
+
+  // --- Phase 0: re-open rows parked on a missing vessel class ---
+  // A vessel gains a class when the registry seed lands or an operator fills it
+  // in. Its parked evidence has to come back into the queue at that point, or
+  // "park" quietly means "discard".
+  const { data: parked, error: parkedErr } = await db
+    .from("evidence")
+    .select("id, imo")
+    .eq("anonymize_skip_reason", SKIP_NO_CLASS)
+    .not("imo", "is", null)
+    .limit(REOPEN_BATCH);
+  if (parkedErr) {
+    stats.errors.push(`parked fetch failed: ${parkedErr.message}`);
+  } else if ((parked ?? []).length > 0) {
+    const parkedImos = [...new Set((parked ?? []).map((p) => p.imo as number))];
+    const { data: classedVessels, error: classedErr } = await db
+      .from("vessels")
+      .select("imo")
+      .in("imo", parkedImos)
+      .not("vessel_class", "is", null);
+    if (classedErr) {
+      stats.errors.push(`parked vessel lookup failed: ${classedErr.message}`);
+    } else {
+      const classed = new Set((classedVessels ?? []).map((v) => v.imo as number));
+      const reopen = (parked ?? []).filter((p) => classed.has(p.imo as number)).map((p) => p.id as string);
+      if (reopen.length > 0) {
+        const { error: reopenErr } = await db
+          .from("evidence")
+          .update({ anonymized_at: null, anonymize_skip_reason: null })
+          .in("id", reopen);
+        if (reopenErr) stats.errors.push(`re-open failed: ${reopenErr.message}`);
+        else stats.reopened = reopen.length;
+      }
+    }
+  }
 
   // --- Phase 1: private → shared (cursor + delay queue) ---
   const cutoff = new Date(Date.now() - DELAY_HOURS * 3600_000).toISOString();
@@ -76,11 +147,19 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
   for (const c of candidates ?? []) {
     const p = (c.payload ?? {}) as Record<string, unknown>;
     if (typeof p.value !== "number") {
-      await db.from("evidence").update({ anonymized_at: new Date().toISOString() }).eq("id", c.id);
-      continue; // free-text-only facts never cross the wall
+      // free-text-only facts never cross the wall — terminal, never re-opened
+      await closeCandidate(c.id, SKIP_NOT_NUMERIC);
+      continue;
     }
     const vessel = c.imo ? vesselByImo.get(c.imo) : null;
-    if (c.imo && !vessel?.vessel_class) { stats.skipped_no_class++; continue; }
+    if (c.imo && !vessel?.vessel_class) {
+      // Park, do not abandon: the cursor advances so this row stops occupying a
+      // slot in every future oldest-first batch, and the reason lets phase 0
+      // bring it back the moment the vessel gains a class.
+      await closeCandidate(c.id, SKIP_NO_CLASS);
+      stats.skipped_no_class++;
+      continue;
+    }
 
     const { error: insErr } = await db.from("market_observations").insert({
       fact_type: c.fact_type,
@@ -98,14 +177,25 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
     });
     if (insErr) {
       if (insErr.code === "23505") {
-        await db.from("evidence").update({ anonymized_at: new Date().toISOString() }).eq("id", c.id);
+        // Already published by an earlier run (mo_source_evidence_uidx) — the
+        // cursor simply never caught up. Terminal.
+        await closeCandidate(c.id, null);
         continue;
       }
       stats.errors.push(`${c.id}: ${insErr.message}`);
+      // Leave anonymized_at NULL: this one deserves a retry, unlike a park.
     } else {
       stats.published++;
-      await db.from("evidence").update({ anonymized_at: new Date().toISOString() }).eq("id", c.id);
+      await closeCandidate(c.id, null);
     }
+  }
+
+  if (stats.skipped_no_class > 0) {
+    stats.warnings.push(
+      `${stats.skipped_no_class} candidate(s) parked with no vessel_class. They are out of the ` +
+      `oldest-first window and will be re-opened automatically once the vessel gains a class — ` +
+      `a persistently large number means the vessel registry seed is missing (checklist 5.1).`,
+    );
   }
 
   // --- Phase 2: index snapshots with hierarchical k-anonymity ---

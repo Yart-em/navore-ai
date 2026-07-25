@@ -99,6 +99,47 @@ export const DIRS: readonly Dir[] = [
 ];
 
 /**
+ * Nearest cell satisfying `ok`, searched by expanding rings. Shared by the
+ * bakery (snapping declared port positions) and the runtime (snapping ad-hoc
+ * coordinates) so the two can never disagree about where a port is.
+ *
+ * Ring order is not distance order — near the poles a cell one ring further out
+ * can be closer in nm — so the scan continues two rings past the first hit.
+ */
+export function nearestCell(
+  g: GridSpec,
+  ok: (cell: number) => boolean,
+  lat: number,
+  lon: number,
+  maxRings = 40,
+): { cell: number; nm: number } | null {
+  const start = cellAt(g, lat, lon);
+  if (ok(start)) return { cell: start, nm: greatCircleNm([lat, lon], centerOf(g, start)) };
+  const iy0 = iyOf(g, start);
+  const ix0 = ixOf(g, start);
+  let best: { cell: number; nm: number } | null = null;
+  let hitRing = -1;
+  for (let r = 1; r <= maxRings; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      const iy = iy0 + dy;
+      if (iy < 0 || iy >= g.ny) continue;
+      const onEdgeRow = Math.abs(dy) === r;
+      for (let dx = -r; dx <= r; dx++) {
+        if (!onEdgeRow && Math.abs(dx) !== r) continue; // ring perimeter only
+        const ix = (((ix0 + dx) % g.nx) + g.nx) % g.nx;
+        const cell = idxOf(g, ix, iy);
+        if (!ok(cell)) continue;
+        const nm = greatCircleNm([lat, lon], centerOf(g, cell));
+        if (!best || nm < best.nm) best = { cell, nm };
+      }
+    }
+    if (best && hitRing < 0) hitRing = r;
+    if (hitRing >= 0 && r >= hitRing + 2) break;
+  }
+  return best;
+}
+
+/**
  * Edge weight depends only on the row and the direction (longitude spacing is
  * uniform), so the whole edge-weight function collapses to a ny×16 table.
  * This is what keeps the hot A* loop free of trigonometry.
@@ -126,7 +167,9 @@ export function buildWeightTable(g: GridSpec): Float64Array {
 
 export class BitMask {
   readonly bytes: Uint8Array;
-  constructor(public readonly length: number, bytes?: Uint8Array) {
+  readonly length: number;
+  constructor(length: number, bytes?: Uint8Array) {
+    this.length = length;
     this.bytes = bytes ?? new Uint8Array((length + 7) >> 3);
   }
   get(i: number): boolean {

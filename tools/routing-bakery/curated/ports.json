@@ -1,0 +1,1156 @@
+{
+  "$comment": [
+    "Curated UN/LOCODE -> coordinate table for the Navore sea-routing engine (dry bulk: grain, iron ore, coal, bauxite, phosphate).",
+    "Hand-maintained. This file is the source of truth for port positions; the routing graph snaps each of these to its nearest navigable water node at build time.",
+    "SEAWARD-POSITION CONVENTION: coordinates are a position IN THE WATER at or near the port, in decimal degrees (negative = South / West).",
+    "For ports far up a river, a long dredged channel, or behind locks, the coordinate is deliberately a defensible SEAWARD point - river-mouth pilot station, bar sea buoy, or fairway entrance - NOT the berth. Those entries carry a \"note\" saying which. This keeps the sea leg honest instead of snapping tens of miles across land; add the inland channel transit as port time, not as sea distance.",
+    "Entries whose note says \"locode unverified\" have a best-attempt code that was not confirmed against the UN/LOCODE register - verify before relying on the code as a join key.",
+    "REVIEW SIGNAL: snap_nm in the routing-bakery build report is how you review this file. It is the great-circle distance from the coordinate below to the water node the builder actually snapped it to. Small snap_nm (under a few nm) means the coordinate is good. A large snap_nm means the coordinate is on land, in unnavigable water, or on the wrong side of a peninsula - fix the coordinate here rather than loosening the snap tolerance."
+  ],
+  "ports": [
+    {
+      "code": "AEFUJ",
+      "name": "Fujairah",
+      "lat": 25.15,
+      "lon": 56.37
+    },
+    {
+      "code": "AEJEA",
+      "name": "Jebel Ali",
+      "lat": 24.98,
+      "lon": 55.03
+    },
+    {
+      "code": "AERUW",
+      "name": "Ruwais",
+      "lat": 24.13,
+      "lon": 52.73
+    },
+    {
+      "code": "ARBHI",
+      "name": "Bahia Blanca",
+      "lat": -38.95,
+      "lon": -62.02,
+      "note": "seaward - Canal Principal approach rather than the Ingeniero White berths"
+    },
+    {
+      "code": "ARBUE",
+      "name": "Buenos Aires",
+      "lat": -34.58,
+      "lon": -58.32,
+      "note": "seaward - Rio de la Plata off the Antepuerto / Canal Norte access, not the inner docks"
+    },
+    {
+      "code": "ARNEC",
+      "name": "Necochea / Quequen",
+      "lat": -38.6,
+      "lon": -58.72
+    },
+    {
+      "code": "ARROS",
+      "name": "Rosario",
+      "lat": -35.17,
+      "lon": -56.25,
+      "note": "seaward - Recalada pilot station at the Rio de la Plata approach; Rosario berths are ~300 nm up the Parana"
+    },
+    {
+      "code": "ARSLO",
+      "name": "San Lorenzo",
+      "lat": -35.17,
+      "lon": -56.22,
+      "note": "seaward - Recalada pilot station at the Rio de la Plata approach; San Lorenzo berths are ~320 nm up the Parana. locode unverified"
+    },
+    {
+      "code": "AUABP",
+      "name": "Abbot Point",
+      "lat": -19.9,
+      "lon": 148.1
+    },
+    {
+      "code": "AUDAM",
+      "name": "Dampier",
+      "lat": -20.62,
+      "lon": 116.72
+    },
+    {
+      "code": "AUEPR",
+      "name": "Esperance",
+      "lat": -33.88,
+      "lon": 121.9
+    },
+    {
+      "code": "AUFRE",
+      "name": "Fremantle",
+      "lat": -32.05,
+      "lon": 115.72
+    },
+    {
+      "code": "AUGET",
+      "name": "Geraldton",
+      "lat": -28.78,
+      "lon": 114.58
+    },
+    {
+      "code": "AUGLT",
+      "name": "Gladstone",
+      "lat": -23.84,
+      "lon": 151.3
+    },
+    {
+      "code": "AUHPT",
+      "name": "Hay Point",
+      "lat": -21.28,
+      "lon": 149.32
+    },
+    {
+      "code": "AUKWI",
+      "name": "Kwinana",
+      "lat": -32.2,
+      "lon": 115.74
+    },
+    {
+      "code": "AUNTL",
+      "name": "Newcastle",
+      "lat": -32.93,
+      "lon": 151.8
+    },
+    {
+      "code": "AUPHE",
+      "name": "Port Hedland",
+      "lat": -20.3,
+      "lon": 118.56
+    },
+    {
+      "code": "AUPKL",
+      "name": "Port Kembla",
+      "lat": -34.48,
+      "lon": 150.92
+    },
+    {
+      "code": "AUPWL",
+      "name": "Port Walcott (Cape Lambert)",
+      "lat": -20.62,
+      "lon": 117.18,
+      "note": "locode unverified"
+    },
+    {
+      "code": "AZBAK",
+      "name": "Baku",
+      "lat": 40.37,
+      "lon": 49.95
+    },
+    {
+      "code": "BDCGP",
+      "name": "Chittagong",
+      "lat": 22.15,
+      "lon": 91.72,
+      "note": "seaward - Chittagong outer anchorage; berths are ~10 nm up the Karnaphuli"
+    },
+    {
+      "code": "BEANR",
+      "name": "Antwerp",
+      "lat": 51.44,
+      "lon": 3.58,
+      "note": "seaward - Wielingen / Vlissingen approach; berths are ~45 nm up the Scheldt"
+    },
+    {
+      "code": "BEGNE",
+      "name": "Ghent",
+      "lat": 51.34,
+      "lon": 3.83,
+      "note": "seaward - Terneuzen on the Western Scheldt; berths are beyond the locks on the Ghent-Terneuzen canal"
+    },
+    {
+      "code": "BGBOJ",
+      "name": "Burgas",
+      "lat": 42.48,
+      "lon": 27.5
+    },
+    {
+      "code": "BGVAR",
+      "name": "Varna",
+      "lat": 43.18,
+      "lon": 27.95
+    },
+    {
+      "code": "BRIGI",
+      "name": "Itaguai (Sepetiba)",
+      "lat": -22.95,
+      "lon": -43.84
+    },
+    {
+      "code": "BRITZ",
+      "name": "Itaqui (Sao Luis)",
+      "lat": -2.57,
+      "lon": -44.38
+    },
+    {
+      "code": "BRPDM",
+      "name": "Ponta da Madeira",
+      "lat": -2.58,
+      "lon": -44.39,
+      "note": "locode unverified"
+    },
+    {
+      "code": "BRPNG",
+      "name": "Paranagua",
+      "lat": -25.57,
+      "lon": -48.3,
+      "note": "seaward - Canal da Galheta approach / pilot boarding ground, not the Paranagua berths"
+    },
+    {
+      "code": "BRRIG",
+      "name": "Rio Grande",
+      "lat": -32.16,
+      "lon": -52.07,
+      "note": "seaward - outside the entrance moles"
+    },
+    {
+      "code": "BRSSZ",
+      "name": "Santos",
+      "lat": -23.99,
+      "lon": -46.3,
+      "note": "seaward - outer bar / channel entrance, not the inner Santos berths"
+    },
+    {
+      "code": "BRTUB",
+      "name": "Tubarao",
+      "lat": -20.29,
+      "lon": -40.23
+    },
+    {
+      "code": "BRVIX",
+      "name": "Vitoria",
+      "lat": -20.32,
+      "lon": -40.29
+    },
+    {
+      "code": "CAPCA",
+      "name": "Port-Cartier",
+      "lat": 50,
+      "lon": -66.78,
+      "note": "locode unverified"
+    },
+    {
+      "code": "CAPRR",
+      "name": "Prince Rupert",
+      "lat": 54.25,
+      "lon": -130.35
+    },
+    {
+      "code": "CAQUE",
+      "name": "Quebec",
+      "lat": 46.83,
+      "lon": -71.17
+    },
+    {
+      "code": "CASEI",
+      "name": "Sept-Iles",
+      "lat": 50.16,
+      "lon": -66.37
+    },
+    {
+      "code": "CATHU",
+      "name": "Thunder Bay",
+      "lat": 48.38,
+      "lon": -89.15,
+      "note": "seaward - Lake Superior outside the Thunder Bay breakwater"
+    },
+    {
+      "code": "CAVAN",
+      "name": "Vancouver",
+      "lat": 49.3,
+      "lon": -123.22
+    },
+    {
+      "code": "CIABJ",
+      "name": "Abidjan",
+      "lat": 5.22,
+      "lon": -4.01,
+      "note": "seaward - outside the Vridi canal entrance rather than the lagoon berths"
+    },
+    {
+      "code": "CLHSO",
+      "name": "Huasco",
+      "lat": -28.47,
+      "lon": -71.23,
+      "note": "locode unverified"
+    },
+    {
+      "code": "CLPUQ",
+      "name": "Punta Arenas",
+      "lat": -53.15,
+      "lon": -70.88
+    },
+    {
+      "code": "CLSAI",
+      "name": "San Antonio",
+      "lat": -33.6,
+      "lon": -71.63
+    },
+    {
+      "code": "CNCFD",
+      "name": "Caofeidian",
+      "lat": 38.92,
+      "lon": 118.5,
+      "note": "locode unverified"
+    },
+    {
+      "code": "CNDLC",
+      "name": "Dalian",
+      "lat": 38.92,
+      "lon": 121.7
+    },
+    {
+      "code": "CNFAN",
+      "name": "Fangchenggang",
+      "lat": 21.6,
+      "lon": 108.35,
+      "note": "locode unverified"
+    },
+    {
+      "code": "CNGZG",
+      "name": "Guangzhou (Nansha)",
+      "lat": 22.6,
+      "lon": 113.65,
+      "note": "seaward - Pearl River estuary off Nansha rather than the inner Huangpu berths"
+    },
+    {
+      "code": "CNNGB",
+      "name": "Ningbo (Beilun)",
+      "lat": 29.92,
+      "lon": 121.88
+    },
+    {
+      "code": "CNQDG",
+      "name": "Qingdao",
+      "lat": 36.03,
+      "lon": 120.28
+    },
+    {
+      "code": "CNRZH",
+      "name": "Rizhao",
+      "lat": 35.36,
+      "lon": 119.55
+    },
+    {
+      "code": "CNSHA",
+      "name": "Shanghai",
+      "lat": 31.35,
+      "lon": 121.75,
+      "note": "seaward - Yangtze estuary off Wusongkou; Huangpu River berths are further inland"
+    },
+    {
+      "code": "CNTXG",
+      "name": "Tianjin (Xingang)",
+      "lat": 38.97,
+      "lon": 117.8
+    },
+    {
+      "code": "CNZHA",
+      "name": "Zhanjiang",
+      "lat": 21.16,
+      "lon": 110.42
+    },
+    {
+      "code": "COCTG",
+      "name": "Cartagena",
+      "lat": 10.36,
+      "lon": -75.55
+    },
+    {
+      "code": "COPBO",
+      "name": "Puerto Bolivar (Cerrejon)",
+      "lat": 12.24,
+      "lon": -71.97,
+      "note": "Cerrejon coal terminal, Colombia. locode unverified"
+    },
+    {
+      "code": "DEBRV",
+      "name": "Bremerhaven",
+      "lat": 53.55,
+      "lon": 8.53
+    },
+    {
+      "code": "DEHAM",
+      "name": "Hamburg",
+      "lat": 53.87,
+      "lon": 8.72,
+      "note": "seaward - Elbe pilot station off Cuxhaven; berths are ~60 nm up the Elbe"
+    },
+    {
+      "code": "DERSK",
+      "name": "Rostock",
+      "lat": 54.18,
+      "lon": 12.1
+    },
+    {
+      "code": "DZAAE",
+      "name": "Annaba",
+      "lat": 36.91,
+      "lon": 7.78
+    },
+    {
+      "code": "DZAZW",
+      "name": "Arzew",
+      "lat": 35.84,
+      "lon": -0.28
+    },
+    {
+      "code": "ECGYE",
+      "name": "Guayaquil",
+      "lat": -2.75,
+      "lon": -80.1,
+      "note": "seaward - Gulf of Guayaquil pilot boarding ground; berths are ~55 nm up the Guayas river"
+    },
+    {
+      "code": "EETLL",
+      "name": "Tallinn",
+      "lat": 59.47,
+      "lon": 24.78
+    },
+    {
+      "code": "EGALY",
+      "name": "Alexandria",
+      "lat": 31.17,
+      "lon": 29.85
+    },
+    {
+      "code": "EGDAM",
+      "name": "Damietta",
+      "lat": 31.48,
+      "lon": 31.78
+    },
+    {
+      "code": "EGPSD",
+      "name": "Port Said",
+      "lat": 31.3,
+      "lon": 32.33
+    },
+    {
+      "code": "ESBCN",
+      "name": "Barcelona",
+      "lat": 41.33,
+      "lon": 2.18
+    },
+    {
+      "code": "ESSAG",
+      "name": "Sagunto",
+      "lat": 39.63,
+      "lon": -0.2
+    },
+    {
+      "code": "ESTAR",
+      "name": "Tarragona",
+      "lat": 41.08,
+      "lon": 1.23
+    },
+    {
+      "code": "FRDKK",
+      "name": "Dunkirk",
+      "lat": 51.05,
+      "lon": 2.3
+    },
+    {
+      "code": "GBIMM",
+      "name": "Immingham",
+      "lat": 53.63,
+      "lon": -0.15,
+      "note": "seaward - Humber fairway off Immingham rather than the inner dock"
+    },
+    {
+      "code": "GHTEM",
+      "name": "Tema",
+      "lat": 5.61,
+      "lon": 0.02
+    },
+    {
+      "code": "GIGIB",
+      "name": "Gibraltar",
+      "lat": 36.13,
+      "lon": -5.36
+    },
+    {
+      "code": "GNCKY",
+      "name": "Conakry",
+      "lat": 9.48,
+      "lon": -13.73
+    },
+    {
+      "code": "GNKMR",
+      "name": "Kamsar",
+      "lat": 10.62,
+      "lon": -14.65
+    },
+    {
+      "code": "HKHKG",
+      "name": "Hong Kong",
+      "lat": 22.29,
+      "lon": 114.13
+    },
+    {
+      "code": "IDBDJ",
+      "name": "Banjarmasin / Taboneo",
+      "lat": -3.6,
+      "lon": 114.45,
+      "note": "seaward - Taboneo transhipment anchorage off the Barito mouth rather than the Banjarmasin river berths"
+    },
+    {
+      "code": "IDBPN",
+      "name": "Balikpapan",
+      "lat": -1.28,
+      "lon": 116.83
+    },
+    {
+      "code": "IDBYH",
+      "name": "Bayah",
+      "lat": -6.99,
+      "lon": 106.26,
+      "note": "locode unverified"
+    },
+    {
+      "code": "IDCIG",
+      "name": "Cigading",
+      "lat": -5.97,
+      "lon": 105.93,
+      "note": "locode unverified"
+    },
+    {
+      "code": "IDSRI",
+      "name": "Samarinda",
+      "lat": -0.4,
+      "lon": 117.45,
+      "note": "seaward - Muara Berau anchorage at the Mahakam mouth; berths are ~30 nm upriver"
+    },
+    {
+      "code": "ILHFA",
+      "name": "Haifa",
+      "lat": 32.83,
+      "lon": 34.99
+    },
+    {
+      "code": "INKAN",
+      "name": "Kandla",
+      "lat": 22.92,
+      "lon": 70.12,
+      "note": "seaward - Gulf of Kutch approach to the Kandla creek rather than the inner berths"
+    },
+    {
+      "code": "INKRI",
+      "name": "Krishnapatnam",
+      "lat": 14.28,
+      "lon": 80.13,
+      "note": "locode unverified"
+    },
+    {
+      "code": "INMAA",
+      "name": "Chennai",
+      "lat": 13.1,
+      "lon": 80.31
+    },
+    {
+      "code": "INMUN",
+      "name": "Mundra",
+      "lat": 22.73,
+      "lon": 69.72
+    },
+    {
+      "code": "INPRT",
+      "name": "Paradip",
+      "lat": 20.25,
+      "lon": 86.7
+    },
+    {
+      "code": "INVTZ",
+      "name": "Visakhapatnam",
+      "lat": 17.68,
+      "lon": 83.3
+    },
+    {
+      "code": "IQUQR",
+      "name": "Umm Qasr",
+      "lat": 29.78,
+      "lon": 48.42,
+      "note": "seaward - Khor Abdullah pilot station; berths are ~30 nm up the Khawr az-Zubayr"
+    },
+    {
+      "code": "IRBAZ",
+      "name": "Bandar Anzali",
+      "lat": 37.47,
+      "lon": 49.46
+    },
+    {
+      "code": "IRBND",
+      "name": "Bandar Abbas (Shahid Rajaee)",
+      "lat": 27.1,
+      "lon": 56.08
+    },
+    {
+      "code": "ISREY",
+      "name": "Reykjavik",
+      "lat": 64.16,
+      "lon": -21.9
+    },
+    {
+      "code": "ITPIO",
+      "name": "Piombino",
+      "lat": 42.93,
+      "lon": 10.52
+    },
+    {
+      "code": "ITRAN",
+      "name": "Ravenna",
+      "lat": 44.49,
+      "lon": 12.3,
+      "note": "seaward - Porto Corsini entrance rather than the inner canal berths"
+    },
+    {
+      "code": "ITTAR",
+      "name": "Taranto",
+      "lat": 40.45,
+      "lon": 17.21
+    },
+    {
+      "code": "JOAQJ",
+      "name": "Aqaba",
+      "lat": 29.5,
+      "lon": 34.98
+    },
+    {
+      "code": "JPCHB",
+      "name": "Chiba",
+      "lat": 35.57,
+      "lon": 140.07
+    },
+    {
+      "code": "JPFKY",
+      "name": "Fukuyama",
+      "lat": 34.41,
+      "lon": 133.42
+    },
+    {
+      "code": "JPKMI",
+      "name": "Kimitsu",
+      "lat": 35.34,
+      "lon": 139.93,
+      "note": "locode unverified"
+    },
+    {
+      "code": "JPKSM",
+      "name": "Kashima",
+      "lat": 35.92,
+      "lon": 140.72
+    },
+    {
+      "code": "JPMIZ",
+      "name": "Mizushima",
+      "lat": 34.48,
+      "lon": 133.72
+    },
+    {
+      "code": "JPNGO",
+      "name": "Nagoya",
+      "lat": 35,
+      "lon": 136.85
+    },
+    {
+      "code": "JPOIT",
+      "name": "Oita",
+      "lat": 33.23,
+      "lon": 131.72
+    },
+    {
+      "code": "JPYOK",
+      "name": "Yokohama",
+      "lat": 35.44,
+      "lon": 139.7
+    },
+    {
+      "code": "KEMBA",
+      "name": "Mombasa",
+      "lat": -4.07,
+      "lon": 39.68
+    },
+    {
+      "code": "KRINC",
+      "name": "Incheon",
+      "lat": 37.43,
+      "lon": 126.55
+    },
+    {
+      "code": "KRKAN",
+      "name": "Gwangyang",
+      "lat": 34.88,
+      "lon": 127.72
+    },
+    {
+      "code": "KRKPO",
+      "name": "Pohang",
+      "lat": 36.03,
+      "lon": 129.43
+    },
+    {
+      "code": "KZAAU",
+      "name": "Aktau",
+      "lat": 43.64,
+      "lon": 51.1
+    },
+    {
+      "code": "LKCMB",
+      "name": "Colombo",
+      "lat": 6.95,
+      "lon": 79.83
+    },
+    {
+      "code": "LTKLJ",
+      "name": "Klaipeda",
+      "lat": 55.7,
+      "lon": 21.07
+    },
+    {
+      "code": "LVRIX",
+      "name": "Riga",
+      "lat": 57.05,
+      "lon": 24
+    },
+    {
+      "code": "LVVNT",
+      "name": "Ventspils",
+      "lat": 57.4,
+      "lon": 21.5
+    },
+    {
+      "code": "MACAS",
+      "name": "Casablanca",
+      "lat": 33.62,
+      "lon": -7.6
+    },
+    {
+      "code": "MAJFL",
+      "name": "Jorf Lasfar",
+      "lat": 33.11,
+      "lon": -8.63
+    },
+    {
+      "code": "MASFI",
+      "name": "Safi",
+      "lat": 32.3,
+      "lon": -9.25
+    },
+    {
+      "code": "MRNDB",
+      "name": "Nouadhibou",
+      "lat": 20.85,
+      "lon": -17.05
+    },
+    {
+      "code": "MYLUM",
+      "name": "Lumut",
+      "lat": 4.2,
+      "lon": 100.6
+    },
+    {
+      "code": "MYPKG",
+      "name": "Port Klang",
+      "lat": 2.98,
+      "lon": 101.32
+    },
+    {
+      "code": "MZBEW",
+      "name": "Beira",
+      "lat": -19.85,
+      "lon": 34.87,
+      "note": "seaward - Macuti channel approach rather than the inner Beira berths"
+    },
+    {
+      "code": "MZMPM",
+      "name": "Maputo",
+      "lat": -25.98,
+      "lon": 32.6
+    },
+    {
+      "code": "NGAPP",
+      "name": "Lagos / Apapa",
+      "lat": 6.38,
+      "lon": 3.38,
+      "note": "seaward - Lagos fairway buoy off the harbour entrance rather than the Apapa berths"
+    },
+    {
+      "code": "NLAMS",
+      "name": "Amsterdam",
+      "lat": 52.46,
+      "lon": 4.53,
+      "note": "seaward - IJmuiden entrance; berths are beyond the locks on the North Sea Canal"
+    },
+    {
+      "code": "NLRTM",
+      "name": "Rotterdam",
+      "lat": 51.95,
+      "lon": 4.1,
+      "note": "seaward - Maasmond / Europoort entrance rather than an inner Botlek or Waalhaven berth"
+    },
+    {
+      "code": "NONVK",
+      "name": "Narvik",
+      "lat": 68.42,
+      "lon": 17.4
+    },
+    {
+      "code": "OMSOH",
+      "name": "Sohar",
+      "lat": 24.52,
+      "lon": 56.65
+    },
+    {
+      "code": "PECLL",
+      "name": "Callao",
+      "lat": -12.05,
+      "lon": -77.16
+    },
+    {
+      "code": "PHMNL",
+      "name": "Manila",
+      "lat": 14.58,
+      "lon": 120.93
+    },
+    {
+      "code": "PHSFS",
+      "name": "Subic Bay",
+      "lat": 14.78,
+      "lon": 120.25
+    },
+    {
+      "code": "PKBQM",
+      "name": "Port Qasim",
+      "lat": 24.7,
+      "lon": 67.32,
+      "note": "seaward - Phitti creek entrance rather than the inner Port Qasim berths. locode unverified"
+    },
+    {
+      "code": "PKKHI",
+      "name": "Karachi",
+      "lat": 24.8,
+      "lon": 66.97
+    },
+    {
+      "code": "PLGDN",
+      "name": "Gdansk",
+      "lat": 54.41,
+      "lon": 18.68
+    },
+    {
+      "code": "ROCND",
+      "name": "Constanta",
+      "lat": 44.15,
+      "lon": 28.7
+    },
+    {
+      "code": "RUASF",
+      "name": "Astrakhan",
+      "lat": 45.8,
+      "lon": 47.9,
+      "note": "seaward: Volga delta approach in the north Caspian — the berths are ~40 nm up a shallow delta channel"
+    },
+    {
+      "code": "RUAZO",
+      "name": "Azov",
+      "lat": 47,
+      "lon": 39.05,
+      "note": "seaward: Don mouth approach; river-sea port"
+    },
+    {
+      "code": "RUMCX",
+      "name": "Makhachkala",
+      "lat": 42.98,
+      "lon": 47.6
+    },
+    {
+      "code": "RUMMK",
+      "name": "Murmansk",
+      "lat": 68.95,
+      "lon": 33.06
+    },
+    {
+      "code": "RUNVS",
+      "name": "Novorossiysk",
+      "lat": 44.68,
+      "lon": 37.82
+    },
+    {
+      "code": "RUROV",
+      "name": "Rostov-on-Don",
+      "lat": 47,
+      "lon": 39.05,
+      "note": "seaward: Don mouth approach — berths are ~25 nm up the Don, river-sea tonnage only"
+    },
+    {
+      "code": "RUTGN",
+      "name": "Taganrog",
+      "lat": 47.05,
+      "lon": 38.85,
+      "note": "seaward: Taganrog Bay — Azov-draught port"
+    },
+    {
+      "code": "RUULU",
+      "name": "Ust-Luga",
+      "lat": 59.65,
+      "lon": 28.35
+    },
+    {
+      "code": "SADMM",
+      "name": "Dammam",
+      "lat": 26.48,
+      "lon": 50.22
+    },
+    {
+      "code": "SAJED",
+      "name": "Jeddah",
+      "lat": 21.47,
+      "lon": 39.14
+    },
+    {
+      "code": "SAJUB",
+      "name": "Jubail",
+      "lat": 27.02,
+      "lon": 49.68
+    },
+    {
+      "code": "SAYNB",
+      "name": "Yanbu",
+      "lat": 24.03,
+      "lon": 38.02
+    },
+    {
+      "code": "SEGOT",
+      "name": "Gothenburg",
+      "lat": 57.68,
+      "lon": 11.8
+    },
+    {
+      "code": "SELLA",
+      "name": "Lulea",
+      "lat": 65.55,
+      "lon": 22.2,
+      "note": "seaward - Gulf of Bothnia approach off Sandskar rather than the inner Lulea berth"
+    },
+    {
+      "code": "SGSIN",
+      "name": "Singapore",
+      "lat": 1.25,
+      "lon": 103.83
+    },
+    {
+      "code": "THBKK",
+      "name": "Bangkok",
+      "lat": 13.45,
+      "lon": 100.6,
+      "note": "seaward - Chao Phraya bar / pilot boarding ground; berths are ~25 nm upriver"
+    },
+    {
+      "code": "THLCH",
+      "name": "Laem Chabang",
+      "lat": 13.07,
+      "lon": 100.87
+    },
+    {
+      "code": "TMKRW",
+      "name": "Turkmenbashi",
+      "lat": 40.03,
+      "lon": 52.95
+    },
+    {
+      "code": "TNSFA",
+      "name": "Sfax",
+      "lat": 34.72,
+      "lon": 10.8
+    },
+    {
+      "code": "TRAMB",
+      "name": "Ambarli",
+      "lat": 40.95,
+      "lon": 28.68,
+      "note": "locode unverified"
+    },
+    {
+      "code": "TRISK",
+      "name": "Iskenderun",
+      "lat": 36.6,
+      "lon": 36.15
+    },
+    {
+      "code": "TRIZM",
+      "name": "Izmir",
+      "lat": 38.44,
+      "lon": 27.1
+    },
+    {
+      "code": "TWKHH",
+      "name": "Kaohsiung",
+      "lat": 22.58,
+      "lon": 120.27
+    },
+    {
+      "code": "TWTXG",
+      "name": "Taichung",
+      "lat": 24.28,
+      "lon": 120.5
+    },
+    {
+      "code": "TZDAR",
+      "name": "Dar es Salaam",
+      "lat": -6.83,
+      "lon": 39.32
+    },
+    {
+      "code": "UABER",
+      "name": "Berdyansk",
+      "lat": 46.7,
+      "lon": 36.85,
+      "note": "seaward: Sea of Azov approach"
+    },
+    {
+      "code": "UAMPW",
+      "name": "Mariupol",
+      "lat": 46.95,
+      "lon": 37.45,
+      "note": "seaward: Sea of Azov approach"
+    },
+    {
+      "code": "UAODS",
+      "name": "Odesa",
+      "lat": 46.48,
+      "lon": 30.78
+    },
+    {
+      "code": "UAYUZ",
+      "name": "Yuzhny / Pivdennyi",
+      "lat": 46.6,
+      "lon": 31.02
+    },
+    {
+      "code": "USBAL",
+      "name": "Baltimore",
+      "lat": 39.2,
+      "lon": -76.5,
+      "note": "Patapsco River entrance in Chesapeake Bay rather than the inner Baltimore berths"
+    },
+    {
+      "code": "USBTR",
+      "name": "Baton Rouge",
+      "lat": 28.9,
+      "lon": -89.4,
+      "note": "seaward - Southwest Pass sea buoy / bar pilot station; berths are ~230 nm up the Mississippi"
+    },
+    {
+      "code": "USCRP",
+      "name": "Corpus Christi",
+      "lat": 27.83,
+      "lon": -97.03,
+      "note": "seaward - Aransas Pass entrance / pilot station; berths are ~20 nm up the inner channel"
+    },
+    {
+      "code": "USDLH",
+      "name": "Duluth",
+      "lat": 46.75,
+      "lon": -92.02,
+      "note": "seaward - Lake Superior outside the Duluth ship canal"
+    },
+    {
+      "code": "USHOU",
+      "name": "Houston",
+      "lat": 29.32,
+      "lon": -94.72,
+      "note": "seaward - Houston/Galveston pilot station off the Galveston entrance; berths are ~50 nm up the Houston Ship Channel"
+    },
+    {
+      "code": "USLOG",
+      "name": "Longview, WA",
+      "lat": 46.22,
+      "lon": -124.08,
+      "note": "seaward - Columbia River bar pilot station; berths are ~65 nm upriver"
+    },
+    {
+      "code": "USMOB",
+      "name": "Mobile",
+      "lat": 30.15,
+      "lon": -88.06,
+      "note": "seaward - Mobile Bay entrance sea buoy rather than the Mobile River berths"
+    },
+    {
+      "code": "USNEW",
+      "name": "New Orleans",
+      "lat": 28.9,
+      "lon": -89.43,
+      "note": "seaward - Southwest Pass sea buoy / bar pilot station; berths are ~90 nm up the Mississippi"
+    },
+    {
+      "code": "USNOR",
+      "name": "Norfolk",
+      "lat": 36.93,
+      "lon": -76.33
+    },
+    {
+      "code": "USPDX",
+      "name": "Portland, OR",
+      "lat": 46.22,
+      "lon": -124.1,
+      "note": "seaward - Columbia River bar pilot station; berths are ~100 nm upriver"
+    },
+    {
+      "code": "USSEA",
+      "name": "Seattle",
+      "lat": 47.6,
+      "lon": -122.36
+    },
+    {
+      "code": "USTOL",
+      "name": "Toledo",
+      "lat": 41.73,
+      "lon": -83.35,
+      "note": "seaward - Maumee Bay / Lake Erie approach rather than the Maumee River berths"
+    },
+    {
+      "code": "UYMVD",
+      "name": "Montevideo",
+      "lat": -34.93,
+      "lon": -56.22
+    },
+    {
+      "code": "UYNVP",
+      "name": "Nueva Palmira",
+      "lat": -33.88,
+      "lon": -58.4
+    },
+    {
+      "code": "VNHPH",
+      "name": "Hai Phong",
+      "lat": 20.67,
+      "lon": 106.8,
+      "note": "seaward - Hon Dau pilot station; berths are ~20 nm up the Cua Cam river"
+    },
+    {
+      "code": "VNVUT",
+      "name": "Vung Tau",
+      "lat": 10.32,
+      "lon": 107.07
+    },
+    {
+      "code": "ZADUR",
+      "name": "Durban",
+      "lat": -29.88,
+      "lon": 31.05
+    },
+    {
+      "code": "ZARCB",
+      "name": "Richards Bay",
+      "lat": -28.82,
+      "lon": 32.07
+    },
+    {
+      "code": "ZASDB",
+      "name": "Saldanha Bay",
+      "lat": -33.03,
+      "lon": 17.95
+    }
+  ]
+}

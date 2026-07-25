@@ -1,0 +1,135 @@
+{
+  "$comment": [
+    "NAMED ZONES. Two jobs, distinguished by `kind`:",
+    "",
+    "  strait | cape  → reported in RouteResult.via[] in the order the path meets",
+    "                   them, and excludable via avoid_zones. This is what makes",
+    "                   'via Gibraltar and Suez' an assertion instead of a guess.",
+    "  risk           → NOT reported in via[]; contributes sea-miles to",
+    "                   RouteResult.zone_miles for war-risk pricing (SOW F8).",
+    "",
+    "Geometry is a union of lat/lon boxes — deliberately crude, because these are",
+    "accounting corridors, not legal boundaries. Only WATER cells inside a box get",
+    "tagged, so a box may safely overhang land.",
+    "",
+    "HONESTY NOTE ON RISK ZONES: the `risk` boxes approximate Joint War Committee",
+    "listed areas closely enough to price sea-miles, but they are NOT the JWC",
+    "definitions and must not be quoted as such. JWC revises its list; those",
+    "revisions belong in route_risk_events at query time (avoid_zones), which is",
+    "why they never trigger a graph rebuild (spec §7 Ops).",
+    "",
+    "Boxes are inclusive. lon_min may exceed lon_max to express a box that crosses",
+    "the antimeridian."
+  ],
+  "zones": [
+    {
+      "id": "gibraltar", "name": "Strait of Gibraltar", "kind": "strait",
+      "boxes": [{ "lat_min": 35.60, "lat_max": 36.35, "lon_min": -6.40, "lon_max": -4.60 }]
+    },
+    {
+      "id": "dover", "name": "Strait of Dover", "kind": "strait",
+      "boxes": [{ "lat_min": 50.55, "lat_max": 51.75, "lon_min": 0.40, "lon_max": 2.40 }]
+    },
+    {
+      "id": "skaw", "name": "The Skaw / Danish Straits", "kind": "strait",
+      "boxes": [{ "lat_min": 55.90, "lat_max": 58.30, "lon_min": 7.40, "lon_max": 12.90 }],
+      "notes": "Skagerrak–Kattegat approach to the Baltic; the alternative to the Kiel Canal."
+    },
+    {
+      "id": "dardanelles", "name": "Dardanelles", "kind": "strait",
+      "boxes": [{ "lat_min": 39.80, "lat_max": 40.70, "lon_min": 25.70, "lon_max": 27.80 }]
+    },
+    {
+      "id": "bosporus", "name": "Bosporus", "kind": "strait",
+      "boxes": [{ "lat_min": 40.70, "lat_max": 41.65, "lon_min": 28.45, "lon_max": 29.60 }]
+    },
+    {
+      "id": "kerch", "name": "Kerch Strait", "kind": "strait",
+      "boxes": [{ "lat_min": 44.75, "lat_max": 45.85, "lon_min": 36.15, "lon_max": 37.10 }]
+    },
+    {
+      "id": "bab_el_mandeb", "name": "Bab-el-Mandeb", "kind": "strait",
+      "boxes": [{ "lat_min": 11.90, "lat_max": 13.70, "lon_min": 42.40, "lon_max": 44.60 }]
+    },
+    {
+      "id": "hormuz", "name": "Strait of Hormuz", "kind": "strait",
+      "boxes": [{ "lat_min": 25.50, "lat_max": 27.30, "lon_min": 55.40, "lon_max": 57.30 }]
+    },
+    {
+      "id": "malacca", "name": "Strait of Malacca", "kind": "strait",
+      "boxes": [{ "lat_min": 0.90, "lat_max": 6.60, "lon_min": 96.40, "lon_max": 103.50 }]
+    },
+    {
+      "id": "singapore_strait", "name": "Singapore Strait", "kind": "strait",
+      "boxes": [{ "lat_min": 0.85, "lat_max": 1.65, "lon_min": 103.35, "lon_max": 104.95 }]
+    },
+    {
+      "id": "sunda", "name": "Sunda Strait", "kind": "strait",
+      "boxes": [{ "lat_min": -6.90, "lat_max": -5.40, "lon_min": 104.70, "lon_max": 106.20 }]
+    },
+    {
+      "id": "lombok", "name": "Lombok Strait", "kind": "strait",
+      "boxes": [{ "lat_min": -9.40, "lat_max": -7.90, "lon_min": 115.30, "lon_max": 116.30 }],
+      "notes": "The capesize alternative to Malacca — draught-unrestricted."
+    },
+    {
+      "id": "florida_straits", "name": "Straits of Florida", "kind": "strait",
+      "boxes": [{ "lat_min": 23.40, "lat_max": 26.10, "lon_min": -81.60, "lon_max": -78.40 }],
+      "notes": "The v0 Norfolk→Houston defect went straight across the peninsula."
+    },
+    {
+      "id": "magellan", "name": "Strait of Magellan", "kind": "strait",
+      "boxes": [{ "lat_min": -54.20, "lat_max": -51.80, "lon_min": -75.20, "lon_max": -67.80 }]
+    },
+    {
+      "id": "good_hope", "name": "Cape of Good Hope", "kind": "cape",
+      "boxes": [{ "lat_min": -36.80, "lat_max": -33.40, "lon_min": 16.80, "lon_max": 21.80 }],
+      "notes": "The Suez alternative. Its appearance in via[] is what a desk checks when the Red Sea is closed."
+    },
+    {
+      "id": "cape_horn", "name": "Cape Horn", "kind": "cape",
+      "boxes": [{ "lat_min": -57.80, "lat_max": -54.40, "lon_min": -70.20, "lon_max": -62.80 }]
+    },
+
+    {
+      "id": "red_sea", "name": "Red Sea (approx JWC listed area)", "kind": "risk",
+      "boxes": [{ "lat_min": 12.40, "lat_max": 30.10, "lon_min": 32.00, "lon_max": 43.60 }],
+      "notes": "Approximation for sea-mile accounting. Drives the 'Red Sea +$/mt vs +N days via Good Hope' comparison."
+    },
+    {
+      "id": "gulf_of_aden", "name": "Gulf of Aden (approx JWC listed area)", "kind": "risk",
+      "boxes": [{ "lat_min": 10.40, "lat_max": 15.60, "lon_min": 43.00, "lon_max": 52.20 }]
+    },
+    {
+      "id": "indian_ocean_hra", "name": "Indian Ocean High Risk Area (approx)", "kind": "risk",
+      "boxes": [{ "lat_min": -5.00, "lat_max": 22.00, "lon_min": 45.00, "lon_max": 65.00 }],
+      "notes": "Deliberately overlaps gulf_of_aden; zone_miles are computed per zone independently, so overlap is additive by design rather than double-counted within a zone."
+    },
+    {
+      "id": "persian_gulf", "name": "Persian / Arabian Gulf (approx JWC listed area)", "kind": "risk",
+      "boxes": [{ "lat_min": 23.40, "lat_max": 30.60, "lon_min": 47.40, "lon_max": 56.60 }]
+    },
+    {
+      "id": "black_sea", "name": "Black Sea / Sea of Azov (approx JWC listed area)", "kind": "risk",
+      "boxes": [
+        { "lat_min": 40.80, "lat_max": 47.60, "lon_min": 27.30, "lon_max": 42.10 },
+        { "lat_min": 44.75, "lat_max": 47.40, "lon_min": 34.80, "lon_max": 39.60 }
+      ],
+      "notes": "Ukraine/Russia grain exposure — the reason a Black Sea route must report its own mileage."
+    },
+    {
+      "id": "gulf_of_guinea", "name": "Gulf of Guinea (approx JWC listed area)", "kind": "risk",
+      "boxes": [{ "lat_min": -2.10, "lat_max": 7.10, "lon_min": -5.10, "lon_max": 9.60 }]
+    },
+
+    {
+      "id": "arctic", "name": "Arctic ice regions (NSR + Northwest Passage)", "kind": "ice",
+      "default_blocked": true,
+      "boxes": [
+        { "lat_min": 70.0, "lat_max": 90.0, "lon_min": 45.0, "lon_max": 180.0 },
+        { "lat_min": 66.0, "lat_max": 90.0, "lon_min": -180.0, "lon_max": -45.0 }
+      ],
+      "notes": "DEFAULT-BLOCKED, and the single most consequential entry in this file. At 0.25° the Northern Sea Route and the Northwest Passage are ordinary open water, so an unguarded graph returns Shanghai→Rotterdam at ~7,200 nm over the top of Russia instead of ~10,500 via Suez — and, worse, silently drops Panama from US Gulf → Far East routings. v1 models no ice, no escort and no season (spec §2 non-goals), so these corridors are opt-in via allow_zones:['arctic'] rather than quietly cheapest. The open western window (lon −45..45 above 70°N) is deliberate: the Norwegian and Barents seas are ice-free year-round, which keeps Murmansk and Narvik reachable normally."
+    }
+  ]
+}

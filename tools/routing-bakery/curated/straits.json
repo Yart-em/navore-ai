@@ -1,0 +1,68 @@
+{
+  "$comment": [
+    "CARVE LIST — natural straits that a 0.25° raster closes but which are real,",
+    "navigable water. Each entry is a centreline; the bakery walks it and forces",
+    "the cells it passes through to water, bridging diagonal steps so the chain is",
+    "4-connected.",
+    "",
+    "This is curated surface and is meant to be small and auditable: at 0.25° the",
+    "whole list opens 13 cells. Every carved cell is listed in the artifact under",
+    "carved_cells and exempted (by name) from the land-crossing property test,",
+    "because a 0.25° cell centred on the Bosporus IS mostly land at 1:10m — the",
+    "strait is narrower than the grid, which is precisely why it needs carving.",
+    "",
+    "Rule for adding an entry: only a strait that real loaded vessels transit, and",
+    "only when the connectivity report shows the basin is otherwise unreachable or",
+    "reachable only by an absurd detour. Canals belong in gates.json, not here."
+  ],
+  "straits": [
+    {
+      "zone": "gibraltar",
+      "name": "Strait of Gibraltar",
+      "why": "Atlantic ↔ Mediterranean. Without it the Med is a separate 4,063-cell basin and every N.Europe↔Med route is unroutable — the headline defect class.",
+      "centerline": [[35.93, -6.20], [35.95, -5.90], [35.95, -5.60], [35.98, -5.35], [36.02, -5.10], [36.05, -4.80]]
+    },
+    {
+      "zone": "dover",
+      "name": "Strait of Dover",
+      "why": "English Channel ↔ southern North Sea. Raster-closed at 0.25°, which would send Rotterdam→Channel traffic north around Scotland.",
+      "centerline": [[50.75, 0.60], [50.90, 1.10], [51.05, 1.45], [51.20, 1.60], [51.40, 1.90], [51.60, 2.20]]
+    },
+    {
+      "zone": "dardanelles",
+      "name": "Dardanelles",
+      "why": "Aegean ↔ Sea of Marmara. First half of the Turkish Straits; Black Sea grain is unreachable without it.",
+      "centerline": [[39.90, 25.90], [40.00, 26.15], [40.12, 26.35], [40.25, 26.60], [40.38, 26.85], [40.45, 27.15], [40.55, 27.60]]
+    },
+    {
+      "zone": "bosporus",
+      "name": "Bosporus",
+      "why": "Sea of Marmara ↔ Black Sea. ~700 m wide, far below grid resolution.",
+      "centerline": [[40.75, 28.60], [40.90, 28.85], [41.02, 29.00], [41.12, 29.08], [41.25, 29.20], [41.45, 29.35]]
+    },
+    {
+      "zone": "kerch",
+      "name": "Kerch Strait",
+      "why": "Black Sea ↔ Sea of Azov, for Azov-draft grain ports (Rostov, Yeysk, Mariupol).",
+      "centerline": [[44.90, 36.40], [45.10, 36.50], [45.28, 36.62], [45.45, 36.70], [45.65, 36.85]]
+    },
+    {
+      "zone": "singapore_strait",
+      "name": "Singapore Strait",
+      "why": "Malacca ↔ South China Sea past Singapore. Raster-closed at 0.25°, which would push every Europe/Middle-East → Far East route around Indonesia.",
+      "centerline": [[1.15, 103.45], [1.20, 103.70], [1.25, 103.95], [1.28, 104.20], [1.32, 104.45], [1.45, 104.80]]
+    },
+    {
+      "zone": "suez_gulf",
+      "name": "Gulf of Suez (upper)",
+      "why": "Connects the southern Suez Canal terminus at Suez city to the Gulf of Suez proper, which only rasters from ~29.1°N southward. Lets the Suez gate be the canal alone (120 nm) rather than canal-plus-guessed-gulf.",
+      "centerline": [[29.95, 32.55], [29.80, 32.60], [29.60, 32.65], [29.40, 32.75], [29.20, 32.85], [29.05, 32.90]]
+    },
+    {
+      "zone": "aqaba_gulf",
+      "name": "Gulf of Aqaba",
+      "why": "Red Sea ↔ Aqaba (JOAQB) and Eilat (ILETH); phosphate and grain. Below raster resolution at 0.25°.",
+      "centerline": [[27.95, 34.40], [28.20, 34.50], [28.50, 34.60], [28.80, 34.75], [29.10, 34.87], [29.40, 34.97]]
+    }
+  ]
+}

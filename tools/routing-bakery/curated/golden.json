@@ -1,0 +1,199 @@
+{
+  "$comment": [
+    "GOLDEN SET (spec §6). Two kinds of assertion, deliberately separated:",
+    "",
+    "  expect_via / expect_not_via  → HARD GATE. Forced geography: a loaded vessel",
+    "    going Shanghai→Rotterdam transits Malacca, Suez, Gibraltar and Dover, and",
+    "    that is not a matter of opinion. Flag bugs are money bugs (canal dues,",
+    "    war-risk AP), so these block the build.",
+    "",
+    "  ref_nm                       → gated ONLY when ref_source is authoritative.",
+    "",
+    "WHY THE SPLIT — READ BEFORE TRUSTING THE ±7% NUMBER:",
+    "Spec §6 asks for ≥40 pairs with *published* reference distances gated at ±7%.",
+    "Only one figure here has an auditable provenance: NLRTM→EGALY ≈ 3,190 nm, from",
+    "SOW v1.3 Appendix A defect #4. Every other ref_nm below is a model estimate,",
+    "tagged `unverified-estimate`, and is reported as a DIAGNOSTIC rather than",
+    "gated. Gating on unverified numbers would do the opposite of what the gate is",
+    "for: it would freeze the engine against guesses and lend them false authority.",
+    "",
+    "TO FINISH THE ACCEPTANCE CRITERION: replace ref_nm from a published table",
+    "(NGA Pub 151 'Distances Between Ports' is US-government public domain; BP",
+    "Shipping Marine Distance Tables is the commercial standard), then set",
+    "ref_source to 'nga-pub151' / 'bp-tables' and gate_distance to true. The",
+    "harness, the residual report and the calibration fit are already wired — they",
+    "activate for each pair the moment its reference becomes real.",
+    "",
+    "Distances are for the loaded voyage, port to port, in nautical miles.",
+    "gate_distance defaults to false when absent."
+  ],
+  "tolerance_pct": 7,
+  "median_tolerance_pct": 4,
+  "min_gated_pairs_for_leg_class_fit": 25,
+  "pairs": [
+    {
+      "from": "NLRTM", "to": "EGALY", "ref_nm": 3190,
+      "ref_source": "sow-v1.3-appendix-a-defect-4", "gate_distance": true,
+      "expect_via": ["gibraltar"], "expect_not_via": ["suez"],
+      "note": "THE headline defect: v0 returned 1,684 nm straight through the European landmass (−47%). Permanent member per spec §6."
+    },
+    {
+      "from": "TRISK", "to": "PLGDN", "ref_nm": 3900,
+      "ref_source": "unverified-estimate",
+      "expect_via": ["gibraltar", "dover"], "expect_not_via": ["suez"],
+      "note": "v0 defect case — routed through Anatolia and the Alps. Permanent member per spec §6."
+    },
+    {
+      "from": "USNOR", "to": "USHOU", "ref_nm": 1950,
+      "ref_source": "unverified-estimate",
+      "expect_via": ["florida_straits"], "expect_not_via": ["panama"],
+      "note": "v0 defect case — routed across the Florida peninsula. Permanent member per spec §6."
+    },
+    {
+      "from": "DEBRV", "to": "ILHFA", "ref_nm": 3600,
+      "ref_source": "unverified-estimate",
+      "expect_via": ["gibraltar"], "expect_not_via": ["suez"],
+      "note": "v0 defect case. Permanent member per spec §6."
+    },
+
+    { "from": "NLRTM", "to": "ITTAR", "ref_nm": 3300, "ref_source": "unverified-estimate", "expect_via": ["gibraltar"], "expect_not_via": ["suez"] },
+    { "from": "GBIMM", "to": "ESBCN", "ref_nm": 2100, "ref_source": "unverified-estimate", "expect_via": ["gibraltar"] },
+    { "from": "NLRTM", "to": "ROCND", "ref_nm": 4300, "ref_source": "unverified-estimate", "expect_via": ["gibraltar", "dardanelles", "bosporus"], "expect_not_via": ["suez"] },
+    { "from": "NLRTM", "to": "UAODS", "ref_nm": 4350, "ref_source": "unverified-estimate", "expect_via": ["gibraltar", "bosporus"] },
+
+    { "from": "EGALY", "to": "ITTAR", "ref_nm": 1050, "ref_source": "unverified-estimate", "expect_not_via": ["gibraltar", "suez"] },
+    { "from": "ESBCN", "to": "TRIZM", "ref_nm": 1500, "ref_source": "unverified-estimate", "expect_not_via": ["gibraltar"] },
+    { "from": "EGPSD", "to": "GIGIB", "ref_nm": 1900, "ref_source": "unverified-estimate", "expect_not_via": ["suez"] },
+    { "from": "ILHFA", "to": "ESTAR", "ref_nm": 1800, "ref_source": "unverified-estimate", "expect_not_via": ["suez"] },
+
+    { "from": "NLRTM", "to": "USNOR", "ref_nm": 3450, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
+    { "from": "USNOR", "to": "GIGIB", "ref_nm": 3200, "ref_source": "unverified-estimate", "expect_not_via": ["panama"] },
+    { "from": "USHOU", "to": "NLRTM", "ref_nm": 5000, "ref_source": "unverified-estimate", "expect_via": ["florida_straits"], "expect_not_via": ["panama"] },
+    { "from": "USNEW", "to": "NLRTM", "ref_nm": 4900, "ref_source": "unverified-estimate", "expect_via": ["florida_straits"] },
+    { "from": "BRSSZ", "to": "NLRTM", "ref_nm": 5300, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
+    { "from": "ARBUE", "to": "NLRTM", "ref_nm": 6200, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
+    {
+      "from": "BRSSZ", "to": "EGALY", "ref_nm": 5000, "ref_source": "unverified-estimate",
+      "expect_via": ["gibraltar"], "expect_not_via": ["suez", "panama"],
+      "note": "Regression-locked in tests/pipeline.test.ts against the v0 engine — must survive the replacement."
+    },
+    { "from": "USBAL", "to": "USMOB", "ref_nm": 2000, "ref_source": "unverified-estimate", "expect_via": ["florida_straits"] },
+    { "from": "BRTUB", "to": "NLRTM", "ref_nm": 4700, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
+
+    { "from": "SGSIN", "to": "NLRTM", "ref_nm": 8300, "ref_source": "unverified-estimate", "expect_via": ["malacca", "suez", "gibraltar"] },
+    { "from": "CNSHA", "to": "NLRTM", "ref_nm": 10500, "ref_source": "unverified-estimate", "expect_via": ["malacca", "suez", "gibraltar"] },
+    { "from": "INMUN", "to": "NLRTM", "ref_nm": 6300, "ref_source": "unverified-estimate", "expect_via": ["suez", "gibraltar"] },
+    { "from": "AEFUJ", "to": "NLRTM", "ref_nm": 6400, "ref_source": "unverified-estimate", "expect_via": ["suez", "gibraltar"], "expect_not_via": ["hormuz"], "note": "Fujairah sits OUTSIDE the Strait of Hormuz on the Gulf of Oman — that is its entire commercial reason to exist. An earlier draft of this file asserted via hormuz and the harness caught it." },
+    {
+      "from": "CNSHA", "to": "EGALY", "ref_nm": 7000, "ref_source": "unverified-estimate",
+      "expect_via": ["malacca", "suez"], "expect_not_via": ["gibraltar", "panama"],
+      "note": "Regression-locked in tests/pipeline.test.ts (via_suez must be true)."
+    },
+    { "from": "SAJED", "to": "NLRTM", "ref_nm": 4600, "ref_source": "unverified-estimate", "expect_via": ["suez", "gibraltar"] },
+    { "from": "INMUN", "to": "ITTAR", "ref_nm": 4000, "ref_source": "unverified-estimate", "expect_via": ["suez"], "expect_not_via": ["gibraltar"] },
+    { "from": "AEFUJ", "to": "EGALY", "ref_nm": 3300, "ref_source": "unverified-estimate", "expect_via": ["suez"] },
+    { "from": "ROCND", "to": "CNQDG", "ref_nm": 8500, "ref_source": "unverified-estimate", "expect_via": ["bosporus", "suez", "malacca"] },
+    { "from": "UAODS", "to": "EGALY", "ref_nm": 1200, "ref_source": "unverified-estimate", "expect_via": ["bosporus"], "expect_not_via": ["suez"] },
+    { "from": "INPRT", "to": "CNQDG", "ref_nm": 4300, "ref_source": "unverified-estimate", "expect_via": ["malacca"], "expect_not_via": ["suez"] },
+
+    { "from": "USHOU", "to": "CNSHA", "ref_nm": 9800, "ref_source": "unverified-estimate", "expect_via": ["panama"], "expect_not_via": ["suez"] },
+    { "from": "USNEW", "to": "JPYOK", "ref_nm": 9200, "ref_source": "unverified-estimate", "expect_via": ["panama"] },
+    { "from": "COPBO", "to": "CNQDG", "ref_nm": 10500, "ref_source": "unverified-estimate", "expect_via": ["panama"] },
+    { "from": "USBAL", "to": "KRKPO", "ref_nm": 10300, "ref_source": "unverified-estimate", "expect_via": ["panama"] },
+
+    { "from": "AUPHE", "to": "CNQDG", "ref_nm": 3600, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
+    { "from": "USSEA", "to": "CNSHA", "ref_nm": 5150, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"], "note": "Antimeridian crossing — longitude wrap is a first-class case (spec §3 B2)." },
+    { "from": "USLOG", "to": "JPKSM", "ref_nm": 4300, "ref_source": "unverified-estimate", "expect_not_via": ["panama"], "note": "Antimeridian crossing." },
+    { "from": "CLSAI", "to": "CNSHA", "ref_nm": 10400, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"], "note": "Antimeridian crossing, long Pacific." },
+    { "from": "AUNTL", "to": "CLSAI", "ref_nm": 6500, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"], "note": "Antimeridian crossing." },
+    { "from": "AUPHE", "to": "JPKSM", "ref_nm": 3600, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
+
+    { "from": "ZARCB", "to": "CNQDG", "ref_nm": 7500, "ref_source": "unverified-estimate", "expect_via_any": ["malacca", "sunda", "lombok"], "expect_not_via": ["suez", "panama"], "note": "Indonesian passage choice is genuinely open: Malacca for draught-unrestricted tonnage, Sunda or Lombok for capesize. Any of the three is correct." },
+    { "from": "ZASDB", "to": "CNQDG", "ref_nm": 7800, "ref_source": "unverified-estimate", "expect_via": ["good_hope"], "expect_not_via": ["suez", "panama"] },
+    { "from": "BRTUB", "to": "CNQDG", "ref_nm": 11000, "ref_source": "unverified-estimate", "expect_not_via": ["panama"] },
+    { "from": "ZADUR", "to": "INMUN", "ref_nm": 4100, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
+
+    { "from": "SGSIN", "to": "CNSHA", "ref_nm": 2200, "ref_source": "unverified-estimate", "expect_not_via": ["malacca"] },
+    { "from": "IDBDJ", "to": "CNQDG", "ref_nm": 2500, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "malacca"] },
+    { "from": "MYPKG", "to": "INMUN", "ref_nm": 2600, "ref_source": "unverified-estimate", "expect_via": ["malacca"], "expect_not_via": ["suez"] },
+    { "from": "AUHPT", "to": "JPFKY", "ref_nm": 4000, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
+
+    { "from": "PLGDN", "to": "NLRTM", "ref_nm": 700, "ref_source": "unverified-estimate", "expect_via": ["skaw"], "expect_not_via": ["kiel"], "note": "Kiel is default-closed with no declared draught, so the Skaw route is the correct default answer." },
+    { "from": "SELLA", "to": "NLRTM", "ref_nm": 1300, "ref_source": "unverified-estimate", "expect_via": ["skaw"], "expect_not_via": ["kiel"] },
+    { "from": "LVRIX", "to": "GBIMM", "ref_nm": 1250, "ref_source": "unverified-estimate", "expect_via": ["skaw"] },
+
+    { "from": "RUASF", "to": "AZBAK", "ref_nm": 420, "ref_source": "unverified-estimate", "expect_not_via": ["volga_don", "suez"], "note": "Intra-Caspian: a real trade inside a basin that has no sea connection. Must route without any gate." },
+    { "from": "AZBAK", "to": "KZAAU", "ref_nm": 250, "ref_source": "unverified-estimate", "expect_not_via": ["volga_don"], "note": "Intra-Caspian." }
+  ],
+
+  "$scenarios_comment": [
+    "Scenario cases assert behaviour rather than a distance: option handling,",
+    "fail-loud errors, and the river-tonnage rules. These are all hard gates."
+  ],
+  "scenarios": [
+    {
+      "id": "suez_closed_reroutes_via_good_hope",
+      "from": "BRSSZ", "to": "INMUN",
+      "opts": { "avoid_canals": ["suez"] },
+      "expect_via": ["good_hope"], "expect_not_via": ["suez"],
+      "note": "Named in spec §6. Santos→Mundra with Suez closed must round the Cape."
+    },
+    {
+      "id": "red_sea_avoidance_reroutes_via_good_hope",
+      "from": "NLRTM", "to": "INMUN",
+      "opts": { "avoid_zones": ["red_sea"] },
+      "expect_via": ["good_hope"], "expect_not_via": ["suez"],
+      "expect_zone_miles_zero": ["red_sea"],
+      "note": "The F8 war-risk comparison: base vs avoid, priced both ways in-process."
+    },
+    {
+      "id": "suez_route_reports_red_sea_miles",
+      "from": "NLRTM", "to": "INMUN",
+      "opts": {},
+      "expect_via": ["suez"],
+      "expect_zone_miles_positive": ["red_sea"],
+      "note": "zone_miles is the war-risk pricing input — it must be non-zero on a Suez routing."
+    },
+    {
+      "id": "vloc_draft_excludes_panama",
+      "from": "USHOU", "to": "CNSHA",
+      "opts": { "max_draft_m": 18.0 },
+      "expect_not_via": ["panama"],
+      "note": "Spec §6 draught-exclusion test. 18 m exceeds the 15.2 m Neopanamax limit, so the canal is not available and the vessel must go the long way."
+    },
+    {
+      "id": "panamax_draft_allows_panama",
+      "from": "USHOU", "to": "CNSHA",
+      "opts": { "max_draft_m": 12.0, "max_beam_m": 32.3 },
+      "expect_via": ["panama"],
+      "note": "The same query for tonnage that fits must still use the canal."
+    },
+    {
+      "id": "coaster_reaches_caspian_via_river",
+      "from": "ROCND", "to": "RUASF",
+      "opts": { "max_draft_m": 3.4, "max_beam_m": 16.0, "max_loa_m": 138 },
+      "expect_via": ["volga_don"],
+      "note": "River-sea tonnage CAN trade Black Sea ↔ Caspian. This is the capability the draught limits exist to express."
+    },
+    {
+      "id": "supramax_cannot_reach_caspian",
+      "from": "ROCND", "to": "RUASF",
+      "opts": { "max_draft_m": 12.0, "max_beam_m": 32.3 },
+      "expect_error": "NoRouteError",
+      "note": "Same pair, unsuitable vessel: a supramax cannot transit the Volga–Don, so there is NO route. Must fail loud (spec §5.5), never return a plausible number."
+    },
+    {
+      "id": "undeclared_dims_do_not_open_the_volga",
+      "from": "ROCND", "to": "RUASF",
+      "opts": {},
+      "expect_error": "NoRouteError",
+      "note": "With no dimensions declared, restricted gates stay shut. The alternative — assuming the vessel fits — would confidently route a capesize down a 3.6 m river."
+    },
+    {
+      "from": "USDLH", "to": "NLRTM", "id": "great_lakes_port_is_absent_not_wrong",
+      "opts": {},
+      "expect_error": "UnknownPortError",
+      "note": "Duluth cannot snap to navigable water at 0.25° (the Great Lakes barely raster and the Seaway gate is disabled), so the bakery REJECTS it from the port table. A loud unknown-port error is correct; a confident distance to a lake that is not in the graph would not be."
+    }
+  ]
+}

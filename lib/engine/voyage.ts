@@ -85,7 +85,10 @@ export async function runVoyageEstimate(input: VoyageInput) {
   const provider = getDistanceProvider();
   const laden = await provider.route(input.load_port, input.disch_port);
   const ballast = input.ballast_from ? await provider.route(input.ballast_from, input.load_port) : null;
-  flags.distance = { value: laden.distance_source, source: "assumed" };
+  flags.distance = {
+    value: laden.distance_source,
+    source: laden.distance_source.startsWith("FALLBACK") ? "assumed" : "sourced",
+  };
 
   // --- weather ---
   const weather = await weatherMarginFactor(laden.path_coords);
@@ -165,9 +168,12 @@ export async function runVoyageEstimate(input: VoyageInput) {
   }
   if (canals.length) flags.canal_dues = { value: "v0 constant per dwt — replace with tariff tables", source: "assumed" };
 
-  // --- war risk ---
+  // --- war risk: priced against actual Red Sea exposure (v1 zone_miles),
+  //     not the via_suez proxy. If exposed, also price the avoidance route.
   let warRiskUsd = 0;
-  if (laden.via_suez) {
+  let warRiskDetail: Record<string, unknown> | null = null;
+  const redSeaMiles = laden.zone_miles?.red_sea ?? 0;
+  if (redSeaMiles > 0 || laden.via_suez) {
     try {
       const { data } = await supabaseAdmin()
         .from("insurance_context")
@@ -178,7 +184,19 @@ export async function runVoyageEstimate(input: VoyageInput) {
         .maybeSingle();
       const ap = data?.war_risk_ap_pct ?? 0.35; // v0 fallback per SOW F8 example
       warRiskUsd = (ap / 100) * cls.hullUsd;
-      flags.war_risk = { value: { ap_pct: ap, hull_usd: cls.hullUsd }, source: data ? "sourced" : "assumed" };
+      warRiskDetail = { ap_pct: ap, hull_usd: cls.hullUsd, red_sea_miles: redSeaMiles, source: data ? "sourced" : "assumed" };
+      flags.war_risk = { value: warRiskDetail, source: data ? "sourced" : "assumed" };
+      if (redSeaMiles > 0) {
+        try {
+          const avoid = await provider.route(input.load_port, input.disch_port, { avoid_zones: ["red_sea"] });
+          const avoidDays = avoid.distance_nm / (cls.ladenKn * 24) / weather.factor;
+          warRiskDetail.avoidance = {
+            route: avoid.via, distance_nm: avoid.distance_nm,
+            extra_sea_days: round2(avoidDays - ladenDays),
+            priced_choice: `AP $${Math.round(warRiskUsd)} vs +${round2(avoidDays - ladenDays)} sea days via ${avoid.via.join("/") || "alternative"}`,
+          };
+        } catch { warRiskDetail.avoidance = "unroutable"; }
+      }
     } catch {
       warRiskUsd = (0.35 / 100) * cls.hullUsd;
       flags.war_risk = { value: "assumed 0.35% AP (DB unavailable)", source: "assumed" };
@@ -197,6 +215,7 @@ export async function runVoyageEstimate(input: VoyageInput) {
 
   const output = {
     engine_version: ENGINE_VERSION,
+    graph_version: laden.graph_version,
     route: {
       load: input.load_port, disch: input.disch_port,
       distance_nm: laden.distance_nm, waypoints: laden.waypoints,
@@ -216,19 +235,20 @@ export async function runVoyageEstimate(input: VoyageInput) {
       canal: Math.round(canalUsd), war_risk: Math.round(warRiskUsd),
       total: Math.round(totalCostUsd),
     },
+    war_risk_detail: warRiskDetail,
     result: {
       cost_per_mt: round2(costPerMt),
       tce_usd_day: tce != null ? Math.round(tce) : null,
       breakeven_rate_usd_mt_at_target_tce: { target_tce: targetTce, rate: round2(breakevenRatePerMt) },
     },
     input_flags: flags,
-    honesty: "every input flagged sourced|assumed; deterministic code, engine_version stamped",
+    honesty: "every input flagged sourced|assumed; deterministic code, engine_version + graph_version stamped",
   };
 
   if (input.tenant_id) {
     await supabaseAdmin().from("estimates").insert({
       tenant_id: input.tenant_id,
-      engine_version: ENGINE_VERSION,
+      engine_version: `${ENGINE_VERSION}+${laden.graph_version}`,
       inputs: input,
       outputs: output,
     });

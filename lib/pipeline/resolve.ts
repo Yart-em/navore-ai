@@ -9,6 +9,19 @@ import { appendAuditLog } from "@/lib/audit";
  *         match is capped at 0.85 → human merge queue, never auto-linked
  *   - #6  market_cell resolution (vessel_class → seeded class cell) with LOUD
  *         logging when nothing resolves — the index must not be silently empty
+ *
+ * Second pass:
+ *   - Unknown vessels reach the merge queue again. The pending-alias write was
+ *     an upsert with `onConflict: "alias"`, but the constraint backing it
+ *     (0006 `vessel_aliases_pending_uidx`) is PARTIAL — `where imo is null`.
+ *     Postgres will not infer a partial index from an ON CONFLICT clause that
+ *     omits its predicate, so every one of those writes failed with 42P10…
+ *     and the result was never checked, so it failed silently on every run and
+ *     the merge queue stayed empty. Now: plain insert, 23505 tolerated
+ *     explicitly, everything else surfaced.
+ *   - EVERY write's error lands in stats.errors. The anonymizer learned this
+ *     the expensive way (review fix #5); a worker that reports success while
+ *     writing nothing is the worst failure mode in the pipeline.
  */
 
 const MERGE_CONFIDENCE = 0.9;
@@ -39,6 +52,32 @@ function subjectKey(imo: number | null, subject: string | null): string | null {
   return null;
 }
 
+/**
+ * The DWT a message stated for a vessel, if any.
+ *
+ * fix #15 originally looked only for a SEPARATE evidence row whose `unit` was
+ * "dwt". Extraction virtually never emits one — a position line reads
+ * "MV ALPHA 56,800 dwt open Santos", which is one fact about tonnage with the
+ * DWT as an attribute of the subject, not a standalone dwt-unit measurement.
+ * So the corroboration branch never fired, every registry-name match was capped
+ * at 0.85, and everything went to the merge queue regardless of evidence.
+ *
+ * `payload.dwt` (added to the extraction contract in extract.ts) is the real
+ * source. The unit === "dwt" scan is kept as a fallback so evidence written by
+ * extract-v0.2 and earlier still corroborates.
+ */
+function statedDwt(rows: EvidenceRow[], subject: string): number | undefined {
+  for (const r of rows) {
+    if (normalizeName(String(r.payload?.subject ?? "")) !== subject) continue;
+    if (typeof r.payload?.dwt === "number" && r.payload.dwt > 0) return r.payload.dwt;
+  }
+  for (const r of rows) {
+    if (normalizeName(String(r.payload?.subject ?? "")) !== subject) continue;
+    if (r.payload?.unit === "dwt" && typeof r.payload.value === "number") return r.payload.value;
+  }
+  return undefined;
+}
+
 function rootSignature(r: EvidenceRow): string {
   const p = r.payload ?? {};
   const day = r.observed_at.slice(0, 10);
@@ -65,6 +104,48 @@ export interface ResolveStats {
   outliers_quarantined: number;
   warnings: string[];
   errors: string[];
+}
+
+/** A write result that is either fine, an already-present row, or a real error. */
+type WriteOutcome = "inserted" | "duplicate" | "failed";
+
+/**
+ * Insert a row, treating a unique violation as success-by-someone-else.
+ *
+ * Deliberately NOT an upsert: the constraints protecting vessel_aliases are a
+ * plain `unique (alias, imo)` and a PARTIAL `unique (alias) where imo is null`.
+ * ON CONFLICT can only infer the first, so a single upsert cannot cover both
+ * shapes — and the partial one silently 42P10'd for months. A plain insert
+ * plus an explicit 23505 branch is correct against both, and stays correct if
+ * the index shape changes again.
+ */
+async function insertIgnoringDuplicate(
+  db: ReturnType<typeof supabaseAdmin>,
+  table: string,
+  row: Record<string, unknown>,
+  stats: ResolveStats,
+  context: string,
+): Promise<WriteOutcome> {
+  const { error } = await db.from(table).insert(row);
+  if (!error) return "inserted";
+  if (error.code === "23505") return "duplicate";
+  stats.errors.push(`${context}: ${error.message}${error.code ? ` (${error.code})` : ""}`);
+  return "failed";
+}
+
+/** Update, with the error routed to stats instead of the floor. */
+async function updateChecked(
+  db: ReturnType<typeof supabaseAdmin>,
+  table: string,
+  patch: Record<string, unknown>,
+  match: { column: string; value: string | number },
+  stats: ResolveStats,
+  context: string,
+): Promise<boolean> {
+  const { error } = await db.from(table).update(patch).eq(match.column, match.value);
+  if (!error) return true;
+  stats.errors.push(`${context}: ${error.message}${error.code ? ` (${error.code})` : ""}`);
+  return false;
 }
 
 export async function runResolveBatch(): Promise<ResolveStats> {
@@ -100,27 +181,36 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     if (aliasByName.has(subject)) continue;
     const match = registryByName.get(subject);
     if (!match) {
-      await db.from("vessel_aliases").upsert(
+      // Unknown vessel → pending alias with a null imo, which IS the merge
+      // queue. Plain insert: the backing index is partial, so ON CONFLICT
+      // cannot name it (42P10) — see insertIgnoringDuplicate.
+      const outcome = await insertIgnoringDuplicate(
+        db,
+        "vessel_aliases",
         { alias: subject, imo: null, confidence: 0.5, source: "extractor" },
-        { onConflict: "alias", ignoreDuplicates: true },
+        stats,
+        `pending alias "${subject}"`,
       );
+      if (outcome === "failed") continue; // do not claim a queue entry we failed to write
       aliasByName.set(subject, { imo: null, confidence: 0.5 });
       stats.merge_queue++;
       continue;
     }
     // fix #15: exact name alone is NOT enough (two vessels share names).
     // DWT corroboration (±10%) earns 0.9; without it cap at 0.85 → merge queue.
-    const payloadDwt = unresolved.find(
-      (r) => normalizeName(String(r.payload.subject)) === subject && r.payload.unit === "dwt" && typeof r.payload.value === "number",
-    )?.payload.value as number | undefined;
+    const payloadDwt = statedDwt(unresolved, subject);
     const dwtAgrees =
       payloadDwt != null && match.dwt != null &&
       Math.abs(payloadDwt - match.dwt) / match.dwt <= 0.1;
     const confidence = dwtAgrees ? MERGE_CONFIDENCE : DWT_REQUIRED_CONFIDENCE;
-    await db.from("vessel_aliases").upsert(
+    const outcome = await insertIgnoringDuplicate(
+      db,
+      "vessel_aliases",
       { alias: subject, imo: match.imo, confidence, source: dwtAgrees ? "registry-name+dwt" : "registry-name-only" },
-      { onConflict: "alias,imo", ignoreDuplicates: true },
+      stats,
+      `alias "${subject}" → imo ${match.imo}`,
     );
+    if (outcome === "failed") continue;
     aliasByName.set(subject, { imo: match.imo, confidence });
     if (confidence < MERGE_CONFIDENCE) stats.merge_queue++;
   }
@@ -128,7 +218,11 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   for (const r of unresolved) {
     const match = aliasByName.get(normalizeName(String(r.payload.subject)));
     if (match?.imo && match.confidence >= MERGE_CONFIDENCE) {
-      await db.from("evidence").update({ imo: match.imo }).eq("id", r.id);
+      const ok = await updateChecked(
+        db, "evidence", { imo: match.imo }, { column: "id", value: r.id },
+        stats, `evidence ${r.id} imo link`,
+      );
+      if (!ok) continue;
       r.imo = match.imo;
       stats.resolved_imo++;
     }
@@ -145,8 +239,11 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       const cls = vesselByImo.get(r.imo)?.vessel_class;
       const cellId = cls ? cellByClass.get(cls) : undefined;
       if (cellId) {
-        await db.from("evidence").update({ market_cell_id: cellId }).eq("id", r.id);
-        stats.cells_resolved++;
+        const ok = await updateChecked(
+          db, "evidence", { market_cell_id: cellId }, { column: "id", value: r.id },
+          stats, `evidence ${r.id} market_cell`,
+        );
+        if (ok) stats.cells_resolved++;
       }
     }
   }
@@ -187,7 +284,13 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       if (sd === 0) continue;
       for (const r of partition) {
         if (Math.abs((r.payload.value as number) - mean) > 3 * sd) {
-          await db.from("evidence").update({ quarantined: true }).eq("id", r.id);
+          const ok = await updateChecked(
+            db, "evidence", { quarantined: true }, { column: "id", value: r.id },
+            stats, `evidence ${r.id} outlier quarantine`,
+          );
+          // Only drop it from the corroboration set if it really is quarantined;
+          // otherwise the facet silently excludes a row the DB still trusts.
+          if (!ok) continue;
           roots.delete(rootSignature(r));
           stats.outliers_quarantined++;
         }
