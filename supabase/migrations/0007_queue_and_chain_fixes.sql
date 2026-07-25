@@ -78,9 +78,21 @@ create unique index if not exists unassigned_events_provider_event_uidx
 -- ---------------------------------------------------------------------------
 create extension if not exists pgcrypto with schema extensions;
 
--- Head lookup is `order by created_at desc, id desc limit 1` across every
--- partition; without this it is a full scan of each one.
-create index if not exists audit_log_head_idx on audit_log (created_at desc, id desc);
+/**
+ * Chain sequence, assigned INSIDE the trigger under the advisory lock.
+ *
+ * The chain's link order is lock-acquisition order, but created_at and id are
+ * both fixed before the lock is taken — created_at defaults to
+ * transaction_timestamp() (the transaction's START), and the identity nextval
+ * fires when the tuple is formed. So a worker that began its transaction early
+ * but reached its audit insert late gets an EARLIER created_at than the row it
+ * actually chains off. Verifying in created_at order then reports a fork in a
+ * perfectly intact chain — and a tamper-evidence alarm that cries wolf under
+ * normal concurrency gets muted, which is worse than not having one.
+ */
+create sequence if not exists audit_log_seq;
+alter table audit_log add column if not exists chain_seq bigint;
+create index if not exists audit_log_head_idx on audit_log (chain_seq desc);
 
 create or replace function audit_log_chain()
 returns trigger
@@ -97,9 +109,10 @@ begin
 
   select a.hash into prev
   from audit_log a
-  order by a.created_at desc, a.id desc
+  order by a.chain_seq desc
   limit 1;
 
+  new.chain_seq := nextval('audit_log_seq');
   new.prev_hash := prev;
   new.hash := extensions.digest(
     coalesce(prev, ''::bytea) ||
@@ -142,7 +155,7 @@ begin
     select a.id, a.created_at, a.actor, a.tool_call, a.prev_hash, a.hash
     from audit_log a
     where p_from is null or a.created_at >= p_from
-    order by a.created_at, a.id
+    order by a.chain_seq
   loop
     if not first_row and r.prev_hash is distinct from expected_prev then
       id := r.id; created_at := r.created_at;
