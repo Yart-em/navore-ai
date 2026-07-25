@@ -179,8 +179,9 @@ export interface IndexSnapshotRow {
   level: number | null;
   n_contributors: number | null;
   is_published: boolean;
-  /** cell | route | basin | class — levels differ by MAGNITUDE across grains. */
-  grain: string | null;
+  /** cell | route | basin | class — levels differ by MAGNITUDE across grains.
+   *  Non-null in the schema (0001: `grain text not null`). */
+  grain: string;
 }
 
 /**

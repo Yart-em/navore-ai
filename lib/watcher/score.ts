@@ -118,7 +118,8 @@ export function relevance(event: WatchEvent, fp: ProfileFootprint): number {
   else if (exactPortHit(event.portNames, fp.watchedPorts)) base = 0.75;
   else if ([...basinsOf(inquiryPorts)].some((r) => eventRegions.has(r))) base = 0.65;
 
-  return Math.round(base * (0.6 + 0.4 * Math.min(Math.max(event.magnitude, 0), 1)) * 1000) / 1000;
+  const mag = Number.isFinite(event.magnitude) ? Math.min(Math.max(event.magnitude, 0), 1) : 0;
+  return Math.round(base * (0.6 + 0.4 * mag) * 1000) / 1000;
 }
 
 /**

@@ -206,7 +206,7 @@ async function detectAndPersist(db: ReturnType<typeof supabaseAdmin>, stats: Wat
   for (const snap of (snaps ?? []) as IndexSnapshotRow[]) {
     const { data: trail, error: trailErr } = await db
       .from("market_index_snapshots").select("id, market_cell_id, computed_at, level, n_contributors, is_published, grain")
-      .eq("market_cell_id", snap.market_cell_id).eq("is_published", true).eq("grain", snap.grain ?? "cell").lt("id", snap.id)
+      .eq("market_cell_id", snap.market_cell_id).eq("is_published", true).eq("grain", snap.grain).lt("id", snap.id)
       .order("id", { ascending: false }).limit(12);
     if (trailErr) { stats.errors.push(`snapshot trail cell ${snap.market_cell_id}: ${trailErr.message}`); continue; }
     const ev = detectCellMove(((trail ?? []) as IndexSnapshotRow[]).reverse(), snap);
@@ -341,9 +341,10 @@ async function deliver(db: ReturnType<typeof supabaseAdmin>, now: Date, stats: W
       const subj = subjectKey(e);
       let lastAt = subj !== null ? (sentSubjectAt.get(subj) ?? null) : null;
       if (!lastAt && subj !== null) {
+        const likePrefix = `${subj.replace(/([%_\\])/g, "\\$1")}:%`; // escape LIKE metachars
         const { data: lastRows } = await db
           .from("proactive_updates").select("created_at").eq("desk_id", fp.deskId)
-          .like("event_key", `${subj}:%`).order("created_at", { ascending: false }).limit(1);
+          .like("event_key", likePrefix).order("created_at", { ascending: false }).limit(1);
         lastAt = lastRows?.[0] ? new Date(lastRows[0].created_at) : null;
       }
       const decision = throttle({ prefs, lastSameTopicAt: lastAt, sentToday: sentSoFar, now, localHour: localHourFor(now, tz) });
