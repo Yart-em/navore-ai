@@ -1,199 +1,837 @@
 {
   "$comment": [
-    "GOLDEN SET (spec §6). Two kinds of assertion, deliberately separated:",
+    "GOLDEN SET (spec \u00a76). Two kinds of assertion, deliberately separated:",
     "",
-    "  expect_via / expect_not_via  → HARD GATE. Forced geography: a loaded vessel",
-    "    going Shanghai→Rotterdam transits Malacca, Suez, Gibraltar and Dover, and",
+    "  expect_via / expect_not_via  \u2192 HARD GATE. Forced geography: a loaded vessel",
+    "    going Shanghai\u2192Rotterdam transits Malacca, Suez, Gibraltar and Dover, and",
     "    that is not a matter of opinion. Flag bugs are money bugs (canal dues,",
     "    war-risk AP), so these block the build.",
     "",
-    "  ref_nm                       → gated ONLY when ref_source is authoritative.",
+    "  ref_nm                       \u2192 gated ONLY when ref_source is authoritative.",
     "",
-    "WHY THE SPLIT — READ BEFORE TRUSTING THE ±7% NUMBER:",
-    "Spec §6 asks for ≥40 pairs with *published* reference distances gated at ±7%.",
-    "Only one figure here has an auditable provenance: NLRTM→EGALY ≈ 3,190 nm, from",
-    "SOW v1.3 Appendix A defect #4. Every other ref_nm below is a model estimate,",
-    "tagged `unverified-estimate`, and is reported as a DIAGNOSTIC rather than",
-    "gated. Gating on unverified numbers would do the opposite of what the gate is",
-    "for: it would freeze the engine against guesses and lend them false authority.",
+    "REFERENCE PROVENANCE (2026-07-25): 37 pairs now carry auditable references from",
+    "NGA Pub 151 'Distances Between Ports' (11th ed., 2001 \u2014 US-government public",
+    "domain, the edition NGA still distributes). Extraction: column-aware parse of",
+    "the official PDF (4 ruled columns/page, Times-Bold headers), alias expansion",
+    "('Add N miles to X distances', 'See X'), coordinate sign self-heal (the book",
+    "has E/W typos), and a great-circle lower-bound filter dropping the book's few",
+    "typesetting splices (e.g. Catania's duplicated Belfast rows). Distances are",
+    "shortest paths over the publication's own port/junction graph \u2014 exactly how",
+    "the printed tables are meant to be composed. Gate: \u00b17% against the shipped,",
+    "calibrated artifact; the calibration fit activates automatically at \u22658 gated",
+    "pairs.",
     "",
-    "TO FINISH THE ACCEPTANCE CRITERION: replace ref_nm from a published table",
-    "(NGA Pub 151 'Distances Between Ports' is US-government public domain; BP",
-    "Shipping Marine Distance Tables is the commercial standard), then set",
-    "ref_source to 'nga-pub151' / 'bp-tables' and gate_distance to true. The",
-    "harness, the residual report and the calibration fit are already wired — they",
-    "activate for each pair the moment its reference becomes real.",
+    "Four Baltic pairs carry Pub 151 references VIA THE KIEL CANAL (restricted to",
+    "\u22649.5 m draft; the engine defaults Kiel closed for undeclared tonnage). They",
+    "stay diagnostic: the engine is systematically and correctly longer there.",
     "",
-    "Distances are for the loaded voyage, port to port, in nautical miles.",
-    "gate_distance defaults to false when absent."
+    "Pairs still tagged unverified-estimate are ports Pub 151 does not tabulate",
+    "(Mundra, Fujairah, Tubarao, Hay Point, Banjarmasin, Longview WA, Caspian) \u2014",
+    "diagnostics only. Distances are for the loaded voyage, port to port, in",
+    "nautical miles. gate_distance defaults to false when absent."
   ],
   "tolerance_pct": 7,
   "median_tolerance_pct": 4,
   "min_gated_pairs_for_leg_class_fit": 25,
   "pairs": [
     {
-      "from": "NLRTM", "to": "EGALY", "ref_nm": 3190,
-      "ref_source": "sow-v1.3-appendix-a-defect-4", "gate_distance": true,
-      "expect_via": ["gibraltar"], "expect_not_via": ["suez"],
-      "note": "THE headline defect: v0 returned 1,684 nm straight through the European landmass (−47%). Permanent member per spec §6."
+      "from": "NLRTM",
+      "to": "EGALY",
+      "ref_nm": 3164,
+      "ref_source": "nga-pub151-2001",
+      "gate_distance": true,
+      "expect_via": [
+        "gibraltar"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "note": "THE headline defect: v0 returned 1,684 nm straight through the European landmass (\u221247%). Permanent member per spec \u00a76. Pub 151 shortest-route via: FELIXSTOWE, ENGLAND \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 STRAIT OF GIBRALTAR."
     },
     {
-      "from": "TRISK", "to": "PLGDN", "ref_nm": 3900,
+      "from": "TRISK",
+      "to": "PLGDN",
+      "ref_nm": 3955,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar",
+        "dover"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "note": "v0 defect case \u2014 routed through Anatolia and the Alps. Permanent member per spec \u00a76. Pub 151 reference uses the Kiel Canal (restricted to \u22649.5 m draft; engine defaults Kiel closed for undeclared tonnage), so the engine is systematically longer \u2014 diagnostic, not gated.",
+      "gate_distance": false
+    },
+    {
+      "from": "USNOR",
+      "to": "USHOU",
+      "ref_nm": 1725,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "florida_straits"
+      ],
+      "expect_not_via": [
+        "panama"
+      ],
+      "note": "v0 defect case \u2014 routed across the Florida peninsula. Permanent member per spec \u00a76. Pub 151 shortest-route via: STRAITS OF FLORIDA.",
+      "gate_distance": true
+    },
+    {
+      "from": "DEBRV",
+      "to": "ILHFA",
+      "ref_nm": 3477,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "note": "v0 defect case. Permanent member per spec \u00a76. Pub 151 shortest-route via: ILE D\u2019OUESSANT, FRANCE \u2192 STRAIT OF GIBRALTAR.",
+      "gate_distance": true
+    },
+    {
+      "from": "NLRTM",
+      "to": "ITTAR",
+      "ref_nm": 2610,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: FELIXSTOWE, ENGLAND \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 STRAIT OF GIBRALTAR."
+    },
+    {
+      "from": "GBIMM",
+      "to": "ESBCN",
+      "ref_nm": 1967,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: ILE D\u2019OUESSANT, FRANCE \u2192 STRAIT OF GIBRALTAR."
+    },
+    {
+      "from": "NLRTM",
+      "to": "ROCND",
+      "ref_nm": 3345,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar",
+        "dardanelles",
+        "bosporus"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: FELIXSTOWE, ENGLAND \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 STRAIT OF GIBRALTAR."
+    },
+    {
+      "from": "NLRTM",
+      "to": "UAODS",
+      "ref_nm": 3498,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar",
+        "bosporus"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: FELIXSTOWE, ENGLAND \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 STRAIT OF GIBRALTAR."
+    },
+    {
+      "from": "EGALY",
+      "to": "ITTAR",
+      "ref_nm": 844,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "gibraltar",
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: direct."
+    },
+    {
+      "from": "ESBCN",
+      "to": "TRIZM",
+      "ref_nm": 1290,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "gibraltar"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: direct."
+    },
+    {
+      "from": "EGPSD",
+      "to": "GIGIB",
+      "ref_nm": 1925,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: direct."
+    },
+    {
+      "from": "ILHFA",
+      "to": "ESTAR",
+      "ref_nm": 1759,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: direct."
+    },
+    {
+      "from": "NLRTM",
+      "to": "USNOR",
+      "ref_nm": 3535,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: BISHOP ROCK, ENGLAND \u2192 ST. JOHN\u2019S, CANADA."
+    },
+    {
+      "from": "USNOR",
+      "to": "GIGIB",
+      "ref_nm": 3359,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151: Norfolk\u2192Strait of Gibraltar 3,335 + junction\u2192Gibraltar 24. The book prints Gibraltar\u2019s longitude one degree too far west \u2014 corrected by atlas; without the fix the 24 nm junction leg filters out and the composition detours via Oran."
+    },
+    {
+      "from": "USHOU",
+      "to": "NLRTM",
+      "ref_nm": 5019,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "florida_straits"
+      ],
+      "expect_not_via": [
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: STRAITS OF FLORIDA \u2192 GRAND BANKS SOUTH \u2192 BISHOP ROCK, ENGLAND."
+    },
+    {
+      "from": "USNEW",
+      "to": "NLRTM",
+      "ref_nm": 4798,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "florida_straits"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: GRAND BANKS SOUTH \u2192 BISHOP ROCK, ENGLAND."
+    },
+    {
+      "from": "BRSSZ",
+      "to": "NLRTM",
+      "ref_nm": 5426,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: ILE D\u2019OUESSANT, FRANCE \u2192 FELIXSTOWE, ENGLAND."
+    },
+    {
+      "from": "ARBUE",
+      "to": "NLRTM",
+      "ref_nm": 6336,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: FUNCHAL, MADEIRA ISLAND \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 FELIXSTOWE, ENGLAND."
+    },
+    {
+      "from": "BRSSZ",
+      "to": "EGALY",
+      "ref_nm": 6200,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "gibraltar"
+      ],
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ],
+      "note": "Regression-locked in tests/pipeline.test.ts against the v0 engine \u2014 must survive the replacement. Pub 151 shortest-route via: STRAIT OF GIBRALTAR.",
+      "gate_distance": true
+    },
+    {
+      "from": "USBAL",
+      "to": "USMOB",
+      "ref_nm": 1573,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "florida_straits"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: STRAITS OF FLORIDA."
+    },
+    {
+      "from": "BRTUB",
+      "to": "NLRTM",
+      "ref_nm": 4700,
       "ref_source": "unverified-estimate",
-      "expect_via": ["gibraltar", "dover"], "expect_not_via": ["suez"],
-      "note": "v0 defect case — routed through Anatolia and the Alps. Permanent member per spec §6."
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ]
     },
     {
-      "from": "USNOR", "to": "USHOU", "ref_nm": 1950,
+      "from": "SGSIN",
+      "to": "NLRTM",
+      "ref_nm": 8274,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "malacca",
+        "suez",
+        "gibraltar"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: RAS AL KETHIB, YEMEN \u2192 PORT SAID, EGYPT \u2192 STRAIT OF GIBRALTAR \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 FELIXSTOWE, ENGLAND."
+    },
+    {
+      "from": "CNSHA",
+      "to": "NLRTM",
+      "ref_nm": 10481,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "malacca",
+        "suez",
+        "gibraltar"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: SINGAPORE \u2192 RAS AL KETHIB, YEMEN \u2192 PORT SAID, EGYPT \u2192 STRAIT OF GIBRALTAR \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 FELIXSTOWE, ENGLAND."
+    },
+    {
+      "from": "INMUN",
+      "to": "NLRTM",
+      "ref_nm": 6300,
       "ref_source": "unverified-estimate",
-      "expect_via": ["florida_straits"], "expect_not_via": ["panama"],
-      "note": "v0 defect case — routed across the Florida peninsula. Permanent member per spec §6."
+      "expect_via": [
+        "suez",
+        "gibraltar"
+      ]
     },
     {
-      "from": "DEBRV", "to": "ILHFA", "ref_nm": 3600,
+      "from": "AEFUJ",
+      "to": "NLRTM",
+      "ref_nm": 6400,
       "ref_source": "unverified-estimate",
-      "expect_via": ["gibraltar"], "expect_not_via": ["suez"],
-      "note": "v0 defect case. Permanent member per spec §6."
+      "expect_via": [
+        "suez",
+        "gibraltar"
+      ],
+      "expect_not_via": [
+        "hormuz"
+      ],
+      "note": "Fujairah sits OUTSIDE the Strait of Hormuz on the Gulf of Oman \u2014 that is its entire commercial reason to exist. An earlier draft of this file asserted via hormuz and the harness caught it."
     },
-
-    { "from": "NLRTM", "to": "ITTAR", "ref_nm": 3300, "ref_source": "unverified-estimate", "expect_via": ["gibraltar"], "expect_not_via": ["suez"] },
-    { "from": "GBIMM", "to": "ESBCN", "ref_nm": 2100, "ref_source": "unverified-estimate", "expect_via": ["gibraltar"] },
-    { "from": "NLRTM", "to": "ROCND", "ref_nm": 4300, "ref_source": "unverified-estimate", "expect_via": ["gibraltar", "dardanelles", "bosporus"], "expect_not_via": ["suez"] },
-    { "from": "NLRTM", "to": "UAODS", "ref_nm": 4350, "ref_source": "unverified-estimate", "expect_via": ["gibraltar", "bosporus"] },
-
-    { "from": "EGALY", "to": "ITTAR", "ref_nm": 1050, "ref_source": "unverified-estimate", "expect_not_via": ["gibraltar", "suez"] },
-    { "from": "ESBCN", "to": "TRIZM", "ref_nm": 1500, "ref_source": "unverified-estimate", "expect_not_via": ["gibraltar"] },
-    { "from": "EGPSD", "to": "GIGIB", "ref_nm": 1900, "ref_source": "unverified-estimate", "expect_not_via": ["suez"] },
-    { "from": "ILHFA", "to": "ESTAR", "ref_nm": 1800, "ref_source": "unverified-estimate", "expect_not_via": ["suez"] },
-
-    { "from": "NLRTM", "to": "USNOR", "ref_nm": 3450, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
-    { "from": "USNOR", "to": "GIGIB", "ref_nm": 3200, "ref_source": "unverified-estimate", "expect_not_via": ["panama"] },
-    { "from": "USHOU", "to": "NLRTM", "ref_nm": 5000, "ref_source": "unverified-estimate", "expect_via": ["florida_straits"], "expect_not_via": ["panama"] },
-    { "from": "USNEW", "to": "NLRTM", "ref_nm": 4900, "ref_source": "unverified-estimate", "expect_via": ["florida_straits"] },
-    { "from": "BRSSZ", "to": "NLRTM", "ref_nm": 5300, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
-    { "from": "ARBUE", "to": "NLRTM", "ref_nm": 6200, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
     {
-      "from": "BRSSZ", "to": "EGALY", "ref_nm": 5000, "ref_source": "unverified-estimate",
-      "expect_via": ["gibraltar"], "expect_not_via": ["suez", "panama"],
-      "note": "Regression-locked in tests/pipeline.test.ts against the v0 engine — must survive the replacement."
+      "from": "CNSHA",
+      "to": "EGALY",
+      "ref_nm": 7360,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "malacca",
+        "suez"
+      ],
+      "expect_not_via": [
+        "gibraltar",
+        "panama"
+      ],
+      "note": "Regression-locked in tests/pipeline.test.ts (via_suez must be true). Pub 151 shortest-route via: SINGAPORE \u2192 RAS AL KETHIB, YEMEN \u2192 PORT SAID, EGYPT.",
+      "gate_distance": true
     },
-    { "from": "USBAL", "to": "USMOB", "ref_nm": 2000, "ref_source": "unverified-estimate", "expect_via": ["florida_straits"] },
-    { "from": "BRTUB", "to": "NLRTM", "ref_nm": 4700, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"] },
-
-    { "from": "SGSIN", "to": "NLRTM", "ref_nm": 8300, "ref_source": "unverified-estimate", "expect_via": ["malacca", "suez", "gibraltar"] },
-    { "from": "CNSHA", "to": "NLRTM", "ref_nm": 10500, "ref_source": "unverified-estimate", "expect_via": ["malacca", "suez", "gibraltar"] },
-    { "from": "INMUN", "to": "NLRTM", "ref_nm": 6300, "ref_source": "unverified-estimate", "expect_via": ["suez", "gibraltar"] },
-    { "from": "AEFUJ", "to": "NLRTM", "ref_nm": 6400, "ref_source": "unverified-estimate", "expect_via": ["suez", "gibraltar"], "expect_not_via": ["hormuz"], "note": "Fujairah sits OUTSIDE the Strait of Hormuz on the Gulf of Oman — that is its entire commercial reason to exist. An earlier draft of this file asserted via hormuz and the harness caught it." },
     {
-      "from": "CNSHA", "to": "EGALY", "ref_nm": 7000, "ref_source": "unverified-estimate",
-      "expect_via": ["malacca", "suez"], "expect_not_via": ["gibraltar", "panama"],
-      "note": "Regression-locked in tests/pipeline.test.ts (via_suez must be true)."
+      "from": "SAJED",
+      "to": "NLRTM",
+      "ref_nm": 4007,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "suez",
+        "gibraltar"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: PORT SAID, EGYPT \u2192 STRAIT OF GIBRALTAR \u2192 ILE D\u2019OUESSANT, FRANCE \u2192 FELIXSTOWE, ENGLAND."
     },
-    { "from": "SAJED", "to": "NLRTM", "ref_nm": 4600, "ref_source": "unverified-estimate", "expect_via": ["suez", "gibraltar"] },
-    { "from": "INMUN", "to": "ITTAR", "ref_nm": 4000, "ref_source": "unverified-estimate", "expect_via": ["suez"], "expect_not_via": ["gibraltar"] },
-    { "from": "AEFUJ", "to": "EGALY", "ref_nm": 3300, "ref_source": "unverified-estimate", "expect_via": ["suez"] },
-    { "from": "ROCND", "to": "CNQDG", "ref_nm": 8500, "ref_source": "unverified-estimate", "expect_via": ["bosporus", "suez", "malacca"] },
-    { "from": "UAODS", "to": "EGALY", "ref_nm": 1200, "ref_source": "unverified-estimate", "expect_via": ["bosporus"], "expect_not_via": ["suez"] },
-    { "from": "INPRT", "to": "CNQDG", "ref_nm": 4300, "ref_source": "unverified-estimate", "expect_via": ["malacca"], "expect_not_via": ["suez"] },
-
-    { "from": "USHOU", "to": "CNSHA", "ref_nm": 9800, "ref_source": "unverified-estimate", "expect_via": ["panama"], "expect_not_via": ["suez"] },
-    { "from": "USNEW", "to": "JPYOK", "ref_nm": 9200, "ref_source": "unverified-estimate", "expect_via": ["panama"] },
-    { "from": "COPBO", "to": "CNQDG", "ref_nm": 10500, "ref_source": "unverified-estimate", "expect_via": ["panama"] },
-    { "from": "USBAL", "to": "KRKPO", "ref_nm": 10300, "ref_source": "unverified-estimate", "expect_via": ["panama"] },
-
-    { "from": "AUPHE", "to": "CNQDG", "ref_nm": 3600, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
-    { "from": "USSEA", "to": "CNSHA", "ref_nm": 5150, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"], "note": "Antimeridian crossing — longitude wrap is a first-class case (spec §3 B2)." },
-    { "from": "USLOG", "to": "JPKSM", "ref_nm": 4300, "ref_source": "unverified-estimate", "expect_not_via": ["panama"], "note": "Antimeridian crossing." },
-    { "from": "CLSAI", "to": "CNSHA", "ref_nm": 10400, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"], "note": "Antimeridian crossing, long Pacific." },
-    { "from": "AUNTL", "to": "CLSAI", "ref_nm": 6500, "ref_source": "unverified-estimate", "expect_not_via": ["panama", "suez"], "note": "Antimeridian crossing." },
-    { "from": "AUPHE", "to": "JPKSM", "ref_nm": 3600, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
-
-    { "from": "ZARCB", "to": "CNQDG", "ref_nm": 7500, "ref_source": "unverified-estimate", "expect_via_any": ["malacca", "sunda", "lombok"], "expect_not_via": ["suez", "panama"], "note": "Indonesian passage choice is genuinely open: Malacca for draught-unrestricted tonnage, Sunda or Lombok for capesize. Any of the three is correct." },
-    { "from": "ZASDB", "to": "CNQDG", "ref_nm": 7800, "ref_source": "unverified-estimate", "expect_via": ["good_hope"], "expect_not_via": ["suez", "panama"] },
-    { "from": "BRTUB", "to": "CNQDG", "ref_nm": 11000, "ref_source": "unverified-estimate", "expect_not_via": ["panama"] },
-    { "from": "ZADUR", "to": "INMUN", "ref_nm": 4100, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
-
-    { "from": "SGSIN", "to": "CNSHA", "ref_nm": 2200, "ref_source": "unverified-estimate", "expect_not_via": ["malacca"] },
-    { "from": "IDBDJ", "to": "CNQDG", "ref_nm": 2500, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "malacca"] },
-    { "from": "MYPKG", "to": "INMUN", "ref_nm": 2600, "ref_source": "unverified-estimate", "expect_via": ["malacca"], "expect_not_via": ["suez"] },
-    { "from": "AUHPT", "to": "JPFKY", "ref_nm": 4000, "ref_source": "unverified-estimate", "expect_not_via": ["suez", "panama"] },
-
-    { "from": "PLGDN", "to": "NLRTM", "ref_nm": 700, "ref_source": "unverified-estimate", "expect_via": ["skaw"], "expect_not_via": ["kiel"], "note": "Kiel is default-closed with no declared draught, so the Skaw route is the correct default answer." },
-    { "from": "SELLA", "to": "NLRTM", "ref_nm": 1300, "ref_source": "unverified-estimate", "expect_via": ["skaw"], "expect_not_via": ["kiel"] },
-    { "from": "LVRIX", "to": "GBIMM", "ref_nm": 1250, "ref_source": "unverified-estimate", "expect_via": ["skaw"] },
-
-    { "from": "RUASF", "to": "AZBAK", "ref_nm": 420, "ref_source": "unverified-estimate", "expect_not_via": ["volga_don", "suez"], "note": "Intra-Caspian: a real trade inside a basin that has no sea connection. Must route without any gate." },
-    { "from": "AZBAK", "to": "KZAAU", "ref_nm": 250, "ref_source": "unverified-estimate", "expect_not_via": ["volga_don"], "note": "Intra-Caspian." }
+    {
+      "from": "INMUN",
+      "to": "ITTAR",
+      "ref_nm": 4000,
+      "ref_source": "unverified-estimate",
+      "expect_via": [
+        "suez"
+      ],
+      "expect_not_via": [
+        "gibraltar"
+      ]
+    },
+    {
+      "from": "AEFUJ",
+      "to": "EGALY",
+      "ref_nm": 3300,
+      "ref_source": "unverified-estimate",
+      "expect_via": [
+        "suez"
+      ]
+    },
+    {
+      "from": "ROCND",
+      "to": "CNQDG",
+      "ref_nm": 8455,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "bosporus",
+        "suez",
+        "malacca"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: PORT SAID, EGYPT \u2192 RAS AL KETHIB, YEMEN \u2192 SINGAPORE."
+    },
+    {
+      "from": "UAODS",
+      "to": "EGALY",
+      "ref_nm": 1090,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "bosporus"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: direct."
+    },
+    {
+      "from": "INPRT",
+      "to": "CNQDG",
+      "ref_nm": 3995,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "malacca"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: SINGAPORE."
+    },
+    {
+      "from": "USHOU",
+      "to": "CNSHA",
+      "ref_nm": 9822,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "panama"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: PANAMA, PANAMA."
+    },
+    {
+      "from": "USNEW",
+      "to": "JPYOK",
+      "ref_nm": 9114,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: YUCATAN CHANNEL \u2192 PANAMA, PANAMA."
+    },
+    {
+      "from": "COPBO",
+      "to": "CNQDG",
+      "ref_nm": 10500,
+      "ref_source": "unverified-estimate",
+      "expect_via": [
+        "panama"
+      ]
+    },
+    {
+      "from": "USBAL",
+      "to": "KRKPO",
+      "ref_nm": 10026,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: PANAMA, PANAMA."
+    },
+    {
+      "from": "AUPHE",
+      "to": "CNQDG",
+      "ref_nm": 3620,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: SELAT LOMBOK, INDONESIA \u2192 SENIPAH OIL TERMINAL, INDONESIA \u2192 MANILA, PHILIPPINES."
+    },
+    {
+      "from": "USSEA",
+      "to": "CNSHA",
+      "ref_nm": 5067,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ],
+      "note": "Antimeridian crossing \u2014 longitude wrap is a first-class case (spec \u00a73 B2). Pub 151 shortest-route via: direct.",
+      "gate_distance": true
+    },
+    {
+      "from": "USLOG",
+      "to": "JPKSM",
+      "ref_nm": 4300,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "panama"
+      ],
+      "note": "Antimeridian crossing."
+    },
+    {
+      "from": "CLSAI",
+      "to": "CNSHA",
+      "ref_nm": 10243,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ],
+      "note": "Antimeridian crossing, long Pacific. Pub 151 shortest-route via: direct.",
+      "gate_distance": true
+    },
+    {
+      "from": "AUNTL",
+      "to": "CLSAI",
+      "ref_nm": 8280,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "panama",
+        "suez"
+      ],
+      "note": "Pub 151\u2019s own composition routes via the Strait of Magellan (8,280) \u2014 the publication tabulates no trans-Pacific composition for this pair. The engine\u2019s ~6,170 nm trans-Pacific route is the commercial reality; diagnostic only, not a fair \u00b17% gate.",
+      "gate_distance": false
+    },
+    {
+      "from": "AUPHE",
+      "to": "JPKSM",
+      "ref_nm": 3842,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: SELAT LOMBOK, INDONESIA."
+    },
+    {
+      "from": "ZARCB",
+      "to": "CNQDG",
+      "ref_nm": 7275,
+      "ref_source": "nga-pub151-2001",
+      "expect_via_any": [
+        "malacca",
+        "sunda",
+        "lombok"
+      ],
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ],
+      "note": "Indonesian passage choice is genuinely open: Malacca for draught-unrestricted tonnage, Sunda or Lombok for capesize. Any of the three is correct. Pub 151 shortest-route via: SABANG, INDONESIA \u2192 SINGAPORE.",
+      "gate_distance": true
+    },
+    {
+      "from": "ZASDB",
+      "to": "CNQDG",
+      "ref_nm": 7697,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "good_hope"
+      ],
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: CAPE TOWN, SOUTH AFRICA \u2192 CAPE OF GOOD HOPE, SOUTH AFRICA \u2192 SABANG, INDONESIA \u2192 SINGAPORE."
+    },
+    {
+      "from": "BRTUB",
+      "to": "CNQDG",
+      "ref_nm": 11000,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "panama"
+      ]
+    },
+    {
+      "from": "ZADUR",
+      "to": "INMUN",
+      "ref_nm": 4100,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ]
+    },
+    {
+      "from": "SGSIN",
+      "to": "CNSHA",
+      "ref_nm": 2207,
+      "ref_source": "nga-pub151-2001",
+      "expect_not_via": [
+        "malacca"
+      ],
+      "gate_distance": true,
+      "note": "Pub 151 shortest-route via: direct."
+    },
+    {
+      "from": "IDBDJ",
+      "to": "CNQDG",
+      "ref_nm": 2500,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "suez",
+        "malacca"
+      ]
+    },
+    {
+      "from": "MYPKG",
+      "to": "INMUN",
+      "ref_nm": 2600,
+      "ref_source": "unverified-estimate",
+      "expect_via": [
+        "malacca"
+      ],
+      "expect_not_via": [
+        "suez"
+      ]
+    },
+    {
+      "from": "AUHPT",
+      "to": "JPFKY",
+      "ref_nm": 4000,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "suez",
+        "panama"
+      ]
+    },
+    {
+      "from": "PLGDN",
+      "to": "NLRTM",
+      "ref_nm": 667,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "skaw"
+      ],
+      "expect_not_via": [
+        "kiel"
+      ],
+      "note": "Kiel is default-closed with no declared draught, so the Skaw route is the correct default answer. Pub 151 reference uses the Kiel Canal (restricted to \u22649.5 m draft; engine defaults Kiel closed for undeclared tonnage), so the engine is systematically longer \u2014 diagnostic, not gated.",
+      "gate_distance": false
+    },
+    {
+      "from": "SELLA",
+      "to": "NLRTM",
+      "ref_nm": 1198,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "skaw"
+      ],
+      "expect_not_via": [
+        "kiel"
+      ],
+      "gate_distance": false,
+      "note": "Pub 151 reference uses the Kiel Canal (restricted to \u22649.5 m draft; engine defaults Kiel closed for undeclared tonnage), so the engine is systematically longer \u2014 diagnostic, not gated."
+    },
+    {
+      "from": "LVRIX",
+      "to": "GBIMM",
+      "ref_nm": 996,
+      "ref_source": "nga-pub151-2001",
+      "expect_via": [
+        "skaw"
+      ],
+      "gate_distance": false,
+      "note": "Pub 151 reference uses the Kiel Canal (restricted to \u22649.5 m draft; engine defaults Kiel closed for undeclared tonnage), so the engine is systematically longer \u2014 diagnostic, not gated."
+    },
+    {
+      "from": "RUASF",
+      "to": "AZBAK",
+      "ref_nm": 420,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "volga_don",
+        "suez"
+      ],
+      "note": "Intra-Caspian: a real trade inside a basin that has no sea connection. Must route without any gate."
+    },
+    {
+      "from": "AZBAK",
+      "to": "KZAAU",
+      "ref_nm": 250,
+      "ref_source": "unverified-estimate",
+      "expect_not_via": [
+        "volga_don"
+      ],
+      "note": "Intra-Caspian."
+    }
   ],
-
   "$scenarios_comment": [
     "Scenario cases assert behaviour rather than a distance: option handling,",
-    "fail-loud errors, and the river-tonnage rules. These are all hard gates."
+    "fail-loud errors, and the river-tonnage rules. These are all hard gates.",
+    "expect_longer_than_base: the scenario distance must exceed the un-optioned",
+    "base route on the same pair \u2014 otherwise a 'closure' that changes nothing",
+    "would pass (the original Suez scenario sat on a pair whose default route",
+    "already rounded the Cape, so it could never catch a reroute regression)."
   ],
   "scenarios": [
     {
       "id": "suez_closed_reroutes_via_good_hope",
-      "from": "BRSSZ", "to": "INMUN",
-      "opts": { "avoid_canals": ["suez"] },
-      "expect_via": ["good_hope"], "expect_not_via": ["suez"],
-      "note": "Named in spec §6. Santos→Mundra with Suez closed must round the Cape."
+      "from": "NLRTM",
+      "to": "INMUN",
+      "opts": {
+        "avoid_canals": [
+          "suez"
+        ]
+      },
+      "expect_via": [
+        "good_hope"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "expect_longer_than_base": true,
+      "note": "Named in spec \u00a76. Rotterdam\u2192Mundra transits Suez by default, so closing it must reroute via the Cape AND be longer. (Was Santos\u2192Mundra, which defaults via Good Hope \u2014 the closure changed nothing and the scenario tested nothing.)"
     },
     {
       "id": "red_sea_avoidance_reroutes_via_good_hope",
-      "from": "NLRTM", "to": "INMUN",
-      "opts": { "avoid_zones": ["red_sea"] },
-      "expect_via": ["good_hope"], "expect_not_via": ["suez"],
-      "expect_zone_miles_zero": ["red_sea"],
+      "from": "NLRTM",
+      "to": "INMUN",
+      "opts": {
+        "avoid_zones": [
+          "red_sea"
+        ]
+      },
+      "expect_via": [
+        "good_hope"
+      ],
+      "expect_not_via": [
+        "suez"
+      ],
+      "expect_zone_miles_zero": [
+        "red_sea"
+      ],
       "note": "The F8 war-risk comparison: base vs avoid, priced both ways in-process."
     },
     {
       "id": "suez_route_reports_red_sea_miles",
-      "from": "NLRTM", "to": "INMUN",
+      "from": "NLRTM",
+      "to": "INMUN",
       "opts": {},
-      "expect_via": ["suez"],
-      "expect_zone_miles_positive": ["red_sea"],
-      "note": "zone_miles is the war-risk pricing input — it must be non-zero on a Suez routing."
+      "expect_via": [
+        "suez"
+      ],
+      "expect_zone_miles_positive": [
+        "red_sea"
+      ],
+      "note": "zone_miles is the war-risk pricing input \u2014 it must be non-zero on a Suez routing."
     },
     {
       "id": "vloc_draft_excludes_panama",
-      "from": "USHOU", "to": "CNSHA",
-      "opts": { "max_draft_m": 18.0 },
-      "expect_not_via": ["panama"],
-      "note": "Spec §6 draught-exclusion test. 18 m exceeds the 15.2 m Neopanamax limit, so the canal is not available and the vessel must go the long way."
+      "from": "USHOU",
+      "to": "CNSHA",
+      "opts": {
+        "max_draft_m": 18.0
+      },
+      "expect_not_via": [
+        "panama"
+      ],
+      "note": "Spec \u00a76 draught-exclusion test. 18 m exceeds the 15.2 m Neopanamax limit, so the canal is not available and the vessel must go the long way."
     },
     {
       "id": "panamax_draft_allows_panama",
-      "from": "USHOU", "to": "CNSHA",
-      "opts": { "max_draft_m": 12.0, "max_beam_m": 32.3 },
-      "expect_via": ["panama"],
+      "from": "USHOU",
+      "to": "CNSHA",
+      "opts": {
+        "max_draft_m": 12.0,
+        "max_beam_m": 32.3
+      },
+      "expect_via": [
+        "panama"
+      ],
       "note": "The same query for tonnage that fits must still use the canal."
     },
     {
       "id": "coaster_reaches_caspian_via_river",
-      "from": "ROCND", "to": "RUASF",
-      "opts": { "max_draft_m": 3.4, "max_beam_m": 16.0, "max_loa_m": 138 },
-      "expect_via": ["volga_don"],
-      "note": "River-sea tonnage CAN trade Black Sea ↔ Caspian. This is the capability the draught limits exist to express."
+      "from": "ROCND",
+      "to": "RUASF",
+      "opts": {
+        "max_draft_m": 3.4,
+        "max_beam_m": 16.0,
+        "max_loa_m": 138
+      },
+      "expect_via": [
+        "volga_don"
+      ],
+      "note": "River-sea tonnage CAN trade Black Sea \u2194 Caspian. This is the capability the draught limits exist to express."
     },
     {
       "id": "supramax_cannot_reach_caspian",
-      "from": "ROCND", "to": "RUASF",
-      "opts": { "max_draft_m": 12.0, "max_beam_m": 32.3 },
+      "from": "ROCND",
+      "to": "RUASF",
+      "opts": {
+        "max_draft_m": 12.0,
+        "max_beam_m": 32.3
+      },
       "expect_error": "NoRouteError",
-      "note": "Same pair, unsuitable vessel: a supramax cannot transit the Volga–Don, so there is NO route. Must fail loud (spec §5.5), never return a plausible number."
+      "note": "Same pair, unsuitable vessel: a supramax cannot transit the Volga\u2013Don, so there is NO route. Must fail loud (spec \u00a75.5), never return a plausible number."
     },
     {
       "id": "undeclared_dims_do_not_open_the_volga",
-      "from": "ROCND", "to": "RUASF",
+      "from": "ROCND",
+      "to": "RUASF",
       "opts": {},
       "expect_error": "NoRouteError",
-      "note": "With no dimensions declared, restricted gates stay shut. The alternative — assuming the vessel fits — would confidently route a capesize down a 3.6 m river."
+      "note": "With no dimensions declared, restricted gates stay shut. The alternative \u2014 assuming the vessel fits \u2014 would confidently route a capesize down a 3.6 m river."
     },
     {
-      "from": "USDLH", "to": "NLRTM", "id": "great_lakes_port_is_absent_not_wrong",
+      "from": "USDLH",
+      "to": "NLRTM",
+      "id": "great_lakes_port_is_absent_not_wrong",
       "opts": {},
       "expect_error": "UnknownPortError",
-      "note": "Duluth cannot snap to navigable water at 0.25° (the Great Lakes barely raster and the Seaway gate is disabled), so the bakery REJECTS it from the port table. A loud unknown-port error is correct; a confident distance to a lake that is not in the graph would not be."
+      "note": "Duluth cannot snap to navigable water at 0.25\u00b0 (the Great Lakes barely raster and the Seaway gate is disabled), so the bakery REJECTS it from the port table. A loud unknown-port error is correct; a confident distance to a lake that is not in the graph would not be."
     }
   ]
 }

@@ -8,3 +8,6 @@ out
 next-env.d.ts
 .DS_Store
 tools/routing-bakery/data-src
+tools/routing-bakery/pub151/pub151.pdf
+tools/routing-bakery/pub151/pub151_v3.txt
+tools/routing-bakery/pub151/golden_refs.json

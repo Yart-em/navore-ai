@@ -71,6 +71,8 @@ interface Scenario {
   expect_not_via?: string[];
   expect_zone_miles_zero?: string[];
   expect_zone_miles_positive?: string[];
+  /** The optioned route must cost more than the un-optioned base route. */
+  expect_longer_than_base?: boolean;
   expect_error?: string;
   note?: string;
 }
@@ -191,6 +193,14 @@ export async function verifyArtifact(
         }
         for (const z of s.expect_zone_miles_positive ?? []) {
           if (!((r.zone_miles[z] ?? 0) > 0)) problems.push(`${z} miles should be > 0`);
+        }
+        if (s.expect_longer_than_base === true) {
+          // A closure that changes nothing proves nothing (the pair this used to
+          // run on defaulted via the Cape, so "avoid Suez" was a no-op).
+          const base = router.route(s.from, s.to);
+          if (!(r.distance_nm > base.distance_nm)) {
+            problems.push(`${r.distance_nm} nm not longer than base ${base.distance_nm} nm — the closure is vacuous`);
+          }
         }
         const stepProblem = legalStep(ex.cells, ex.gateInto, s.from, s.to);
         if (stepProblem) problems.push(stepProblem);

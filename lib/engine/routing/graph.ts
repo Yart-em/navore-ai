@@ -21,6 +21,15 @@ export interface GateEdge {
   nm: number;
 }
 
+/**
+ * Furthest an ad-hoc {lat, lon} endpoint may sit from navigable water before the
+ * engine refuses it. The alternative — snapping Moscow 360 nm to the Gulf of
+ * Finland and reporting a confident sea distance — is the silently-plausible
+ * number spec §5.5 forbids. Every baked port snaps under 20 nm, so 45 nm leaves
+ * generous room for anchorages and estuaries while rejecting inland points.
+ */
+export const MAX_SNAP_NM = 45;
+
 export class RoutingGraph {
   readonly version: string;
   readonly grid: GridSpec;
@@ -86,6 +95,9 @@ export class RoutingGraph {
    * Nearest navigable cell to a position, by expanding rings. Because only the
    * ocean component is baked, "nearest water" is automatically "nearest
    * *reachable* water" — a port cannot snap into a lake.
+   *
+   * The distance is returned unclamped; the snap LIMIT is enforced by the caller
+   * (Router.resolve enforces MAX_SNAP_NM) so the error can say how far water was.
    */
   snap(lat: number, lon: number, maxRings = 40): { cell: number; nm: number } | null {
     return nearestCell(this.grid, (cell) => this.water.get(cell), lat, lon, maxRings);
@@ -110,6 +122,12 @@ export class RoutingGraph {
    * Cells to treat as impassable for an `avoid_zones` query. Built by walking
    * only the named zones' boxes, so cost is proportional to the excluded area
    * rather than to the globe.
+   *
+   * A cell is blocked iff its CENTRE lies inside the box — the same membership
+   * rule `inZone` applies for `via[]` and `zone_miles`, so a cell is blocked
+   * exactly when it would be tagged. The previous index-range walk over-blocked
+   * by one cell at box edges (and, for wide boxes, wrapped round to block cells
+   * near lon ∓180 that no zone named).
    */
   blockedCells(zoneIds: string[]): BitMask | null {
     const wanted = this.zones.filter((z) => zoneIds.includes(z.id));
@@ -118,13 +136,18 @@ export class RoutingGraph {
     const blocked = new BitMask(this.cellCount);
     for (const z of wanted) {
       for (const b of z.boxes) {
-        const iyA = Math.max(0, Math.floor((90 - b.lat_max) / g.res));
-        const iyB = Math.min(g.ny - 1, Math.floor((90 - b.lat_min) / g.res));
+        // rows whose centre latitude lies in [lat_min, lat_max]
+        const iyA = Math.max(0, Math.ceil((90 - b.lat_max) / g.res - 0.5));
+        const iyB = Math.min(g.ny - 1, Math.floor((90 - b.lat_min) / g.res - 0.5));
+        if (iyA > iyB) continue;
         const spanLon = normalizedSpan(b.lon_min, b.lon_max);
-        const ixA = Math.floor((b.lon_min + 180) / g.res);
-        const steps = Math.ceil(spanLon / g.res) + 1;
+        // columns whose centre longitude lies in the (possibly wrapped) span
+        const ixA = Math.ceil((b.lon_min + 180) / g.res - 0.5);
+        const ixB = Math.floor((b.lon_min + 180 + spanLon) / g.res - 0.5);
+        const count = Math.min(ixB - ixA + 1, g.nx);
+        if (count <= 0) continue;
         for (let iy = iyA; iy <= iyB; iy++) {
-          for (let k = 0; k <= steps; k++) {
+          for (let k = 0; k < count; k++) {
             const ix = (((ixA + k) % g.nx) + g.nx) % g.nx;
             blocked.set(iy * g.nx + ix, true);
           }

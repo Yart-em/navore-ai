@@ -1,7 +1,7 @@
 # Sea-routing bakery report
 
 - artifact: `1.0.0+ne10m-land`
-- built: 2026-07-25T13:41:00.120Z
+- built: 2026-07-25T17:19:31.492Z
 - source: Natural Earth 1:10m (ne10m-land, public domain)
 - verdict: **PASS**
 
@@ -9,13 +9,13 @@
 
 | factor | value |
 |---|---|
-| global | 1 |
+| global | 0.9911681983630015 |
 | coastal | 1 |
 | open_ocean | 1 |
-| residual median | 0.69% |
-| residual max | 0.69% |
+| residual median | 1.02% |
+| residual max | 5.56% |
 
-identity — only 1 of 55 golden pairs carry an auditable reference (need 8). Fitting against model-estimated references would be circular, so no correction is applied and distance_nm === distance_nm_raw.
+global scale fitted on 36 auditable golden pairs (sources: nga-pub151-2001)
 
 ## Gates
 
@@ -44,16 +44,16 @@ Warned (>40 nm from navigable water):
 
 Rejected (>150 nm — excluded from the artifact so a query throws instead of returning a fantasy distance):
 
-- CATHU Thunder Bay — nearest navigable water 386 nm away
-- USDLH Duluth — nearest navigable water 579 nm away
-- USTOL Toledo — nearest navigable water 397 nm away
+- CATHU Thunder Bay — nearest navigable water 373 nm away
+- USDLH Duluth — nearest navigable water 540 nm away
+- USTOL Toledo — nearest navigable water 396 nm away
 
 ## Build log
 
 ```
 # Navore sea-routing bakery
 grid 0.25° → 1440×720 = 1,036,800 cells
-B1 land mask: 6,838 rings, 446,175 vertices, 342,944 land / 693,856 water cells (19 ms)
+B1 land mask: 6,838 rings, 446,175 vertices, 342,944 land / 693,856 water cells (24 ms)
 B3 carve gibraltar          chain   7 cells, opened 1
 B3 carve dover              chain  11 cells, opened 1
 B3 carve dardanelles        chain  11 cells, opened 4
@@ -73,18 +73,19 @@ B3 gate volga_don          ocean → caspian  canal 550 nm + approaches 8.5/4.6 
 B3 gate volga_baltic       ocean → caspian  canal 1600 nm + approaches 10.7/4.6 = 1615.4 nm
 coastal cells (radius 1): 28,232
 ports: 178 snapped, 6 warned (>40 nm), 3 REJECTED (>150 nm)
-  REJECTED CATHU Thunder Bay — nearest navigable water 386 nm away
-  REJECTED USDLH Duluth — nearest navigable water 579 nm away
-  REJECTED USTOL Toledo — nearest navigable water 397 nm away
-B5 calibration: NOT fitted — 1/8 auditable references. Identity retained; residual on verified pairs: 0.69%
+  REJECTED CATHU Thunder Bay — nearest navigable water 373 nm away
+  REJECTED USDLH Duluth — nearest navigable water 540 nm away
+  REJECTED USTOL Toledo — nearest navigable water 396 nm away
+B5 leg-class fit (coastal 0.9996, open 1.0001) did not beat global-only (median 1.02% vs 1.02%) — kept global-only.
+B5 residual median 1.02%, max 5.56%
 
 == B6 verification ==
-golden: 55 pairs, 1 gated on distance, 0 via/flag failure(s); |err| median 4.0% (diagnostic)
+golden: 55 pairs, 36 gated on distance, 0 via/flag failure(s); |err| median 1.6% (diagnostic)
 scenarios: 9 run, 0 failed
-land property test: built independent 0.05° raster (42 ms)
-land property test: 600 routes sampled, 0 crossing(s) >28 km, 24 headland clip(s) 14–28 km, max depth 17.0 km
+land property test: built independent 0.05° raster (47 ms)
+land property test: 5000 routes sampled, 0 crossing(s) >28 km, 284 headland clip(s) 14–28 km, max depth 18.3 km
 determinism: identical across fresh routers and a cleared cache
-performance: 115 cold-cache queries — p50 7.1 ms, p95 109.2 ms, max 177.7 ms
+performance: 115 cold-cache queries — p50 8.5 ms, p95 97.0 ms, max 159.5 ms
 VERDICT: PASS
 
 wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/lib/engine/routing/data/routing-graph-v1.ts (368 KB JSON)
@@ -94,7 +95,7 @@ wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/l
 
 ### Golden distances
 
-55 pairs · 1 gated on distance · median |error| 4.0% (all pairs, diagnostic)
+55 pairs · 36 gated on distance · median |error| 1.6% (all pairs, diagnostic)
 
 > Only pairs marked **gated** block the build on distance. The rest carry
 > `ref_source: unverified-estimate` and are reported as diagnostics — see the
@@ -102,72 +103,72 @@ wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/l
 
 | pair | ref nm | got nm | err | gate | via | flags |
 |---|---|---|---|---|---|---|
-| NLRTM→EGALY | 3190 | 3212 | +0.7% | **gated** | dover → gibraltar | ok |
-| TRISK→PLGDN | 3900 | 4344 | +11.4% | diag | gibraltar → dover → skaw | ok |
-| USNOR→USHOU | 1950 | 1644 | -15.7% | diag | florida_straits | ok |
-| DEBRV→ILHFA | 3600 | 3643 | +1.2% | diag | dover → gibraltar | ok |
-| NLRTM→ITTAR | 3300 | 2643 | -19.9% | diag | dover → gibraltar | ok |
-| GBIMM→ESBCN | 2100 | 2017 | -3.9% | diag | dover → gibraltar | ok |
-| NLRTM→ROCND | 4300 | 3396 | -21.0% | diag | dover → gibraltar → dardanelles → bosporus | ok |
-| NLRTM→UAODS | 4350 | 3542 | -18.6% | diag | dover → gibraltar → dardanelles → bosporus | ok |
-| EGALY→ITTAR | 1050 | 857 | -18.4% | diag | — | ok |
-| ESBCN→TRIZM | 1500 | 1341 | -10.6% | diag | — | ok |
-| EGPSD→GIGIB | 1900 | 1958 | +3.0% | diag | gibraltar | ok |
-| ILHFA→ESTAR | 1800 | 1757 | -2.4% | diag | — | ok |
-| NLRTM→USNOR | 3450 | 3528 | +2.3% | diag | dover | ok |
-| USNOR→GIGIB | 3200 | 3427 | +7.1% | diag | gibraltar | ok |
-| USHOU→NLRTM | 5000 | 4980 | -0.4% | diag | florida_straits → dover | ok |
-| USNEW→NLRTM | 4900 | 4694 | -4.2% | diag | florida_straits → dover | ok |
-| BRSSZ→NLRTM | 5300 | 5453 | +2.9% | diag | dover | ok |
-| ARBUE→NLRTM | 6200 | 6357 | +2.5% | diag | dover | ok |
-| BRSSZ→EGALY | 5000 | 6244 | +24.9% | diag | gibraltar | ok |
-| USBAL→USMOB | 2000 | 1502 | -24.9% | diag | florida_straits | ok |
-| BRTUB→NLRTM | 4700 | 4999 | +6.4% | diag | dover | ok |
-| SGSIN→NLRTM | 8300 | 8434 | +1.6% | diag | singapore_strait → malacca → bab_el_mandeb → suez → gibraltar → dover | ok |
-| CNSHA→NLRTM | 10500 | 10582 | +0.8% | diag | singapore_strait → malacca → bab_el_mandeb → suez → gibraltar → dover | ok |
-| INMUN→NLRTM | 6300 | 6310 | +0.2% | diag | bab_el_mandeb → suez → gibraltar → dover | ok |
-| AEFUJ→NLRTM | 6400 | 6103 | -4.6% | diag | bab_el_mandeb → suez → gibraltar → dover | ok |
-| CNSHA→EGALY | 7000 | 7430 | +6.1% | diag | singapore_strait → malacca → bab_el_mandeb → suez | ok |
-| SAJED→NLRTM | 4600 | 4087 | -11.1% | diag | suez → gibraltar → dover | ok |
-| INMUN→ITTAR | 4000 | 3937 | -1.6% | diag | bab_el_mandeb → suez | ok |
-| AEFUJ→EGALY | 3300 | 2951 | -10.6% | diag | bab_el_mandeb → suez | ok |
-| ROCND→CNQDG | 8500 | 8562 | +0.7% | diag | bosporus → dardanelles → suez → bab_el_mandeb → malacca → singapore_strait | ok |
-| UAODS→EGALY | 1200 | 1099 | -8.4% | diag | bosporus → dardanelles | ok |
-| INPRT→CNQDG | 4300 | 4025 | -6.4% | diag | malacca → singapore_strait | ok |
-| USHOU→CNSHA | 9800 | 10141 | +3.5% | diag | panama | ok |
-| USNEW→JPYOK | 9200 | 9113 | -0.9% | diag | panama | ok |
-| COPBO→CNQDG | 10500 | 9268 | -11.7% | diag | panama | ok |
-| USBAL→KRKPO | 10300 | 10118 | -1.8% | diag | panama | ok |
-| AUPHE→CNQDG | 3600 | 3491 | -3.0% | diag | — | ok |
-| USSEA→CNSHA | 5150 | 5110 | -0.8% | diag | — | ok |
-| USLOG→JPKSM | 4300 | 4176 | -2.9% | diag | — | ok |
-| CLSAI→CNSHA | 10400 | 10195 | -2.0% | diag | — | ok |
-| AUNTL→CLSAI | 6500 | 6222 | -4.3% | diag | — | ok |
-| AUPHE→JPKSM | 3600 | 3662 | +1.7% | diag | — | ok |
-| ZARCB→CNQDG | 7500 | 7198 | -4.0% | diag | sunda | ok |
-| ZASDB→CNQDG | 7800 | 8001 | +2.6% | diag | good_hope → sunda | ok |
-| BRTUB→CNQDG | 11000 | 11123 | +1.1% | diag | sunda | ok |
-| ZADUR→INMUN | 4100 | 3916 | -4.5% | diag | — | ok |
-| SGSIN→CNSHA | 2200 | 2176 | -1.1% | diag | singapore_strait | ok |
-| IDBDJ→CNQDG | 2500 | 2713 | +8.5% | diag | — | ok |
-| MYPKG→INMUN | 2600 | 2608 | +0.3% | diag | malacca | ok |
-| AUHPT→JPFKY | 4000 | 3636 | -9.1% | diag | — | ok |
-| PLGDN→NLRTM | 700 | 951 | +35.9% | diag | skaw | ok |
-| SELLA→NLRTM | 1300 | 1461 | +12.3% | diag | skaw | ok |
-| LVRIX→GBIMM | 1250 | 1183 | -5.4% | diag | skaw | ok |
-| RUASF→AZBAK | 420 | 398 | -5.2% | diag | — | ok |
-| AZBAK→KZAAU | 250 | 254 | +1.8% | diag | — | ok |
+| NLRTM→EGALY | 3164 | 3184 | +0.6% | **gated** | dover → gibraltar | ok |
+| TRISK→PLGDN | 3955 | 4306 | +8.9% | diag | gibraltar → dover → skaw | ok |
+| USNOR→USHOU | 1725 | 1629 | -5.6% | **gated** | florida_straits | ok |
+| DEBRV→ILHFA | 3477 | 3611 | +3.9% | **gated** | dover → gibraltar | ok |
+| NLRTM→ITTAR | 2610 | 2619 | +0.4% | **gated** | dover → gibraltar | ok |
+| GBIMM→ESBCN | 1967 | 1999 | +1.6% | **gated** | dover → gibraltar | ok |
+| NLRTM→ROCND | 3345 | 3366 | +0.6% | **gated** | dover → gibraltar → dardanelles → bosporus | ok |
+| NLRTM→UAODS | 3498 | 3511 | +0.4% | **gated** | dover → gibraltar → dardanelles → bosporus | ok |
+| EGALY→ITTAR | 844 | 849 | +0.6% | **gated** | — | ok |
+| ESBCN→TRIZM | 1290 | 1329 | +3.0% | **gated** | — | ok |
+| EGPSD→GIGIB | 1925 | 1941 | +0.8% | **gated** | gibraltar | ok |
+| ILHFA→ESTAR | 1759 | 1742 | -1.0% | **gated** | — | ok |
+| NLRTM→USNOR | 3535 | 3497 | -1.1% | **gated** | dover | ok |
+| USNOR→GIGIB | 3359 | 3397 | +1.1% | **gated** | gibraltar | ok |
+| USHOU→NLRTM | 5019 | 4936 | -1.7% | **gated** | florida_straits → dover | ok |
+| USNEW→NLRTM | 4798 | 4653 | -3.0% | **gated** | florida_straits → dover | ok |
+| BRSSZ→NLRTM | 5426 | 5405 | -0.4% | **gated** | dover | ok |
+| ARBUE→NLRTM | 6336 | 6300 | -0.6% | **gated** | dover | ok |
+| BRSSZ→EGALY | 6200 | 6189 | -0.2% | **gated** | gibraltar | ok |
+| USBAL→USMOB | 1573 | 1488 | -5.4% | **gated** | florida_straits | ok |
+| BRTUB→NLRTM | 4700 | 4954 | +5.4% | diag | dover | ok |
+| SGSIN→NLRTM | 8274 | 8360 | +1.0% | **gated** | singapore_strait → malacca → bab_el_mandeb → suez → gibraltar → dover | ok |
+| CNSHA→NLRTM | 10481 | 10490 | +0.1% | **gated** | singapore_strait → malacca → bab_el_mandeb → suez → gibraltar → dover | ok |
+| INMUN→NLRTM | 6300 | 6255 | -0.7% | diag | bab_el_mandeb → suez → gibraltar → dover | ok |
+| AEFUJ→NLRTM | 6400 | 6051 | -5.5% | diag | bab_el_mandeb → suez → gibraltar → dover | ok |
+| CNSHA→EGALY | 7360 | 7365 | +0.1% | **gated** | singapore_strait → malacca → bab_el_mandeb → suez | ok |
+| SAJED→NLRTM | 4007 | 4052 | +1.1% | **gated** | suez → gibraltar → dover | ok |
+| INMUN→ITTAR | 4000 | 3903 | -2.4% | diag | bab_el_mandeb → suez | ok |
+| AEFUJ→EGALY | 3300 | 2926 | -11.3% | diag | bab_el_mandeb → suez | ok |
+| ROCND→CNQDG | 8455 | 8487 | +0.4% | **gated** | bosporus → dardanelles → suez → bab_el_mandeb → malacca → singapore_strait | ok |
+| UAODS→EGALY | 1090 | 1089 | -0.1% | **gated** | bosporus → dardanelles | ok |
+| INPRT→CNQDG | 3995 | 3990 | -0.1% | **gated** | malacca → singapore_strait | ok |
+| USHOU→CNSHA | 9822 | 10052 | +2.3% | **gated** | panama | ok |
+| USNEW→JPYOK | 9114 | 9033 | -0.9% | **gated** | panama | ok |
+| COPBO→CNQDG | 10500 | 9186 | -12.5% | diag | panama | ok |
+| USBAL→KRKPO | 10026 | 10029 | +0.0% | **gated** | panama | ok |
+| AUPHE→CNQDG | 3620 | 3460 | -4.4% | **gated** | — | ok |
+| USSEA→CNSHA | 5067 | 5065 | -0.0% | **gated** | — | ok |
+| USLOG→JPKSM | 4300 | 4139 | -3.8% | diag | — | ok |
+| CLSAI→CNSHA | 10243 | 10105 | -1.3% | **gated** | — | ok |
+| AUNTL→CLSAI | 8280 | 6167 | -25.5% | diag | — | ok |
+| AUPHE→JPKSM | 3842 | 3630 | -5.5% | **gated** | — | ok |
+| ZARCB→CNQDG | 7275 | 7135 | -1.9% | **gated** | sunda | ok |
+| ZASDB→CNQDG | 7697 | 7931 | +3.0% | **gated** | good_hope → sunda | ok |
+| BRTUB→CNQDG | 11000 | 11025 | +0.2% | diag | sunda | ok |
+| ZADUR→INMUN | 4100 | 3881 | -5.3% | diag | — | ok |
+| SGSIN→CNSHA | 2207 | 2157 | -2.3% | **gated** | singapore_strait | ok |
+| IDBDJ→CNQDG | 2500 | 2689 | +7.6% | diag | — | ok |
+| MYPKG→INMUN | 2600 | 2585 | -0.6% | diag | malacca | ok |
+| AUHPT→JPFKY | 4000 | 3604 | -9.9% | diag | — | ok |
+| PLGDN→NLRTM | 667 | 943 | +41.3% | diag | skaw | ok |
+| SELLA→NLRTM | 1198 | 1448 | +20.8% | diag | skaw | ok |
+| LVRIX→GBIMM | 996 | 1173 | +17.7% | diag | skaw | ok |
+| RUASF→AZBAK | 420 | 395 | -6.0% | diag | — | ok |
+| AZBAK→KZAAU | 250 | 252 | +0.8% | diag | — | ok |
 
 ### Scenarios
 
 | id | result | route |
 |---|---|---|
-| suez_closed_reroutes_via_good_hope | ok | 8106 nm via good_hope |
-| red_sea_avoidance_reroutes_via_good_hope | ok | 10885 nm via dover → good_hope |
-| suez_route_reports_red_sea_miles | ok | 6310 nm via dover → gibraltar → suez → bab_el_mandeb |
-| vloc_draft_excludes_panama | ok | 13927 nm via florida_straits → gibraltar → suez → bab_el_mandeb → malacca → singapore_strait |
-| panamax_draft_allows_panama | ok | 10141 nm via panama |
-| coaster_reaches_caspian_via_river | ok | 1084 nm via kerch → volga_don |
+| suez_closed_reroutes_via_good_hope | ok | 10789 nm via dover → good_hope |
+| red_sea_avoidance_reroutes_via_good_hope | ok | 10789 nm via dover → good_hope |
+| suez_route_reports_red_sea_miles | ok | 6255 nm via dover → gibraltar → suez → bab_el_mandeb |
+| vloc_draft_excludes_panama | ok | 13805 nm via florida_straits → gibraltar → suez → bab_el_mandeb → malacca → singapore_strait |
+| panamax_draft_allows_panama | ok | 10052 nm via panama |
+| coaster_reaches_caspian_via_river | ok | 1079 nm via kerch → volga_don |
 | supramax_cannot_reach_caspian | ok | threw NoRouteError as required |
 | undeclared_dims_do_not_open_the_volga | ok | threw NoRouteError as required |
 | great_lakes_port_is_absent_not_wrong | ok | threw UnknownPortError as required |
@@ -175,10 +176,10 @@ wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/l
 ### Land-crossing property test
 
 - independent raster: 0.05° — 5× finer than the routing grid
-- routes sampled: 600 (grid steps only; canal/river edges and port approaches are excluded by construction)
+- routes sampled: 5000 (grid steps only; canal/river edges and port approaches are excluded by construction)
 - **landmass crossings >28 km (one cell) inside land: 0** ← the gate
-- headland clips 14–28 km: 24 (informational — inherent to a 0.25° grid; v1 models no shallows or sub-cell features)
-- deepest sampled intrusion: 17.0 km
+- headland clips 14–28 km: 284 (informational — inherent to a 0.25° grid; v1 models no shallows or sub-cell features)
+- deepest sampled intrusion: 18.3 km
 
 ### Determinism
 
@@ -186,7 +187,7 @@ wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/l
 
 ### Performance
 
-- 115 cold-cache queries: p50 **7.1 ms**, p95 **109.2 ms**, max 177.7 ms
+- 115 cold-cache queries: p50 **8.5 ms**, p95 **97.0 ms**, max 159.5 ms
 - budget: p95 < 30 ms → **OVER BUDGET**
 
 > Over budget on this machine. Note the memoisation table absorbs this in

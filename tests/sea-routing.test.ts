@@ -25,7 +25,9 @@ import {
   samplePoints,
   NoRouteError,
   UnknownPortError,
+  UnroutableOriginError,
 } from "../lib/engine/routing";
+import { MAX_SNAP_NM } from "../lib/engine/routing/graph";
 import { greatCircleNm, polylineNm } from "../lib/engine/routing/geodesy";
 import { DIRS, cellAt, ixOf, iyOf, makeGrid } from "../lib/engine/routing/grid";
 
@@ -159,6 +161,14 @@ test("golden scenarios: options, zone mileage and fail-loud behaviour", () => {
       for (const z of s.expect_zone_miles_positive ?? []) {
         if (!((r.zone_miles[z] ?? 0) > 0)) problems.push(`${s.id}: ${z} should be > 0`);
       }
+      if (s.expect_longer_than_base === true) {
+        // A closure that changes nothing proves nothing: the reroute must cost
+        // more than the un-optioned base route on the same pair.
+        const base = routeBetween(s.from, s.to);
+        if (!(r.distance_nm > base.distance_nm)) {
+          problems.push(`${s.id}: ${r.distance_nm} nm not longer than base ${base.distance_nm} nm — the closure is vacuous`);
+        }
+      }
     } catch (err) {
       const name = (err as Error).constructor.name;
       if (s.expect_error !== name) problems.push(`${s.id}: threw ${name}, expected ${s.expect_error ?? "success"}`);
@@ -284,6 +294,29 @@ test("distance_nm_raw is reported alongside the calibrated figure", () => {
   }
 });
 
+test("the runtime applies exactly the calibration model the bakery fits", async () => {
+  // The bakery fits factors against per-class legs; the runtime must apply the
+  // same formula to the same split — distance = global·(coastal·c + open·o) + gate.
+  // Pin the contract with a NON-identity split so the classes cannot pass by
+  // coincidence (e.g. by being merged into a single scalable bucket).
+  const { Router } = await import("../lib/engine/routing/router");
+  const artifact = loadArtifact();
+  const tuned = {
+    ...artifact,
+    calibration: { ...artifact.calibration, global: 1.03, coastal: 1.05, open_ocean: 0.99 },
+  };
+  const router = new Router(tuned);
+  for (const [from, to] of [["NLRTM", "EGALY"], ["CNSHA", "NLRTM"], ["BRSSZ", "NLRTM"]] as [string, string][]) {
+    const ex = router.explain(from, to);
+    const expect =
+      1.03 * (1.05 * ex.legs.coastalNm + 0.99 * ex.legs.openNm) + ex.legs.gateNm;
+    assert.ok(
+      Math.abs(ex.result.distance_nm - Math.round(expect * 10) / 10) < 1e-9,
+      `${from}→${to}: runtime ${ex.result.distance_nm} != model ${expect.toFixed(1)}`,
+    );
+  }
+});
+
 // ---------------------------------------------------------------------------
 // §5.5 — fail loud
 // ---------------------------------------------------------------------------
@@ -341,6 +374,62 @@ test("ad-hoc coordinates snap without a port code", () => {
   const r = routeBetween({ lat: 51.95, lon: 4.1, code: "off-RTM" }, "EGALY");
   const byCode = routeBetween("NLRTM", "EGALY");
   assert.ok(Math.abs(r.distance_nm - byCode.distance_nm) < 60, `${r.distance_nm} vs ${byCode.distance_nm}`);
+});
+
+test("inland ad-hoc coordinates fail loud instead of snapping across land", () => {
+  // The silently-plausible failure spec §5.5 forbids: Moscow snapped 360 nm to
+  // the Gulf of Finland and "shipped" to Rotterdam at 1,740 nm; the Sahara
+  // snapped 571 nm. Beyond MAX_SNAP_NM the engine must refuse, not guess.
+  const inland: [string, number, number][] = [
+    ["Moscow", 55.75, 37.62],
+    ["the Sahara", 23.0, 13.0],
+    ["Paris", 48.85, 2.35],
+    ["Madrid", 40.42, -3.7],
+    ["Kyiv", 50.45, 30.52],
+    ["Warsaw", 52.23, 21.01],
+  ];
+  for (const [name, lat, lon] of inland) {
+    try {
+      routeBetween({ lat, lon }, "NLRTM");
+      assert.fail(`${name} returned a distance instead of throwing`);
+    } catch (err) {
+      assert.ok(err instanceof UnroutableOriginError, `${name}: threw ${(err as Error).constructor.name}`);
+      assert.match((err as Error).message, /snap limit/, `${name}: error must name the snap limit`);
+    }
+  }
+  // …while a genuinely coastal point still snaps (well inside the limit).
+  const coastal = routeBetween({ lat: 51.95, lon: 4.1 }, "EGALY");
+  assert.ok(coastal.distance_nm > 3000);
+  assert.ok(MAX_SNAP_NM >= 30 && MAX_SNAP_NM <= 60, "snap limit must stay inside the reviewed 30–60 nm band");
+});
+
+test("identical endpoints are zero miles; co-cell ports count one approach at most", () => {
+  const same = routeBetween("NLRTM", "NLRTM");
+  const rtm = knownPorts().find((p) => p.code === "NLRTM")!;
+  assert.equal(same.distance_nm, 0, "Rotterdam→Rotterdam is not a voyage");
+  assert.equal(same.distance_nm_raw, 0);
+  assert.deepEqual(same.polyline, [[rtm.lat, rtm.lon]]);
+  assert.deepEqual(same.via, []);
+  assert.deepEqual(same.zone_miles, {});
+
+  // Two distinct ports that snapped to the same cell must not inherit both
+  // approaches — that is distance invented out of nothing.
+  const artifact = loadArtifact();
+  const byCell = new Map<number, string[]>();
+  for (const p of artifact.ports) {
+    const list = byCell.get(p.cell) ?? [];
+    list.push(p.code);
+    byCell.set(p.cell, list);
+  }
+  const shared = [...byCell.values()].find((codes) => codes.length >= 2);
+  assert.ok(shared, "test expects at least one pair of co-cell ports in the artifact");
+  const r = routeBetween(shared[0], shared[1]);
+  const snapA = artifact.ports.find((p) => p.code === shared[0])!.snap_nm;
+  const snapB = artifact.ports.find((p) => p.code === shared[1])!.snap_nm;
+  assert.ok(
+    r.distance_nm_raw <= Math.max(snapA, snapB) + 1e-9,
+    `${shared[0]}→${shared[1]}: ${r.distance_nm_raw} nm exceeds one approach (${snapA}/${snapB})`,
+  );
 });
 
 test("zone_miles sums only along the path and feeds war-risk pricing", () => {

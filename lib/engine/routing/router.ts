@@ -3,7 +3,7 @@
  */
 
 import { greatCircleNm, polylineNm, type LatLon } from "./geodesy";
-import { RoutingGraph } from "./graph";
+import { MAX_SNAP_NM, RoutingGraph } from "./graph";
 import { SearchState, search, type SearchLimits, type SearchResult } from "./astar";
 import { NoRouteError, UnknownPortError, UnroutableOriginError } from "./errors";
 import type { Gate, RouteOptions, RouteResult, RoutingArtifact } from "./types";
@@ -93,6 +93,11 @@ export class Router {
     }
     const snapped = this.graph.snap(ref.lat, ref.lon);
     if (!snapped) throw new UnroutableOriginError(which, ref.lat, ref.lon, this.version);
+    if (snapped.nm > MAX_SNAP_NM) {
+      // An inland point must fail loud (spec §5.5). Snapping it to distant water
+      // would return a confidently wrong distance with a phantom overland leg.
+      throw new UnroutableOriginError(which, ref.lat, ref.lon, this.version, snapped.nm, MAX_SNAP_NM);
+    }
     return {
       label: ref.code ?? `${ref.lat.toFixed(3)},${ref.lon.toFixed(3)}`,
       cell: snapped.cell,
@@ -214,6 +219,22 @@ export class Router {
 
   /** Turn a cell path into a polyline, via[], zone mileage and leg-class split. */
   private assemble(origin: Endpoint, destination: Endpoint, found: SearchResult) {
+    // Identical endpoints: the voyage is zero miles by definition. The old code
+    // still charged both port approaches, returning Rotterdam→Rotterdam as
+    // 18.9 nm of phantom distance.
+    if (origin.pos[0] === destination.pos[0] && origin.pos[1] === destination.pos[1]) {
+      return {
+        polyline: [origin.pos] as LatLon[],
+        via: [] as string[],
+        zoneMiles: {} as Record<string, number>,
+        gatesUsed: [] as string[],
+        coastalNm: 0,
+        openNm: 0,
+        gateNm: 0,
+        rawNm: 0,
+      };
+    }
+
     const g = this.graph;
     const polyline: LatLon[] = [origin.pos];
     const via: string[] = [];
@@ -267,8 +288,14 @@ export class Router {
     polyline.push(destination.pos);
 
     // The declared port positions bracket the snapped grid path; count those
-    // approaches so a port up a channel is not silently free.
-    const approachNm = origin.approach_nm + destination.approach_nm;
+    // approaches so a port up a channel is not silently free. When both ports
+    // snapped to the SAME cell the path has no grid legs, so charge at most one
+    // approach (the longer): counting both invented distance out of nothing
+    // (two co-cell Brazilian ports "traded" 39 nm without leaving the cell).
+    const singleCell = found.cells.length === 1;
+    const approachNm = singleCell
+      ? Math.max(origin.approach_nm, destination.approach_nm)
+      : origin.approach_nm + destination.approach_nm;
     coastalNm += approachNm;
 
     for (const k of Object.keys(zoneMiles)) zoneMiles[k] = round1(zoneMiles[k]);

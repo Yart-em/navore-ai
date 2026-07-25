@@ -61,3 +61,18 @@ DB access from sessions: Supabase MCP, project ref `hnregoxhlyqwwibqdkty`. **Kno
 - Commits: imperative, explain *why*, reference SOW/review items.
 - Don't revert each other's files without talking to the user first — if something conflicts, flag it in this memo under a dated entry.
 - This memo lives in the repo and gets updated by whichever session changes shared state. Date your entries.
+
+---
+
+## Dated entries
+
+**2026-07-25 — routing session (Kimi, covering for Opus): defect batch + real references.**
+Fixed the ranked routing defect list (external review):
+- **Ad-hoc coordinate snap is capped at 45 nm** (`MAX_SNAP_NM`, graph.ts). Moscow/Sahara/Paris-class inputs now throw `UnroutableOriginError` (message names the distance and the limit) instead of returning phantom distances. All baked ports snap <20 nm — unaffected.
+- **Identical endpoints return exactly 0 nm**; co-cell ports charge at most one approach (was 18.9 nm for Rotterdam→Rotterdam, 39 nm phantom for two Brazilian ports).
+- **Suez-closure golden scenario moved to NLRTM→INMUN** (default route transits Suez) + new `expect_longer_than_base` assertion in both harnesses — the old BRSSZ pair defaulted via Good Hope, so the spec-named reroute test could never fire.
+- **Bakery calibration now computes residuals with the exact runtime formula over the same per-class legs** and fits coastal/open-ocean separately when ≥ `min_gated_pairs_for_leg_class_fit` auditable pairs exist (alternating-median, clamped, kept only if it beats global-only). A new test pins bakery↔runtime agreement on a non-identity split.
+- LOW: `blockedCells` blocks by cell-centre membership (was off-by-one over-block at box edges, plus a wrap bug blocking lon ∓180); `nearestCell` ring scan terminates on a true nm lower bound (correct at extreme latitudes); rasterizer splits antimeridian-crossing edges (latent); 0.25° quantization floor documented (Dover–Calais +21% class); **Arctic boxes now tile** — cap ≥80°N blocked for all longitudes, 66–80°N blocked except the Norwegian/Barents window (the old shape left the Chukchi strip at 66–70°N and the whole cap unblocked).
+- **The ±7% gate is now real: 36 pairs gated on NGA Pub 151 references.** Extraction is a custom column-aware parse of the official PDF (all GitHub scrapes were column-corrupted; the book itself has splices and coord typos — documented in `tools/routing-bakery/pub151/README.md`). Calibration fitted: **global 0.9912, residual median 1.02%, max 5.56%**. Four Kiel pairs and AUNTL→CLSAI stay diagnostic by design (engine is right, publication's assumption differs).
+- Bakery PASS, 42/42 tests green. `HANDOFF §6 item 3 (fill ref_nm)` is DONE.
+- TCT calculator: `navore-web/tct.html` (voyage-v2.1, S1–S13 client-side prototype by Opus) reviewed — next step per `Voyage-Estimator-Spec.md` build order is E1: port to `lib/engine/voyage-v2/` isomorphic TS, S1 wired to the routing engine, ALICIA golden fixture in CI.

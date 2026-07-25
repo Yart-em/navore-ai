@@ -41,6 +41,28 @@ export function collectRings(geojson: unknown): Ring[] {
 }
 
 /**
+ * Split an edge that crosses the antimeridian into two in-range edges.
+ *
+ * Natural Earth ships polygons pre-split at ±180°, so this never fires on the
+ * current source — it is a guard for the day the coastline input changes. An
+ * unsplit edge spanning 350° of longitude would otherwise emit a crossing at a
+ * spurious longitude and quietly tear the land mask along the dateline.
+ */
+function splitAtAntimeridian(a: number[], b: number[]): [number[], number[]][] {
+  const dLon = b[0] - a[0];
+  if (Math.abs(dLon) <= 180) return [[a, b]];
+  // Bring b into a's neighbourhood so the edge spans < 180°, then cut at ±180.
+  const bLonNear = dLon > 180 ? b[0] - 360 : b[0] + 360;
+  const meridian = a[0] > bLonNear ? -180 : 180;
+  const t = (meridian - a[0]) / (bLonNear - a[0]);
+  const latX = a[1] + t * (b[1] - a[1]);
+  return [
+    [a, [meridian, latX]],
+    [[-meridian, latX], b],
+  ];
+}
+
+/**
  * Rasterize rings into a land bitset.
  *
  * Interior rings (lakes) fall out for free: even-odd parity flips twice, so a
@@ -63,26 +85,28 @@ export function rasterizeLand(g: GridSpec, ringSets: Ring[][]): { land: BitMask;
       for (let i = 0; i < n; i++) {
         const a = ring[i];
         const b = ring[(i + 1) % n]; // closes the ring even if the source did not
-        const lat0 = a[1];
-        const lat1 = b[1];
-        if (lat0 === lat1) continue; // horizontal edge crosses no scanline
-        const lo = Math.min(lat0, lat1);
-        const hi = Math.max(lat0, lat1);
+        for (const [p, q] of splitAtAntimeridian(a, b)) {
+          const lat0 = p[1];
+          const lat1 = q[1];
+          if (lat0 === lat1) continue; // horizontal edge crosses no scanline
+          const lo = Math.min(lat0, lat1);
+          const hi = Math.max(lat0, lat1);
 
-        // Candidate rows, widened by one and then predicate-checked, so we never
-        // depend on floating-point luck at a row boundary.
-        let iyStart = Math.floor((90 - hi) / g.res - 0.5) - 1;
-        let iyEnd = Math.floor((90 - lo) / g.res - 0.5) + 1;
-        if (iyStart < 0) iyStart = 0;
-        if (iyEnd > g.ny - 1) iyEnd = g.ny - 1;
+          // Candidate rows, widened by one and then predicate-checked, so we never
+          // depend on floating-point luck at a row boundary.
+          let iyStart = Math.floor((90 - hi) / g.res - 0.5) - 1;
+          let iyEnd = Math.floor((90 - lo) / g.res - 0.5) + 1;
+          if (iyStart < 0) iyStart = 0;
+          if (iyEnd > g.ny - 1) iyEnd = g.ny - 1;
 
-        const lon0 = a[0];
-        const lon1 = b[0];
-        for (let iy = iyStart; iy <= iyEnd; iy++) {
-          const latC = rowLat(g, iy);
-          // even-odd ray cast: count this edge iff it straddles the scanline
-          if (lat0 > latC === lat1 > latC) continue;
-          crossings[iy].push(lon0 + ((latC - lat0) * (lon1 - lon0)) / (lat1 - lat0));
+          const lon0 = p[0];
+          const lon1 = q[0];
+          for (let iy = iyStart; iy <= iyEnd; iy++) {
+            const latC = rowLat(g, iy);
+            // even-odd ray cast: count this edge iff it straddles the scanline
+            if (lat0 > latC === lat1 > latC) continue;
+            crossings[iy].push(lon0 + ((latC - lat0) * (lon1 - lon0)) / (lat1 - lat0));
+          }
         }
       }
     }

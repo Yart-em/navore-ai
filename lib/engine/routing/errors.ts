@@ -23,12 +23,26 @@ export class UnknownPortError extends RoutingError {
 
 export class UnroutableOriginError extends RoutingError {
   readonly where: string;
-  constructor(where: string, lat: number, lon: number, graphVersion: string) {
+  /** Distance to the nearest navigable water, when the search found any. */
+  readonly nearest_water_nm: number | null;
+  constructor(
+    where: string,
+    lat: number,
+    lon: number,
+    graphVersion: string,
+    nearestWaterNm: number | null = null,
+    maxSnapNm: number | null = null,
+  ) {
     super(
-      `${where} at ${lat.toFixed(3)},${lon.toFixed(3)} does not snap to navigable water — landlocked, or in an endorheic basin (Caspian, Great Lakes above the seaway)`,
+      nearestWaterNm !== null && maxSnapNm !== null
+        ? `${where} at ${lat.toFixed(3)},${lon.toFixed(3)} is ${nearestWaterNm.toFixed(0)} nm from the nearest navigable water ` +
+            `— beyond the ${maxSnapNm} nm snap limit. Refusing to invent an overland approach: ` +
+            `supply a port code or a coastal position instead of an inland point.`
+        : `${where} at ${lat.toFixed(3)},${lon.toFixed(3)} does not snap to navigable water — landlocked, or in an endorheic basin (Caspian, Great Lakes above the seaway)`,
       graphVersion,
     );
     this.where = where;
+    this.nearest_water_nm = nearestWaterNm;
   }
 }
 

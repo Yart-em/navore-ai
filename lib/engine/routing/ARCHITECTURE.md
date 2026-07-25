@@ -104,9 +104,15 @@ returned **Shanghai→Rotterdam as 7,165 nm over the top of Russia** instead of
 v1 models no ice, no escort and no season (spec §2 non-goals). So the `arctic`
 zone carries `default_blocked: true` and is opt-in via `allow_zones: ["arctic"]`.
 The alternative — leaving it open — is a 30% under-estimate on the busiest
-head-haul trades. The western window above 70°N (lon −45…45) stays open because
-the Norwegian and Barents seas are ice-free year round, keeping Murmansk and
-Narvik normally reachable.
+head-haul trades.
+
+The block boxes **tile**: everything above 80°N is blocked for all longitudes
+(the polar cap — a pole-adjacent origin could otherwise route over the top),
+and between 66°N and 80°N everything is blocked except the western window
+(lon −45…45), which stays open because the Norwegian and Barents seas are
+ice-free year round, keeping Murmansk and Narvik normally reachable. An earlier
+shape (eastern box only from 70°N, no cap box) left the Chukchi/East-Siberian
+strip at 66–70°N and the whole cap unblocked — a latent seam into the NSR.
 
 ### 5.2 Inland waterways, and the Caspian as a trading basin
 
@@ -135,30 +141,36 @@ both is not modelled.**
 Two acceptance criteria in spec §6 are not met. Both are stated in the build
 report on every run.
 
-### 6.1 The ±7% distance gate rests on ONE auditable reference
+### 6.1 The ±7% distance gate — now real, and what it does not cover
 
 The spec asks for ≥40 pairs with **published** reference distances, gated at ±7%
-with median |error| ≤4%. `curated/golden.json` has 55 pairs, but only one carries a
-provenance anyone can audit: NLRTM→EGALY ≈ 3,190 nm, from SOW v1.3 Appendix A
-defect #4. **Every other `ref_nm` is a model estimate**, tagged
-`unverified-estimate`, reported as a diagnostic and **not gated**.
+with median |error| ≤4%. `curated/golden.json` now carries **36 pairs gated on
+auditable references from NGA Pub 151** ("Distances Between Ports", 11th ed.
+2001, US-government public domain — still the edition NGA distributes).
+Extraction is a custom column-aware parse of the official PDF with alias
+expansion, coordinate self-heal, and a great-circle filter for the book's own
+typesetting splices — see `tools/routing-bakery/pub151/README.md`; distances
+are Dijkstra compositions over the publication's own port/junction graph.
 
-Gating on unverified numbers would be worse than not gating: it would freeze the
-engine against guesses and lend them false authority.
+Current standing: calibration fitted a **global factor of 0.9912** on those 36
+pairs; residual median **1.02%**, max **5.56%** — inside the spec's ±3–5%
+expectation band, measured against published figures rather than asserted
+against estimates.
 
-What *is* hard-gated is forced geography — `expect_via` / `expect_not_via` on all
-55 pairs, plus 10 behavioural scenarios. A loaded vessel going Shanghai→Rotterdam
-transits Malacca, Suez, Gibraltar and Dover; that is not a matter of opinion, and
-flag bugs are money bugs (canal dues, war-risk AP).
+What the gate does **not** cover, deliberately:
 
-Current standing, for what it is worth: the one auditable pair lands **+0.69%**,
-and median |error| against the estimated set is **~4%** — consistent with the
-spec's ±3–5% expectation, uncalibrated. Treat that as encouraging, not as
-measured accuracy.
+- **Four Baltic pairs** (diagnostic): Pub 151 routes them via the Kiel Canal,
+  which the engine correctly keeps closed to undeclared tonnage, so the engine
+  is systematically longer there.
+- **AUNTL→CLSAI** (diagnostic): Pub 151's own composition routes via the
+  Strait of Magellan (8,280 nm) — it tabulates no trans-Pacific composition;
+  the engine's ~6,170 nm is the commercial reality.
+- **14 pairs** at ports Pub 151 does not tabulate (Mundra, Fujairah, Tubarao,
+  Hay Point, Banjarmasin, Longview WA, the Caspian set) keep
+  `unverified-estimate` references — diagnostics, never gated.
 
-**To finish it:** replace `ref_nm` from NGA Pub 151 (US-government public domain)
-or BP Shipping Marine Distance Tables, set `ref_source` and `gate_distance: true`.
-The harness, residual report and calibration fit activate per pair automatically.
+`expect_via` / `expect_not_via` remains hard-gated on all 55 pairs plus 9
+behavioural scenarios: flag bugs are money bugs (canal dues, war-risk AP).
 
 ### 6.2 Warm-query p95 is over budget
 
@@ -195,6 +207,22 @@ indistinguishable from a 2% distance error inside a ±7% accuracy claim.
 
 ### 6.3 Smaller gaps
 
+- **Quantisation floor on short legs.** A 0.25° cell is ~15 nm; a route under
+  ~100 nm is only a handful of cells, so grid quantisation dominates the error
+  budget (measured: Dover–Calais +21%). This is the resolution's inherent
+  accuracy floor for short legs, not a defect to chase — the ±7% target applies
+  to trading distances, and sub-100 nm hops carry essentially no freight-money
+  risk. A finer grid would lift it at the cost of a larger artifact and slower
+  search; not worth it for v1's use case.
+- **Ad-hoc coordinate snap limit.** `{lat, lon}` endpoints may snap at most
+  **45 nm** to navigable water (`MAX_SNAP_NM`, graph.ts); beyond that the engine
+  throws `UnroutableOriginError` rather than inventing an overland approach
+  (measured before the cap: Moscow snapped 360 nm to the Gulf of Finland and
+  "shipped" to Rotterdam; the Sahara 571 nm). All baked ports snap under 20 nm,
+  so port codes are unaffected — only ad-hoc coordinates are capped.
+- **Zero and co-cell routes.** Identical endpoints return exactly 0 nm; two
+  ports sharing one grid cell are charged at most one port approach (the
+  longer), never both.
 - **Great Lakes ports are absent, loudly.** Duluth, Toledo and Thunder Bay do not
   snap to navigable water at 0.25° (the Lakes barely raster; Lake Superior does
   not survive at all). The bakery **rejects** them, so a query throws
@@ -217,8 +245,9 @@ Same artifact + same query ⇒ identical result. No wall-clock, no randomness, n
 network. Every result carries `graph_version` (semver + coastline vintage) and
 `distance_source: "navore-routing/v1"`; `distance_nm_raw` is always reported
 beside the calibrated figure, so a consumer can see exactly what the correction
-did. Currently they are equal: calibration is at identity, because fitting on one
-auditable reference would be circular (`calibrate.ts` refuses below 8).
+did. Calibration is fitted on the 36 Pub-151-auditable golden pairs (global
+0.9912; residuals and sources are written into the artifact's `calibration`
+block and the build report).
 
 ## 8. Rebuilding
 

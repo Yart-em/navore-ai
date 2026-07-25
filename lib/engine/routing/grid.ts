@@ -9,7 +9,7 @@
  * inexpressible rather than merely guarded.
  */
 
-import { greatCircleNm, type LatLon } from "./geodesy";
+import { EARTH_RADIUS_NM, greatCircleNm, type LatLon } from "./geodesy";
 
 export interface GridSpec {
   /** Cell size in degrees (square in lat/lon, not in km — see note below). */
@@ -103,8 +103,12 @@ export const DIRS: readonly Dir[] = [
  * bakery (snapping declared port positions) and the runtime (snapping ad-hoc
  * coordinates) so the two can never disagree about where a port is.
  *
- * Ring order is not distance order — near the poles a cell one ring further out
- * can be closer in nm — so the scan continues two rings past the first hit.
+ * Ring order is not distance order: near the poles a cell several rings further
+ * east can be closer in nm than one ring north. The scan therefore stops only
+ * when ring r+1's *lower-bound* distance — the east-west great circle to a
+ * same-latitude cell, minus one row of slack for the poleward-cosine effect —
+ * can no longer beat the best hit. At low latitudes this stops about two rings
+ * past the hit (as before); near the poles it correctly keeps scanning.
  */
 export function nearestCell(
   g: GridSpec,
@@ -117,8 +121,14 @@ export function nearestCell(
   if (ok(start)) return { cell: start, nm: greatCircleNm([lat, lon], centerOf(g, start)) };
   const iy0 = iyOf(g, start);
   const ix0 = ixOf(g, start);
-  let best: { cell: number; nm: number } | null = null;
-  let hitRing = -1;
+  const DEG = Math.PI / 180;
+  const cosLat = Math.cos(lat * DEG);
+  /** Lower bound on the distance to any cell in ring r (same-latitude east/west cell). */
+  const ringFloorNm = (r: number) =>
+    2 * EARTH_RADIUS_NM * Math.asin(Math.min(1, cosLat * Math.sin((r * g.res * DEG) / 2)));
+  const rowSlackNm = g.res * 60; // one row of latitude; covers the poleward-row effect
+  let bestCell = -1;
+  let bestNm = Infinity;
   for (let r = 1; r <= maxRings; r++) {
     for (let dy = -r; dy <= r; dy++) {
       const iy = iy0 + dy;
@@ -130,13 +140,15 @@ export function nearestCell(
         const cell = idxOf(g, ix, iy);
         if (!ok(cell)) continue;
         const nm = greatCircleNm([lat, lon], centerOf(g, cell));
-        if (!best || nm < best.nm) best = { cell, nm };
+        if (nm < bestNm) {
+          bestCell = cell;
+          bestNm = nm;
+        }
       }
     }
-    if (best && hitRing < 0) hitRing = r;
-    if (hitRing >= 0 && r >= hitRing + 2) break;
+    if (bestCell >= 0 && ringFloorNm(r + 1) - rowSlackNm >= bestNm) break;
   }
-  return best;
+  return bestCell >= 0 ? { cell: bestCell, nm: bestNm } : null;
 }
 
 /**
