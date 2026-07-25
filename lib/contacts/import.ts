@@ -91,14 +91,16 @@ export function dedupeContact(
   c: CsvContact,
   existing: { id: string; name: string | null; channel_ids: { email?: string[]; wa?: string[]; tg?: string[] } }[],
 ): DedupeDecision {
+  const cEmail = normEmail(c.email);
+  const cPhone = normPhone(c.phone);
   for (const e of existing) {
     const emails = (e.channel_ids?.email ?? []).map(normEmail);
     const phones = (e.channel_ids?.wa ?? []).map(normPhone);
-    if (c.email && emails.includes(c.email)) {
-      return { action: "merge", contact: c, existing_id: e.id, reason: `email ${c.email} already on ${e.name ?? e.id}` };
+    if (cEmail && emails.includes(cEmail)) {
+      return { action: "merge", contact: c, existing_id: e.id, reason: `email ${cEmail} already on ${e.name ?? e.id}` };
     }
-    if (c.phone && phones.includes(c.phone)) {
-      return { action: "merge", contact: c, existing_id: e.id, reason: `phone ${c.phone} already on ${e.name ?? e.id}` };
+    if (cPhone && phones.includes(cPhone)) {
+      return { action: "merge", contact: c, existing_id: e.id, reason: `phone ${cPhone} already on ${e.name ?? e.id}` };
     }
   }
   return { action: "insert", contact: c, reason: "new contact" };
