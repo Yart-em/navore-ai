@@ -145,6 +145,22 @@ test("a leg with neither distance nor UN/LOCODE fails loud", () => {
   assert.throws(() => resolveLegs(st), VoyageRouteError);
 });
 
+test("isomorphic round-trip: client-path recompute ≡ server estimate, byte-equal (spec §5)", () => {
+  // The Estimate Card recomputes with engine.ts on the resolved input; the
+  // server prices with compose.ts. Same input must give the same numbers.
+  const out = estimate(alicia());
+  const st = out.input; // resolved — what the card edits
+  const m = modes(st);
+  assert.deepEqual(JSON.parse(JSON.stringify(m)), JSON.parse(JSON.stringify(out.modes)));
+  // …and after a user edit (DA Hamburg +7k), still identical on both paths
+  const edited = JSON.parse(JSON.stringify(st)) as typeof st;
+  edited.rows[2].da += 7000;
+  const serverPath = estimate(edited).modes;
+  const clientPath = modes(edited);
+  assert.deepEqual(JSON.parse(JSON.stringify(clientPath)), JSON.parse(JSON.stringify(serverPath)));
+  assert.ok(serverPath.F.result < out.modes.F.result, "a bigger DA must cost result");
+});
+
 test("the routing artifact carries ECA zones for the S5 grade split", () => {
   const eca = knownZones().filter((z) => z.kind === "eca").map((z) => z.id);
   for (const want of ["eca_baltic", "eca_north_sea", "eca_med"]) {

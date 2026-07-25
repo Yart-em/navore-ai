@@ -1,0 +1,106 @@
+/**
+ * Zod contract for EstimateInput — the API trust boundary. The engine is pure;
+ * what enters it over HTTP is not.
+ */
+
+import { z } from "zod";
+
+export const EstimateInputSchema = z.object({
+  meta: z.object({
+    name: z.string(),
+    vessel: z.string(),
+    seat: z.enum(["charterer", "owner", "operator", "broker"]),
+    trip: z.enum(["out", "rv", "back", "period"]),
+    dely: z.enum(["dop", "aps"]),
+    delyPort: z.string(),
+    redelPort: z.string(),
+  }),
+  v: z.object({
+    dwt: z.number().positive(),
+    draftDes: z.number().nonnegative(),
+    draftAllow: z.number().nonnegative(),
+    tpc: z.number().nonnegative(),
+    grain: z.number().nonnegative(),
+    sf: z.number().nonnegative(),
+    constants: z.number().nonnegative(),
+    fw: z.number().nonnegative(),
+    rob: z.number().nonnegative(),
+  }),
+  m: z.object({
+    balKnF: z.number().positive(),
+    balKnE: z.number().positive(),
+    balFoF: z.number().nonnegative(),
+    balFoE: z.number().nonnegative(),
+    ladKnF: z.number().positive(),
+    ladKnE: z.number().positive(),
+    ladFoF: z.number().nonnegative(),
+    ladFoE: z.number().nonnegative(),
+    portWorkFo: z.number().nonnegative(),
+    portIdleFo: z.number().nonnegative(),
+    lsgoSea: z.number().nonnegative(),
+    lsgoPort: z.number().nonnegative(),
+    curveExp: z.number().positive(),
+    expAuto: z.boolean(),
+  }),
+  rows: z
+    .array(
+      z.object({
+        port: z.string(),
+        unlocode: z.string().optional(),
+        purpose: z.enum(["dely", "load", "disch", "bunker", "canal", "transit", "redely"]),
+        eu: z.boolean(),
+        ecaPort: z.boolean(),
+        nm: z.number().nonnegative().optional(),
+        eca: z.number().nonnegative().optional(),
+        wf: z.number(),
+        qty: z.number().nonnegative(),
+        rate: z.number().nonnegative(),
+        terms: z.number().positive(),
+        turn: z.number().nonnegative(),
+        extra: z.number().nonnegative(),
+        da: z.number().nonnegative(),
+      }),
+    )
+    .min(2),
+  b: z.object({ pFo: z.number().nonnegative(), pMgo: z.number().nonnegative() }),
+  c: z.object({
+    qty: z.number().nonnegative(),
+    basis: z.enum(["per_mt", "lumpsum"]),
+    freight: z.number().nonnegative(),
+    lumpsum: z.number().nonnegative(),
+    addcom: z.number().nonnegative(),
+    brokerage: z.number().nonnegative(),
+    ftax: z.number().nonnegative(),
+  }),
+  t: z.object({
+    hire: z.number().nonnegative(),
+    bonus: z.number().nonnegative(),
+    acHire: z.number().nonnegative(),
+    cve: z.number().nonnegative(),
+    ilohc: z.number().nonnegative(),
+    surveys: z.number().nonnegative(),
+    insDay: z.number().nonnegative(),
+    wxr: z.number().nonnegative(),
+    misc: z.number().nonnegative(),
+    opexOwner: z.number().nonnegative(),
+    altTce: z.number().nonnegative(),
+    bankDays: z.number().nonnegative(),
+    recvPct: z.number().min(0).max(100),
+  }),
+  x: z.object({
+    canal: z.number().nonnegative(),
+    warAp: z.number().nonnegative(),
+    crewWar: z.number().nonnegative(),
+    guards: z.number().nonnegative(),
+    otherSec: z.number().nonnegative(),
+  }),
+  e: z.object({
+    eua: z.number().nonnegative(),
+    eurUsd: z.number().positive(),
+    uplift: z.number().positive(),
+    ghgi: z.number().nonnegative(),
+    ghgTarget: z.number().nonnegative(),
+    fuelEuPool: z.number().min(0).max(100),
+  }),
+  flags: z.record(z.string(), z.object({ value: z.unknown(), source: z.enum(["sourced", "assumed", "user"]), note: z.string().optional() })).optional(),
+});
