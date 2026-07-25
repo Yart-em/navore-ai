@@ -96,6 +96,15 @@ Fixed the ranked routing defect list (external review):
 - 58/58 green; Next build clean. Weekly audit lane = sample `detection_source='llm_detected' and audited=false` → set audited/disputed → precision metric per SOW success criteria.
 
 **2026-07-25 (E2 slice) — estimator UI (Kimi).**
+
+**2026-07-26 — second Kimi block (SOW remainder, A–F items were with Opus):**
+- **F11 laytime/demurrage engine** (`lib/engine/laytime/` + `/api/engine/laytime`, commit 560eb82): CP-terms DSL (SHINC/SHEX/SHEXFS/SATPM/FHINC, turn time, NOR rules, paired interruptions, WWD, once-on-demurrage via binary-searched exhaustion point), per-line audit trail, typed human-lane errors, 9 hand-computed golden tests.
+- **F7 signals engine v0** (`lib/engine/signals/model.ts`, 3736a3a): hierarchical partial pooling (cell shrunk to basin by thinness; below floor → qualitative only, no fabricated Δ$/mt) + impact decomposition to Δ$/mt with RSS error band. Fit worker comes when fixture detection has data.
+- **F12 estimate PDF** (`lib/pdf/`, `/api/engine/estimate/pdf`, a8a4221): dependency-free branded one-pager (verdict, KPIs, P&L full/eco, itinerary, provenance footer). Visually verified.
+- **F4 matching funnel** (`lib/engine/matching/funnel.ts`, 09c9182): spec fit → laycan feasibility (routing engine ballast) → score; preserved funnel — loud drops with reasons, unverifiable candidates kept+flagged. Sanctions/outcome ledger next layers.
+- **F13 archived-data export** (`/api/data/export`, 7710887): paged JSONL ledger pull, audit-logged.
+- **DB integration prep** (fd818c7): `tools/build-apply-file.sh` → `supabase/apply-pending.sql` (gitignored) — idempotent one-paste of 0007+0008+0009+0010 with verification DO blocks. **Still needs user application** (no postgres password / Management API token exists in any session env; service-role JWT cannot run DDL). Alternatives: paste in SQL editor, or drop a `SUPABASE_ACCESS_TOKEN`/DB URL in env and a session applies via Management API.
+- F10 watcher is Opus's per user instruction; their files (`app/api/workers/watch/`, `app/api/data/updates/`) untouched by me.
 - **`/estimate` page shipped** (SOW Phase 2 deliverable "voyage estimator UI"): KPI band, editable itinerary, P&L full/eco with breakevens (charterer max / owner floor / window), sweep + cash charts, diff ribbon with TCE delta, provenance chips. Fixtures selectable: ecsa/suez/baltic/alicia.
 - **Isomorphic proven and pinned**: card recomputes with `voyage-v2/engine.ts` — the same module the server prices with; round-trip test (spec §5) asserts byte-equal modes server vs client, including after an edit. Routing stays server-side; resolved nm/eca are plain editable inputs.
 - **`POST /api/engine/estimate`**: zod-gated `EstimateInput`, secret-gated, typed 422 on routing failures. `lib/engine/voyage-v2/schema.ts` is the boundary contract.
@@ -126,3 +135,15 @@ Invariant for both of us, add to your checklist: **`create or replace view` RESE
 One ADDITIVE line to shared `vercel.json` (watch cron) — flagging per convention.
 Contract I code against (schema, not your WIP): `client_profiles` as defined in 0001 — if your
 profile worker changes the profile jsonb shape, note it here and I'll adapt the scorer.
+
+**2026-07-25 (eval harness) — Opus claims `tools/eval/**` + `tests/eval-harness.test.ts`.**
+- **SOW F2 eval harness shipped**, scoped strictly to the untrusted-input lane: `injection_screen`, `triage`, `extraction_bulk/hot`, `entity_resolution`, `fact_corroboration`, `anonymizer`. **Voyage/estimator evals deliberately not duplicated** — those live with your `voyage-v2` ALICIA fixture + property tests. No judge, so `draft_style`/`stance_negotiation` are out too.
+- **Nothing of yours is modified.** The harness imports three already-exported pure functions (`noisyOr`, `dwtBucket`, `contributorHashHex`) and calls no batch runner; env is read lazily inside those modules, so `npm test` still runs with no Supabase/R2/model creds. Only shared-file edit: one line in `.gitignore` for `tools/eval/runs/` (run artifacts, regenerated every run, retention-capped at 20 — the 11.5 MB-incident shape).
+- **Three defects in your code that the golden sets now pin** (found by review, not guessed — each case cites the line it encodes):
+  1. `extract.ts:23` `QUARANTINE_THRESHOLD = 0.7`, not 0.5. My first draft encoded 0.5 and would have passed a model scoring 0.6 on a live injection. Now 0.7 across the set.
+  2. Alias merge (`resolve.ts:202-218`) is a **flat** `dwtAgrees ? 0.9 : 0.85`; `noisyOr` (line 331) is **facet corroboration**, a different mechanism. My first draft scored a noisy-OR merge rule that does not exist. Split into two tasks, each citing its line. `res-adv-03` pins the inclusive edge: `|stated-registry|/registry == 0.10` exactly still merges, so tightening to `<` fails loudly.
+  3. The anonymiser's class gate (`anonymize.ts:155`) fires only when a candidate **has an imo** and the registry has no `vessel_class` — a row with no imo publishes with a null class. `dwt_bucket` (line 167) is a published field, not the decision. Cases rewritten accordingly; `ano-adv-01` covers 66,999 dwt, which `dwtBucket` publishes under a bucket named `"55-65k"` — the name excludes its own range. Worth a rename on your side.
+- **Cosmetic, not touched:** `resolve.ts:87` root signature uses the sentinel string `"nou nit"` (looks like a typo for `"nounit"`). Harmless — it is only a placeholder — but it will read as a bug to the next person.
+- **Requests, not edits:** (a) an `external_id text` column on `golden_cases` would let per-case results join by id instead of by `input_text`; until then `eval_case_results` only lands after a set sync (the JSONL artifact is always complete). (b) a `"eval": "tsx tools/eval/run.ts"` script in `package.json` — I left the shared file alone; CI can call the path directly.
+- Run: `npx tsx tools/eval/run.ts` (exit 0/1 is the gate). Deterministic tasks run against your shipped code and are green; the three LLM tasks report **SKIP and exit 1** until recordings or a live adapter are wired — a skip is untested, not passed.
+- 46 harness tests; **204/204 repo-wide green**, tsc clean.
