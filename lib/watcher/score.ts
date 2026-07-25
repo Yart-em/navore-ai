@@ -8,7 +8,12 @@ import type { WatchEvent } from "./detect";
  * never trades the basin.
  */
 
-export const SEND_THRESHOLD = 0.6;
+// A detected event is material by construction (it passed a detector
+// threshold), so the send bar sits where a WATCHED-PORT hit on a minimal event
+// still lands — below it, a real change at a port a desk watches would be
+// silently dropped (the dead-band the sim found). USG-vs-Alexandria separation
+// still holds: a non-hit is 0.05, far under this.
+export const SEND_THRESHOLD = 0.5;
 
 export interface ProfileFootprint {
   deskId: string;
@@ -59,46 +64,60 @@ export function parseProfile(row: {
     tenantId: row.tenant_id,
     lanes,
     watchedPorts: Array.isArray(row.watched_ports) ? row.watched_ports.filter((p): p is string => typeof p === "string") : [],
-    watchedCells: Array.isArray(row.watched_cells) ? row.watched_cells.filter((c): c is number => typeof c === "number") : [],
+    watchedCells: Array.isArray(row.watched_cells) ? row.watched_cells.filter((c): c is number => typeof c === "number" && Number.isInteger(c)) : [],
     activeInquiries: inquiries,
   };
 }
 
 const normPort = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
-function portsTouch(eventPorts: string[], deskPorts: (string | null)[]): boolean {
-  const deskExact = new Set(deskPorts.filter((p): p is string => !!p).map(normPort));
-  const deskRegions = new Set(deskPorts.filter((p): p is string => !!p).map((p) => resolveRegion(p)).filter(Boolean));
-  for (const ep of eventPorts) {
-    if (deskExact.has(normPort(ep))) return true;
-    const r = resolveRegion(ep);
-    if (r && deskRegions.has(r)) return true;
-  }
-  return false;
+/** Exact port-name match — event.portNames (enriched) vs a desk's port texts.
+ *  No region widening here: same-basin-different-port is a weaker, separate
+ *  tier (the sim showed widening inflated the 0.9/0.75 tiers to whole basins). */
+function exactPortHit(eventNames: string[], deskPorts: (string | null)[]): boolean {
+  if (eventNames.length === 0) return false;
+  const desk = new Set(deskPorts.filter((p): p is string => !!p).map(normPort));
+  return eventNames.some((n) => desk.has(normPort(n)));
+}
+
+const basinsOf = (deskPorts: (string | null)[]): Set<string> =>
+  new Set(deskPorts.filter((p): p is string => !!p).map((p) => resolveRegion(p)).filter((r): r is string => !!r));
+
+/** A desk lane BOTH of whose basins the event touches. This is how a route
+ *  event (which carries two regions, no port) reaches a desk that trades the
+ *  lane — the tier that used to be structurally undeliverable. */
+function fullLaneMatch(eventRegions: Set<string>, lanes: ProfileFootprint["lanes"]): boolean {
+  return lanes.some((l) => l.load != null && l.disch != null && eventRegions.has(l.load) && eventRegions.has(l.disch));
 }
 
 /**
  * Base relevance from footprint hit, scaled by event magnitude. Deterministic
- * tiers, strongest hit wins:
- *   active inquiry port   0.9   (this desk has live business there)
- *   watched cell          0.85
- *   watched port          0.75
- *   lane-region touch     0.55  (their basin, not their live business)
- *   nothing               0.05
- * Final = base × (0.6 + 0.4 × magnitude): a big event in your basin outranks
- * a small one, but never reaches into another desk's feed.
+ * tiers, strongest hit wins (matches against ENRICHED port names + regions,
+ * never the raw unlocode):
+ *   active-inquiry exact port   0.90  live business at this exact port
+ *   watched cell                0.85
+ *   full lane match             0.80  event's BOTH basins are a desk lane
+ *                                      (route-risk / canal events land here)
+ *   watched exact port          0.75
+ *   active-inquiry basin        0.65  same basin as live business, other port
+ *   nothing                     0.05
+ * A single-region event on a lane you merely trade no longer auto-qualifies —
+ * that flooded whole-basin desks with single-port noise. Final = base × (0.6 +
+ * 0.4 × magnitude); ceiling is 0.90 (the SOW's "0.93" is aspirational — the
+ * separation, not the exact number, is the contract). A miss is 0.05, always
+ * below SEND_THRESHOLD, so another desk's feed is never reached.
  */
 export function relevance(event: WatchEvent, fp: ProfileFootprint): number {
-  let base = 0.05;
   const inquiryPorts = fp.activeInquiries.flatMap((q) => [q.loadPort, q.dischPort]);
-  if (event.ports.length > 0 && portsTouch(event.ports, inquiryPorts)) base = 0.9;
+  const eventRegions = new Set(event.regions);
+  let base = 0.05;
+
+  if (exactPortHit(event.portNames, inquiryPorts)) base = 0.9;
   else if (event.cellIds.some((c) => fp.watchedCells.includes(c))) base = 0.85;
-  else if (event.ports.length > 0 && portsTouch(event.ports, fp.watchedPorts)) base = 0.75;
-  else {
-    const laneRegions = fp.lanes.flatMap((l) => [l.load, l.disch]).filter((r): r is string => !!r);
-    const eventRegions = event.ports.map((p) => resolveRegion(p)).filter((r): r is string => !!r);
-    if (eventRegions.some((r) => laneRegions.includes(r))) base = 0.55;
-  }
+  else if (fullLaneMatch(eventRegions, fp.lanes)) base = 0.8;
+  else if (exactPortHit(event.portNames, fp.watchedPorts)) base = 0.75;
+  else if ([...basinsOf(inquiryPorts)].some((r) => eventRegions.has(r))) base = 0.65;
+
   return Math.round(base * (0.6 + 0.4 * Math.min(Math.max(event.magnitude, 0), 1)) * 1000) / 1000;
 }
 

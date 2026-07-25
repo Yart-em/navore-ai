@@ -5,19 +5,33 @@ import {
   type WatchEvent, type RiskEventRow, type PortContextRow, type IndexSnapshotRow,
 } from "./detect";
 import {
-  parseProfile, relevance, severity, throttle, inQuietHours,
-  DEFAULT_PREFS, SEND_THRESHOLD, type ProfileFootprint, type ThrottlePrefs,
+  parseProfile, relevance, severity, throttle,
+  SEND_THRESHOLD, type ProfileFootprint, type ThrottlePrefs, DEFAULT_PREFS,
 } from "./score";
+import { enrichEvent, type EnrichMaps } from "./enrich";
 import { firstOrderImpact } from "./impact";
 
 /**
- * F10 watcher — ORCHESTRATOR. Incremental over id cursors, deterministic
- * end-to-end, informational only. Every write error lands in stats (the
- * resolver/anonymizer lesson: a worker that reports success while writing
- * nothing is the worst failure mode in the pipeline).
+ * F10 watcher — ORCHESTRATOR. Deterministic, informational only.
+ *
+ * DETECTION and DELIVERY are decoupled (this is the fix for the review's
+ * "quiet hours drops events forever"):
+ *   - detectAndPersist() reads new source rows past each cursor, enriches
+ *     events with port names + basins, and writes them into `watch_events`.
+ *     The cursor advances on THIS write — detection progress no longer depends
+ *     on whether any desk received anything.
+ *   - deliver() scans NON-EXPIRED watch_events, scores each against every desk,
+ *     and inserts a proactive_update when it's relevant and the throttle allows.
+ *     A delivery the throttle DEFERS (quiet hours / cooldown / cap) is simply
+ *     not inserted this run — the event row still exists, so the next run
+ *     retries it. Deferred means later, not lost.
+ *
+ * Every write error lands in stats: a worker that reports success while writing
+ * nothing is the worst failure mode in the pipeline.
  */
 
 const SOURCE_BATCH = 500;
+const DELIVER_SCAN = 2000; // live events considered per run
 
 export interface WatchStats {
   events_detected: number;
@@ -56,6 +70,23 @@ export function localHourFor(now: Date, tz: string): number {
   }
 }
 
+/** Start-of-day in a desk's tz, as a UTC instant — so the daily cap counts the
+ *  desk's local calendar day, not the UTC one. */
+export function localDayStart(now: Date, tz: string): Date {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hour12: false,
+    }).formatToParts(now);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "0";
+    const localHour = Number(get("hour")) % 24;
+    // subtract the elapsed local hours (+ current UTC minutes/seconds) to reach local midnight
+    const ms = now.getTime() - (localHour * 3600 + now.getUTCMinutes() * 60 + now.getUTCSeconds()) * 1000 - now.getUTCMilliseconds();
+    return new Date(ms);
+  } catch {
+    const d = new Date(now); d.setUTCHours(0, 0, 0, 0); return d;
+  }
+}
+
 function titleFor(e: WatchEvent): string {
   switch (e.topic) {
     case "risk_event": return `Route risk: ${e.facts.event_type} (severity ${e.facts.severity})`;
@@ -90,66 +121,269 @@ function bodyFor(e: WatchEvent, corrLabel: string, impactLine: string | null): s
   return lines.join(" ");
 }
 
-async function detectAll(db: ReturnType<typeof supabaseAdmin>, cursors: CursorMap, stats: WatchStats): Promise<{ events: WatchEvent[]; next: CursorMap }> {
-  const events: WatchEvent[] = [];
+// ---------------------------------------------------------------------------
+// enrichment maps — one fetch per run, so the scorer sees names + basins
+// ---------------------------------------------------------------------------
+async function buildEnrichMaps(db: ReturnType<typeof supabaseAdmin>, events: WatchEvent[], stats: WatchStats): Promise<EnrichMaps> {
+  const codes = new Set<string>();
+  const routeIds = new Set<number>();
+  const cellIds = new Set<number>();
+  for (const e of events) {
+    e.ports.forEach((c) => codes.add(c));
+    e.routeIds.forEach((r) => routeIds.add(r));
+    e.cellIds.forEach((c) => cellIds.add(c));
+  }
+  const ports = new Map<string, { name: string; region: string | null }>();
+  const routes = new Map<number, { loadRegion: string | null; dischRegion: string | null }>();
+  const cellRoute = new Map<number, number>();
+
+  if (codes.size > 0) {
+    const { data, error } = await db.from("ports").select("unlocode, name, region_id, regions(name)").in("unlocode", [...codes]);
+    if (error) stats.errors.push(`ports enrich: ${error.message}`);
+    for (const p of data ?? []) {
+      const region = (p as { regions?: { name?: string } | null }).regions?.name ?? null;
+      ports.set(p.unlocode, { name: p.name, region });
+    }
+  }
+  // route → both basin names (needs a two-hop join; do it explicitly for clarity)
+  const routeIdList = [...routeIds];
+  const cellIdList = [...cellIds];
+  if (cellIdList.length > 0) {
+    const { data, error } = await db.from("market_cells").select("id, route_id").in("id", cellIdList);
+    if (error) stats.errors.push(`market_cells enrich: ${error.message}`);
+    for (const c of data ?? []) if (c.route_id != null) { cellRoute.set(c.id, c.route_id); routeIds.add(c.route_id); }
+  }
+  const allRouteIds = [...routeIds];
+  if (allRouteIds.length > 0) {
+    const { data, error } = await db
+      .from("routes")
+      .select("id, load:load_region_id(name), disch:disch_region_id(name)")
+      .in("id", allRouteIds);
+    if (error) stats.errors.push(`routes enrich: ${error.message}`);
+    for (const r of data ?? []) {
+      const load = (r as { load?: { name?: string } | null }).load?.name ?? null;
+      const disch = (r as { disch?: { name?: string } | null }).disch?.name ?? null;
+      routes.set(r.id, { loadRegion: load, dischRegion: disch });
+    }
+  }
+  void routeIdList;
+  return { ports, routes, cellRoute };
+}
+
+// ---------------------------------------------------------------------------
+// PHASE 1 — detect new source rows and persist durable watch_events
+// ---------------------------------------------------------------------------
+async function detectAndPersist(db: ReturnType<typeof supabaseAdmin>, stats: WatchStats): Promise<void> {
+  const cursors = await loadCursors(db);
   const next: CursorMap = { ...cursors };
+  const raw: WatchEvent[] = [];
 
   const { data: risks, error: riskErr } = await db
     .from("route_risk_events").select("id, route_id, event_type, severity, source, effective_at, expires_at")
     .gt("id", cursors.route_risk_events).order("id", { ascending: true }).limit(SOURCE_BATCH);
   if (riskErr) stats.errors.push(`route_risk_events fetch: ${riskErr.message}`);
-  if (risks?.length) {
-    events.push(...detectRiskEvents(risks as RiskEventRow[]));
-    next.route_risk_events = risks[risks.length - 1].id;
-  }
+  if (risks?.length) { raw.push(...detectRiskEvents(risks as RiskEventRow[])); next.route_risk_events = risks[risks.length - 1].id; }
 
   const { data: pcs, error: pcErr } = await db
     .from("port_context").select("id, port_unlocode, as_of, war_risk_level, congestion_days, da_estimate_usd, da_source")
     .gt("id", cursors.port_context).order("id", { ascending: true }).limit(SOURCE_BATCH);
   if (pcErr) stats.errors.push(`port_context fetch: ${pcErr.message}`);
   for (const row of (pcs ?? []) as PortContextRow[]) {
-    // previous snapshot for the same port BEFORE this row (by as_of, then id)
     const { data: prevRows, error: prevErr } = await db
       .from("port_context").select("id, port_unlocode, as_of, war_risk_level, congestion_days, da_estimate_usd, da_source")
       .eq("port_unlocode", row.port_unlocode).lt("as_of", row.as_of)
       .order("as_of", { ascending: false }).limit(1);
     if (prevErr) { stats.errors.push(`port_context prev ${row.port_unlocode}: ${prevErr.message}`); continue; }
-    events.push(...detectPortContextChanges((prevRows?.[0] as PortContextRow) ?? null, row));
+    raw.push(...detectPortContextChanges((prevRows?.[0] as PortContextRow) ?? null, row));
     next.port_context = Math.max(next.port_context, row.id);
   }
 
   const { data: snaps, error: snapErr } = await db
-    .from("market_index_snapshots").select("id, market_cell_id, computed_at, level, n_contributors, is_published")
+    .from("market_index_snapshots").select("id, market_cell_id, computed_at, level, n_contributors, is_published, grain")
     .gt("id", cursors.market_index_snapshots).eq("is_published", true)
     .order("id", { ascending: true }).limit(SOURCE_BATCH);
   if (snapErr) stats.errors.push(`market_index_snapshots fetch: ${snapErr.message}`);
   for (const snap of (snaps ?? []) as IndexSnapshotRow[]) {
     const { data: trail, error: trailErr } = await db
-      .from("market_index_snapshots").select("id, market_cell_id, computed_at, level, n_contributors, is_published")
-      .eq("market_cell_id", snap.market_cell_id).eq("is_published", true).lt("id", snap.id)
+      .from("market_index_snapshots").select("id, market_cell_id, computed_at, level, n_contributors, is_published, grain")
+      .eq("market_cell_id", snap.market_cell_id).eq("is_published", true).eq("grain", snap.grain ?? "cell").lt("id", snap.id)
       .order("id", { ascending: false }).limit(12);
     if (trailErr) { stats.errors.push(`snapshot trail cell ${snap.market_cell_id}: ${trailErr.message}`); continue; }
     const ev = detectCellMove(((trail ?? []) as IndexSnapshotRow[]).reverse(), snap);
-    if (ev) events.push(ev);
+    if (ev) raw.push(ev);
     next.market_index_snapshots = Math.max(next.market_index_snapshots, snap.id);
   }
 
-  return { events, next };
+  stats.events_detected = raw.length;
+  if (raw.length === 0) return;
+
+  const maps = await buildEnrichMaps(db, raw, stats);
+  const rows = raw.map((e0) => {
+    const e = enrichEvent(e0, maps);
+    return {
+      event_key: e.eventKey, topic: e.topic,
+      ports: e.ports, port_names: e.portNames, regions: e.regions,
+      cell_ids: e.cellIds, route_ids: e.routeIds,
+      magnitude: e.magnitude, corroboration: e.corroboration,
+      facts: e.facts, source_refs: e.sourceRefs,
+    };
+  });
+  // Idempotent on event_key: a re-detected row (cursor didn't advance last run)
+  // collides and is ignored, not duplicated.
+  const { error: insErr } = await db.from("watch_events").upsert(rows, { onConflict: "event_key", ignoreDuplicates: true });
+  if (insErr) { stats.errors.push(`watch_events insert: ${insErr.message}`); return; }
+
+  // Cursors advance only now that the events are durably stored, and only if no
+  // detection error occurred (a failed source fetch retries its window).
+  if (stats.errors.length === 0) {
+    for (const source of Object.keys(next)) {
+      if (next[source] !== cursors[source]) await saveCursor(db, source, next[source], stats);
+    }
+  } else {
+    stats.warnings.push("cursors NOT advanced due to detection errors — next run retries this window");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PHASE 2 — deliver live events to desks (retryable; defer ≠ drop)
+// ---------------------------------------------------------------------------
+interface WatchEventRow {
+  id: number; event_key: string; topic: string; port_names: string[]; regions: string[];
+  cell_ids: number[]; route_ids: number[]; magnitude: number;
+  corroboration: { nSources: number; singleSource: boolean }; facts: Record<string, string | number | null>;
+  source_refs: Record<string, unknown>;
+}
+
+function toWatchEvent(r: WatchEventRow): WatchEvent {
+  return {
+    topic: r.topic as WatchEvent["topic"], eventKey: r.event_key,
+    ports: [], portNames: r.port_names ?? [], regions: r.regions ?? [],
+    cellIds: r.cell_ids ?? [], routeIds: r.route_ids ?? [],
+    magnitude: Number(r.magnitude), corroboration: r.corroboration,
+    facts: r.facts, sourceRefs: r.source_refs,
+  };
 }
 
 function prefsFor(rows: { topic: string; muted: boolean; cooldown_hours: number; daily_cap: number; quiet_from: number | null; quiet_to: number | null; tz: string }[] | null, topic: string): { prefs: ThrottlePrefs; tz: string } {
   const exact = rows?.find((r) => r.topic === topic) ?? rows?.find((r) => r.topic === "*");
   if (!exact) return { prefs: DEFAULT_PREFS, tz: "UTC" };
   return {
-    prefs: {
-      muted: exact.muted,
-      cooldownHours: Number(exact.cooldown_hours),
-      dailyCap: exact.daily_cap,
-      quietFrom: exact.quiet_from,
-      quietTo: exact.quiet_to,
-    },
+    prefs: { muted: exact.muted, cooldownHours: Number(exact.cooldown_hours), dailyCap: exact.daily_cap, quietFrom: exact.quiet_from, quietTo: exact.quiet_to },
     tz: exact.tz || "UTC",
   };
+}
+
+/** stem quantity from a desk's first active inquiry, for personalized impact. */
+function stemOf(fp: ProfileFootprint): number | null {
+  for (const q of fp.activeInquiries) {
+    const anyQ = q as unknown as { qty?: unknown; quantity?: unknown };
+    for (const v of [anyQ.qty, anyQ.quantity]) if (typeof v === "number" && v > 0) return v;
+  }
+  return null;
+}
+
+async function deliver(db: ReturnType<typeof supabaseAdmin>, now: Date, stats: WatchStats): Promise<void> {
+  const { data: eventRows, error: evErr } = await db
+    .from("watch_events")
+    .select("id, event_key, topic, port_names, regions, cell_ids, route_ids, magnitude, corroboration, facts, source_refs")
+    .gt("expires_at", now.toISOString())
+    .order("id", { ascending: true }).limit(DELIVER_SCAN);
+  if (evErr) { stats.errors.push(`watch_events fetch: ${evErr.message}`); return; }
+  const events = ((eventRows ?? []) as WatchEventRow[]).map(toWatchEvent);
+  const eventById = new Map(((eventRows ?? []) as WatchEventRow[]).map((r) => [r.event_key, r.id]));
+  if (events.length === 0) return;
+
+  const { data: profileRows, error: profErr } = await db
+    .from("client_profiles").select("desk_id, tenant_id, lanes, watched_ports, watched_cells, active_inquiries");
+  if (profErr) stats.errors.push(`client_profiles fetch: ${profErr.message}`);
+  const profiles: ProfileFootprint[] = (profileRows ?? []).map(parseProfile);
+  if (events.length > 0 && profiles.length === 0) {
+    stats.warnings.push("live events exist but ZERO client profiles — nobody to notify; is the profile worker running?");
+  }
+
+  for (const fp of profiles) {
+    stats.desks_scored++;
+    // Which of these events has this desk already been delivered? (one query)
+    const { data: doneRows, error: doneErr } = await db
+      .from("proactive_updates").select("event_key").eq("desk_id", fp.deskId)
+      .in("event_key", events.map((e) => e.eventKey));
+    if (doneErr) { stats.errors.push(`delivered-set ${fp.deskId}: ${doneErr.message}`); continue; }
+    const already = new Set((doneRows ?? []).map((r) => r.event_key));
+
+    const { data: prefRows, error: prefErr } = await db
+      .from("watch_prefs").select("topic, muted, cooldown_hours, daily_cap, quiet_from, quiet_to, tz").eq("desk_id", fp.deskId);
+    if (prefErr) { stats.errors.push(`watch_prefs ${fp.deskId}: ${prefErr.message}`); continue; }
+
+    const relevant = events.filter((e) => !already.has(e.eventKey) && relevance(e, fp) >= SEND_THRESHOLD);
+    for (const e of events) if (!already.has(e.eventKey) && relevance(e, fp) < SEND_THRESHOLD) stats.suppressed.below_threshold++;
+    if (relevant.length === 0) continue;
+
+    // daily-cap denominator, in the desk's local day (fall back to the default tz)
+    const { tz: deskTz } = prefsFor(prefRows ?? null, "*");
+    const dayStart = localDayStart(now, deskTz);
+    const { count: sentToday, error: cntErr } = await db
+      .from("proactive_updates").select("id", { count: "exact", head: true })
+      .eq("desk_id", fp.deskId).gte("created_at", dayStart.toISOString());
+    if (cntErr) { stats.errors.push(`sent-today ${fp.deskId}: ${cntErr.message}`); continue; }
+    let sentSoFar = sentToday ?? 0;
+
+    // Deliver most-relevant first so the cap spends on what matters most.
+    relevant.sort((a, b) => relevance(b, fp) - relevance(a, fp));
+    // Cooldown is keyed by SUBJECT (this port / this cell), not bare topic —
+    // otherwise a Santos change would be silenced for 6h just because an
+    // Alexandria change of the same topic went out first. Same subject
+    // re-alerting (Alexandria again tomorrow) still cools down. Tracked
+    // within the run too, so we never read back a row we just inserted.
+    const sentSubjectAt = new Map<string, Date>();
+
+    for (const e of relevant) {
+      const { prefs, tz } = prefsFor(prefRows ?? null, e.topic);
+      const subj = subjectKey(e);
+      let lastAt = subj !== null ? (sentSubjectAt.get(subj) ?? null) : null;
+      if (!lastAt && subj !== null) {
+        const { data: lastRows } = await db
+          .from("proactive_updates").select("created_at").eq("desk_id", fp.deskId)
+          .like("event_key", `${subj}:%`).order("created_at", { ascending: false }).limit(1);
+        lastAt = lastRows?.[0] ? new Date(lastRows[0].created_at) : null;
+      }
+      const decision = throttle({ prefs, lastSameTopicAt: lastAt, sentToday: sentSoFar, now, localHour: localHourFor(now, tz) });
+      if (!decision.send) { stats.suppressed[decision.reason]++; continue; } // deferred: event row persists, retried next run
+
+      const sev = severity(e);
+      const impact = firstOrderImpact(e, stemOf(fp));
+      const impactLine = impact
+        ? `First-order impact ≈ ${impact.direction === "cost_up" ? "+" : "−"}$${impact.delta_usd_per_mt}/mt (${impact.basis}${impact.assumed.length ? `; assumed: ${impact.assumed.join(", ")}` : ""}).`
+        : null;
+
+      const { error: insErr } = await db.from("proactive_updates").insert({
+        tenant_id: fp.tenantId, desk_id: fp.deskId, watch_event_id: eventById.get(e.eventKey) ?? null,
+        topic: e.topic, event_key: e.eventKey, title: titleFor(e), body: bodyFor(e, sev.label, impactLine),
+        severity: sev.level, corroboration: { n_sources: e.corroboration.nSources, single_source: e.corroboration.singleSource, label: sev.label },
+        relevance: relevance(e, fp), impact, source_refs: e.sourceRefs,
+      });
+      if (insErr) {
+        if (insErr.code === "23505") { stats.suppressed.duplicate++; continue; } // concurrent run beat us
+        stats.errors.push(`insert ${e.eventKey} → desk ${fp.deskId}: ${insErr.message}`);
+        continue;
+      }
+      stats.sent++;
+      sentSoFar++;
+      const subj2 = subjectKey(e);
+      if (subj2 !== null) sentSubjectAt.set(subj2, now);
+    }
+  }
+}
+
+/**
+ * Cooldown subject = topic + the port/cell it concerns, taken from the stable
+ * `event_key` prefix (`port_congestion:EGALY:123` → `port_congestion:EGALY`).
+ * Risk events have no recurring subject (each is a unique row) so they return
+ * null — cooldown never silences a distinct risk event, only dedupe applies.
+ */
+function subjectKey(e: WatchEvent): string | null {
+  if (e.topic === "risk_event") return null;
+  const parts = e.eventKey.split(":");
+  return parts.length >= 2 ? parts.slice(0, -1).join(":") : null;
 }
 
 export async function runWatchBatch(now = new Date()): Promise<WatchStats> {
@@ -160,87 +394,8 @@ export async function runWatchBatch(now = new Date()): Promise<WatchStats> {
     warnings: [], errors: [],
   };
 
-  const cursors = await loadCursors(db);
-  const { events, next } = await detectAll(db, cursors, stats);
-  stats.events_detected = events.length;
-
-  const { data: profileRows, error: profErr } = await db
-    .from("client_profiles").select("desk_id, tenant_id, lanes, watched_ports, watched_cells, active_inquiries");
-  if (profErr) stats.errors.push(`client_profiles fetch: ${profErr.message}`);
-  const profiles: ProfileFootprint[] = (profileRows ?? []).map(parseProfile);
-  if (events.length > 0 && profiles.length === 0) {
-    stats.warnings.push("events detected but ZERO client profiles exist — nobody to notify; is the profile worker running?");
-  }
-
-  for (const fp of profiles) {
-    stats.desks_scored++;
-    const { data: prefRows, error: prefErr } = await db
-      .from("watch_prefs").select("topic, muted, cooldown_hours, daily_cap, quiet_from, quiet_to, tz")
-      .eq("desk_id", fp.deskId);
-    if (prefErr) { stats.errors.push(`watch_prefs ${fp.deskId}: ${prefErr.message}`); continue; }
-
-    // one day-count per desk per run — cheap and race-tolerant (cap is a courtesy, not a ledger)
-    const dayStart = new Date(now); dayStart.setUTCHours(0, 0, 0, 0);
-    const { count: sentToday, error: cntErr } = await db
-      .from("proactive_updates").select("id", { count: "exact", head: true })
-      .eq("desk_id", fp.deskId).gte("created_at", dayStart.toISOString());
-    if (cntErr) { stats.errors.push(`sent-today count ${fp.deskId}: ${cntErr.message}`); continue; }
-    let sentSoFar = sentToday ?? 0;
-
-    for (const event of events) {
-      const score = relevance(event, fp);
-      if (score < SEND_THRESHOLD) { stats.suppressed.below_threshold++; continue; }
-
-      const { prefs, tz } = prefsFor(prefRows ?? null, event.topic);
-      const { data: lastRows } = await db
-        .from("proactive_updates").select("created_at")
-        .eq("desk_id", fp.deskId).eq("topic", event.topic)
-        .order("created_at", { ascending: false }).limit(1);
-      const lastSameTopicAt = lastRows?.[0] ? new Date(lastRows[0].created_at) : null;
-
-      const decision = throttle({
-        prefs, lastSameTopicAt, sentToday: sentSoFar, now, localHour: localHourFor(now, tz),
-      });
-      if (!decision.send) { stats.suppressed[decision.reason]++; continue; }
-
-      const sev = severity(event);
-      const impact = firstOrderImpact(event, null);
-      const impactLine = impact
-        ? `First-order impact ≈ ${impact.direction === "cost_up" ? "+" : "−"}$${impact.delta_usd_per_mt}/mt (${impact.basis}${impact.assumed.length ? `; assumed: ${impact.assumed.join(", ")}` : ""}).`
-        : null;
-
-      const { error: insErr } = await db.from("proactive_updates").insert({
-        tenant_id: fp.tenantId,
-        desk_id: fp.deskId,
-        topic: event.topic,
-        event_key: event.eventKey,
-        title: titleFor(event),
-        body: bodyFor(event, sev.label, impactLine),
-        severity: sev.level,
-        corroboration: { n_sources: event.corroboration.nSources, single_source: event.corroboration.singleSource, label: sev.label },
-        relevance: score,
-        impact,
-        source_refs: event.sourceRefs,
-      });
-      if (insErr) {
-        if (insErr.code === "23505") { stats.suppressed.duplicate++; continue; } // already told this desk
-        stats.errors.push(`insert ${event.eventKey} → desk ${fp.deskId}: ${insErr.message}`);
-        continue;
-      }
-      stats.sent++;
-      sentSoFar++;
-    }
-  }
-
-  // Cursors advance ONLY when this run produced no write errors: a failed
-  // insert must be retryable, not skipped forever (nothing silently dropped).
-  if (stats.errors.length === 0) {
-    for (const source of Object.keys(next)) {
-      if (next[source] !== cursors[source]) await saveCursor(db, source, next[source], stats);
-    }
-  } else {
-    stats.warnings.push("cursors NOT advanced due to errors — next run retries this window");
-  }
+  await detectAndPersist(db, stats);
+  await deliver(db, now, stats);
 
   await appendAuditLog(db, "worker:watch", { stats });
   return stats;

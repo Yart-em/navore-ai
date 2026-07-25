@@ -34,9 +34,11 @@ export function firstOrderImpact(event: WatchEvent, stemMt: number | null): Impa
   if (event.topic === "port_da") {
     const delta = typeof event.facts.delta_usd === "number" ? event.facts.delta_usd : null;
     if (delta == null || delta === 0) return null;
+    const perMt = Math.round((Math.abs(delta) / qty) * 100) / 100;
+    if (perMt === 0) return null; // sub-cent on this stem — "$0/mt" is noise, not a fact
     return {
       method: "first-order",
-      delta_usd_per_mt: Math.round((Math.abs(delta) / qty) * 100) / 100,
+      delta_usd_per_mt: perMt,
       direction: delta > 0 ? "cost_up" : "cost_down",
       basis: `DA change $${Math.abs(delta).toLocaleString("en-US")} ÷ ${qty.toLocaleString("en-US")} mt`,
       assumed,

@@ -31,6 +31,17 @@ export async function POST(req: NextRequest) {
   if (!b || typeof b.desk_id !== "string" || typeof b.topic !== "string" || !TOPICS.has(b.topic)) {
     return NextResponse.json({ error: `desk_id and topic (one of ${[...TOPICS].join(", ")}) required` }, { status: 400 });
   }
+
+  // The desk MUST belong to the caller's tenant. RLS `with check` also enforces
+  // this, but checking here turns a would-be cross-tenant write into a clean
+  // 403 instead of leaning on a policy violation surfacing as a 500 — and makes
+  // the security boundary explicit at the edge. (A tenant muting another
+  // tenant's desk was a real hole before the desks-subquery was added to 0011.)
+  const { data: desk, error: deskErr } = await auth.db
+    .from("desks").select("id").eq("id", b.desk_id).maybeSingle();
+  if (deskErr) return NextResponse.json({ error: deskErr.message }, { status: 500 });
+  if (!desk) return NextResponse.json({ error: "desk not found in your tenant" }, { status: 403 });
+
   const hour = (v: unknown): number | null =>
     typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 23 ? v : null;
 
@@ -48,6 +59,11 @@ export async function POST(req: NextRequest) {
   };
 
   const { error } = await auth.db.from("watch_prefs").upsert(row, { onConflict: "desk_id,topic" });
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    // RLS with-check violation → 403, not a 500 (belt-and-suspenders behind the
+    // desk check above, for the race where a desk moves tenants mid-request).
+    const status = error.code === "42501" || /row-level security/i.test(error.message) ? 403 : 500;
+    return NextResponse.json({ error: error.message }, { status });
+  }
   return NextResponse.json({ status: "ok", row });
 }

@@ -24,8 +24,17 @@ export interface WatchEvent {
   topic: WatchTopic;
   /** Stable dedupe key — a desk must never be told the same thing twice. */
   eventKey: string;
-  /** Ports (unlocode or name) this event touches — scorer matches footprints. */
+  /** Ports (UN/LOCODE) this event touches — detector output. */
   ports: string[];
+  /**
+   * Human port names + basins the event touches. Detectors leave these EMPTY;
+   * the orchestrator fills them from the ports/routes tables before scoring
+   * (a port row knows its name and region, a route knows its two basins). The
+   * scorer matches against these, never the raw unlocode — desks write
+   * "Alexandria", not "EGALY". [enrichment layer]
+   */
+  portNames: string[];
+  regions: string[];
   /** Market cells this event touches. */
   cellIds: number[];
   /** Route (trade-lane) ids this event touches. */
@@ -41,7 +50,8 @@ export interface WatchEvent {
 
 // ---------- thresholds (pinned by tests) ----------
 export const CONGESTION_MIN_DELTA_DAYS = 2;
-export const CONGESTION_MIN_RATIO = 1.5; // or ≥50% up / ≤2/3 down
+export const CONGESTION_MIN_RATIO = 1.5;      // ≥50% up / ≤2/3 down (small-base gate)
+export const CONGESTION_ABS_ESCALATION = 5;   // |Δ|≥5 days fires regardless of ratio
 export const DA_MIN_RATIO_DELTA = 0.15;  // ±15%
 export const CELL_MOVE_MIN_SIGMA = 1.0;
 export const CELL_MOVE_MIN_HISTORY = 4;  // trailing snapshots before σ is meaningful
@@ -63,6 +73,7 @@ export function detectRiskEvents(rows: RiskEventRow[]): WatchEvent[] {
     topic: "risk_event",
     eventKey: `risk_event:${r.id}`,
     ports: [],
+    portNames: [], regions: [],
     cellIds: [],
     routeIds: r.route_id != null ? [r.route_id] : [],
     magnitude: Math.min(Math.max(r.severity, 0), 3) / 3,
@@ -105,11 +116,17 @@ export function detectPortContextChanges(prev: PortContextRow | null, curr: Port
   if (prev.congestion_days != null && curr.congestion_days != null) {
     const d = curr.congestion_days - prev.congestion_days;
     const ratio = prev.congestion_days > 0 ? curr.congestion_days / prev.congestion_days : Infinity;
-    if (Math.abs(d) >= CONGESTION_MIN_DELTA_DAYS && (ratio >= CONGESTION_MIN_RATIO || ratio <= 1 / CONGESTION_MIN_RATIO)) {
+    // Ratio gate catches proportional moves off a small base; the absolute
+    // escalation catches big operational jumps off a HIGH base (20→29 days is
+    // only +45% but +9 waiting days — material, and the ratio gate misses it).
+    const ratioFires = Math.abs(d) >= CONGESTION_MIN_DELTA_DAYS && (ratio >= CONGESTION_MIN_RATIO || ratio <= 1 / CONGESTION_MIN_RATIO);
+    const absFires = Math.abs(d) >= CONGESTION_ABS_ESCALATION;
+    if (ratioFires || absFires) {
       out.push({
         topic: "port_congestion",
         eventKey: `port_congestion:${curr.port_unlocode}:${curr.id}`,
         ports: [curr.port_unlocode],
+        portNames: [], regions: [],
         cellIds: [], routeIds: [],
         magnitude: Math.min(Math.abs(d) / 10, 1),
         corroboration: corr,
@@ -126,6 +143,7 @@ export function detectPortContextChanges(prev: PortContextRow | null, curr: Port
         topic: "port_da",
         eventKey: `port_da:${curr.port_unlocode}:${curr.id}`,
         ports: [curr.port_unlocode],
+        portNames: [], regions: [],
         cellIds: [], routeIds: [],
         magnitude: Math.min(Math.abs(ratioDelta) / 0.5, 1),
         corroboration: corr,
@@ -140,6 +158,7 @@ export function detectPortContextChanges(prev: PortContextRow | null, curr: Port
       topic: "port_restriction",
       eventKey: `port_restriction:${curr.port_unlocode}:${curr.id}`,
       ports: [curr.port_unlocode],
+      portNames: [], regions: [],
       cellIds: [], routeIds: [],
       magnitude: Math.min(Math.abs(curr.war_risk_level - prev.war_risk_level) / 3, 1),
       corroboration: corr,
@@ -160,17 +179,24 @@ export interface IndexSnapshotRow {
   level: number | null;
   n_contributors: number | null;
   is_published: boolean;
+  /** cell | route | basin | class — levels differ by MAGNITUDE across grains. */
+  grain: string | null;
 }
 
 /**
- * z-score of the latest PUBLISHED level against the port's own trailing window.
+ * z-score of the latest PUBLISHED level against the cell's own trailing window.
  * Below CELL_MOVE_MIN_HISTORY priors, or with σ = 0, there is no move to
  * report — a flat series jumping once is exactly what we want to catch, but a
  * two-point series is noise wearing a trend costume.
+ *
+ * The trailing window is filtered to the LATEST row's grain: one market_cell_id
+ * can be published at cell grain when contributors are thick and basin grain
+ * when they thin out, and a basin level is a different magnitude — pooling them
+ * inflates σ and hides real cell moves (or manufactures fake ones).
  */
 export function detectCellMove(trailing: IndexSnapshotRow[], latest: IndexSnapshotRow): WatchEvent | null {
   if (!latest.is_published || latest.level == null) return null;
-  const priors = trailing.filter((s) => s.is_published && s.level != null && s.id !== latest.id);
+  const priors = trailing.filter((s) => s.is_published && s.level != null && s.id !== latest.id && s.grain === latest.grain);
   if (priors.length < CELL_MOVE_MIN_HISTORY) return null;
   const vals = priors.map((s) => s.level as number);
   const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
@@ -192,6 +218,7 @@ function cellMoveEvent(latest: IndexSnapshotRow, mean: number, z: number | null,
     topic: "cell_move",
     eventKey: `cell_move:${latest.market_cell_id}:${latest.id}`,
     ports: [],
+    portNames: [], regions: [],
     cellIds: [latest.market_cell_id],
     routeIds: [],
     magnitude,
