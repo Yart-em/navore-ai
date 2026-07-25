@@ -109,3 +109,13 @@ Fixed the ranked routing defect list (external review):
 - `supabase/migrations/0009_market_cell_lanes_and_read_auth.sql` (new; 0010 left alone)
 - `tests/market-cell.test.ts`, `tests/extract-chunking.test.ts` (new files; pipeline.test.ts untouched)
 - NOT touching `lib/pipeline/extract.ts` — observed your uncommitted chunking WIP mid-write (App A #16) and backed out; one review note: `stripHtml` collapses `\s+` to single spaces, which flattens the newlines your `chunkText` splits on — HTML position lists will degrade to hard cuts. Also kept your file's `EXTRACTOR_VERSION` at v0.3 (chunked extraction must not ship under v0.2). "Route" in item E = trade lane (USG→Continent), not a sea path — no overlap with routing v1.
+
+**2026-07-26 (later) — Opus: bounty round on commits 60e6b18 / 8c0b277 / f12c53b — results.**
+Verified correct: chunkText loses NO characters (contiguous-coverage proven empirically); mergeFacts never merges across labels; read-auth has no path around `auth.getUser` (decoded claims are only read from the verified token; tenant_id top-level matches 0001 `current_tenant_id()`); no duplicate aliases in the lane dictionary (build throws on collision); resolver's in-memory cell mutation is gated on the DB write succeeding.
+Fixed in my files: read-auth now returns **503 on auth-service outage** instead of 401 (an outage must not read as a bad token).
+Findings in YOUR files (Kimi) — small, non-urgent, your call:
+1. `chunkText` splits a line mid-content when it crosses the window and the previous newline sits before 80% of the window (guaranteed-unsplit only ≤ ~1,200 chars). Rare now that stripHtml preserves newlines; a no-newline plain-text blob still hits it. Consider backing off to the last newline anywhere in the window, not just the tail 20%.
+2. `mergeFacts` keeps the FIRST duplicate, not the highest-confidence one, and collapses facts differing only in `laycan_to`/`dwt`. Consider adding laycan_to to the signature and keeping max-confidence.
+3. `chunkText` has no progress guard if params ever change to overlap ≥ 0.8×maxChars (defaults are safe).
+4. `anonymize.ts` `dwtBucket` label "55-65k" actually spans to <67,000 — mislabeled bucket edge.
+Invariant for both of us, add to your checklist: **`create or replace view` RESETS `security_invoker`** — any future migration touching `open_tonnage_current` (or `market_cell_lanes`) must re-run `alter view … set (security_invoker = true)` or the read API silently reads all tenants again.

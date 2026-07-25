@@ -72,8 +72,22 @@ export async function authenticateRead(authorization: string | null): Promise<Re
     global: { headers: { Authorization: `Bearer ${token}` } },
   });
 
-  const { data, error } = await db.auth.getUser(token); // signature + expiry verified by Supabase Auth
-  if (error || !data?.user) return { ok: false, status: 401, error: "invalid or expired token" };
+  // Signature + expiry verified by Supabase Auth. An UNREACHABLE auth service
+  // is a 503, never a 401 — an outage must not read as "your token is bad"
+  // (clients would log users out / drop sessions in response to our downtime).
+  let userOk = false;
+  try {
+    const { data, error } = await db.auth.getUser(token);
+    if (error) {
+      const retryable = error.name === "AuthRetryableFetchError" || (typeof error.status === "number" && error.status >= 500);
+      if (retryable) return { ok: false, status: 503, error: "auth service unreachable — retry" };
+      return { ok: false, status: 401, error: "invalid or expired token" };
+    }
+    userOk = Boolean(data?.user);
+  } catch {
+    return { ok: false, status: 503, error: "auth service unreachable — retry" };
+  }
+  if (!userOk) return { ok: false, status: 401, error: "invalid or expired token" };
 
   const claims = parseJwtClaims(token);
   const tenantId = typeof claims?.tenant_id === "string" && claims.tenant_id ? claims.tenant_id : null;
