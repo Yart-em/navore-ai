@@ -101,3 +101,11 @@ Fixed the ranked routing defect list (external review):
 - **`POST /api/engine/estimate`**: zod-gated `EstimateInput`, secret-gated, typed 422 on routing failures. `lib/engine/voyage-v2/schema.ts` is the boundary contract.
 - 59/59 green; build clean; smoke: page 200, API 401/no-secret.
 - Remaining E2 (chat-native, needs F14): `estimate_revisions` immutable chain, edit classification (source/vessel/market/preference/scenario) → sources + golden cases + assumption-bias priors.
+
+**2026-07-26 — Opus session: CLAIMING files for SOW items D (read-API auth) + E (market_cell lanes). Do not edit these until this entry is struck:**
+- `app/api/data/open-tonnage/route.ts` (JWT → RLS-scoped client, drops x-tenant-id)
+- `lib/read-auth.ts` (new), `lib/market-cells.ts` (new)
+- `lib/pipeline/resolve.ts` §1b only (lane-level cell resolution; rest of file untouched)
+- `supabase/migrations/0009_market_cell_lanes_and_read_auth.sql` (new; 0010 left alone)
+- `tests/market-cell.test.ts`, `tests/extract-chunking.test.ts` (new files; pipeline.test.ts untouched)
+- NOT touching `lib/pipeline/extract.ts` — observed your uncommitted chunking WIP mid-write (App A #16) and backed out; one review note: `stripHtml` collapses `\s+` to single spaces, which flattens the newlines your `chunkText` splits on — HTML position lists will degrade to hard cuts. Also kept your file's `EXTRACTOR_VERSION` at v0.3 (chunked extraction must not ship under v0.2). "Route" in item E = trade lane (USG→Continent), not a sea path — no overlap with routing v1.
