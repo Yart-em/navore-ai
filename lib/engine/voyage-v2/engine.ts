@@ -215,6 +215,33 @@ export function sweep(st: EstimateInput): { pts: SweepPoint[]; best: SweepPoint 
   return { pts: out, best: out[bestI] };
 }
 
+/**
+ * Sensitivity grid (spec §3, always computed): TCE across freight ±10% ×
+ * bunker ±15%, best mode per cell. This is what powers the signals-engine
+ * stance ("waiting is priced") with exact numbers.
+ */
+export function sensitivityGrid(
+  st: EstimateInput,
+  opts: { freightSteps?: number[]; bunkerSteps?: number[] } = {},
+): { freightPct: number[]; bunkerPct: number[]; tce: number[][] } {
+  const freightPct = opts.freightSteps ?? [-10, -5, 0, 5, 10];
+  const bunkerPct = opts.bunkerSteps ?? [-15, -7.5, 0, 7.5, 15];
+  const tce = freightPct.map((fp) =>
+    bunkerPct.map((bp) => {
+      const variant: EstimateInput = {
+        ...st,
+        c: st.c.basis === "lumpsum"
+          ? { ...st.c, lumpsum: st.c.lumpsum * (1 + fp / 100) }
+          : { ...st.c, freight: st.c.freight * (1 + fp / 100) },
+        b: { pFo: st.b.pFo * (1 + bp / 100), pMgo: st.b.pMgo * (1 + bp / 100) },
+      };
+      const m = modes(variant);
+      return m[m.best].tce;
+    }),
+  );
+  return { freightPct, bunkerPct, tce };
+}
+
 /** S12 cash ledger — dated expenses vs freight receipt, max exposure. */
 export function cash(st: EstimateInput, R: RunResult, o: PriceResult): CashResult {  const ev: { d: number; v: number }[] = [];
   const ac = 1 - st.t.acHire / 100;
