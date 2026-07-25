@@ -1,0 +1,100 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { evaluateGuardrails } from "@/lib/outreach/guardrails";
+
+export const runtime = "nodejs";
+export const maxDuration = 30;
+
+const Body = z.object({
+  tenant_id: z.string().uuid(),
+  counterparty_id: z.string().uuid(),
+  contact_id: z.string().uuid().optional(),
+  imo: z.number().optional(),
+  cargo_order_id: z.string().uuid().optional(),
+  draft: z.record(z.string(), z.unknown()).optional(), // the proposed message (subject/body/…)
+});
+
+/**
+ * POST /api/outreach/propose — evaluate the F5 guardrails and, if they pass,
+ * file the proposal as a DRAFT (outreach_log status='proposed'). Nothing
+ * leaves the building from this route: draft-first forever, the approval gate
+ * is a separate human action (/api/outreach/approve).
+ * A blocked proposal is also logged — the ledger must show what we refused
+ * and why, not just what we sent.
+ */
+export async function POST(req: NextRequest) {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+  if (req.headers.get("x-ingest-secret") !== secret) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "invalid input", issues: parsed.error.issues.slice(0, 8) }, { status: 400 });
+  }
+  const { tenant_id, counterparty_id, contact_id, imo, cargo_order_id, draft } = parsed.data;
+  const db = supabaseAdmin();
+
+  try {
+    const [company, contact, vessel, outreach, negotiations] = await Promise.all([
+      db.from("companies").select("sanctions_status").eq("id", counterparty_id).maybeSingle(),
+      contact_id ? db.from("contacts").select("sanctions_status, confirmed_by_user").eq("id", contact_id).maybeSingle() : Promise.resolve({ data: null }),
+      imo != null ? db.from("vessels").select("sanctions_status").eq("imo", imo).maybeSingle() : Promise.resolve({ data: null }),
+      db.from("outreach_log")
+        .select("status, sent_at, imo, cargo_order_id")
+        .eq("tenant_id", tenant_id)
+        .eq("counterparty_id", counterparty_id)
+        .order("sent_at", { ascending: false, nullsFirst: false })
+        .limit(50),
+      db.from("negotiations")
+        .select("id, imo, cargo_order_id, state")
+        .eq("tenant_id", tenant_id)
+        .limit(200),
+    ]);
+
+    const verdict = evaluateGuardrails(
+      { counterparty_id, contact_id, imo, cargo_order_id },
+      {
+        company: company.data,
+        contact: contact.data ?? null,
+        vessel: vessel.data ?? null,
+        recentOutreach: (outreach.data ?? []).map((o) => ({ ...o, created_at: o.sent_at })),
+        activeNegotiations: negotiations.data ?? [],
+      },
+    );
+
+    const { data: row, error } = await db
+      .from("outreach_log")
+      .insert({
+        tenant_id,
+        counterparty_id,
+        imo: imo ?? null,
+        cargo_order_id: cargo_order_id ?? null,
+        status: verdict.verdict === "allow" ? "proposed" : "blocked",
+        cooldown_until: verdict.cooldown_until,
+      })
+      .select("id")
+      .single();
+    if (error) throw new Error(`outreach_log insert: ${error.message}`);
+
+    await appendAuditLog(db, "outreach:propose", {
+      tenant_id, counterparty_id, contact_id, imo, cargo_order_id,
+      verdict: verdict.verdict, reasons: verdict.reasons, flags: verdict.flags, has_draft: !!draft,
+    });
+
+    return NextResponse.json({
+      outreach_id: row.id,
+      verdict: verdict.verdict,
+      reasons: verdict.reasons,
+      flags: verdict.flags,
+      cooldown_until: verdict.cooldown_until,
+      status: verdict.verdict === "allow" ? "proposed" : "blocked",
+      note: verdict.verdict === "allow" ? "filed as DRAFT — nothing sends without /api/outreach/approve" : "logged as blocked with reasons",
+    });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
