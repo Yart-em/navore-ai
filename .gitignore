@@ -11,3 +11,6 @@ tools/routing-bakery/data-src
 tools/routing-bakery/pub151/pub151.pdf
 tools/routing-bakery/pub151/pub151_v3.txt
 tools/routing-bakery/pub151/golden_refs.json
+# eval-harness run artifacts: regenerated on every run, never committed
+tools/eval/runs/
+supabase/apply-pending.sql
