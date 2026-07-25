@@ -146,7 +146,7 @@ function stripHtml(html: string): string {
     .replace(/\s+/g, " ").trim();
 }
 
-function extractText(raw: unknown): string {
+export function extractText(raw: unknown): string {
   const e = raw as Record<string, unknown>;
   const msg = (e.message ?? e.data ?? e) as Record<string, unknown>;
   const parts = [msg.subject, msg.body_plain, msg.text, msg.body, msg.content]
