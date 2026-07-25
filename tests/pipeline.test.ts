@@ -1,37 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { routeBetween } from "../lib/engine/sea-routing";
 import { noisyOr } from "../lib/pipeline/resolve";
 import { dwtBucket, contributorHashHex } from "../lib/pipeline/anonymize";
 import { normalizeUnipileEvent } from "../lib/unipile";
 
-// ---- Golden routes (regression-locked after quality-loop bug catches) ----
-
-test("Santos→Alexandria crosses the Atlantic via Gibraltar, never Suez", () => {
-  const r = routeBetween("BRSSZ", "EGALY");
-  assert.ok(r.waypoints.includes("GIB"));
-  assert.equal(r.via_suez, false);
-  assert.equal(r.via_panama, false);
-  assert.ok(r.distance_nm > 4500 && r.distance_nm < 7000, `got ${r.distance_nm}`);
-});
-
-test("Shanghai→Alexandria transits Suez and flags it", () => {
-  const r = routeBetween("CNSHA", "EGALY");
-  assert.equal(r.via_suez, true);
-  assert.ok(r.waypoints.includes("SUEZN") && r.waypoints.includes("SUEZS"));
-});
-
-test("Houston→Shanghai transits Panama, never bypasses it", () => {
-  const r = routeBetween("USHOU", "CNSHA");
-  assert.equal(r.via_panama, true);
-  assert.ok(r.waypoints.includes("PANN") && r.waypoints.includes("PANS"));
-  assert.equal(r.via_suez, false);
-});
-
-test("no phantom direct edge across the Suez barrier", () => {
-  const r = routeBetween("ADEN", "EGALY");
-  assert.equal(r.via_suez, true); // must go through the canal, not overland
-});
+// The v0 waypoint-graph engine was deleted after the A/B (it crossed land:
+// Rotterdam→Alexandria 1,684 nm vs Pub 151 3,164). Its four golden assertions
+// live on, regression-locked against navore-routing/v1, in tests/sea-routing.test.ts.
 
 // ---- Corroboration math ----
 

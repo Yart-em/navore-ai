@@ -83,3 +83,8 @@ Fixed the ranked routing defect list (external review):
 - **ALICIA golden fixture in CI** (spec §5): intake 55,608 stowage-bound, sea 13.38/14.50, port 14.34, duration 27.72/28.84, TCE 36,282/35,975, net −2,318/+5,446 — all within ±2% (worst line +0.18%). Construction documented per line in `fixtures.ts`; tune probe at `tools/tune-alicia.ts` for fixtures #2–10.
 - Property tests: eco ≥ full days, intake ≤ dwt, P&L identity both modes, monotonicity, byte-determinism, APS owner-account split, sweep sanity, cash-ledger receipt timing.
 - **57/57 tests green** (42 routing + 15 voyage-v2). Engine is NOT wired into any API route yet — that's E2 (estimate card) / later, per the spec's build order. v0 `voyage.ts` remains the live provider; supersession comes with E2.
+
+**2026-07-25 (later still) — v0 routing deleted (Kimi).**
+- A/B closed per HANDOFF §6.2: v0 (waypoint graph) under-reported 25–51% on land-barrier routes (NLRTM→EGALY 1,684 vs Pub 151 3,164; USNOR→USHOU 1,044 vs 1,725; DEBRV→ILHFA 1,693 vs 3,477; CNSHA→NLRTM 6,666 vs 10,481; SGSIN→NLRTM 6,240 vs 8,274) while v1 sits within ±7% of Pub 151 on all 36 gated pairs. Oceanic no-barrier routes agree within ~2% both ways — v0 wasn't wrong everywhere, just unusably wrong where it mattered.
+- Deleted `lib/engine/sea-routing.ts` + its 4 pipeline tests (equivalents locked in sea-routing.test.ts). `distance-provider.ts` is now v1-only; typed routing errors propagate loud (no silent v0 fallback). `voyage.ts` reads `samplePoints` from routing v1; `flags.distance` is `sourced`, full stop.
+- 53/53 green. Routing workstream is now: ALT landmarks for p95 (§6.2, only if pilot traffic says it matters) + the 14 unmapped golden ports if references appear.

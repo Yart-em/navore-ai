@@ -1,4 +1,4 @@
-import { samplePoints } from "@/lib/engine/sea-routing";
+import { samplePoints } from "@/lib/engine/routing";
 import { getDistanceProvider } from "@/lib/engine/distance-provider";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -85,10 +85,7 @@ export async function runVoyageEstimate(input: VoyageInput) {
   const provider = getDistanceProvider();
   const laden = await provider.route(input.load_port, input.disch_port);
   const ballast = input.ballast_from ? await provider.route(input.ballast_from, input.load_port) : null;
-  flags.distance = {
-    value: laden.distance_source,
-    source: laden.distance_source.startsWith("FALLBACK") ? "assumed" : "sourced",
-  };
+  flags.distance = { value: laden.distance_source, source: "sourced" };
 
   // --- weather ---
   const weather = await weatherMarginFactor(laden.path_coords);

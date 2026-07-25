@@ -99,14 +99,16 @@ estimate (4 hubs × 2 legs). Each is a real search on a cold cache — that is u
 warm-up cost, not a steady-state one. If it bites, precompute the hub legs or keep
 the router warm.
 
-## 5. Do not delete v0 yet
+## 5. v0 is deleted (2026-07-25)
 
-Keep `sea-routing.ts` until you have A/B'd. Its four golden assertions in
-`tests/pipeline.test.ts` still pass, and the equivalents are locked into
-`tests/sea-routing.test.ts` (`BRSSZ→EGALY` via Gibraltar not Suez, `CNSHA→EGALY`
-via Suez, `USHOU→CNSHA` via Panama, no phantom Suez-barrier edge) — so the
-contract is regression-locked on both sides during the swap. All 18 v0 port codes
-are asserted present.
+~~Keep `sea-routing.ts` until you have A/B'd.~~ **Done.** The A/B was decisive:
+v0 under-reported 25–51% wherever a continent stood in the way (NLRTM→EGALY
+1,684 vs Pub 151 3,164; CNSHA→NLRTM 6,666 vs 10,481), while v1 lands within
+±7% of the publication on every gated pair. `sea-routing.ts` and its four
+pipeline tests are gone; the four golden assertions live on in
+`tests/sea-routing.test.ts` (BRSSZ→EGALY via Gibraltar not Suez, CNSHA→EGALY
+via Suez, USHOU→CNSHA via Panama, via-suez⟺gate-edge). `distance-provider.ts`
+is now v1-only — typed routing errors propagate loud, no fallback.
 
 ## 6. Two things to decide, not to assume
 
