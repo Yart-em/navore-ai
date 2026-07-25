@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { authenticateRead } from "@/lib/read-auth";
 
 export const runtime = "nodejs";
 
@@ -10,32 +10,24 @@ export const runtime = "nodejs";
  * current_score (decayed), n_logical_sources (post common-root dedup),
  * n_evidence (raw rows), last_seen_at. Never a bare number.
  *
- * AUTH TODO (pre-pilot-desk): tenant comes from the x-tenant-id header for
- * now, which is trivially spoofable — acceptable ONLY while there is no real
- * client data. Replace with Supabase Auth JWT → current_tenant_id() before
- * the first real tenant connects. Until then this route also requires the
- * ingest secret so it is not publicly enumerable.
+ * Auth (SOW §6, replaces the spoofable x-tenant-id header): Supabase JWT →
+ * RLS-scoped anon client. Tenant scoping is enforced by the DATABASE
+ * (`tenant_id = current_tenant_id()` on evidence_facets, and
+ * `open_tonnage_current` is security_invoker per 0009) — not by a query
+ * filter this route could forget. The service-role client is not used here.
  */
 export async function GET(req: NextRequest) {
-  const secret = process.env.INGEST_WEBHOOK_SECRET;
-  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
-  if (req.headers.get("x-ingest-secret") !== secret) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  }
+  const auth = await authenticateRead(req.headers.get("authorization"));
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-  const tenantId = req.headers.get("x-tenant-id");
-  if (!tenantId) {
-    return NextResponse.json({ error: "x-tenant-id header required (auth wiring pending)" }, { status: 400 });
-  }
-
-  const { data, error } = await supabaseAdmin()
+  const { data, error } = await auth.db
     .from("open_tonnage_current")
     .select("*")
-    .eq("tenant_id", tenantId)
     .order("current_score", { ascending: false });
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({
+    tenant_id: auth.tenantId,
     grain_note: "corroborated private-plane facets; n_logical_sources counts distinct roots after dedup",
     count: data?.length ?? 0,
     rows: data ?? [],

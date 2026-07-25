@@ -1,0 +1,91 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+/**
+ * Read-API auth (SOW §6 / HANDOFF §6.5): Supabase Auth JWT → RLS-scoped client.
+ *
+ * The old x-tenant-id header was trivially spoofable and its own comment said
+ * to replace it before the first real tenant connects. The contract now:
+ *
+ *   - The caller presents `Authorization: Bearer <supabase access token>`.
+ *   - The token is VERIFIED against Supabase Auth (signature + expiry) — never
+ *     trusted from its payload alone.
+ *   - The query runs on an ANON-key client carrying the user's token, so RLS
+ *     (`tenant_id = current_tenant_id()`) scopes every row. The service-role
+ *     client never serves user reads.
+ *   - A valid token WITHOUT a tenant_id claim is a hard 403, not an empty
+ *     result: current_tenant_id() would be NULL, every policy would return
+ *     false, and the caller would see a plausible empty board — the silent
+ *     failure mode this codebase bans. The claim is set by the custom access
+ *     token hook (0001 `current_tenant_id()`).
+ */
+
+export interface ReadAuthOk {
+  ok: true;
+  tenantId: string;
+  db: SupabaseClient;
+}
+export interface ReadAuthErr {
+  ok: false;
+  status: number;
+  error: string;
+}
+export type ReadAuth = ReadAuthOk | ReadAuthErr;
+
+/** Decode a JWT payload WITHOUT verifying — verification happens via auth.getUser(). */
+export function parseJwtClaims(token: string): Record<string, unknown> | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const json = Buffer.from(pad, "base64").toString("utf8");
+    const claims: unknown = JSON.parse(json);
+    return claims && typeof claims === "object" ? (claims as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function bearerToken(authorization: string | null): string | null {
+  if (!authorization) return null;
+  const m = /^Bearer\s+(.+)$/i.exec(authorization.trim());
+  return m ? m[1] : null;
+}
+
+/**
+ * Verify the request's bearer token and return an RLS-scoped client for it.
+ * Fail-closed on missing configuration (invariant: workers/APIs say "not
+ * configured" rather than degrading).
+ */
+export async function authenticateRead(authorization: string | null): Promise<ReadAuth> {
+  const url = process.env.SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) return { ok: false, status: 500, error: "not configured (SUPABASE_URL / SUPABASE_ANON_KEY)" };
+
+  const token = bearerToken(authorization);
+  if (!token) return { ok: false, status: 401, error: "Authorization: Bearer <supabase access token> required" };
+
+  // Per-request client: carries the user's token so PostgREST evaluates RLS
+  // with auth.jwt() = this token. Not cached — tokens differ per request.
+  const db = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+
+  const { data, error } = await db.auth.getUser(token); // signature + expiry verified by Supabase Auth
+  if (error || !data?.user) return { ok: false, status: 401, error: "invalid or expired token" };
+
+  const claims = parseJwtClaims(token);
+  const tenantId = typeof claims?.tenant_id === "string" && claims.tenant_id ? claims.tenant_id : null;
+  if (!tenantId) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        "token has no tenant_id claim — RLS would silently return zero rows. " +
+        "Configure the Supabase custom access token hook to add tenant_id (see 0001 current_tenant_id()).",
+    };
+  }
+
+  return { ok: true, tenantId, db };
+}
