@@ -9,6 +9,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assembleContext, ASSEMBLER_VERSION } from "./assembler";
 import { compactThread, releasePins, type ConservationReport } from "./compaction";
+import { inferSeat, SEAT_MIN_TURNS } from "./seat";
 import {
   SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
   renderProfileDigest, renderStateUnits, renderTurnUnits,
@@ -202,6 +203,27 @@ export async function runTurn(
   const stillPinned = pinnedTurns.filter((t) => !releasedSet.has(t.id));
 
   let finalState = afterRelease;
+
+  // Seat inference: at most ONCE per thread, and never over a seat a human set.
+  // It is the single place a model touches conversation memory; the result is
+  // marked UNCONFIRMED in the window until the desk confirms or corrects it.
+  if (
+    finalState.acting_for === null &&
+    finalState.acting_for_provenance === null &&
+    tail.length >= SEAT_MIN_TURNS
+  ) {
+    const seat = await inferSeat(tail);
+    if (seat.acting_for && seat.provenance) {
+      finalState = { ...finalState, acting_for: seat.acting_for, acting_for_provenance: seat.provenance };
+      try {
+        await saveState(db, input.tenant_id, finalState);
+      } catch (e) {
+        warnings.push(`seat not saved (${(e as Error).message})`);
+      }
+    } else if (seat.reason) {
+      warnings.push(`acting_for left unset — ${seat.reason}`);
+    }
+  }
   if (finalState.pinned_message_ids.length > PIN_STORE_LIMIT) {
     const overflow = finalState.pinned_message_ids.length - PIN_STORE_LIMIT;
     finalState = {

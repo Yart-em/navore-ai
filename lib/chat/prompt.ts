@@ -81,7 +81,16 @@ export function renderStateUnits(state: ThreadState): Unit[] {
 
   const header: string[] = [];
   if (state.intent) header.push(`intent: ${state.intent}`);
-  if (state.acting_for) header.push(`acting for: ${state.acting_for}`);
+  if (state.acting_for) {
+    // An inferred seat must never read like a confirmed one — getting it wrong
+    // inverts verdict, breakeven and negotiation direction.
+    const p = state.acting_for_provenance;
+    const qualifier = !p || p.confirmed_by_user
+      ? ""
+      : ` (INFERRED by ${p.source}, confidence ${p.confidence.toFixed(2)}, UNCONFIRMED — ` +
+        `state it plainly if wrong)`;
+    header.push(`acting for: ${state.acting_for}${qualifier}`);
+  }
   if (header.length > 0) {
     const text = `THREAD STATE — ${header.join(" · ")}`;
     units.push({ id: "state_header", kind: "state_header", weight: 100, seq: 0, forms: { full: text, line: text } });
@@ -102,14 +111,17 @@ export function renderStateUnits(state: ThreadState): Unit[] {
     },
   });
 
+  const live = <T extends { retracted_at?: string | null }>(items: T[]): T[] =>
+    items.filter((i) => !i.retracted_at);
+
   let seq = 1;
   // Constraints outrank decisions outrank commitments under pressure: a missed
   // constraint produces a wrong recommendation, a missed commitment produces a
   // late one.
-  for (const c of state.constraints) units.push(obligation(c, "constraint", 90, seq++));
-  for (const d of state.decisions) units.push(obligation(d, "decision", 80, seq++));
-  for (const c of state.commitments) units.push(obligation(c, "commitment", 70, seq++));
-  for (const q of state.open_questions.filter((q) => !q.answered_at)) {
+  for (const c of live(state.constraints)) units.push(obligation(c, "constraint", 90, seq++));
+  for (const d of live(state.decisions)) units.push(obligation(d, "decision", 80, seq++));
+  for (const c of live(state.commitments)) units.push(obligation(c, "commitment", 70, seq++));
+  for (const q of live(state.open_questions).filter((q) => !q.answered_at)) {
     units.push(obligation(q, "open question", 60, seq++));
   }
 

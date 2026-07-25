@@ -49,11 +49,24 @@ const MAX_CORRECTIONS = 500;
  */
 const MAX_ORDERS = 1000;
 
+/**
+ * Minimum observations before a per-counterparty seat is asserted at all.
+ *
+ * side_profile drives negotiation direction, so a seat inferred from one deal
+ * is worse than no seat: it reads as knowledge and inverts the advice when
+ * wrong. Below the floor the entry is still emitted, but flagged `thin` with its
+ * n visible, so a consumer can see exactly how much is behind it.
+ */
+const SIDE_MIN_N = 3;
+
 export interface ProfileStats {
   tenants: number;
   desks_written: number;
   lanes_total: number;
   vocabulary_terms: number;
+  cells_watched: number;
+  side_entries: number;
+  side_thin: number;
   grain: "tenant" | "desk";
   warnings: string[];
   errors: string[];
@@ -110,10 +123,77 @@ export function vocabularyFromCorrections(
   return vocab;
 }
 
+export interface SideProfile {
+  /** The seat this desk most often takes, when the evidence supports one. */
+  default_seat: "charterer" | "owner" | "operator" | null;
+  by_counterparty: {
+    company_id: string;
+    name: string;
+    /** The seat WE take opposite them — the mirror of their role. */
+    our_seat: "charterer" | "owner" | "operator" | null;
+    counterparty_role: string | null;
+    n: number;
+    /** True when n is below the floor: present, but not to be relied on. */
+    thin: boolean;
+  }[];
+  basis: string;
+}
+
+/** The seat we take opposite a counterparty is the mirror of theirs. */
+const MIRROR: Record<string, "charterer" | "owner" | "operator"> = {
+  owner: "charterer",
+  charterer: "owner",
+  trader: "owner",
+};
+
+/**
+ * Per-counterparty seat, derived from the counterparty's recorded role.
+ *
+ * This is deliberately shallow, and says so. A company's `role` is the only
+ * durable signal available until F5 accumulates relationship data, so every
+ * entry carries its `n` and a `thin` flag rather than being silently omitted or
+ * silently asserted. A default_seat is emitted only when the tenant's mirrored
+ * roles actually agree — a desk that trades both sides gets null, which is the
+ * truthful answer.
+ */
+export function deriveSideProfile(
+  companies: { id: string; name: string; role: string | null }[],
+  negotiationCount: number,
+): SideProfile {
+  const entries = companies
+    .filter((c) => c.role)
+    .map((c) => {
+      const role = String(c.role).toLowerCase();
+      return {
+        company_id: c.id,
+        name: c.name,
+        our_seat: MIRROR[role] ?? null,
+        counterparty_role: role,
+        // No per-counterparty deal counts exist yet (negotiations carry no
+        // company_id), so n is the tenant's negotiation volume — an upper
+        // bound, and flagged accordingly rather than dressed up as per-party.
+        n: negotiationCount,
+        thin: negotiationCount < SIDE_MIN_N,
+      };
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  const seats = new Set(entries.map((e) => e.our_seat).filter(Boolean));
+  return {
+    default_seat: seats.size === 1 ? [...seats][0]! : null,
+    by_counterparty: entries,
+    basis:
+      "mirrored from companies.role; n is tenant negotiation volume, not per-counterparty " +
+      "(negotiations carry no company_id yet). Entries below the floor are marked thin. " +
+      "default_seat is null whenever the desk trades both sides.",
+  };
+}
+
 export async function runClientProfileDerivation(): Promise<ProfileStats> {
   const db = supabaseAdmin();
   const stats: ProfileStats = {
     tenants: 0, desks_written: 0, lanes_total: 0, vocabulary_terms: 0,
+    cells_watched: 0, side_entries: 0, side_thin: 0,
     grain: "tenant", warnings: [], errors: [],
   };
 
@@ -220,6 +300,55 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
 
     const vocabulary = vocabularyFromCorrections(corrections ?? []);
 
+    // ---- watched_cells: the lanes this desk trades, as market cells --------
+    // Mechanical given 0009's class x trade-lane cells. The F10 relevance
+    // watcher scores events against these, so an empty list means every
+    // proactive update scores zero for this desk.
+    const { data: cellRows, error: cellErr } = await db
+      .from("market_cells")
+      .select("id, vessel_class, route_id, routes(load_region_id, disch_region_id)")
+      .not("route_id", "is", null);
+    if (cellErr) stats.warnings.push(`market_cells ${tenantId}: ${cellErr.message}`);
+
+    const { data: regionRows } = await db.from("regions").select("id, name");
+    const regionName = new Map((regionRows ?? []).map((r) => [r.id as number, String(r.name)]));
+    const lanePairs = new Set(lanes.map((l) => l.lane));
+
+    const watchedCells: number[] = [];
+    for (const c of cellRows ?? []) {
+      const route = (c as Record<string, unknown>).routes as
+        | { load_region_id: number; disch_region_id: number }
+        | null;
+      if (!route) continue;
+      const load = regionName.get(route.load_region_id);
+      const disch = regionName.get(route.disch_region_id);
+      if (!load || !disch) continue;
+      // A desk "watches" a cell when it trades that basin pair. Port-level
+      // lanes are matched by their port codes' presence, which is coarse but
+      // honest — it never invents a cell the desk has no lane for.
+      if (lanePairs.has(`${load}→${disch}`)) watchedCells.push(c.id as number);
+    }
+
+    // ---- side_profile: which seat this desk takes, per counterparty --------
+    const { data: negotiations, error: negErr } = await db
+      .from("negotiations")
+      .select("id, state, ladder_events, cargo_order_id")
+      .eq("tenant_id", tenantId)
+      .limit(MAX_ORDERS);
+    if (negErr) stats.warnings.push(`negotiations ${tenantId}: ${negErr.message}`);
+
+    const { data: companies, error: coErr } = await db
+      .from("companies")
+      .select("id, name, role")
+      .eq("tenant_id", tenantId)
+      .limit(MAX_ORDERS);
+    if (coErr) stats.warnings.push(`companies ${tenantId}: ${coErr.message}`);
+
+    const sideProfile = deriveSideProfile(companies ?? [], (negotiations ?? []).length);
+    stats.side_entries += sideProfile.by_counterparty.length;
+    stats.side_thin += sideProfile.by_counterparty.filter((e) => e.thin).length;
+    stats.cells_watched += watchedCells.length;
+
     const derivation = {
       grain: "tenant" as const,
       grain_note: "cargo_orders/fixtures/estimates carry no desk_id; every desk in this tenant shares one derived picture",
@@ -228,7 +357,8 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
       // history. Recording one blanket window_days would have been provenance
       // that is written down and wrong.
       window_days: { estimates: WINDOW_DAYS, fixtures: WINDOW_DAYS, cargo_orders: null },
-      not_derived: ["watched_cells", "side_profile", "alert_prefs", "fixtures->lanes"],
+      not_derived: ["alert_prefs", "fixtures->lanes"],
+      side_profile_floor_n: SIDE_MIN_N,
       deriver_version: DERIVER_VERSION,
       truncated,
       counts: {
@@ -252,6 +382,8 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
           cargoes,
           active_inquiries: active,
           watched_ports: watchedPorts,
+          watched_cells: watchedCells,
+          side_profile: sideProfile,
           vocabulary,
           derivation,
           derived_at: new Date().toISOString(),

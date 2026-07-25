@@ -382,15 +382,25 @@ function haystackTokens(text: string): Set<string> {
   return out;
 }
 
-/** Every text surface in state a token could legitimately have survived into. */
+/** Retracted items are not carried, so they cannot serve as evidence. */
+const live = <T extends { retracted_at?: string | null }>(items: T[]): T[] =>
+  items.filter((i) => !i.retracted_at);
+
+/**
+ * Every text surface in state a token could legitimately have survived into.
+ *
+ * Retracted items are excluded deliberately: if a desk says "no, she is not max
+ * age 15" and we kept using that text as evidence, a later turn restating the
+ * real constraint would be judged already-conserved and folded away.
+ */
 function stateHaystack(state: ThreadState): string {
   return normalize([
     state.intent ?? "",
     state.acting_for ?? "",
-    ...state.constraints.map((c) => c.text),
-    ...state.decisions.map((d) => d.text),
-    ...state.commitments.map((c) => c.text),
-    ...state.open_questions.map((q) => q.text),
+    ...live(state.constraints).map((c) => c.text),
+    ...live(state.decisions).map((d) => d.text),
+    ...live(state.commitments).map((c) => c.text),
+    ...live(state.open_questions).map((q) => q.text),
     ...state.entities.map((e) => `${e.label} ${e.ref ?? ""}`),
   ].join("   "));
 }
@@ -402,8 +412,8 @@ function artifactHaystack(artifacts: StageOutcome[]): string {
 /** Ids of every typed obligation currently in state. */
 function stateItemIds(state: ThreadState): Set<string> {
   return new Set([
-    ...state.constraints, ...state.decisions,
-    ...state.commitments, ...state.open_questions,
+    ...live(state.constraints), ...live(state.decisions),
+    ...live(state.commitments), ...live(state.open_questions),
   ].map((i) => i.id));
 }
 
@@ -528,14 +538,29 @@ function phraseIn(set: Set<string>, phrase: string): boolean {
 // Merge — append-only
 // ---------------------------------------------------------------------------
 
-/** Union by id, preserving existing order. Never removes. Mirrors the DB trigger. */
-function appendOnlyMerge<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
-  const seen = new Set(existing.map((x) => x.id));
+/**
+ * Union by id, preserving existing order. Never removes. Mirrors the DB trigger.
+ *
+ * Restating a retracted item UN-retracts it. Ids are content-addressed, so
+ * saying the same thing again produces the same id — and a desk that retracts
+ * "max age 15" and then states it again plainly means it now.
+ */
+function appendOnlyMerge<T extends { id: string; retracted_at?: string | null }>(
+  existing: T[], incoming: T[],
+): T[] {
+  const byId = new Map(existing.map((x) => [x.id, x]));
   const out = [...existing];
   for (const item of incoming) {
-    if (!seen.has(item.id)) {
-      seen.add(item.id);
+    const prior = byId.get(item.id);
+    if (!prior) {
+      byId.set(item.id, item);
       out.push(item);
+      continue;
+    }
+    if (prior.retracted_at) {
+      const revived = { ...prior, retracted_at: null, retracted_by: null, retraction_reason: null };
+      out[out.indexOf(prior)] = revived;
+      byId.set(item.id, revived);
     }
   }
   return out;

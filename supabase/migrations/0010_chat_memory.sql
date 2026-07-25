@@ -71,6 +71,13 @@ create table if not exists thread_state (
   tenant_id                    uuid not null references tenants(id),
   intent                       text,
   acting_for                   text,            -- charterer|owner|operator|broker_for_x
+  /**
+   * How acting_for was decided: {source, confidence, model_id, evidence,
+   * decided_at, confirmed_by_user}. A wrong seat inverts verdict, breakeven and
+   * negotiation direction, so an inferred one must never be presented as
+   * confirmed.
+   */
+  acting_for_provenance        jsonb,
   entities                     jsonb not null default '[]'::jsonb,
   constraints                  jsonb not null default '[]'::jsonb,   -- append-only
   decisions                    jsonb not null default '[]'::jsonb,   -- append-only
@@ -109,6 +116,10 @@ declare
   fld text;
   missing text;
 begin
+  -- NOTE ON RETRACTION: the check below is by ID PRESENCE, so marking an item
+  -- retracted (a field change) passes, while removing it does not. That is
+  -- deliberate — "this is wrong" must be representable without ever deleting
+  -- the record of what was believed and when.
   foreach fld in array array['constraints', 'decisions', 'commitments'] loop
     select string_agg(old_id, ', ') into missing
     from (

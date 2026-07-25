@@ -39,6 +39,22 @@ export const STAGE_KINDS: readonly StageKind[] = [
 export type ActingFor = "charterer" | "owner" | "operator" | `broker_for_${string}`;
 
 /**
+ * How `acting_for` was arrived at, carried so the window can say so.
+ *
+ * A wrong seat inverts verdict, breakeven and negotiation direction, so an
+ * inferred seat must never read like a confirmed one. `model` is explicitly
+ * marked unconfirmed until a human touches it.
+ */
+export interface SeatProvenance {
+  source: "model" | "user";
+  confidence: number;
+  model_id?: string | null;
+  evidence?: string | null;
+  decided_at: string;
+  confirmed_by_user: boolean;
+}
+
+/**
  * Where a typed fact came from. `user_chat` is the trusted lane: the desk is
  * the one principal we trust, so its own chat statements skip the injection
  * screen — but they still land as typed, sourced facts, never as loose prose.
@@ -48,6 +64,17 @@ export type StateSource = "user_chat" | "extracted" | "engine" | "worker" | "cor
 export interface StateItem {
   /** Stable within the thread. Append-only enforcement keys off this. */
   id: string;
+  /**
+   * Set when the desk taps "this is wrong". The item is NEVER removed — the
+   * append-only trigger keys on id presence, so retraction is a field change and
+   * the row still records what was believed and when.
+   *
+   * A retracted item is excluded from the window AND from conservation evidence:
+   * something we no longer carry cannot be the reason a turn was folded away.
+   */
+  retracted_at?: string | null;
+  retracted_by?: string | null;
+  retraction_reason?: string | null;
   /** Named slot in the closed schema — never free-form. */
   slot: string;
   /** The human-readable statement of the obligation. */
@@ -90,6 +117,7 @@ export interface ThreadState {
   thread_id: string;
   intent: string | null;
   acting_for: ActingFor | null;
+  acting_for_provenance: SeatProvenance | null;
   entities: Entity[];
   constraints: Constraint[];
   decisions: Decision[];
@@ -113,6 +141,7 @@ export function emptyThreadState(threadId: string): ThreadState {
     thread_id: threadId,
     intent: null,
     acting_for: null,
+    acting_for_provenance: null,
     entities: [],
     constraints: [],
     decisions: [],
