@@ -1,4 +1,5 @@
-import { routeBetween, samplePoints } from "@/lib/engine/sea-routing";
+import { samplePoints } from "@/lib/engine/sea-routing";
+import { getDistanceProvider } from "@/lib/engine/distance-provider";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 /**
@@ -62,8 +63,7 @@ async function weatherMarginFactor(path: [number, number][]): Promise<{ factor: 
   }
 }
 
-async function latestDa(usd: number | null, port: string): Promise<Flag> {
-  if (usd != null) return { value: usd, source: "sourced" };
+async function latestDa(port: string): Promise<Flag> {
   try {
     const { data } = await supabaseAdmin()
       .from("port_context")
@@ -82,8 +82,9 @@ export async function runVoyageEstimate(input: VoyageInput) {
   const flags: Record<string, Flag> = {};
 
   // --- legs ---
-  const laden = routeBetween(input.load_port, input.disch_port);
-  const ballast = input.ballast_from ? routeBetween(input.ballast_from, input.load_port) : null;
+  const provider = getDistanceProvider();
+  const laden = await provider.route(input.load_port, input.disch_port);
+  const ballast = input.ballast_from ? await provider.route(input.ballast_from, input.load_port) : null;
   flags.distance = { value: laden.distance_source, source: "assumed" };
 
   // --- weather ---
@@ -118,7 +119,7 @@ export async function runVoyageEstimate(input: VoyageInput) {
     let bestDevNm = 400; // max acceptable deviation
     for (const hub of Object.keys(BUNKER_HUBS)) {
       try {
-        const via = routeBetween(input.load_port, hub).distance_nm + routeBetween(hub, input.disch_port).distance_nm;
+        const via = (await provider.route(input.load_port, hub)).distance_nm + (await provider.route(hub, input.disch_port)).distance_nm;
         const dev = via - laden.distance_nm;
         if (dev < bestDevNm) { bestDevNm = dev; bestHub = hub; }
       } catch { /* hub unreachable in graph */ }
@@ -144,8 +145,8 @@ export async function runVoyageEstimate(input: VoyageInput) {
   const bunkerCostUsd = fuelTotalMt * bunkerPrice;
 
   // --- port costs ---
-  const daLoad = await latestDa(null, input.load_port);
-  const daDisch = await latestDa(null, input.disch_port);
+  const daLoad = await latestDa(input.load_port);
+  const daDisch = await latestDa(input.disch_port);
   flags.da_load = daLoad;
   flags.da_disch = daDisch;
   const daTotal = (daLoad.value as number) + (daDisch.value as number) + extraBunkerCalls * 30000;

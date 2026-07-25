@@ -1,3 +1,5 @@
+import { createHash } from "crypto";
+
 /**
  * Channel-agnostic normalization of Unipile webhook events.
  *
@@ -5,8 +7,7 @@
  * telegram) and evolve. This normalizer is deliberately defensive: it
  * extracts what it can, and the VERBATIM event is always stored to R2
  * first — a wrong mapping here can never lose data, only mislabel it.
- * Harden against real payloads when the first live events arrive (check
- * raw objects in R2, then tighten this mapping).
+ * Harden against real payloads when the first live events arrive.
  */
 
 export type Channel = "email" | "whatsapp" | "telegram";
@@ -19,6 +20,7 @@ export interface NormalizedEvent {
   channel: Channel;
   direction: Direction;
   threadRef: string | null;
+  sender: string | null;           // from-address / handle, for own-origin detection
   receivedAt: string; // ISO
   raw: unknown;
 }
@@ -33,17 +35,31 @@ function detectChannel(event: Record<string, unknown>): Channel {
   return "email";
 }
 
+/** Stable stringify (sorted keys) so the fallback ID survives retries. */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const obj = value as Record<string, unknown>;
+  return `{${Object.keys(obj)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`)
+    .join(",")}}`;
+}
+
 export function normalizeUnipileEvent(event: Record<string, unknown>): NormalizedEvent {
   const msg = (event.message ?? event.data ?? event) as Record<string, unknown>;
 
-  const providerEventId = String(
-    msg.id ?? msg.message_id ?? event.id ?? event.event_id ?? crypto.randomUUID(),
-  );
+  const explicitId = msg.id ?? msg.message_id ?? event.id ?? event.event_id;
+  // Fix (review #12): NEVER randomUUID here — a payload without an id would
+  // become a "new" event on every retry. Content-hash fallback is stable.
+  const providerEventId = explicitId
+    ? String(explicitId)
+    : `sha256:${createHash("sha256").update(stableStringify(event)).digest("hex")}`;
+
   const providerAccountId = String(
     event.account_id ?? event.accountId ?? msg.account_id ?? "unknown",
   );
 
-  // Unipile timestamps arrive as epoch (s or ms) or ISO strings
   const rawTs = msg.timestamp ?? msg.date ?? event.timestamp ?? event.created_at;
   let receivedAt = new Date().toISOString();
   if (typeof rawTs === "number") {
@@ -58,6 +74,12 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
       ? "outbound"
       : "inbound";
 
+  const sender =
+    (msg.from as string) ??
+    (msg.sender as string) ??
+    ((msg.from_attendee as Record<string, unknown>)?.address as string) ??
+    null;
+
   const threadRef =
     (msg.chat_id as string) ??
     (msg.thread_id as string) ??
@@ -71,6 +93,7 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
     channel: detectChannel(event),
     direction,
     threadRef,
+    sender,
     receivedAt,
     raw: event,
   };

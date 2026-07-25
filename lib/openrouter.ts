@@ -3,9 +3,13 @@
  * Every call returns the actual model_id used, which MUST be stamped on
  * every evidence row (silent-drift forensics).
  *
- * Model IDs are env-configurable with v0 defaults — VERIFY the defaults
- * against the live OpenRouter model list before production traffic; the
- * eval suite (Eval-Suite-Design v0.2) is what earns each assignment.
+ * Review fixes baked in:
+ *   - 20s AbortSignal timeout per call (cron maxDuration budget)
+ *   - json_object fallback ONLY when the 400 body actually complains about
+ *     response_format — other 400s are real errors, not downgrade triggers
+ *
+ * Model IDs are env-configurable with v0 defaults — VERIFY against the live
+ * OpenRouter model list; the eval suite earns each assignment.
  */
 
 export const MODELS = {
@@ -15,12 +19,28 @@ export const MODELS = {
   backbone: process.env.MODEL_BACKBONE ?? "moonshotai/kimi-k2",
 } as const;
 
+const CALL_TIMEOUT_MS = 20_000;
+
 interface ChatJsonOptions {
   model: string;
   system: string;
   user: string;
   jsonSchema: { name: string; schema: Record<string, unknown> };
   temperature?: number;
+}
+
+async function postChat(body: Record<string, unknown>, apiKey: string): Promise<Response> {
+  return fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+      "http-referer": "https://navore-ai.vercel.app",
+      "x-title": "Navore AI cold-path worker",
+    },
+    body: JSON.stringify(body),
+  });
 }
 
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
@@ -40,30 +60,17 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     },
   };
 
-  let res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-      "http-referer": "https://navore-ai.vercel.app",
-      "x-title": "Navore AI cold-path worker",
-    },
-    body: JSON.stringify(body),
-  });
+  let res = await postChat(body, apiKey);
 
-  // Some models don't support strict json_schema — fall back to json_object
   if (res.status === 400) {
-    body.response_format = { type: "json_object" };
-    res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-        "http-referer": "https://navore-ai.vercel.app",
-        "x-title": "Navore AI cold-path worker",
-      },
-      body: JSON.stringify(body),
-    });
+    const errText = await res.text();
+    if (/response_format|json_schema|json object/i.test(errText)) {
+      // genuinely unsupported format — downgrade once
+      body.response_format = { type: "json_object" };
+      res = await postChat(body, apiKey);
+    } else {
+      throw new Error(`OpenRouter 400 (not a format issue): ${errText.slice(0, 300)}`);
+    }
   }
 
   if (!res.ok) {
@@ -76,6 +83,6 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
 
   return {
     data: JSON.parse(content) as T,
-    modelId: payload.model ?? opts.model, // actual routed model, for evidence stamping
+    modelId: payload.model ?? opts.model,
   };
 }

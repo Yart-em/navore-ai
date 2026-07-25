@@ -1,27 +1,23 @@
 import { createHash } from "crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
 
 /**
  * The anonymizer — the ONLY door from the private plane to the shared plane
- * (SOW F3, §4.3). Deterministic code; wall rules enforced mechanically:
- *
- *   identity → vessel class + DWT bucket (via IMO registry lookup)
- *   companies / free text / subjects → dropped (never leave the private plane)
- *   timestamps → dates (observed_on), never times
- *   own-origin + quarantined → skipped
- *   private observations → publish_after = observed_at + 24h
- *   contributor identity → salted hash (ANON_SALT), used only for k-counting
- *
- * Index publication follows HIERARCHICAL k-anonymity: publish at the coarsest
- * grain with ≥3 distinct contributors. v0 grains: cell → vessel class
- * (route/basin grains arrive when region mapping is populated — documented).
- * Nothing cross-tenant below k=3 at any grain. The private plane has no n-gate.
+ * (SOW F3, §4.3). Review fixes baked in:
+ *   - #5  contributor_hash sent as PostgREST bytea "\\x<hex>" — a raw Node
+ *         Buffer JSON-serializes wrong and EVERY insert would have failed
+ *   - #9  starvation cursor: evidence.anonymized_at, ordered by observed_at;
+ *         re-runs never re-fetch the same 500-row backlog
+ *   - #6  loud warning when zero cells aggregate (market_cell_id pipeline)
+ *   - class-grain snapshots write vessel_class explicitly (no arbitrary cell)
  */
 
 const PUBLISHABLE_FACT_TYPES = ["quote", "open_tonnage", "fixture_report", "cargo_order"];
 const DELAY_HOURS = 24;
 const K_MIN = 3;
-const METHOD_VERSION = "index-v0.1";
+const METHOD_VERSION = "index-v0.2";
+const BATCH = 500;
 
 function dwtBucket(dwt: number | null | undefined): string | null {
   if (!dwt) return null;
@@ -32,11 +28,14 @@ function dwtBucket(dwt: number | null | undefined): string | null {
   return ">85k";
 }
 
-function contributorHash(tenantId: string): Buffer {
+function contributorHashHex(tenantId: string): string {
   const salt = process.env.ANON_SALT;
   if (!salt) throw new Error("ANON_SALT not configured");
-  return createHash("sha256").update(`${tenantId}:${salt}`).digest();
+  return `\\x${createHash("sha256").update(`${tenantId}:${salt}`).digest("hex")}`;
 }
+
+/** Exported for tests. */
+export { dwtBucket, contributorHashHex };
 
 export interface AnonymizeStats {
   candidates: number;
@@ -44,14 +43,15 @@ export interface AnonymizeStats {
   skipped_no_class: number;
   snapshots_written: number;
   cells_suppressed: number;
+  warnings: string[];
   errors: string[];
 }
 
 export async function runAnonymizer(): Promise<AnonymizeStats> {
   const db = supabaseAdmin();
-  const stats: AnonymizeStats = { candidates: 0, published: 0, skipped_no_class: 0, snapshots_written: 0, cells_suppressed: 0, errors: [] };
+  const stats: AnonymizeStats = { candidates: 0, published: 0, skipped_no_class: 0, snapshots_written: 0, cells_suppressed: 0, warnings: [], errors: [] };
 
-  // --- Phase 1: private → shared (delay queue) ---
+  // --- Phase 1: private → shared (cursor + delay queue) ---
   const cutoff = new Date(Date.now() - DELAY_HOURS * 3600_000).toISOString();
   const { data: candidates, error } = await db
     .from("evidence")
@@ -59,12 +59,13 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
     .in("fact_type", PUBLISHABLE_FACT_TYPES)
     .eq("is_own_origin", false)
     .eq("quarantined", false)
+    .is("anonymized_at", null)              // fix #9: never re-fetch the backlog
     .lte("observed_at", cutoff)
-    .limit(500);
+    .order("observed_at", { ascending: true })
+    .limit(BATCH);
   if (error) throw new Error(`candidate fetch failed: ${error.message}`);
   stats.candidates = candidates?.length ?? 0;
 
-  // vessel class lookup for IMO-tagged rows
   const imos = [...new Set((candidates ?? []).map((c) => c.imo).filter(Boolean))];
   const vesselByImo = new Map<number, { vessel_class: string | null; dwt: number | null }>();
   if (imos.length > 0) {
@@ -74,9 +75,12 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
 
   for (const c of candidates ?? []) {
     const p = (c.payload ?? {}) as Record<string, unknown>;
-    if (typeof p.value !== "number") continue; // free-text-only facts never cross the wall
+    if (typeof p.value !== "number") {
+      await db.from("evidence").update({ anonymized_at: new Date().toISOString() }).eq("id", c.id);
+      continue; // free-text-only facts never cross the wall
+    }
     const vessel = c.imo ? vesselByImo.get(c.imo) : null;
-    if (c.imo && !vessel?.vessel_class) { stats.skipped_no_class++; continue; } // can't strip identity safely
+    if (c.imo && !vessel?.vessel_class) { stats.skipped_no_class++; continue; }
 
     const { error: insErr } = await db.from("market_observations").insert({
       fact_type: c.fact_type,
@@ -88,14 +92,20 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
       currency: p.currency ?? null,
       observed_on: c.observed_at.slice(0, 10),
       source_tier: 2,
-      contributor_hash: contributorHash(c.tenant_id),
+      contributor_hash: contributorHashHex(c.tenant_id),
       publish_after: new Date(new Date(c.observed_at).getTime() + DELAY_HOURS * 3600_000).toISOString(),
       source_evidence_id: c.id,
     });
     if (insErr) {
-      if (insErr.code === "23505") continue; // already anonymized — idempotent
+      if (insErr.code === "23505") {
+        await db.from("evidence").update({ anonymized_at: new Date().toISOString() }).eq("id", c.id);
+        continue;
+      }
       stats.errors.push(`${c.id}: ${insErr.message}`);
-    } else stats.published++;
+    } else {
+      stats.published++;
+      await db.from("evidence").update({ anonymized_at: new Date().toISOString() }).eq("id", c.id);
+    }
   }
 
   // --- Phase 2: index snapshots with hierarchical k-anonymity ---
@@ -107,7 +117,14 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
     .not("market_cell_id", "is", null)
     .not("value", "is", null);
 
-  const byCell = new Map<number, typeof obs>();
+  if ((obs ?? []).length === 0) {
+    stats.warnings.push(
+      "ZERO publishable observations with market_cell_id — index is empty. " +
+      "Check: resolver cell-resolution warning, evidence volume, 24h delay.",
+    );
+  }
+
+  const byCell = new Map<number, NonNullable<typeof obs>>();
   for (const o of obs ?? []) {
     const k = o.market_cell_id as number;
     if (!byCell.has(k)) byCell.set(k, []);
@@ -117,26 +134,29 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
   const { data: cells } = await db.from("market_cells").select("id, vessel_class, base_half_life_hours");
   const cellInfo = new Map((cells ?? []).map((c) => [c.id, c]));
 
-  const writeSnapshot = async (cellId: number, rows: NonNullable<typeof obs>, grain: string) => {
-    const contributors = new Set(rows.map((r) => (r.contributor_hash as Buffer).toString("hex")));
+  const writeSnapshot = async (
+    cellId: number | null, vesselClass: string | null,
+    rows: NonNullable<typeof obs>, grain: string,
+  ) => {
+    const contributors = new Set(rows.map((r) => String(r.contributor_hash)));
     const published = contributors.size >= K_MIN;
-    const halfLife = cellInfo.get(cellId)?.base_half_life_hours ?? 96;
-    // recency-weighted level (decay weights, same function family as SQL decayed_score)
-    let wSum = 0, vSum = 0, m2 = 0;
+    const halfLife = (cellId ? cellInfo.get(cellId)?.base_half_life_hours : null) ?? 96;
+    let wSum = 0, vSum = 0;
     const weights = rows.map((r) => {
       const ageH = (Date.now() - new Date(r.observed_on).getTime()) / 3600_000;
       return Math.exp(-Math.LN2 * ageH / halfLife);
     });
     rows.forEach((r, i) => { wSum += weights[i]; vSum += (r.value as number) * weights[i]; });
     const level = wSum > 0 ? vSum / wSum : null;
-    if (level != null) {
-      const mean = level;
-      m2 = rows.reduce((a, r, i) => a + weights[i] * ((r.value as number) - mean) ** 2, 0) / (wSum || 1);
-    }
+    const m2 = level != null
+      ? rows.reduce((a, r, i) => a + weights[i] * ((r.value as number) - level) ** 2, 0) / (wSum || 1)
+      : null;
+
     const { error: sErr } = await db.from("market_index_snapshots").insert({
       market_cell_id: cellId,
+      vessel_class: vesselClass,
       level: level != null ? Math.round(level * 1000) / 1000 : null,
-      spread: level != null ? Math.round(Math.sqrt(m2) * 1000) / 1000 : null,
+      spread: m2 != null ? Math.round(Math.sqrt(m2) * 1000) / 1000 : null,
       grain,
       n_observations: rows.length,
       n_contributors: contributors.size,
@@ -144,12 +164,12 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
       is_published: published,
       method_version: METHOD_VERSION,
     });
-    if (sErr) stats.errors.push(`snapshot ${cellId}/${grain}: ${sErr.message}`);
+    if (sErr) stats.errors.push(`snapshot ${grain}: ${sErr.message}`);
     else { stats.snapshots_written++; if (!published) stats.cells_suppressed++; }
   };
 
   for (const [cellId, rows] of byCell) {
-    await writeSnapshot(cellId, rows!, "cell");
+    await writeSnapshot(cellId, cellInfo.get(cellId)?.vessel_class ?? null, rows, "cell");
   }
   // class grain: pool across cells of the same vessel class
   const byClass = new Map<string, NonNullable<typeof obs>>();
@@ -157,13 +177,12 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
     const cls = cellInfo.get(cellId)?.vessel_class;
     if (!cls) continue;
     if (!byClass.has(cls)) byClass.set(cls, []);
-    byClass.get(cls)!.push(...rows!);
+    byClass.get(cls)!.push(...rows);
   }
-  for (const rows of byClass.values()) {
-    const cellIds = [...new Set(rows.map((r) => r.market_cell_id as number))];
-    await writeSnapshot(cellIds[0], rows, "class"); // representative cell; grain column carries meaning
+  for (const [cls, rows] of byClass) {
+    await writeSnapshot(null, cls, rows, "class");
   }
 
-  await db.from("audit_log").insert({ actor: "worker:anonymize", tool_call: { stats } });
+  await appendAuditLog(db, "worker:anonymize", { stats });
   return stats;
 }

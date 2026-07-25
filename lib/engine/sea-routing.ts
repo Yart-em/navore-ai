@@ -20,7 +20,7 @@ const NODES: Record<string, [number, number]> = {
   // dry-bulk ports (v0 seed — ports table is the durable home)
   BRSSZ: [-23.96, -46.33], BRITZ: [-2.58, -44.37], ARBUE: [-34.6, -58.67],
   ZADUR: [-29.87, 31.05], EGALY: [31.2, 29.9], ILHFA: [32.8, 35.0],
-  TRISK: [36.6, 36.1], RUGD: [54.4, 18.7], NLRTM: [51.95, 4.1],
+  TRISK: [36.6, 36.1], PLGDN: [54.4, 18.7], NLRTM: [51.95, 4.1],
   DEBRV: [53.5, 8.1], USHOU: [29.7, -95.3], USNOR: [36.9, -76.3],
   COCTG: [10.4, -75.5], SGSIN: [1.26, 103.8], AEFUJ: [25.1, 56.4],
   INMUN: [22.7, 69.7], CNSHA: [31.2, 121.5], AUPHE: [-20.3, 118.6],
@@ -53,15 +53,15 @@ const AUTO_EDGE_MAX_NM = 2800;
 // canal nodes — otherwise Dijkstra invents land/chokepoint shortcuts and the
 // engine silently drops canal dues + war-risk exposure (caught in smoke test:
 // ADEN→EGALY direct edge bypassed Suez entirely).
-const MED_BASIN = new Set(["EGALY", "ILHFA", "TRISK", "RUGD", "NLRTM", "DEBRV", "GIB", "DOVER", "SKAW", "SUEZN", "BOSPH"]);
+const NORTH_OF_SUEZ = new Set(["EGALY", "ILHFA", "TRISK", "PLGDN", "NLRTM", "DEBRV", "GIB", "DOVER", "SKAW", "SUEZN", "BOSPH"]);
 const SOUTH_OF_SUEZ = new Set(["SUEZS", "ADEN", "HORMUZ", "AEFUJ", "INMUN", "SGSIN", "MALACCA", "CNSHA", "AUPHE", "ZADUR", "GOODHOPE"]);
 
 function crossesSuezBarrier(a: string, b: string): boolean {
   const pair = new Set([a, b]);
   if (pair.has("SUEZN") && pair.has("SUEZS")) return false; // the canal itself
   return (
-    (MED_BASIN.has(a) && SOUTH_OF_SUEZ.has(b)) ||
-    (MED_BASIN.has(b) && SOUTH_OF_SUEZ.has(a))
+    (NORTH_OF_SUEZ.has(a) && SOUTH_OF_SUEZ.has(b)) ||
+    (NORTH_OF_SUEZ.has(b) && SOUTH_OF_SUEZ.has(a))
   );
 }
 
