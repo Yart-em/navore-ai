@@ -145,7 +145,10 @@ async function readSofImage(model: string, imageB64: string, mime: string): Prom
           ],
         },
       ],
-      response_format: { type: "json_schema", json_schema: { name: SOF_SCHEMA.name, strict: true, schema: SOF_SCHEMA.schema },
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: SOF_SCHEMA.name, strict: true, schema: SOF_SCHEMA.schema },
+      },
     }),
   });
   if (!res.ok) throw new Error(`OpenRouter ${res.status}: ${(await res.text()).slice(0, 300)}`);
