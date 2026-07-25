@@ -1,0 +1,49 @@
+/**
+ * SoF pipeline tests: two-family reconciliation, conflict lanes, laytime handoff.
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { reconcileReads, toLaytimeEvents, type SoFEventWithRegion } from "../lib/pipeline/sof";
+
+const ev = (at: string, type: SoFEventWithRegion["type"], note: string | null = null): SoFEventWithRegion => ({
+  at, type, note, region: [0.1, 0.2, 0.5, 0.3],
+});
+
+test("events both models agree on are confirmed, in order", () => {
+  const a = [ev("2026-07-20T08:00:00Z", "nor_tendered"), ev("2026-07-21T10:00:00Z", "commenced"), ev("2026-07-23T08:00:00Z", "completed")];
+  const b = [ev("2026-07-20T08:30:00Z", "nor_tendered"), ev("2026-07-21T10:20:00Z", "commenced"), ev("2026-07-23T08:40:00Z", "completed")];
+  const { confirmed, conflicts } = reconcileReads(a, b);
+  assert.equal(confirmed.length, 3);
+  assert.equal(conflicts.length, 0);
+  assert.ok(Date.parse(confirmed[0].at) < Date.parse(confirmed[1].at));
+});
+
+test("time mismatches beyond tolerance go to the conflict lane with BOTH reads", () => {
+  const a = [ev("2026-07-20T08:00:00Z", "nor_tendered")];
+  const b = [ev("2026-07-20T14:00:00Z", "nor_tendered")];
+  const { confirmed, conflicts } = reconcileReads(a, b);
+  assert.equal(confirmed.length, 0);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].kind, "time_mismatch");
+  assert.ok(conflicts[0].b != null, "the conflicting read rides along for the tap");
+});
+
+test("an event one model missed is a conflict, never silently confirmed", () => {
+  const a = [ev("2026-07-20T08:00:00Z", "nor_tendered"), ev("2026-07-21T10:00:00Z", "commenced")];
+  const b = [ev("2026-07-20T08:10:00Z", "nor_tendered")];
+  const { confirmed, conflicts } = reconcileReads(a, b);
+  assert.equal(confirmed.length, 1);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].kind, "missing_in_b");
+});
+
+test("regions survive reconciliation into laytime handoff", () => {
+  const a = [ev("2026-07-20T08:00:00Z", "nor_tendered", "NOR by VHF")];
+  const b = [ev("2026-07-20T08:05:00Z", "nor_tendered")];
+  const { confirmed } = reconcileReads(a, b);
+  assert.deepEqual(confirmed[0].region, [0.1, 0.2, 0.5, 0.3]);
+  const lay = toLaytimeEvents(confirmed);
+  assert.equal(lay[0].note, "NOR by VHF");
+  assert.equal(lay[0].type, "nor_tendered");
+});

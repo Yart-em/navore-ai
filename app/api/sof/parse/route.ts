@@ -1,0 +1,113 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { parseSofDocument, toLaytimeEvents } from "@/lib/pipeline/sof";
+import { computeLaytime, LaytimeError } from "@/lib/engine/laytime";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+
+export const runtime = "nodejs";
+export const maxDuration = 90;
+
+const Terms = z.object({
+  form: z.enum(["gencon", "synacomex"]),
+  basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc"]),
+  rate_mt_day: z.number().positive(),
+  turn_time_hours: z.number().nonnegative(),
+  nor_tendered_at: z.string(),
+  nor_valid_from: z.string().optional(),
+  wwd: z.boolean().optional(),
+  once_on_demurrage: z.boolean().optional(),
+  demurrage_per_day: z.number().nonnegative().optional(),
+  despatch_per_day: z.number().nonnegative().optional(),
+});
+
+const Body = z.object({
+  tenant_id: z.string().uuid(),
+  image_ref: z.string(),
+  terms: Terms.optional(),
+  cargo_qty_mt: z.number().positive().optional(),
+});
+
+/**
+ * POST /api/sof/parse — SoF image → two independent vision reads → event
+ * timeline (+ optional laytime calc when terms are supplied). The lead-magnet
+ * surface: every event links back to its source image region, and two-family
+ * disagreements land in the conflict lane for one-tap resolution (each tap
+ * becomes a golden case per the eval design).
+ */
+export async function POST(req: NextRequest) {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+  if (req.headers.get("x-ingest-secret") !== secret) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "tenant_id + image_ref required" }, { status: 400 });
+  }
+
+  try {
+    const sof = await parseSofDocument(parsed.data.tenant_id, parsed.data.image_ref);
+    let laytime = null;
+    if (parsed.data.terms) {
+      const qty = parsed.data.cargo_qty_mt ?? sof.cargo_qty_mt;
+      if (!qty) {
+        return NextResponse.json({ error: "cargo quantity needed for laytime (not read from the SoF)" }, { status: 400 });
+      }
+      try {
+        laytime = computeLaytime({
+          terms: parsed.data.terms,
+          cargo_qty_mt: qty,
+          events: toLaytimeEvents(sof.confirmed),
+        });
+      } catch (e) {
+        if (e instanceof LaytimeError) {
+          return NextResponse.json({ sof, laytime_error: { message: e.message, type: e.name } }, { status: 422 });
+        }
+        throw e;
+      }
+    }
+    return NextResponse.json({ ...sof, laytime });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
+
+/**
+ * POST /api/sof/parse → resolution lane is a separate action: one tap
+ * resolves a conflict and becomes a golden case (eval design §2.2).
+ */
+export async function PATCH(req: NextRequest) {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+  if (req.headers.get("x-ingest-secret") !== secret) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+  const body = (await req.json().catch(() => null)) as { document_id?: string; resolutions?: unknown; tenant_id?: string } | null;
+  if (!body?.document_id || !body.resolutions || !body.tenant_id) {
+    return NextResponse.json({ error: "document_id, resolutions, tenant_id required" }, { status: 400 });
+  }
+  const db = supabaseAdmin();
+  const { error } = await db.from("sof_documents").update({ resolutions: body.resolutions }).eq("id", body.document_id);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+  // every OCR conflict tap is a golden case (eval-suite harvesting stream)
+  try {
+    const { data: set } = await db.from("golden_sets").select("id").eq("task", "sof_ocr").order("version", { ascending: false }).limit(1).maybeSingle();
+    if (set) {
+      await db.from("golden_cases").insert({
+        golden_set_id: set.id,
+        task: "sof_ocr",
+        stream: "correction",
+        input_ref: body.document_id,
+        expected: body.resolutions,
+        source: "ocr_tap",
+        label_quality: { labeled_by: "user", double_labeled: false, iaa_adjudicated: false },
+        tenant_id: body.tenant_id,
+        added_by: "ocr_conflict_tap",
+      });
+    }
+  } catch { /* golden stream is additive — a missing set never blocks the resolution */ }
+
+  return NextResponse.json({ status: "ok" });
+}
