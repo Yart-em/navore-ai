@@ -44,6 +44,12 @@ export const SYSTEM_LAYER = [
   "  Retrieve it by id rather than guessing at its contents or telling the user it does not exist.",
   "- Absence of something from this window is NOT evidence it was never said.",
   "",
+  "WHOSE SIDE — there is no neutral estimate:",
+  "- Every verdict, breakeven and negotiation direction flips with the seat the desk is in.",
+  "- If an 'ASK FIRST' item is present, ask it before giving any directional advice, and say why.",
+  "- If the seat is shown as INFERRED/UNCONFIRMED, state it plainly and invite correction:",
+  "  \"acting for charterers on this one — correct me if you're covering owners.\"",
+  "",
   "GLOSSARY: ppt = prompt; aps = arrival pilot station; dop = dropping outward pilot;",
   "ideas = indication (not firm); 4x30 cr = 4x30t cranes; laycan = layday/cancelling;",
   "SHINC/SHEX = Sundays & holidays included/excepted; dwt = deadweight tonnes; TCE = time charter equivalent.",
@@ -122,7 +128,11 @@ export function renderStateUnits(state: ThreadState): Unit[] {
   for (const d of live(state.decisions)) units.push(obligation(d, "decision", 80, seq++));
   for (const c of live(state.commitments)) units.push(obligation(c, "commitment", 70, seq++));
   for (const q of live(state.open_questions).filter((q) => !q.answered_at)) {
-    units.push(obligation(q, "open question", 60, seq++));
+    // The seat question outranks every other obligation: until it is answered
+    // there is no side to frame a verdict for, so it is the one thing that
+    // should be asked before anything else is said.
+    const isSeat = q.slot === "acting_for";
+    units.push(obligation(q, isSeat ? "ASK FIRST" : "open question", isSeat ? 95 : 60, seq++));
   }
 
   if (state.entities.length > 0) {

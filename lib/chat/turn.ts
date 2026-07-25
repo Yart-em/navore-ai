@@ -8,7 +8,10 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assembleContext, ASSEMBLER_VERSION } from "./assembler";
-import { compactThread, releasePins, type ConservationReport } from "./compaction";
+import {
+  closeSeatQuestion, compactThread, raiseSeatQuestion, releasePins,
+  type ConservationReport,
+} from "./compaction";
 import { inferSeat, SEAT_MIN_TURNS } from "./seat";
 import {
   SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
@@ -214,14 +217,35 @@ export async function runTurn(
   ) {
     const seat = await inferSeat(tail);
     if (seat.acting_for && seat.provenance) {
-      finalState = { ...finalState, acting_for: seat.acting_for, acting_for_provenance: seat.provenance };
+      finalState = closeSeatQuestion(
+        { ...finalState, acting_for: seat.acting_for, acting_for_provenance: seat.provenance },
+        message.id,
+      );
+    } else if (seat.ask) {
+      // Inference did not settle it, so ASK rather than leaving the seat null.
+      // A null seat is not neutral — there is no neutral estimate, and every
+      // verdict downstream would be given without a side.
+      finalState = raiseSeatQuestion(finalState, seat.ask, message.id);
+      warnings.push(`acting_for unresolved — asking the desk (${seat.reason ?? "no reason given"})`);
+    } else if (seat.reason) {
+      warnings.push(`acting_for left unset — ${seat.reason}`);
+    }
+
+    try {
+      await saveState(db, input.tenant_id, finalState);
+    } catch (e) {
+      warnings.push(`seat state not saved (${(e as Error).message})`);
+    }
+  } else if (finalState.acting_for) {
+    // A seat arrived by any route (user tap, earlier inference) closes the ask.
+    const closed = closeSeatQuestion(finalState, message.id);
+    if (closed !== finalState) {
+      finalState = closed;
       try {
         await saveState(db, input.tenant_id, finalState);
       } catch (e) {
-        warnings.push(`seat not saved (${(e as Error).message})`);
+        warnings.push(`seat question not closed (${(e as Error).message})`);
       }
-    } else if (seat.reason) {
-      warnings.push(`acting_for left unset — ${seat.reason}`);
     }
   }
   if (finalState.pinned_message_ids.length > PIN_STORE_LIMIT) {

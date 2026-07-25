@@ -622,6 +622,46 @@ export function compactThread(
   return { state: next, report, keep_verbatim: turns.filter((t) => keptIds.has(t.id)) };
 }
 
+/** The slot the seat question occupies, so it is asked at most once per thread. */
+export const SEAT_QUESTION_SLOT = "acting_for";
+
+/**
+ * Raise the "whose side are you on?" question as a typed open question.
+ *
+ * Content-addressed on the slot, not the wording, so re-running never asks
+ * twice and a reworded prompt does not create a second question. It closes the
+ * moment a seat is established — see closeSeatQuestion.
+ */
+export function raiseSeatQuestion(state: ThreadState, question: string, messageId: string | null): ThreadState {
+  const id = itemId("q", state.thread_id, SEAT_QUESTION_SLOT, SEAT_QUESTION_SLOT);
+  const existing = state.open_questions.find((q) => q.id === id);
+  if (existing && !existing.answered_at) return state;
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    open_questions: existing
+      ? state.open_questions.map((q) =>
+          q.id === id ? { ...q, text: question, answered_at: null, answered_by_message_id: null } : q)
+      : [...state.open_questions, {
+          id, slot: SEAT_QUESTION_SLOT, text: question,
+          source: "worker" as const, message_id: messageId, stated_at: now, answered_at: null,
+        }],
+  };
+}
+
+/** Close the seat question once a seat exists. Append-only: answered, not removed. */
+export function closeSeatQuestion(state: ThreadState, messageId: string | null): ThreadState {
+  const id = itemId("q", state.thread_id, SEAT_QUESTION_SLOT, SEAT_QUESTION_SLOT);
+  if (!state.open_questions.some((q) => q.id === id && !q.answered_at)) return state;
+  return {
+    ...state,
+    open_questions: state.open_questions.map((q) =>
+      q.id === id
+        ? { ...q, answered_at: new Date().toISOString(), answered_by_message_id: messageId }
+        : q),
+  };
+}
+
 /** Drop pins for turns whose content has since been captured in typed state. */
 export function releasePins(
   state: ThreadState,

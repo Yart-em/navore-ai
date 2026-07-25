@@ -15,8 +15,17 @@
  *  2. A USER SEAT IS NEVER OVERWRITTEN. Once a human has stated or corrected the
  *     seat, the model does not get another vote.
  *
- * §2.6b also says a broker's side is read from context and NEVER by asking, so
- * there is no "which side are you on?" prompt anywhere in this path.
+ * On ASKING (§2.6b): the resolution order is "infer, don't interrogate", and the
+ * hard "never by asking" is scoped to BROKERS specifically — for a charterer,
+ * owner or operator desk it is a preference, not a prohibition. So the cascade
+ * is: infer confidently → declare it with an invitation to correct ("acting for
+ * charterers on this one — correct me if you're covering owners"); infer weakly
+ * → declare the guess and ask to confirm; infer nothing → ask outright. Leaving
+ * the seat silently null was the worse failure: every downstream verdict then
+ * has no side, and there is no neutral estimate.
+ *
+ * A desk the model reads as a BROKER is still never interrogated — it gets the
+ * declared inference and a correction tap, per the spec.
  *
  * NOTE: this is the one place a model touches conversation memory. Compaction
  * and assembly stay deterministic; this runs at most once per thread, is
@@ -30,8 +39,14 @@ import type { ActingFor, ChatMessage, SeatProvenance } from "./types";
 
 export const SEAT_INFERENCE_VERSION = "seat-v1.0";
 
-/** Below this we keep the seat null rather than record a coin-flip. */
+/** At or above this we record the seat outright (still declared as inferred). */
 export const SEAT_MIN_CONFIDENCE = 0.7;
+
+/**
+ * Between this and SEAT_MIN_CONFIDENCE we have a usable guess but not a
+ * conclusion: state it and ask for confirmation rather than acting on it.
+ */
+export const SEAT_ASK_CONFIDENCE = 0.4;
 
 /** Turns needed before there is enough context to be worth asking. */
 export const SEAT_MIN_TURNS = 2;
@@ -41,6 +56,8 @@ const SeatResult = z.object({
   broker_for: z.string().nullable(),
   confidence: z.number(),
   evidence: z.string().nullable(),
+  /** Whether the desk reads as a broker — brokers are declared to, never asked. */
+  desk_is_broker: z.boolean(),
 });
 
 const SEAT_SCHEMA = {
@@ -52,8 +69,9 @@ const SEAT_SCHEMA = {
       broker_for: { type: ["string", "null"], description: "When acting_for is 'broker', whose side" },
       confidence: { type: "number" },
       evidence: { type: ["string", "null"], description: "The phrase that decided it" },
+      desk_is_broker: { type: "boolean", description: "Does the desk itself read as a broker?" },
     },
-    required: ["acting_for", "broker_for", "confidence", "evidence"],
+    required: ["acting_for", "broker_for", "confidence", "evidence", "desk_is_broker"],
     additionalProperties: false,
   },
 };
@@ -81,6 +99,12 @@ export interface SeatInference {
   provenance: SeatProvenance | null;
   /** Why no seat was recorded, when that is the outcome. */
   reason?: string;
+  /**
+   * A question to put to the desk, when inference did not settle it. Null means
+   * do not ask — either the seat is established, or the desk reads as a broker
+   * and the spec says declare rather than interrogate.
+   */
+  ask?: string | null;
 }
 
 function toActingFor(r: z.infer<typeof SeatResult>): ActingFor | null {
@@ -127,12 +151,27 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
     const seat = toActingFor(parsed);
 
     if (!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) {
-      return {
-        acting_for: null,
-        provenance: null,
-        reason: `seat not established (got "${parsed.acting_for}" at ${parsed.confidence.toFixed(2)}, ` +
-          `floor ${SEAT_MIN_CONFIDENCE})`,
-      };
+      const reason =
+        `seat not established (got "${parsed.acting_for}" at ${parsed.confidence.toFixed(2)}, ` +
+        `floor ${SEAT_MIN_CONFIDENCE})`;
+
+      // Brokers get a declared inference and a correction tap, never a question.
+      if (parsed.desk_is_broker) {
+        return { acting_for: null, provenance: null, reason: `${reason}; desk reads as broker — not asking`, ask: null };
+      }
+
+      const ask =
+        seat && parsed.confidence >= SEAT_ASK_CONFIDENCE
+          // A guess worth stating: declare it and ask to confirm, per §2.6b's
+          // "correct me if you're covering owners" phrasing.
+          ? `Before I put a direction on this — am I right that you're on the ` +
+            `${seatWord(seat)} side here? Correct me if not; every verdict and breakeven ` +
+            `flips with the seat.`
+          : `Whose side are you on for this one — charterers (paying freight), owners ` +
+            `(providing the ship), or operator (both)? There is no neutral estimate, so ` +
+            `I need the seat before I give you a direction.`;
+
+      return { acting_for: null, provenance: null, reason, ask };
     }
 
     return {
@@ -148,8 +187,23 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
     };
   } catch (e) {
     // Never fail the turn over this. No seat is a correct, safe answer.
-    return { acting_for: null, provenance: null, reason: `inference failed: ${(e as Error).message}` };
+    // A failed call must not fail the turn, and must not silently leave the seat
+    // unresolved either — ask.
+    return {
+      acting_for: null,
+      provenance: null,
+      reason: `inference failed: ${(e as Error).message}`,
+      ask:
+        `Whose side are you on for this one — charterers, owners, or operator? ` +
+        `Every verdict and breakeven flips with the seat.`,
+    };
   }
+}
+
+/** Human-readable seat name for the question text. */
+function seatWord(seat: ActingFor): string {
+  if (seat.startsWith("broker_for_")) return `broker covering ${seat.slice("broker_for_".length)}`;
+  return seat === "charterer" ? "charterers'" : seat === "owner" ? "owners'" : "operator";
 }
 
 /** A seat the desk stated itself. Outranks any inference, permanently. */
