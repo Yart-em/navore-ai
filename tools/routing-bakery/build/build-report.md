@@ -1,7 +1,7 @@
 # Sea-routing bakery report
 
 - artifact: `1.0.0+ne10m-land`
-- built: 2026-07-25T17:19:31.492Z
+- built: 2026-07-25T17:52:08.109Z
 - source: Natural Earth 1:10m (ne10m-land, public domain)
 - verdict: **PASS**
 
@@ -53,7 +53,7 @@ Rejected (>150 nm — excluded from the artifact so a query throws instead of re
 ```
 # Navore sea-routing bakery
 grid 0.25° → 1440×720 = 1,036,800 cells
-B1 land mask: 6,838 rings, 446,175 vertices, 342,944 land / 693,856 water cells (24 ms)
+B1 land mask: 6,838 rings, 446,175 vertices, 342,944 land / 693,856 water cells (26 ms)
 B3 carve gibraltar          chain   7 cells, opened 1
 B3 carve dover              chain  11 cells, opened 1
 B3 carve dardanelles        chain  11 cells, opened 4
@@ -82,13 +82,13 @@ B5 residual median 1.02%, max 5.56%
 == B6 verification ==
 golden: 55 pairs, 36 gated on distance, 0 via/flag failure(s); |err| median 1.6% (diagnostic)
 scenarios: 9 run, 0 failed
-land property test: built independent 0.05° raster (47 ms)
+land property test: built independent 0.05° raster (48 ms)
 land property test: 5000 routes sampled, 0 crossing(s) >28 km, 284 headland clip(s) 14–28 km, max depth 18.3 km
 determinism: identical across fresh routers and a cleared cache
-performance: 115 cold-cache queries — p50 8.5 ms, p95 97.0 ms, max 159.5 ms
+performance: 115 cold-cache queries — p50 9.2 ms, p95 103.1 ms, max 169.6 ms
 VERDICT: PASS
 
-wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/lib/engine/routing/data/routing-graph-v1.ts (368 KB JSON)
+wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/lib/engine/routing/data/routing-graph-v1.ts (369 KB JSON)
 ```
 
 ## Verification
@@ -187,7 +187,7 @@ wrote /Users/artemyakovenko/Documents/Claude/Projects/Ship Brokerage/navore-ai/l
 
 ### Performance
 
-- 115 cold-cache queries: p50 **8.5 ms**, p95 **97.0 ms**, max 159.5 ms
+- 115 cold-cache queries: p50 **9.2 ms**, p95 **103.1 ms**, max 169.6 ms
 - budget: p95 < 30 ms → **OVER BUDGET**
 
 > Over budget on this machine. Note the memoisation table absorbs this in

@@ -1,0 +1,260 @@
+/**
+ * voyage-v2 engine core — deterministic steps S1–S13 (Voyage-Estimator-Spec §3).
+ * Each step is a pure function; the run log is the audit trail.
+ *
+ * Ported from the desk-parity prototype (navore-web/tct.html). Comments quote
+ * the reasoning where a number could be mistaken for a bug.
+ */
+
+import { MONTH_DAYS } from "./types";
+import type {
+  CashResult,
+  EstimateInput,
+  IntakeResult,
+  ModeResults,
+  PriceResult,
+  RunResult,
+  SpeedPair,
+  SweepPoint,
+} from "./types";
+
+export function isPortOfCall(r: { purpose: string }): boolean {
+  return r.purpose === "load" || r.purpose === "disch";
+}
+
+/**
+ * EU MRV (Reg. 2015/757): a stop made solely to bunker, transit a canal or wait
+ * is NOT a port of call. The voyage — and therefore the ETS/FuelEU scope — runs
+ * from the last cargo port to the next one, straight through those stops.
+ * Returns the per-row scope factor: 1 intra-EU, 0.5 one EU end, 0 neither.
+ */
+export function voyageScopes(rows: { purpose: string; eu: boolean }[]): number[] {
+  const s: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    let from: boolean | null = null;
+    let to: boolean | null = null;
+    for (let j = i - 1; j >= 0; j--) if (isPortOfCall(rows[j])) { from = rows[j].eu; break; }
+    if (from === null) from = rows[0].eu; // voyage origin
+    for (let j = i; j < rows.length; j++) if (isPortOfCall(rows[j])) { to = rows[j].eu; break; }
+    if (to === null) to = rows[rows.length - 1].eu;
+    s.push(from && to ? 1 : from || to ? 0.5 : 0);
+  }
+  return s;
+}
+
+/** S3–S5: sea time, port time, fuel per grade — one mode = one speed/consumption pair. */
+export function runMode(st: EstimateInput, sp: SpeedPair): RunResult {
+  const rows = st.rows;
+  let ob = 0;
+  let firstLoad = -1;
+  for (let j = 0; j < rows.length; j++) if (rows[j].purpose === "load") { firstLoad = j; break; }
+  const aps = st.meta.dely === "aps";
+  const R: RunResult = {
+    legs: [], seaD: 0, portD: 0, ownD: 0, fo: 0, mgo: 0, ownFo: 0, ownMgo: 0,
+    da: 0, ownDa: 0, co2: 0, mj: 0, workD: 0, idleD: 0, cargo: 0, blDay: 0, days: 0,
+  };
+  const SCOPE = voyageScopes(rows);
+  let cclock = 0; // the charterer's clock: it does not run during owners' ballast under APS delivery
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const legOwner = aps && firstLoad >= 0 && i <= firstLoad;
+    const portOwner = aps && firstLoad >= 0 && i < firstLoad;
+    const laden = ob > 0.0001;
+    const kn = laden ? sp.ladKn : sp.balKn;
+    const cons = laden ? sp.ladFo : sp.balFo;
+    const nm = r.nm ?? 0;
+    let d = 0;
+    let dEca = 0;
+    if (nm > 0 && kn > 0) {
+      d = nm / (kn * 24) * (1 + r.wf / 100);
+      dEca = Math.min(r.eca ?? 0, nm) / (kn * 24) * (1 + r.wf / 100);
+    }
+    const lFo = (d - dEca) * cons;
+    const lMgo = dEca * cons + d * st.m.lsgoSea;
+    const work = isPortOfCall(r) && r.rate > 0 ? (r.qty / r.rate) * r.terms : 0;
+    const idle = r.turn / 24 + r.extra;
+    const pd = work + idle;
+    let pFo = work * st.m.portWorkFo + idle * st.m.portIdleFo;
+    let pMgo = pd * st.m.lsgoPort;
+    if (r.ecaPort) { pMgo += pFo; pFo = 0; }
+    const legScope = i === 0 ? 0 : SCOPE[i];
+    const portScope = r.eu ? 1 : 0; // at berth in an EU port is always 100%
+    if (!legOwner) {
+      R.seaD += d; R.fo += lFo; R.mgo += lMgo;
+      R.co2 += (lFo * 3.114 + lMgo * 3.206) * legScope;
+      R.mj += (lFo * 40500 + lMgo * 42700) * legScope;
+    } else {
+      R.ownD += d; R.ownFo += lFo; R.ownMgo += lMgo;
+    }
+    if (!portOwner) {
+      R.portD += pd; R.workD += work; R.idleD += idle; R.fo += pFo; R.mgo += pMgo; R.da += r.da;
+      R.co2 += (pFo * 3.114 + pMgo * 3.206) * portScope;
+      R.mj += (pFo * 40500 + pMgo * 42700) * portScope;
+    } else {
+      R.ownD += pd; R.ownFo += pFo; R.ownMgo += pMgo; R.ownDa += r.da;
+    }
+    if (!legOwner) cclock += d;
+    if (!portOwner) cclock += pd;
+    if (r.purpose === "load") { ob += r.qty; R.cargo += r.qty; R.blDay = cclock; }
+    if (r.purpose === "disch") ob -= r.qty;
+    R.legs.push({
+      i, d, dEca, pd, work, idle, laden, kn,
+      fo: lFo + pFo, mgo: lMgo + pMgo, owner: legOwner, portOwner, day: cclock,
+    });
+  }
+  R.days = R.seaD + R.portD;
+  return R;
+}
+
+/** S6–S12: full P&L for one mode. */
+export function price(st: EstimateInput, R: RunResult): PriceResult {
+  const o = {} as PriceResult;
+  o.days = R.days; o.seaD = R.seaD; o.portD = R.portD; o.ownD = R.ownD;
+  o.fo = R.fo; o.mgo = R.mgo;
+  o.bunkers = R.fo * st.b.pFo + R.mgo * st.b.pMgo;
+  o.das = R.da;
+  o.transit = st.x.canal;
+  o.security = st.x.warAp + st.x.crewWar + st.x.guards + st.x.otherSec;
+  o.ets = R.co2 * st.e.uplift * st.e.eua * st.e.eurUsd;
+  const deficit = Math.max(0, st.e.ghgi - st.e.ghgTarget) * R.mj;
+  /* FuelEU is an annual, poolable obligation; a desk that pools or banks pays
+     less than the headline penalty. Default pool 0 — we do not assume your pool. */
+  o.fueleu = st.e.ghgi > 0 ? (deficit / (st.e.ghgi * 41000)) * 2400 * st.e.eurUsd * (1 - (st.e.fuelEuPool || 0) / 100) : 0;
+  o.co2 = R.co2 * st.e.uplift;
+  o.opex = st.t.insDay * R.days + st.t.wxr + st.t.misc;
+  o.voyage = o.bunkers + o.das + o.transit + o.security + o.ets + o.fueleu + o.opex;
+  const qty = st.c.qty;
+  o.gross = st.c.basis === "lumpsum" ? st.c.lumpsum : qty * st.c.freight;
+  o.commPct = (st.c.addcom + st.c.brokerage + st.c.ftax) / 100;
+  o.net = o.gross * (1 - o.commPct);
+  const ac = 1 - st.t.acHire / 100;
+  o.hireGross = st.t.hire * R.days + st.t.bonus;
+  o.hire = o.hireGross * ac + (st.t.cve / MONTH_DAYS) * R.days + st.t.ilohc + st.t.surveys;
+  o.result = o.net - o.voyage - o.hire;
+  o.tce = R.days > 0 ? (o.net - o.voyage) / R.days : 0;
+  o.perDay = R.days > 0 ? o.result / R.days : 0;
+  o.allIn = qty > 0 ? (o.voyage + o.hire) / qty : 0;
+  /* charterer breakeven: the MAX hire worth paying (§2.6b) */
+  const fixed = (st.t.cve / MONTH_DAYS) * R.days + st.t.ilohc + st.t.surveys + st.t.bonus * ac;
+  o.beHire = R.days > 0 ? (o.net - o.voyage - fixed) / (R.days * ac) : 0;
+  o.beFreight = qty > 0 && o.commPct < 1 ? (o.voyage + o.hire) / (qty * (1 - o.commPct)) : 0;
+  /* owner side: the MIN hire acceptable vs next-best employment (§2.6b) */
+  o.ownBallast = R.ownFo * st.b.pFo + R.ownMgo * st.b.pMgo + R.ownDa;
+  o.ownDays = R.days + R.ownD;
+  o.ownEarn = o.hireGross * ac;
+  o.ownNet = o.ownEarn - st.t.opexOwner * o.ownDays - o.ownBallast;
+  o.ownTce = o.ownDays > 0 ? (o.ownEarn - o.ownBallast) / o.ownDays : 0;
+  /* next-best is quoted as a TCE — a gross daily equivalent, opex sits on both
+     sides and cancels. Adding opex here would double-count it. */
+  o.minHire = R.days > 0 ? (st.t.altTce * o.ownDays + o.ownBallast - st.t.bonus * ac) / (R.days * ac) : 0;
+  o.window = o.beHire - o.minHire;
+  return o;
+}
+
+/** S10/S11: the eco-vs-full verdict is a first-class output. */
+export function modes(st: EstimateInput): ModeResults {
+  const F = price(st, runMode(st, { balKn: st.m.balKnF, balFo: st.m.balFoF, ladKn: st.m.ladKnF, ladFo: st.m.ladFoF }));
+  const E = price(st, runMode(st, { balKn: st.m.balKnE, balFo: st.m.balFoE, ladKn: st.m.ladKnE, ladFo: st.m.ladFoE }));
+  return { F, E, best: E.result >= F.result ? "E" : "F" };
+}
+
+/** S2 intake — §2.2: draft/TPC deduction, bunkers+FW+constants, grain volume. */
+export function intake(st: EstimateInput): IntakeResult {
+  const v = st.v;
+  const dwtAtDraft = v.dwt - Math.max(0, v.draftDes - v.draftAllow) * v.tpc * 100;
+  const avail = dwtAtDraft - v.rob - v.fw - v.constants;
+  const vol = v.sf > 0 ? v.grain / v.sf : Infinity; // grain cbft / SF cft-per-mt
+  const max = Math.min(avail, vol);
+  return {
+    max, avail, vol, dwtAtDraft,
+    binding: avail < vol ? `deadweight at ${v.draftAllow.toFixed(2)} m draft` : "grain volume / stowage factor",
+  };
+}
+
+/**
+ * The vessel quotes two (speed, consumption) points per condition, so the curve
+ * is fitted through both rather than assumed — otherwise the sweep disagrees
+ * with the eco run it is supposed to be compared against (S13 cubic-law caveat).
+ */
+export function fitExp(k1: number, c1: number, k2: number, c2: number): number {
+  if (!(k1 > 0 && k2 > 0 && c1 > 0 && c2 > 0) || Math.abs(k1 - k2) < 1e-9) return 2.6;
+  const e = Math.log(c1 / c2) / Math.log(k1 / k2);
+  return isFinite(e) && e > 0.5 && e < 6 ? e : 2.6;
+}
+
+export function exps(st: EstimateInput): { bal: number; lad: number } {
+  if (!st.m.expAuto) return { bal: st.m.curveExp, lad: st.m.curveExp }; // user override
+  return {
+    bal: fitExp(st.m.balKnF, st.m.balFoF, st.m.balKnE, st.m.balFoE),
+    lad: fitExp(st.m.ladKnF, st.m.ladFoF, st.m.ladKnE, st.m.ladFoE),
+  };
+}
+
+/** S13 optimal-speed sweep — the charterer's lever. */
+export function sweep(st: EstimateInput): { pts: SweepPoint[]; best: SweepPoint } {
+  const E = exps(st);
+  const out: SweepPoint[] = [];
+  const base = st.m.ladKnF;
+  const bb = st.m.balKnF;
+  const off = bb - base;
+  for (let kn = 9.5; kn <= 15.01; kn += 0.25) {
+    const bk = kn + off;
+    const sp: SpeedPair = {
+      balKn: bk,
+      balFo: st.m.balFoF * Math.pow(bk / bb, E.bal),
+      ladKn: kn,
+      ladFo: st.m.ladFoF * Math.pow(kn / base, E.lad),
+    };
+    if (sp.balKn <= 4) continue;
+    const p = price(st, runMode(st, sp));
+    out.push({ kn, result: p.result, tce: p.tce, days: p.days });
+  }
+  let bestI = 0;
+  for (let i = 1; i < out.length; i++) if (out[i].result > out[bestI].result) bestI = i;
+  return { pts: out, best: out[bestI] };
+}
+
+/** S12 cash ledger — dated expenses vs freight receipt, max exposure. */
+export function cash(st: EstimateInput, R: RunResult, o: PriceResult): CashResult {  const ev: { d: number; v: number }[] = [];
+  const ac = 1 - st.t.acHire / 100;
+  ev.push({ d: 0, v: -(st.t.hire * 15 * ac + st.t.bonus * ac) });
+  let paid = 15;
+  for (let i = 15; i < R.days; i += 15) {
+    const inc = Math.min(15, R.days - i);
+    ev.push({ d: i, v: -st.t.hire * inc * ac });
+    paid += inc;
+  }
+  /* a trip shorter than the prepay period gets the balance back on redelivery */
+  if (paid > R.days + 1e-9) ev.push({ d: R.days, v: st.t.hire * (paid - R.days) * ac });
+  /* Bunkers on delivery are bought from owners and sold back at redelivery.
+     To hand the ship back with the same ROB you must replace everything you
+     burned, so the stem is the full consumption — BOD and its refund cancel. */
+  const bod = st.v.rob * st.b.pFo;
+  ev.push({ d: 0, v: -bod });
+  const stem = R.legs[0] ? R.legs[0].day : 0;
+  ev.push({ d: Math.max(1, stem), v: -o.bunkers });
+  for (let i = 0; i < st.rows.length; i++) {
+    const lg = R.legs[i];
+    if (st.rows[i].da > 0 && !(lg && lg.portOwner)) {
+      ev.push({ d: lg ? lg.day : 0, v: -st.rows[i].da }); // owners' calls, owners' bill
+    }
+  }
+  if (o.transit + o.security > 0) ev.push({ d: R.blDay, v: -(o.transit + o.security) });
+  /* running costs the P&L books but the ledger used to forget */
+  ev.push({ d: R.days / 2, v: -((st.t.cve / MONTH_DAYS) * R.days + st.t.ilohc + st.t.surveys + o.opex) });
+  ev.push({ d: R.blDay + st.t.bankDays, v: (o.net * st.t.recvPct) / 100 });
+  ev.push({ d: R.days + 30, v: (o.net * (1 - st.t.recvPct / 100)) + bod });
+  ev.push({ d: R.days + 45, v: -(o.ets + o.fueleu) });
+  ev.sort((a, b) => a.d - b.d);
+  let cum = 0;
+  let peak = 0;
+  let peakD = 0;
+  const pts: { d: number; v: number }[] = [];
+  for (const e of ev) {
+    cum += e.v;
+    pts.push({ d: e.d, v: cum });
+    if (cum < peak) { peak = cum; peakD = e.d; }
+  }
+  return { pts, peak, peakD, end: cum };
+}

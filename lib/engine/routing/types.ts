@@ -71,11 +71,11 @@ export interface Gate {
   notes?: string;
 }
 
-/** A named corridor, risk area, or seasonal-ice region, matched at query time. */
+/** A named corridor, risk area, emission control area, or seasonal-ice region, matched at query time. */
 export interface Zone {
   id: string;
   name: string;
-  kind: "strait" | "risk" | "cape" | "ice";
+  kind: "strait" | "risk" | "cape" | "ice" | "eca";
   boxes: Bbox[];
   /**
    * Excluded from the search unless the caller explicitly opts in via

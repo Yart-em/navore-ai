@@ -1,12 +1,15 @@
 {
   "$comment": [
-    "NAMED ZONES. Two jobs, distinguished by `kind`:",
+    "NAMED ZONES. Three jobs, distinguished by `kind`:",
     "",
     "  strait | cape  → reported in RouteResult.via[] in the order the path meets",
     "                   them, and excludable via avoid_zones. This is what makes",
     "                   'via Gibraltar and Suez' an assertion instead of a guess.",
     "  risk           → NOT reported in via[]; contributes sea-miles to",
     "                   RouteResult.zone_miles for war-risk pricing (SOW F8).",
+    "  eca            → emission control areas; contributes sea-miles to",
+    "                   zone_miles for LsGo switching / ETS scope (voyage engine",
+    "                   S1/S5). Never in via[], never default_blocked.",
     "",
     "Geometry is a union of lat/lon boxes — deliberately crude, because these are",
     "accounting corridors, not legal boundaries. Only WATER cells inside a box get",
@@ -17,6 +20,11 @@
     "definitions and must not be quoted as such. JWC revises its list; those",
     "revisions belong in route_risk_events at query time (avoid_zones), which is",
     "why they never trigger a graph rebuild (spec §7 Ops).",
+    "",
+    "HONESTY NOTE ON ECA ZONES: the `eca` boxes approximate IMO MARPOL Annex VI",
+    "emission control areas (Baltic, North Sea/Channel, Mediterranean SOx from",
+    "1 May 2025, North American, US Caribbean) closely enough to split fuel",
+    "grades and ETS scope per leg. They are NOT the legal boundaries.",
     "",
     "Boxes are inclusive. lon_min may exceed lon_max to express a box that crosses",
     "the antimeridian."
@@ -131,6 +139,31 @@
         { "lat_min": 66.0, "lat_max": 80.0, "lon_min": -180.0, "lon_max": -45.0 }
       ],
       "notes": "DEFAULT-BLOCKED, and the single most consequential entry in this file. At 0.25° the Northern Sea Route and the Northwest Passage are ordinary open water, so an unguarded graph returns Shanghai→Rotterdam at ~7,200 nm over the top of Russia instead of ~10,500 via Suez — and, worse, silently drops Panama from US Gulf → Far East routings. v1 models no ice, no escort and no season (spec §2 non-goals), so these corridors are opt-in via allow_zones:['arctic'] rather than quietly cheapest. The boxes must TILE: (1) everything above 80°N is blocked for all longitudes — the polar cap itself, which a pole-adjacent origin could otherwise route across; (2) between 66°N and 80°N everything is blocked except the western window (lon −45..45), which stays open because the Norwegian and Barents seas are ice-free year-round, keeping Murmansk and Narvik reachable normally. The previous shape (east box from 70°N only, no cap box) left the Chukchi/East-Siberian strip at 66–70°N, lon 45..180 and the whole cap unblocked — a latent seam into the NSR."
+    },
+
+    {
+      "id": "eca_baltic", "name": "Baltic Sea ECA (incl. Kattegat to the Skaw)", "kind": "eca",
+      "boxes": [{ "lat_min": 53.5, "lat_max": 66.2, "lon_min": 9.0, "lon_max": 31.0 }]
+    },
+    {
+      "id": "eca_north_sea", "name": "North Sea & English Channel ECA", "kind": "eca",
+      "boxes": [{ "lat_min": 48.5, "lat_max": 62.3, "lon_min": -5.0, "lon_max": 9.0 }]
+    },
+    {
+      "id": "eca_med", "name": "Mediterranean SOx ECA (from 1 May 2025)", "kind": "eca",
+      "boxes": [{ "lat_min": 30.0, "lat_max": 46.0, "lon_min": -6.0, "lon_max": 36.5 }]
+    },
+    {
+      "id": "eca_north_america_east", "name": "North American ECA (Atlantic & Gulf coast)", "kind": "eca",
+      "boxes": [{ "lat_min": 24.0, "lat_max": 46.0, "lon_min": -83.0, "lon_max": -64.0 }]
+    },
+    {
+      "id": "eca_north_america_west", "name": "North American ECA (Pacific coast)", "kind": "eca",
+      "boxes": [{ "lat_min": 30.0, "lat_max": 50.0, "lon_min": -130.0, "lon_max": -115.0 }]
+    },
+    {
+      "id": "eca_us_caribbean", "name": "US Caribbean ECA (Puerto Rico & USVI)", "kind": "eca",
+      "boxes": [{ "lat_min": 15.0, "lat_max": 20.5, "lon_min": -68.5, "lon_max": -63.5 }]
     }
   ]
 }
