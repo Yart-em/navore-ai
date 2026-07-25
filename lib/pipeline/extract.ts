@@ -140,10 +140,20 @@ const EXTRACTION_SCHEMA = {
 };
 
 function stripHtml(html: string): string {
-  return html.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ")
+  // Block-level tags are LINE STRUCTURE — flattening them merges position-list
+  // entries into one mega-line and degrades chunkText to hard cuts (the whole
+  // point of App A #16). Convert them to newlines first, then strip tags.
+  return html
+    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|tr|li|table|h[1-6]|blockquote)>/gi, "\n")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/\s+/g, " ").trim();
+    .replace(/[^\S\n]+/g, " ")      // collapse horizontal whitespace only
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function extractText(raw: unknown): string {

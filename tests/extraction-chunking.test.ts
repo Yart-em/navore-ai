@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chunkText, mergeFacts } from "../lib/pipeline/extract";
+import { chunkText, extractText, mergeFacts } from "../lib/pipeline/extract";
 
 test("short text is one chunk, untouched", () => {
   assert.deepEqual(chunkText("mv ALPHA open santos ppt"), ["mv ALPHA open santos ppt"]);
@@ -50,6 +50,19 @@ test("mergeFacts collapses overlap duplicates but keeps distinct facts", () => {
   const merged = mergeFacts([a, b]);
   assert.equal(merged.length, 3);
   assert.deepEqual(merged.map((f) => f.subject), ["ALPHA", "BETA", "GAMMA"]);
+});
+
+test("HTML position lists keep line structure through strip + chunk (App A #16 review)", () => {
+  const rows = Array.from({ length: 60 }, (_, i) => `<tr><td>mv VESSEL-${String(i).padStart(3, "0")}</td><td>55,000 dwt</td></tr>`).join("");
+  const raw = { message: { subject: "position list", body: `<html><body><table>${rows}</table></body></html>` } };
+  const text = extractText(raw);
+  const lines = text.split("\n").filter((l) => l.includes("VESSEL-"));
+  assert.equal(lines.length, 60, `HTML rows must become lines, got ${lines.length}`);
+  const chunks = chunkText(text, 2000, 300);
+  for (let i = 0; i < 60; i++) {
+    const needle = `VESSEL-${String(i).padStart(3, "0")}`;
+    assert.ok(chunks.some((c) => c.includes(needle)), `lost ${needle}`);
+  }
 });
 
 test("a 200-vessel position list survives whole through chunk+merge", () => {
