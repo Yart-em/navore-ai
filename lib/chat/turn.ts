@@ -1,0 +1,299 @@
+/**
+ * One turn, end to end: persist → compact → assemble.
+ *
+ * The ordering is the design. Compaction runs BEFORE assembly so the window is
+ * built from state that already absorbed the older turns; running it after
+ * would assemble a window, then change what the window was supposed to say.
+ */
+
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { assembleContext, ASSEMBLER_VERSION } from "./assembler";
+import { compactThread, releasePins, type ConservationReport } from "./compaction";
+import {
+  SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
+  renderProfileDigest, renderStateUnits, renderTurnUnits,
+} from "./prompt";
+import {
+  appendMessage, getThread, loadBacklogSince, loadOutcomes, loadRecentTurns,
+  loadState, loadTurnsByIds, recordAssembly, saveState, type TurnCursor,
+} from "./store";
+import type { AssembledContext, ChatMessage, ClientProfileDigest, ThreadState } from "./types";
+
+/**
+ * How many of the most recent turns stay verbatim and are never compacted.
+ *
+ * Compaction is lossy about *phrasing* even when it is lossless about
+ * obligations, and the last few turns are where phrasing still carries meaning
+ * ("no, the other one"). Anything older has had its obligations extracted and
+ * is better served by typed state.
+ */
+export const VERBATIM_TAIL = 6;
+
+/**
+ * Obligation count past which a thread is too big to assemble comfortably.
+ *
+ * The state layer is `neverDrop`, so obligations accumulate into the prompt
+ * without bound — a 500-turn negotiation can push the window past its budget on
+ * constraints alone. There is no safe automatic remedy: silently dropping the
+ * oldest constraint is exactly the failure the append-only rule exists to
+ * prevent. So the backstop is a LOUD WARNING and a human remedy (split the
+ * thread, or close obligations that no longer apply), never a quiet trim.
+ */
+export const STATE_PRESSURE_THRESHOLD = 120;
+
+/**
+ * Pinned-turn count past which the thread needs human attention.
+ *
+ * Pins are the safe outcome for a turn the extractor could not type, but they
+ * are retained by REFERENCE — beyond what the window can hold they are declared
+ * and retrievable rather than present. A large number means the extractor is
+ * missing this desk's phrasing, which is a recall bug worth knowing about, not
+ * something to silently absorb.
+ */
+export const PIN_PRESSURE_THRESHOLD = 60;
+
+/**
+ * How many pinned turns are fetched per turn.
+ *
+ * loadTurnsByIds builds an `in.(...)` filter, which travels in the URL. An
+ * uncapped pin list on a long thread produced a request line of tens of KB —
+ * PostgREST rejects it, every subsequent turn 500s, and the thread is bricked
+ * permanently because the pin list only ever grows. Newest pins are the ones
+ * most likely to matter; older ones stay in `pinned_message_ids` and remain
+ * retrievable by id.
+ */
+export const PIN_LOAD_LIMIT = 40;
+
+/**
+ * Hard ceiling on the stored pin list. Past this the OLDEST pointers are
+ * dropped — the turns themselves remain in chat_messages, so this loses a
+ * pointer, not data, and it is reported.
+ */
+export const PIN_STORE_LIMIT = 500;
+
+export interface TurnResult {
+  message: ChatMessage;
+  state: ThreadState;
+  context: AssembledContext;
+  conservation: ConservationReport;
+  warnings: string[];
+}
+
+async function loadProfileDigest(
+  db: SupabaseClient,
+  tenantId: string,
+  deskId: string | null,
+): Promise<ClientProfileDigest | null> {
+  if (!deskId) return null;
+  const { data, error } = await db
+    .from("client_profiles")
+    .select("desk_id, lanes, cargoes, active_inquiries, watched_ports, vocabulary")
+    .eq("tenant_id", tenantId)
+    .eq("desk_id", deskId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    desk_id: data.desk_id,
+    lanes: (data.lanes as ClientProfileDigest["lanes"]) ?? [],
+    cargoes: (data.cargoes as string[]) ?? [],
+    active_inquiries: (data.active_inquiries as ClientProfileDigest["active_inquiries"]) ?? [],
+    watched_ports: (data.watched_ports as string[]) ?? [],
+    vocabulary: (data.vocabulary as Record<string, string>) ?? {},
+  };
+}
+
+/**
+ * @param db An RLS-SCOPED client for the caller (see lib/read-auth.ts), not the
+ *   service-role client. Conversation memory is private-plane data, so the
+ *   database — not this function — is the last line of tenant isolation. The
+ *   explicit tenant filters in store.ts are then defence in depth rather than
+ *   the only defence.
+ */
+export async function runTurn(
+  db: SupabaseClient,
+  input: {
+    tenant_id: string;
+    thread_id: string;
+    user_message: string;
+    retrieved?: { id: string; kind: string; text: string; weight?: number }[];
+    budget_tokens?: number;
+  },
+): Promise<TurnResult> {
+  const warnings: string[] = [];
+
+  const thread = await getThread(db, input.tenant_id, input.thread_id);
+  if (!thread) throw new Error(`thread ${input.thread_id} not found for this tenant`);
+
+  const message = await appendMessage(db, {
+    tenant_id: input.tenant_id,
+    thread_id: input.thread_id,
+    role: "user",
+    content: input.user_message,
+  });
+
+  const state = await loadState(db, input.tenant_id, input.thread_id);
+
+  // Everything the cursor has not yet absorbed. The cursor stores a message id;
+  // resolve it to a timestamp so the range read is index-friendly.
+  let cursor: TurnCursor | null = null;
+  if (state.compacted_through_message_id) {
+    const { data } = await db
+      .from("chat_messages")
+      .select("created_at")
+      .eq("tenant_id", input.tenant_id)
+      .eq("thread_id", input.thread_id)
+      .eq("id", state.compacted_through_message_id)
+      .maybeSingle();
+    const at = (data?.created_at as string) ?? null;
+    if (at) cursor = { created_at: at, id: state.compacted_through_message_id };
+  }
+
+  // Two reads with different jobs: the backlog is what the cursor still has to
+  // absorb (oldest-first, so it can never skip), and the tail is what the window
+  // shows verbatim (newest). On a short thread they overlap, which is why the
+  // tail is subtracted from the backlog rather than sliced off the end of it —
+  // slicing assumed the two reads were the same list, and on a long thread they
+  // are not.
+  const backlog = await loadBacklogSince(db, input.tenant_id, input.thread_id, cursor);
+  const tail = await loadRecentTurns(db, input.tenant_id, input.thread_id, VERBATIM_TAIL);
+  const tailIds = new Set(tail.map((t) => t.id));
+  const foldable = backlog.filter((t) => !tailIds.has(t.id));
+
+  const outcomes = await loadOutcomes(db, input.tenant_id, input.thread_id);
+
+  const compaction = compactThread(state, foldable, outcomes);
+  if (foldable.length > 0) {
+    try {
+      await saveState(db, input.tenant_id, compaction.state);
+    } catch (e) {
+      // The append-only trigger firing means compaction tried to drop an
+      // obligation. Never "recover" by pruning — carry the turns verbatim and
+      // surface it, because a state write that silently shrank is the failure.
+      warnings.push(`thread_state not saved (${(e as Error).message}); turns kept verbatim this turn`);
+    }
+  }
+
+  // Pinned turns from EARLIER batches must come back into the window — they are
+  // behind the cursor now, so nothing else would fetch them. Re-check them
+  // first: a pin whose content has since been captured in state can be released.
+  const tailIds2 = new Set(tail.map((t) => t.id));
+  const olderPins = compaction.state.pinned_message_ids.filter(
+    (id) => !tailIds2.has(id) && !compaction.keep_verbatim.some((t) => t.id === id),
+  );
+  // Newest first, capped: the URL this builds is bounded, and the cap is
+  // declared below rather than silently swallowing the remainder.
+  const loadablePins = olderPins.slice(-PIN_LOAD_LIMIT);
+  if (olderPins.length > loadablePins.length) {
+    warnings.push(
+      `${olderPins.length - loadablePins.length} older pinned turn(s) not loaded this turn ` +
+      `(cap ${PIN_LOAD_LIMIT}) — still pinned and retrievable by id`,
+    );
+  }
+  const pinnedTurns = await loadTurnsByIds(db, input.tenant_id, input.thread_id, loadablePins);
+  const { state: afterRelease, released } = releasePins(compaction.state, pinnedTurns, outcomes);
+  if (released.length > 0) {
+    try {
+      await saveState(db, input.tenant_id, afterRelease);
+    } catch (e) {
+      warnings.push(`pin release not saved (${(e as Error).message})`);
+    }
+  }
+  const releasedSet = new Set(released);
+  const stillPinned = pinnedTurns.filter((t) => !releasedSet.has(t.id));
+
+  let finalState = afterRelease;
+  if (finalState.pinned_message_ids.length > PIN_STORE_LIMIT) {
+    const overflow = finalState.pinned_message_ids.length - PIN_STORE_LIMIT;
+    finalState = {
+      ...finalState,
+      pinned_message_ids: finalState.pinned_message_ids.slice(-PIN_STORE_LIMIT),
+    };
+    warnings.push(
+      `${overflow} oldest pin pointer(s) dropped at the ${PIN_STORE_LIMIT} ceiling — ` +
+      `those turns remain in chat_messages and are retrievable, but are no longer ` +
+      `automatically re-offered to the window. Split this thread.`,
+    );
+    try {
+      await saveState(db, input.tenant_id, finalState);
+    } catch (e) {
+      warnings.push(`pin trim not saved (${(e as Error).message})`);
+    }
+  }
+
+  const verbatim = [...stillPinned, ...compaction.keep_verbatim, ...tail]
+    .filter((t, i, a) => a.findIndex((x) => x.id === t.id) === i);
+  const profile = await loadProfileDigest(db, input.tenant_id, thread.desk_id);
+
+  // Turns the conservation check refused to fold hold the only copy of
+  // something. The assembler must know, so it can protect them ahead of
+  // ordinary recent turns.
+  const unconserved = new Set([
+    ...compaction.report.kept_verbatim_message_ids,
+    ...stillPinned.map((t) => t.id),
+  ]);
+
+  const context = assembleContext({
+    system: SYSTEM_LAYER,
+    profile: renderProfileDigest(profile),
+    state: renderStateUnits(finalState),
+    outcomes: renderOutcomeUnits(outcomes),
+    turns: renderTurnUnits(verbatim, unconserved),
+    current: renderCurrentUnits(input.user_message, input.retrieved ?? [], message.id),
+    budgetTokens: input.budget_tokens,
+  });
+
+  // Belt and braces: if one was dropped regardless, that is the composition
+  // failure — uncaptured in state AND absent from the window. Say so loudly
+  // rather than letting a generic "omitted" marker carry it.
+  // `degraded_to !== "full"` — NOT `=== null`. renderTurnUnits always offers a
+  // `ref` form, so a turn that will not fit lands at "ref", never at null: the
+  // earlier `=== null` filter was unreachable and the warning never fired while
+  // the turn's only copy of a number quietly left the window.
+  const droppedUnconserved = context.elisions.filter(
+    (e) => e.degraded_to !== "full" && unconserved.has(e.id),
+  );
+  if (droppedUnconserved.length > 0) {
+    warnings.push(
+      `${droppedUnconserved.length} turn(s) dropped for budget that are NOT captured in thread_state ` +
+      `(${droppedUnconserved.map((e) => e.id).join(", ")}) — retrieve by id before answering`,
+    );
+  }
+
+  const telemetryWarning = await recordAssembly(db, {
+    tenant_id: input.tenant_id,
+    thread_id: input.thread_id,
+    message_id: message.id,
+    context,
+  });
+  if (telemetryWarning) warnings.push(telemetryWarning);
+
+  const obligations =
+    finalState.constraints.length +
+    finalState.decisions.length +
+    finalState.commitments.length;
+  if (obligations > STATE_PRESSURE_THRESHOLD) {
+    warnings.push(
+      `thread carries ${obligations} append-only obligations (threshold ${STATE_PRESSURE_THRESHOLD}); ` +
+      `the state layer will overrun its budget rather than drop any. Split the thread or close ` +
+      `obligations that no longer apply.`,
+    );
+  }
+
+  if (finalState.pinned_message_ids.length > PIN_PRESSURE_THRESHOLD) {
+    warnings.push(
+      `${finalState.pinned_message_ids.length} turns are pinned verbatim ` +
+      `(threshold ${PIN_PRESSURE_THRESHOLD}) — the extractor could not type them, so they are ` +
+      `carried by reference and only the highest-weighted fit the window. Widen the ` +
+      `extraction patterns for this desk's phrasing.`,
+    );
+  }
+
+  if (context.used_tokens > context.budget_tokens) {
+    warnings.push(
+      `assembled ${context.used_tokens} tokens over a ${context.budget_tokens} budget — ` +
+      `an obligation-bearing layer overran rather than drop content (assembler ${ASSEMBLER_VERSION})`,
+    );
+  }
+
+  return { message, state: finalState, context, conservation: compaction.report, warnings };
+}

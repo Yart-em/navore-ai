@@ -1,0 +1,116 @@
+import { NextRequest, NextResponse } from "next/server";
+import { runTurn } from "@/lib/chat/turn";
+import { MAX_MESSAGE_CHARS } from "@/lib/chat/compaction";
+import { authenticateRead } from "@/lib/read-auth";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+/** Max retrieval units accepted per turn; the assembler caps tokens, not count. */
+const MAX_RETRIEVED = 50;
+
+function parseRetrieved(
+  raw: unknown,
+): { id: string; kind: string; text: string; weight?: number }[] {
+  if (!Array.isArray(raw)) return [];
+  const out: { id: string; kind: string; text: string; weight?: number }[] = [];
+  for (const item of raw.slice(0, MAX_RETRIEVED)) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.id !== "string" || typeof r.kind !== "string" || typeof r.text !== "string") continue;
+    const weight = typeof r.weight === "number" && Number.isFinite(r.weight) ? r.weight : undefined;
+    out.push({ id: r.id, kind: r.kind, text: r.text, weight });
+  }
+  return out;
+}
+
+/**
+ * POST /api/chat/turn — persist a user turn and return the ASSEMBLED CONTEXT.
+ *
+ * This route deliberately stops short of calling a model. Context assembly is
+ * the deterministic, auditable half of F14 and it is worth being able to
+ * inspect on its own: given this thread and this message, exactly what would
+ * the model have seen, what was degraded, and what was dropped. Wiring the
+ * generation step on top is additive and does not change anything here.
+ *
+ * The response carries the conservation report and the elision list because
+ * both are the product, not debug output — "nothing important was silently
+ * lost" is only a guarantee if the caller can check it.
+ *
+ * AUTH: verified Supabase JWT → RLS-scoped client (lib/read-auth.ts). The
+ * earlier x-tenant-id header would have been a cross-tenant read of private
+ * conversation memory behind a secret that is also shared with Unipile; and
+ * because this route returns the whole assembled prompt, that is the entire
+ * thread's state, artifacts and transcript in one response.
+ */
+export async function POST(req: NextRequest) {
+  const auth = await authenticateRead(req.headers.get("authorization"));
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const threadId = typeof body?.thread_id === "string" ? body.thread_id : null;
+  const message = typeof body?.message === "string" ? body.message : null;
+  if (!threadId || !message) {
+    return NextResponse.json({ error: "thread_id and message are required" }, { status: 400 });
+  }
+  // Reject rather than truncate. Every downstream pass (sentence splitting,
+  // extraction, the conservation scan) is at best linear in length, and
+  // silently cutting the message is precisely the half-cut-data failure the
+  // whole design forbids — so an oversized turn is an error, not a trim.
+  if (message.length > MAX_MESSAGE_CHARS) {
+    return NextResponse.json({
+      error: `message is ${message.length} chars, limit ${MAX_MESSAGE_CHARS}. ` +
+        `Split it at a semantic boundary — it will not be truncated for you.`,
+    }, { status: 413 });
+  }
+
+  try {
+    const result = await runTurn(auth.db, {
+      tenant_id: auth.tenantId,
+      thread_id: threadId,
+      user_message: message,
+      // Validate rather than cast. An unchecked cast let a non-string `text`
+      // render as "[object Object]" and a non-numeric `weight` become NaN,
+      // which makes the admission sort — and therefore the whole prompt —
+      // non-deterministic.
+      retrieved: parseRetrieved(body?.retrieved),
+      budget_tokens:
+        typeof body?.budget_tokens === "number" && Number.isFinite(body.budget_tokens) &&
+        body.budget_tokens > 0
+          ? body.budget_tokens
+          : undefined,
+    });
+
+    return NextResponse.json({
+      status: "ok",
+      message_id: result.message.id,
+      context: {
+        assembler_version: result.context.assembler_version,
+        budget_tokens: result.context.budget_tokens,
+        used_tokens: result.context.used_tokens,
+        prompt: result.context.prompt,
+        layers: result.context.layers.map((l) => ({
+          name: l.name, cap_tokens: l.cap_tokens, used_tokens: l.used_tokens,
+          admitted: l.admitted.length, elided: l.elided.length,
+        })),
+        elisions: result.context.elisions,
+      },
+      state: {
+        constraints: result.state.constraints.length,
+        decisions: result.state.decisions.length,
+        commitments: result.state.commitments.length,
+        open_questions: result.state.open_questions.filter((q) => !q.answered_at).length,
+        compacted_through_message_id: result.state.compacted_through_message_id,
+      },
+      conservation: {
+        compactor_version: result.conservation.compactor_version,
+        folded: result.conservation.folded_message_ids.length,
+        kept_verbatim: result.conservation.kept_verbatim_message_ids.length,
+        unaccounted_tokens: result.conservation.verdicts.flatMap((v) => v.unaccounted).length,
+      },
+      warnings: result.warnings,
+    });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}

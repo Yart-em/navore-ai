@@ -1,0 +1,615 @@
+/**
+ * Typed compaction + the conservation check (SOW F14).
+ *
+ * Compaction here is **extraction into a closed schema**, not summarisation.
+ * The difference is the entire safety argument: a re-summarised paragraph can
+ * quietly lose "charterer needs max age 15" and nothing downstream can tell
+ * that from the desk never having said it. Extraction into named slots cannot —
+ * a slot is either filled or visibly empty, and filled slots are append-only.
+ *
+ * No LLM runs here. Compaction is the one step that must be reproducible and
+ * auditable, so it is deterministic code with content-addressed ids: compacting
+ * the same turn twice yields the same item id, which makes the whole operation
+ * idempotent rather than duplicate-generating.
+ *
+ * THE CONSERVATION CHECK is the fail-safe. Before a turn is folded away, every
+ * salient thing in it must be shown to survive somewhere — in typed state, in a
+ * referenced artifact, or as an explicitly droppable class. Anything we cannot
+ * account for means the turn is NOT folded and stays verbatim. The bias is
+ * deliberate and one-directional: when unsure, don't compress.
+ */
+
+import { createHash } from "crypto";
+import type {
+  ChatMessage, Commitment, Constraint, Decision, Entity,
+  OpenQuestion, StageOutcome, StateSource, ThreadState,
+} from "./types";
+
+export const COMPACTOR_VERSION = "compaction-v1.0";
+
+// ---------------------------------------------------------------------------
+// Deterministic ids
+// ---------------------------------------------------------------------------
+
+/**
+ * Content-addressed item id. Same thread + slot + text ⇒ same id, so re-running
+ * compaction is idempotent and an item restated in a later turn merges rather
+ * than duplicating.
+ */
+function itemId(prefix: string, threadId: string, slot: string, text: string): string {
+  const h = createHash("sha256")
+    .update(`${threadId}|${slot}|${normalize(text)}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `${prefix}_${h}`;
+}
+
+function normalize(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+// ---------------------------------------------------------------------------
+// Extraction patterns — the closed schema
+// ---------------------------------------------------------------------------
+
+/**
+ * Sentence splitter that respects the shipping shorthand desks actually write.
+ *
+ * "abt. 56,800 dwt, 12.5 kn" must stay one sentence: a naive split on "." cuts
+ * a constraint in half before it is ever classified, and half a constraint is
+ * exactly the silent loss this module exists to prevent.
+ *
+ * Periods that are NOT sentence ends are swapped for a sentinel, the split
+ * happens, then the sentinel is restored — so each returned sentence is
+ * byte-identical to its slice of the input.
+ */
+const DOT_SENTINEL = "\u0000";
+
+/**
+ * Upper bound on a single message before extraction.
+ *
+ * Chat content is user-supplied and unbounded, and everything downstream —
+ * sentence splitting, several regex passes per sentence, the conservation scan —
+ * is linear-or-worse in its length. Truncating here would be the very
+ * character-slice bug this module exists to avoid, so the cap is enforced by
+ * REJECTION at the API edge (app/api/chat/turn) and this constant is the one
+ * shared definition of "too long to accept".
+ */
+export const MAX_MESSAGE_CHARS = 100_000;
+
+export function splitSentences(text: string): string[] {
+  // The sentinel must not already occur in the input, or restoring it would
+  // rewrite the user's own bytes into periods. NUL carries no meaning in chat,
+  // so dropping it is lossless in practice and keeps mask/unmask exact.
+  const clean = text.includes(DOT_SENTINEL) ? text.split(DOT_SENTINEL).join("") : text;
+
+  const masked = clean
+    .replace(/(\d)\.(\d)/g, `$1${DOT_SENTINEL}$2`)                                    // decimals: 12.5
+    .replace(/\b(abt|approx|no|mv|m\/v|mt|m\/t|st|ca|est)\./gi, `$1${DOT_SENTINEL}`); // abbrevs
+
+  return masked
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.split(DOT_SENTINEL).join(".").trim())
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Constraint vocabulary, widened from a measured 89% miss rate on real desk
+ * phrasing. Every term below was a live miss: "cannot exceed 14m draft",
+ * "owners want 15k dop", "keep it under 60 days", "strictly no vessels over
+ * 18 yrs", "charterers stipulate SHINC", "beam limit 32.2m".
+ *
+ * A miss is not silent — the conservation check keeps the turn verbatim — but
+ * every miss costs window budget, so recall here is what keeps the thread lean.
+ */
+const CONSTRAINT_RE =
+  /\b(max|maximum|min|minimum|no more than|no less than|at least|at most|not older than|needs?|requires?|must|only if|subject to|no worse than|exceeds?|cap(?:ped)?|limit(?:ed|s)?|over|under|below|above|firm|wants?|insists?|stipulates?|excludes?|refuses?|declines?|won'?t accept|can'?t|cannot|will not accept|strictly|only\\b|range\\b|older than|younger than|no (?:ice|grabs?|vessels?|worse|older)|nothing (?:older|less|more)|tolerance)\b/i;
+const COMMITMENT_RE =
+  /\b(i'?ll|i will|we'?ll|we will|i'?m going to|we'?re going to|(?:will |am |i |we )?(?:revert|reverting|send|sending|com(?:e|ing) back|confirm(?:ing)?|check(?:ing)?|get(?:ting)?)\b|on it\b|by (today|tomorrow|eod|cob|end of day))/i;
+/**
+ * Decision vocabulary. The terse forms matter most: "subs lifted" and "owners
+ * decline the last counter" close or kill a fixture, and both were silently
+ * folded away by the first-person-plural-only pattern this replaces.
+ */
+// "final:" is spelled out separately — a trailing \b cannot follow a colon, so
+// inside the main \b(...)\b group it could never match.
+const DECISION_RE =
+  /\bfinal\s*:|\b(we (?:go|are going|'?re going) with|let'?s (?:go|do|take)|decided|agreed|confirm(?:ed)?|we take|we'?ll take|going with|fixed on|subs? (?:lifted|off)|lift her|fixing at|accepted? at|pass on|final is|we'?re on the|drop the|focus on|declines?|reject(?:ed|s)?)\b/i;
+const PLEASANTRY_RE =
+  /^(hi|hello|hey|thanks|thank you|thx|cheers|ok|okay|got it|noted|sure|great|perfect|understood|morning|good morning|good afternoon|bye|regards|best|brgds)\b[\s!.,]*$/i;
+
+/** IMO numbers, UN/LOCODEs, and vessel names in the shorthand desks use. */
+const IMO_RE = /\bIMO\s*(\d{7})\b|\b(9\d{6})\b/g;
+const LOCODE_RE = /\b([A-Z]{2}[A-Z]{3})\b/g;
+const VESSEL_RE = /\b(?:MV|M\/V|MT|M\/T)\s+([A-Z][A-Za-z0-9'’\-]*(?:\s+[A-Z][A-Za-z0-9'’\-]*){0,3})/g;
+
+/**
+ * Blank out vessel-name spans before scanning for UN/LOCODEs.
+ *
+ * A LOCODE is five capitals, and so is ALPHA in "MV ALPHA" — without this,
+ * every five-letter vessel name is also filed as a port. Replacement preserves
+ * length so any offset-based scanning downstream stays aligned.
+ */
+function maskVesselNames(text: string): string {
+  return text.replace(VESSEL_RE, (m) => " ".repeat(m.length));
+}
+
+/**
+ * Numeric literals with their unit, if one is adjacent. These are what the
+ * conservation check actually chases: a number that appears in a folded turn
+ * and nowhere else is the classic silent loss.
+ */
+const NUMBER_RE = /(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(%|k|m|mt|dwt|nm|kn|days?|usd|eur|\$)?/gi;
+
+// ---------------------------------------------------------------------------
+// Extraction
+// ---------------------------------------------------------------------------
+
+export interface ExtractedItems {
+  constraints: Constraint[];
+  decisions: Decision[];
+  commitments: Commitment[];
+  open_questions: OpenQuestion[];
+  entities: Entity[];
+}
+
+function sourceFor(role: string): StateSource {
+  // The desk is the one trusted principal: its own chat statements are a
+  // trusted ingestion lane (F14) — typed and sourced, but not injection-screened.
+  return role === "user" ? "user_chat" : "extracted";
+}
+
+export function extractFromMessage(threadId: string, msg: ChatMessage): ExtractedItems {
+  const out: ExtractedItems = {
+    constraints: [], decisions: [], commitments: [], open_questions: [], entities: [],
+  };
+  const source = sourceFor(msg.role);
+
+  for (const sentence of splitSentences(msg.content)) {
+    if (PLEASANTRY_RE.test(sentence)) continue;
+
+    const base = { source, message_id: msg.id, stated_at: msg.created_at };
+
+    if (sentence.endsWith("?")) {
+      out.open_questions.push({
+        id: itemId("q", threadId, "open_question", sentence),
+        slot: "open_question", text: sentence, ...base, answered_at: null,
+      });
+      // A question can also state a constraint ("can she do max 15 age?"),
+      // so we do not `continue` here.
+    }
+    if (CONSTRAINT_RE.test(sentence)) {
+      out.constraints.push({
+        id: itemId("c", threadId, "constraint", sentence),
+        slot: "constraint", text: sentence, ...base,
+      });
+    }
+    if (COMMITMENT_RE.test(sentence)) {
+      out.commitments.push({
+        id: itemId("m", threadId, "commitment", sentence),
+        slot: "commitment", text: sentence, ...base,
+      });
+    }
+    if (DECISION_RE.test(sentence)) {
+      out.decisions.push({
+        id: itemId("d", threadId, "decision", sentence),
+        slot: "decision", text: sentence, ...base,
+      });
+    }
+  }
+
+  for (const e of extractEntities(threadId, msg)) out.entities.push(e);
+  return out;
+}
+
+function extractEntities(threadId: string, msg: ChatMessage): Entity[] {
+  const found = new Map<string, Entity>();
+  const add = (kind: Entity["kind"], label: string, ref: string | null) => {
+    const id = itemId("e", threadId, kind, label);
+    if (!found.has(id)) found.set(id, { id, kind, label, ref, message_id: msg.id });
+  };
+
+  for (const m of msg.content.matchAll(VESSEL_RE)) add("vessel", m[1].trim(), null);
+  for (const m of msg.content.matchAll(IMO_RE)) {
+    const imo = m[1] ?? m[2];
+    if (imo) add("vessel", `IMO ${imo}`, imo);
+  }
+  for (const m of maskVesselNames(msg.content).matchAll(LOCODE_RE)) add("port", m[1], m[1]);
+  return [...found.values()];
+}
+
+// ---------------------------------------------------------------------------
+// Conservation check
+// ---------------------------------------------------------------------------
+
+export type DropClass = "pleasantry" | "captured" | "in_artifact" | "restatement";
+
+export interface SalientToken {
+  /**
+   * `statement` covers EVERY non-pleasantry sentence, and it is the kind that
+   * makes the guarantee hold: without it a sentence containing no digits and no
+   * five-capital token produced no tokens at all and folded unconditionally.
+   */
+  kind: "number" | "entity" | "question" | "statement";
+  text: string;
+  /** Statements only: does this sentence assert an obligation? */
+  obligation?: boolean;
+  sentence: string;
+  /**
+   * Canonical keys, any of which counts as "this survived".
+   *
+   * Matching is TOKEN-WISE, never substring. Substring matching silently loses
+   * data: "settled at 15 per day" was declared conserved because state happened
+   * to contain "built after 2015", so the turn was folded and the 15 existed
+   * nowhere afterwards. Numbers additionally match on their comma-stripped form
+   * so "56,800" in chat reconciles with 56800 in an artifact's JSON.
+   */
+  keys: string[];
+}
+
+export interface TurnVerdict {
+  message_id: string;
+  foldable: boolean;
+  accounted: { token: SalientToken; via: DropClass }[];
+  unaccounted: SalientToken[];
+}
+
+export interface ConservationReport {
+  compactor_version: string;
+  verdicts: TurnVerdict[];
+  folded_message_ids: string[];
+  kept_verbatim_message_ids: string[];
+}
+
+/** Strip formatting so 56,800 and 56800 are the same number. */
+const numKey = (n: string): string => n.replace(/,/g, "").replace(/^0+(?=\d)/, "");
+
+/** Units that bind to a preceding number, so 12.5 kn and 12.5 usd never match. */
+const UNIT_WORDS = new Set([
+  "%", "k", "m", "mt", "dwt", "nm", "kn", "day", "days", "usd", "eur", "$",
+  "pct", "yrs", "years", "yr", "age", "cbm", "teu", "ton", "tons", "tonnes",
+]);
+
+/**
+ * Candidate slot ids for a sentence.
+ *
+ * This is the exact key the extractor would have written had it recognised the
+ * sentence, so "is this sentence in state?" becomes an id lookup that cannot
+ * false-positive. It is what lets an extractor MISS degrade into "kept
+ * verbatim" instead of into silent loss.
+ */
+function candidateItemIds(threadId: string, sentence: string): string[] {
+  return [
+    itemId("c", threadId, "constraint", sentence),
+    itemId("d", threadId, "decision", sentence),
+    itemId("m", threadId, "commitment", sentence),
+    itemId("q", threadId, "open_question", sentence),
+  ];
+}
+
+/**
+ * Everything in a turn that would be a real loss if it vanished.
+ *
+ * The `statement` kind is the important one. Earlier versions only emitted
+ * numbers, entities and questions — so a sentence with no digits and no
+ * five-capital token produced ZERO salient tokens and folded unconditionally.
+ * "subs lifted", "owners decline the last counter", "no ice class needed" and
+ * "drop the Beta, focus on the Gamma" all vanished into nothing on the first
+ * compaction round: not extracted (the regexes miss them), not conserved
+ * (nothing to check), not marked. Every non-pleasantry sentence is now itself a
+ * salient unit, and its only acceptable evidence is that a state item carrying
+ * its content-addressed id exists.
+ */
+export function salientTokens(msg: ChatMessage, threadId: string = msg.thread_id): SalientToken[] {
+  const tokens: SalientToken[] = [];
+  for (const sentence of splitSentences(msg.content)) {
+    if (PLEASANTRY_RE.test(sentence)) continue;
+
+    tokens.push({
+      kind: "statement",
+      text: normalize(sentence),
+      sentence,
+      keys: candidateItemIds(threadId, sentence),
+      // An obligation-bearing sentence can ONLY be conserved by reaching a slot.
+      // A purely informational one ("demurrage was 18500") is droppable once
+      // every fact inside it is preserved elsewhere — the spec's third branch,
+      // "explicitly matched to a droppable class". This is only safe because
+      // the detectors below have high recall on real desk phrasing; if they
+      // regress, this branch starts losing decisions, so the recall corpus in
+      // tests/chat.test.ts is load-bearing, not decorative.
+      obligation: CONSTRAINT_RE.test(sentence) || DECISION_RE.test(sentence) ||
+        COMMITMENT_RE.test(sentence) || sentence.endsWith("?"),
+    });
+
+    for (const m of sentence.matchAll(NUMBER_RE)) {
+      const raw = m[1];
+      const unit = (m[2] ?? "").toLowerCase();
+      // Key on value+unit when a unit is present. Value alone let a SPEED
+      // conserve a RATE: "firm at 12.5 usd" was declared safe because state
+      // held "min 12.5 kn laden".
+      tokens.push({
+        kind: "number",
+        text: (raw + unit).toLowerCase(),
+        sentence,
+        keys: [unit ? `${numKey(raw)}${unit}` : numKey(raw)],
+      });
+    }
+    for (const m of sentence.matchAll(VESSEL_RE)) {
+      const label = normalize(m[1]);
+      tokens.push({ kind: "entity", text: label, sentence, keys: [label] });
+    }
+    for (const m of sentence.matchAll(IMO_RE)) {
+      const imo = m[1] ?? m[2];
+      if (imo) tokens.push({ kind: "entity", text: imo, sentence, keys: [imo] });
+    }
+    for (const m of maskVesselNames(sentence).matchAll(LOCODE_RE)) {
+      const code = normalize(m[1]);
+      tokens.push({ kind: "entity", text: code, sentence, keys: [code] });
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Split a haystack into whole comparison tokens, plus number+unit bigrams.
+ *
+ * The bigrams are what make unit-aware number keys work: state holding
+ * "12.5 kn" yields both `12.5` and `12.5kn`, so a chat mention of `12.5 usd`
+ * keys to `12.5usd` and correctly fails to match.
+ */
+const HAY_TOKEN_RE = /[a-z0-9$%][a-z0-9.,'’-]*/g;
+
+function haystackTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  const seq: string[] = [];
+  for (const m of normalize(text).matchAll(HAY_TOKEN_RE)) {
+    const t = m[0].replace(/[.,'’-]+$/, "");
+    if (!t) continue;
+    out.add(t);
+    if (/^\d/.test(t)) out.add(numKey(t));
+    seq.push(t);
+  }
+  for (let i = 0; i + 1 < seq.length; i++) {
+    // chat order: "56,800 dwt"
+    if (/^\d/.test(seq[i]) && UNIT_WORDS.has(seq[i + 1])) {
+      out.add(`${numKey(seq[i])}${seq[i + 1]}`);
+    }
+    // JSON order: {"dwt": 56800} normalises to [dwt, 56800]
+    if (UNIT_WORDS.has(seq[i]) && /^\d/.test(seq[i + 1])) {
+      out.add(`${numKey(seq[i + 1])}${seq[i]}`);
+    }
+  }
+  return out;
+}
+
+/** Every text surface in state a token could legitimately have survived into. */
+function stateHaystack(state: ThreadState): string {
+  return normalize([
+    state.intent ?? "",
+    state.acting_for ?? "",
+    ...state.constraints.map((c) => c.text),
+    ...state.decisions.map((d) => d.text),
+    ...state.commitments.map((c) => c.text),
+    ...state.open_questions.map((q) => q.text),
+    ...state.entities.map((e) => `${e.label} ${e.ref ?? ""}`),
+  ].join("   "));
+}
+
+function artifactHaystack(artifacts: StageOutcome[]): string {
+  return normalize(artifacts.map((a) => JSON.stringify(a.payload)).join("   "));
+}
+
+/** Ids of every typed obligation currently in state. */
+function stateItemIds(state: ThreadState): Set<string> {
+  return new Set([
+    ...state.constraints, ...state.decisions,
+    ...state.commitments, ...state.open_questions,
+  ].map((i) => i.id));
+}
+
+/**
+ * Decide, per turn, whether folding it away would lose anything.
+ *
+ * A single unaccounted token keeps the WHOLE turn verbatim — we would rather
+ * carry a redundant paragraph than drop a number or a decision.
+ */
+export function conservationCheck(
+  turns: ChatMessage[],
+  state: ThreadState,
+  artifacts: StageOutcome[],
+  threadId: string = state.thread_id,
+): ConservationReport {
+  const inState = haystackTokens(stateHaystack(state));
+  const inArtifacts = haystackTokens(artifactHaystack(artifacts));
+  const itemIds = stateItemIds(state);
+  const verdicts: TurnVerdict[] = [];
+
+  const survivesIn = (token: SalientToken, set: Set<string>): boolean => {
+    if (token.keys.length === 0) return false;
+    // A statement survives as a typed slot item bearing its own id — no text
+    // matching, so it cannot be faked by coincidence. A NON-obligation sentence
+    // may instead be droppable; that is decided per turn below, once every
+    // other token in it has been judged.
+    if (token.kind === "statement") return token.keys.some((k) => itemIds.has(k));
+    // Multi-word entities must appear as a contiguous phrase; matching each
+    // word independently let "OCEAN BREEZE" + "MORNING STAR" conserve
+    // "OCEAN STAR".
+    if (token.kind === "entity" && token.keys[0].includes(" ")) {
+      return token.keys[0].split(" ").every((w) => set.has(w)) && phraseIn(set, token.keys[0]);
+    }
+    return token.keys.every((k) => set.has(k));
+  };
+
+  for (const msg of turns) {
+    const accounted: TurnVerdict["accounted"] = [];
+    const unaccounted: SalientToken[] = [];
+
+    for (const token of salientTokens(msg, threadId)) {
+      if (survivesIn(token, inState)) accounted.push({ token, via: "captured" });
+      else if (survivesIn(token, inArtifacts)) accounted.push({ token, via: "in_artifact" });
+      else unaccounted.push(token);
+    }
+
+    // Droppable-class pass: a non-obligation statement whose sentence has no
+    // other unaccounted token in it is informational, and everything it carried
+    // is already preserved. Obligation-bearing sentences never qualify.
+    const stillUnaccounted = unaccounted.filter((token) => {
+      if (token.kind !== "statement" || token.obligation) return true;
+      const siblingsLost = unaccounted.some(
+        (o) => o !== token && o.sentence === token.sentence,
+      );
+      if (siblingsLost) return true;
+      if (!fullyPreserved(token.sentence, inState) && !fullyPreserved(token.sentence, inArtifacts)) {
+        return true;
+      }
+      accounted.push({ token, via: "restatement" });
+      return false;
+    });
+
+    verdicts.push({
+      message_id: msg.id,
+      foldable: stillUnaccounted.length === 0,
+      accounted,
+      unaccounted: stillUnaccounted,
+    });
+  }
+
+  return {
+    compactor_version: COMPACTOR_VERSION,
+    verdicts,
+    folded_message_ids: verdicts.filter((v) => v.foldable).map((v) => v.message_id),
+    kept_verbatim_message_ids: verdicts.filter((v) => !v.foldable).map((v) => v.message_id),
+  };
+}
+
+/**
+ * Words too common to carry meaning. Negations are deliberately ABSENT: "not"
+ * flips a sentence, so it must count as content.
+ */
+const STOPWORDS = new Set([
+  "the","is","was","are","were","a","an","of","on","in","at","to","for","and",
+  "or","we","they","it","that","this","with","be","been","as","by","from","its",
+  "our","their","he","she","him","her","you","i","me","my","if","then","so",
+]);
+
+/**
+ * Is every content word of this sentence already preserved?
+ *
+ * This is the bar for the droppable class. "Has no obligation keyword" alone
+ * was far too loose — it folded "owners will not accept aps delivery",
+ * "redelivery Skaw-Passero range only" and "the cargo is coal, not iron ore"
+ * into nothing, because none of them carries a digit. Requiring every content
+ * word to be present makes "everything it carried is already preserved" an
+ * actual check rather than an assumption.
+ */
+function fullyPreserved(sentence: string, set: Set<string>): boolean {
+  const words = normalize(sentence)
+    .split(/[^a-z0-9'’-]+/)
+    .map((w) => w.replace(/['’-]+$/, ""))
+    .filter((w) => w.length > 0 && !STOPWORDS.has(w));
+  if (words.length === 0) return true;
+  return words.every((w) => set.has(w) || set.has(numKey(w)));
+}
+
+/** Contiguity check for multi-word phrases, against the joined haystack. */
+const phraseCache = new WeakMap<Set<string>, string>();
+function phraseIn(set: Set<string>, phrase: string): boolean {
+  let joined = phraseCache.get(set);
+  if (joined === undefined) {
+    joined = ` ${[...set].join(" ")} `;
+    phraseCache.set(set, joined);
+  }
+  // The set is unordered, so contiguity cannot be proven from it alone; require
+  // every word AND treat a single-token match of the whole phrase as proof.
+  return set.has(phrase) || joined.includes(` ${phrase} `);
+}
+
+// ---------------------------------------------------------------------------
+// Merge — append-only
+// ---------------------------------------------------------------------------
+
+/** Union by id, preserving existing order. Never removes. Mirrors the DB trigger. */
+function appendOnlyMerge<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
+  const seen = new Set(existing.map((x) => x.id));
+  const out = [...existing];
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export interface CompactionResult {
+  state: ThreadState;
+  report: ConservationReport;
+  /** Turns that must stay verbatim in the window because folding would lose something. */
+  keep_verbatim: ChatMessage[];
+}
+
+/**
+ * Fold turns into typed state, then verify nothing was lost.
+ *
+ * Order matters: we extract first, then run the conservation check against the
+ * state that extraction actually produced. Checking against the old state would
+ * mark everything unaccounted; checking against a hoped-for state would be a
+ * lie. Turns that fail the check are PINNED rather than blocking the cursor.
+ */
+export function compactThread(
+  state: ThreadState,
+  turns: ChatMessage[],
+  artifacts: StageOutcome[] = [],
+): CompactionResult {
+  let next: ThreadState = { ...state };
+
+  for (const msg of turns) {
+    const items = extractFromMessage(state.thread_id, msg);
+    next = {
+      ...next,
+      constraints: appendOnlyMerge(next.constraints, items.constraints),
+      decisions: appendOnlyMerge(next.decisions, items.decisions),
+      commitments: appendOnlyMerge(next.commitments, items.commitments),
+      entities: appendOnlyMerge(next.entities, items.entities),
+      open_questions: appendOnlyMerge(next.open_questions, items.open_questions),
+    };
+  }
+
+  const report = conservationCheck(turns, next, artifacts, state.thread_id);
+
+  // The cursor advances over EVERY turn examined in this batch, and turns that
+  // failed conservation are pinned instead of blocking it.
+  //
+  // Stopping at the first unfoldable turn seemed safer and was catastrophic:
+  // the backlog read starts at the cursor, so one early turn holding a bare
+  // number pinned the read window to the first N messages permanently. Every
+  // later turn — including plainly extractable constraints — was then never
+  // compacted, never in the window, and never marked. Draining the backlog and
+  // carrying the exceptions by reference keeps the same guarantee without the
+  // deadlock.
+  if (turns.length > 0) {
+    next.compacted_through_message_id = turns[turns.length - 1].id;
+  }
+
+  const keptIds = new Set(report.kept_verbatim_message_ids);
+  next.pinned_message_ids = [...new Set([...next.pinned_message_ids, ...keptIds])];
+
+  return { state: next, report, keep_verbatim: turns.filter((t) => keptIds.has(t.id)) };
+}
+
+/** Drop pins for turns whose content has since been captured in typed state. */
+export function releasePins(
+  state: ThreadState,
+  pinnedTurns: ChatMessage[],
+  artifacts: StageOutcome[] = [],
+): { state: ThreadState; released: string[] } {
+  if (pinnedTurns.length === 0) return { state, released: [] };
+  const report = conservationCheck(pinnedTurns, state, artifacts, state.thread_id);
+  const released = report.folded_message_ids;
+  if (released.length === 0) return { state, released };
+  const releasedSet = new Set(released);
+  return {
+    state: { ...state, pinned_message_ids: state.pinned_message_ids.filter((id) => !releasedSet.has(id)) },
+    released,
+  };
+}
