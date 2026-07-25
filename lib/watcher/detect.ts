@@ -1,0 +1,211 @@
+/**
+ * F10 watcher — DETECTORS. Pure functions: rows in, typed WatchEvents out.
+ * No LLM anywhere in this directory ("watcher (code, not a model)" — SOW F10).
+ *
+ * Each detector answers one question: "did something change enough that a desk
+ * whose footprint touches it would want to know?" Thresholds live here as
+ * named constants so the tests pin them; relevance-to-a-specific-desk is the
+ * scorer's job, not ours.
+ */
+
+export type WatchTopic =
+  | "risk_event"        // new route_risk_events row
+  | "port_congestion"   // congestion_days moved materially
+  | "port_da"           // da_estimate_usd moved materially
+  | "port_restriction"  // restrictions/war_risk_level changed
+  | "cell_move";        // published index level moved >1σ vs its own trailing window
+
+export interface Corroboration {
+  nSources: number;
+  singleSource: boolean;
+}
+
+export interface WatchEvent {
+  topic: WatchTopic;
+  /** Stable dedupe key — a desk must never be told the same thing twice. */
+  eventKey: string;
+  /** Ports (unlocode or name) this event touches — scorer matches footprints. */
+  ports: string[];
+  /** Market cells this event touches. */
+  cellIds: number[];
+  /** Route (trade-lane) ids this event touches. */
+  routeIds: number[];
+  /** 0..1 — how big the change is on its own terms, before desk relevance. */
+  magnitude: number;
+  corroboration: Corroboration;
+  /** Typed facts for deterministic body templating — never free prose. */
+  facts: Record<string, string | number | null>;
+  /** Source row ids for provenance (SOW: every number carries its source). */
+  sourceRefs: Record<string, unknown>;
+}
+
+// ---------- thresholds (pinned by tests) ----------
+export const CONGESTION_MIN_DELTA_DAYS = 2;
+export const CONGESTION_MIN_RATIO = 1.5; // or ≥50% up / ≤2/3 down
+export const DA_MIN_RATIO_DELTA = 0.15;  // ±15%
+export const CELL_MOVE_MIN_SIGMA = 1.0;
+export const CELL_MOVE_MIN_HISTORY = 4;  // trailing snapshots before σ is meaningful
+
+// ---------- route risk events ----------
+
+export interface RiskEventRow {
+  id: number;
+  route_id: number | null;
+  event_type: string;
+  severity: number;
+  source: string | null;
+  effective_at: string;
+  expires_at: string | null;
+}
+
+export function detectRiskEvents(rows: RiskEventRow[]): WatchEvent[] {
+  return rows.map((r) => ({
+    topic: "risk_event",
+    eventKey: `risk_event:${r.id}`,
+    ports: [],
+    cellIds: [],
+    routeIds: r.route_id != null ? [r.route_id] : [],
+    magnitude: Math.min(Math.max(r.severity, 0), 3) / 3,
+    corroboration: { nSources: 1, singleSource: true }, // one feed row = one source
+    facts: {
+      event_type: r.event_type,
+      severity: r.severity,
+      source: r.source,
+      effective_at: r.effective_at,
+      expires_at: r.expires_at,
+    },
+    sourceRefs: { route_risk_event_id: r.id },
+  }));
+}
+
+// ---------- port context deltas ----------
+
+export interface PortContextRow {
+  id: number;
+  port_unlocode: string;
+  as_of: string;
+  war_risk_level: number | null;
+  congestion_days: number | null;
+  da_estimate_usd: number | null;
+  da_source: string | null;
+}
+
+/**
+ * Compare each port's latest row against its previous one. Both rows must
+ * exist — a first-ever snapshot is baseline, not news.
+ */
+export function detectPortContextChanges(prev: PortContextRow | null, curr: PortContextRow): WatchEvent[] {
+  if (!prev || prev.port_unlocode !== curr.port_unlocode) return [];
+  const out: WatchEvent[] = [];
+  const corr: Corroboration = {
+    nSources: curr.da_source === "own_paid" ? 2 : 1,
+    singleSource: curr.da_source !== "own_paid",
+  };
+
+  if (prev.congestion_days != null && curr.congestion_days != null) {
+    const d = curr.congestion_days - prev.congestion_days;
+    const ratio = prev.congestion_days > 0 ? curr.congestion_days / prev.congestion_days : Infinity;
+    if (Math.abs(d) >= CONGESTION_MIN_DELTA_DAYS && (ratio >= CONGESTION_MIN_RATIO || ratio <= 1 / CONGESTION_MIN_RATIO)) {
+      out.push({
+        topic: "port_congestion",
+        eventKey: `port_congestion:${curr.port_unlocode}:${curr.id}`,
+        ports: [curr.port_unlocode],
+        cellIds: [], routeIds: [],
+        magnitude: Math.min(Math.abs(d) / 10, 1),
+        corroboration: corr,
+        facts: { port: curr.port_unlocode, from_days: prev.congestion_days, to_days: curr.congestion_days, delta_days: Math.round(d * 10) / 10 },
+        sourceRefs: { port_context_id: curr.id, prev_port_context_id: prev.id },
+      });
+    }
+  }
+
+  if (prev.da_estimate_usd != null && curr.da_estimate_usd != null && prev.da_estimate_usd > 0) {
+    const ratioDelta = (curr.da_estimate_usd - prev.da_estimate_usd) / prev.da_estimate_usd;
+    if (Math.abs(ratioDelta) >= DA_MIN_RATIO_DELTA) {
+      out.push({
+        topic: "port_da",
+        eventKey: `port_da:${curr.port_unlocode}:${curr.id}`,
+        ports: [curr.port_unlocode],
+        cellIds: [], routeIds: [],
+        magnitude: Math.min(Math.abs(ratioDelta) / 0.5, 1),
+        corroboration: corr,
+        facts: { port: curr.port_unlocode, from_usd: prev.da_estimate_usd, to_usd: curr.da_estimate_usd, delta_usd: curr.da_estimate_usd - prev.da_estimate_usd },
+        sourceRefs: { port_context_id: curr.id, prev_port_context_id: prev.id },
+      });
+    }
+  }
+
+  if (prev.war_risk_level != null && curr.war_risk_level != null && curr.war_risk_level !== prev.war_risk_level) {
+    out.push({
+      topic: "port_restriction",
+      eventKey: `port_restriction:${curr.port_unlocode}:${curr.id}`,
+      ports: [curr.port_unlocode],
+      cellIds: [], routeIds: [],
+      magnitude: Math.min(Math.abs(curr.war_risk_level - prev.war_risk_level) / 3, 1),
+      corroboration: corr,
+      facts: { port: curr.port_unlocode, from_level: prev.war_risk_level, to_level: curr.war_risk_level },
+      sourceRefs: { port_context_id: curr.id, prev_port_context_id: prev.id },
+    });
+  }
+
+  return out;
+}
+
+// ---------- market-cell index moves ----------
+
+export interface IndexSnapshotRow {
+  id: number;
+  market_cell_id: number;
+  computed_at: string;
+  level: number | null;
+  n_contributors: number | null;
+  is_published: boolean;
+}
+
+/**
+ * z-score of the latest PUBLISHED level against the port's own trailing window.
+ * Below CELL_MOVE_MIN_HISTORY priors, or with σ = 0, there is no move to
+ * report — a flat series jumping once is exactly what we want to catch, but a
+ * two-point series is noise wearing a trend costume.
+ */
+export function detectCellMove(trailing: IndexSnapshotRow[], latest: IndexSnapshotRow): WatchEvent | null {
+  if (!latest.is_published || latest.level == null) return null;
+  const priors = trailing.filter((s) => s.is_published && s.level != null && s.id !== latest.id);
+  if (priors.length < CELL_MOVE_MIN_HISTORY) return null;
+  const vals = priors.map((s) => s.level as number);
+  const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length);
+  if (sd === 0) {
+    if (latest.level === mean) return null;
+    // A first move off a perfectly flat series is reportable but unquantifiable
+    // in σ — magnitude from relative change instead.
+    const rel = mean !== 0 ? Math.abs(latest.level - mean) / Math.abs(mean) : 1;
+    return cellMoveEvent(latest, mean, null, rel);
+  }
+  const z = (latest.level - mean) / sd;
+  if (Math.abs(z) <= CELL_MOVE_MIN_SIGMA) return null;
+  return cellMoveEvent(latest, mean, Math.round(z * 100) / 100, Math.min(Math.abs(z) / 3, 1));
+}
+
+function cellMoveEvent(latest: IndexSnapshotRow, mean: number, z: number | null, magnitude: number): WatchEvent {
+  return {
+    topic: "cell_move",
+    eventKey: `cell_move:${latest.market_cell_id}:${latest.id}`,
+    ports: [],
+    cellIds: [latest.market_cell_id],
+    routeIds: [],
+    magnitude,
+    corroboration: {
+      nSources: latest.n_contributors ?? 1,
+      singleSource: (latest.n_contributors ?? 1) < 3,
+    },
+    facts: {
+      market_cell_id: latest.market_cell_id,
+      level: latest.level,
+      trailing_mean: Math.round(mean * 100) / 100,
+      z_score: z,
+      direction: (latest.level ?? 0) >= mean ? "up" : "down",
+    },
+    sourceRefs: { market_index_snapshot_id: latest.id },
+  };
+}

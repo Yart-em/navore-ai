@@ -1,0 +1,55 @@
+import { NextRequest, NextResponse } from "next/server";
+import { authenticateRead } from "@/lib/read-auth";
+
+export const runtime = "nodejs";
+
+/**
+ * GET /api/data/updates — the proactive-updates feed (F10), newest first.
+ * JWT → RLS: the database scopes rows to the caller's tenant; this route
+ * never filters by a client-supplied id.
+ */
+export async function GET(req: NextRequest) {
+  const auth = await authenticateRead(req.headers.get("authorization"));
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const url = new URL(req.url);
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 200);
+  const unreadOnly = url.searchParams.get("unread") === "1";
+
+  let q = auth.db
+    .from("proactive_updates")
+    .select("id, desk_id, topic, event_key, title, body, severity, corroboration, relevance, impact, source_refs, created_at, read_at")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (unreadOnly) q = q.is("read_at", null);
+
+  const { data, error } = await q;
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({
+    note: "informational only — actions route through the approval-gated flows",
+    count: data?.length ?? 0,
+    rows: data ?? [],
+  });
+}
+
+/**
+ * POST /api/data/updates — mark updates read: { ids: string[] }.
+ * RLS restricts the update to the caller's tenant; read_at is the only
+ * column a tenant can touch (policy tenant_mark_read, 0011).
+ */
+export async function POST(req: NextRequest) {
+  const auth = await authenticateRead(req.headers.get("authorization"));
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const body = (await req.json().catch(() => null)) as { ids?: unknown } | null;
+  const ids = Array.isArray(body?.ids) ? body.ids.filter((i): i is string => typeof i === "string").slice(0, 200) : [];
+  if (ids.length === 0) return NextResponse.json({ error: "ids: string[] required" }, { status: 400 });
+
+  const { error } = await auth.db
+    .from("proactive_updates")
+    .update({ read_at: new Date().toISOString() })
+    .in("id", ids)
+    .is("read_at", null);
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json({ status: "ok" });
+}
