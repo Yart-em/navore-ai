@@ -94,3 +94,10 @@ Fixed the ranked routing defect list (external review):
 - **Migration 0008** written (claim table `fixture_detection_runs`, `fixtures.detected_vessel jsonb`, partial unique dedup index) — **needs applying together with 0007** (user SQL paste; no DB creds/MCP in this session).
 - Idempotency: message claim + `fixtures_llm_dedup_uidx`; failed inserts release the claim for retry (nothing lost silently).
 - 58/58 green; Next build clean. Weekly audit lane = sample `detection_source='llm_detected' and audited=false` → set audited/disputed → precision metric per SOW success criteria.
+
+**2026-07-25 (E2 slice) — estimator UI (Kimi).**
+- **`/estimate` page shipped** (SOW Phase 2 deliverable "voyage estimator UI"): KPI band, editable itinerary, P&L full/eco with breakevens (charterer max / owner floor / window), sweep + cash charts, diff ribbon with TCE delta, provenance chips. Fixtures selectable: ecsa/suez/baltic/alicia.
+- **Isomorphic proven and pinned**: card recomputes with `voyage-v2/engine.ts` — the same module the server prices with; round-trip test (spec §5) asserts byte-equal modes server vs client, including after an edit. Routing stays server-side; resolved nm/eca are plain editable inputs.
+- **`POST /api/engine/estimate`**: zod-gated `EstimateInput`, secret-gated, typed 422 on routing failures. `lib/engine/voyage-v2/schema.ts` is the boundary contract.
+- 59/59 green; build clean; smoke: page 200, API 401/no-secret.
+- Remaining E2 (chat-native, needs F14): `estimate_revisions` immutable chain, edit classification (source/vessel/market/preference/scenario) → sources + golden cases + assumption-bias priors.
