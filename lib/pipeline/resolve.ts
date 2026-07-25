@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
+import { resolveCell, resolveRegion, dwtToClass, laneKey, type CellMaps } from "@/lib/market-cells";
 
 /**
  * Zone 3: entity resolution → common-root dedup → noisy-OR corroboration.
@@ -100,6 +101,8 @@ export interface ResolveStats {
   resolved_imo: number;
   merge_queue: number;
   cells_resolved: number;
+  /** subset of cells_resolved that landed at LANE grain (class × trade lane) */
+  lane_cells: number;
   facets_upserted: number;
   outliers_quarantined: number;
   warnings: string[];
@@ -150,7 +153,7 @@ async function updateChecked(
 
 export async function runResolveBatch(): Promise<ResolveStats> {
   const db = supabaseAdmin();
-  const stats: ResolveStats = { resolved_imo: 0, merge_queue: 0, cells_resolved: 0, facets_upserted: 0, outliers_quarantined: 0, warnings: [], errors: [] };
+  const stats: ResolveStats = { resolved_imo: 0, merge_queue: 0, cells_resolved: 0, lane_cells: 0, facets_upserted: 0, outliers_quarantined: 0, warnings: [], errors: [] };
 
   const since = new Date(Date.now() - WINDOW_DAYS * 86400_000).toISOString();
   const { data: rows, error } = await db
@@ -228,24 +231,52 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     }
   }
 
-  // ---------- 1b. Market-cell resolution (fix #6) ----------
+  // ---------- 1b. Market-cell resolution (fix #6 + App A #3: lane grain) ----------
+  // "Route" on a market cell = TRADE LANE (load basin → discharge basin), not a
+  // sea path. Most specific cell wins: class×lane when both port texts resolve
+  // to seeded basins, class-only otherwise, never nothing-silently.
   const { data: classCells } = await db.from("market_cells").select("id, vessel_class").is("route_id", null);
   const cellByClass = new Map((classCells ?? []).map((c) => [c.vessel_class, c.id]));
   if (cellByClass.size === 0) {
     stats.warnings.push("NO class-level market_cells seeded — index/decay half of Zone 3 is unpopulated");
   }
+  const { data: lanes, error: lanesErr } = await db
+    .from("market_cell_lanes")
+    .select("market_cell_id, vessel_class, load_region, disch_region");
+  if (lanesErr) stats.warnings.push(`market_cell_lanes unavailable (${lanesErr.message}) — falling back to class grain; is 0009 applied?`);
+  const cellMaps: CellMaps = {
+    byLane: new Map((lanes ?? []).map((l) => [laneKey(l.vessel_class, l.load_region, l.disch_region), l.market_cell_id])),
+    byClass: cellByClass,
+  };
+  const laneCellIds = new Set(cellMaps.byLane.values());
+  const unmappedPortTexts = new Map<string, number>(); // loud coverage gaps, not silence
   for (const r of usable) {
-    if (r.imo && !r.market_cell_id) {
-      const cls = vesselByImo.get(r.imo)?.vessel_class;
-      const cellId = cls ? cellByClass.get(cls) : undefined;
-      if (cellId) {
-        const ok = await updateChecked(
-          db, "evidence", { market_cell_id: cellId }, { column: "id", value: r.id },
-          stats, `evidence ${r.id} market_cell`,
-        );
-        if (ok) stats.cells_resolved++;
-      }
+    if (r.market_cell_id) continue;
+    // Class from the registry when the vessel resolved; from the STATED dwt
+    // when it didn't (cargo circulars and unresolved positions still deserve
+    // a cell — the dwt bucket is the same grain the anonymizer publishes).
+    const cls = (r.imo ? vesselByImo.get(r.imo)?.vessel_class : null) ?? dwtToClass(r.payload?.dwt as number | null) ?? null;
+    const loadPort = (r.payload?.load_port as string | null) ?? null;
+    const dischPort = (r.payload?.disch_port as string | null) ?? null;
+    for (const p of [loadPort, dischPort]) {
+      if (p && !resolveRegion(p)) unmappedPortTexts.set(p, (unmappedPortTexts.get(p) ?? 0) + 1);
     }
+    const cell = resolveCell(cellMaps, cls, loadPort, dischPort);
+    if (!cell) continue;
+    const ok = await updateChecked(
+      db, "evidence", { market_cell_id: cell.cellId }, { column: "id", value: r.id },
+      stats, `evidence ${r.id} market_cell`,
+    );
+    if (ok) {
+      r.market_cell_id = cell.cellId; // facets below pick the modal member cell
+      stats.cells_resolved++;
+      if (cell.grain === "lane") stats.lane_cells++;
+    }
+  }
+  if (unmappedPortTexts.size > 0) {
+    const top = [...unmappedPortTexts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10)
+      .map(([t, n]) => `"${t}"×${n}`).join(", ");
+    stats.warnings.push(`unmapped port texts (add to REGION_ALIASES to gain lane grain): ${top}`);
   }
 
   // ---------- 2. Common-root dedup + 3. noisy-OR corroboration ----------
@@ -306,7 +337,19 @@ export async function runResolveBatch(): Promise<ResolveStats> {
 
     const times = members.map((r) => r.observed_at).sort();
     const imo = sKey.startsWith("imo:") ? Number(sKey.slice(4)) : null;
-    const cellId = imo ? (cellByClass.get(vesselByImo.get(imo)?.vessel_class ?? "") ?? null) : null;
+    // Facet cell = the modal cell among member rows, preferring LANE grain over
+    // class grain (a facet mixing "supramax anywhere" with "supramax USG→Cont"
+    // should decay at the lane's rate). Ties break on lowest id — deterministic.
+    const cellVotes = new Map<number, number>();
+    for (const r of members) {
+      if (r.market_cell_id != null) cellVotes.set(r.market_cell_id, (cellVotes.get(r.market_cell_id) ?? 0) + 1);
+    }
+    let cellId: number | null = null;
+    for (const [id, votes] of [...cellVotes.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
+      if (cellId === null) cellId = id;
+      if (laneCellIds.has(id)) { cellId = id; break; } // first lane cell in vote order wins
+    }
+    if (cellId === null && imo) cellId = cellByClass.get(vesselByImo.get(imo)?.vessel_class ?? "") ?? null;
 
     const { error: upErr } = await db.from("evidence_facets").upsert(
       {
