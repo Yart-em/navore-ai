@@ -86,3 +86,31 @@ test("the route hands both carriers to the same decision", () => {
   // No second, looser check left behind.
   assert.doesNotMatch(src, /secretEquals\(/);
 });
+
+/* ── what a query-token caller is allowed to cost us ─────────────────────── */
+
+test("an unknown account is refused BEFORE storage, but only on the query path", () => {
+  // The asymmetry is the design. Header auth keeps store-first, because SOW F1
+  // says nothing is silently dropped and an event for a half-connected account
+  // is still evidence. Query auth refuses first, because that credential is in
+  // request logs and store-first would let a stranger fill R2 while reading a
+  // 202 "success".
+  const store = readFileSync(new URL("../lib/ingest/store.ts", import.meta.url), "utf8");
+  const guard = store.indexOf("opts.requireKnownAccount");
+  const put = store.indexOf("putRawObject(");
+  assert.ok(guard > 0, "the guard exists");
+  assert.ok(guard < put, "and it sits ABOVE the R2 write, or it protects nothing");
+  assert.ok(
+    store.indexOf('.from("channel_accounts")') < guard,
+    "the account lookup has to happen before the guard can consult it",
+  );
+  assert.match(store, /requireKnownAccount\?: boolean/, "opt-in, so the backfill worker is unchanged");
+
+  const route = readFileSync(
+    new URL("../app/api/ingest/unipile/route.ts", import.meta.url), "utf8",
+  );
+  assert.match(route, /requireKnownAccount: auth\.via === "query"/);
+  // And the refusal must not be a 2xx: a success code tells a flooder nothing
+  // is wrong and tells a real misconfiguration exactly the same thing.
+  assert.match(route, /status === "unknown_account"[\s\S]{0,400}status: 404/);
+});

@@ -31,7 +31,17 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const outcome = await ingestEvent(normalizeUnipileEvent(event));
+    const outcome = await ingestEvent(normalizeUnipileEvent(event), {
+      // The query token lives in request logs, so a holder of it may be a
+      // stranger. A stranger does not get to write to the object store for an
+      // account we have never heard of.
+      requireKnownAccount: auth.via === "query",
+    });
+    if (outcome.status === "unknown_account") {
+      // 404, and it must NOT read as success: a 2xx here would tell a flooder
+      // nothing is wrong, and would tell a genuine misconfiguration the same.
+      return NextResponse.json({ error: "unknown account" }, { status: 404 });
+    }
     if (outcome.status === "duplicate") return NextResponse.json({ status: "duplicate" }, { status: 200 });
     if (outcome.status === "stored_unassigned") return NextResponse.json(outcome, { status: 202 });
     return NextResponse.json(outcome, { status: 201 });

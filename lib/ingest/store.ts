@@ -18,14 +18,36 @@ import type { NormalizedEvent } from "@/lib/unipile";
 const CLAIM_STALE_MS = 3600_000;
 
 export interface IngestOutcome {
-  status: "ingested" | "duplicate" | "stored_unassigned";
+  status: "ingested" | "duplicate" | "stored_unassigned" | "unknown_account";
   message_id?: string;
   raw_ref?: string;
   own_origin?: boolean;
   warning?: string;
 }
 
-export async function ingestEvent(normalized: NormalizedEvent): Promise<IngestOutcome> {
+export interface IngestOptions {
+  /**
+   * Refuse an event whose account we do not recognise, BEFORE anything is
+   * written — no R2 object, no dedup row.
+   *
+   * Off by default, because the default caller is trusted and step 2's whole
+   * point is that nothing is ever silently dropped: an event for an account we
+   * have not finished connecting is still evidence, and it is kept.
+   *
+   * On for the query-token path (`?t=`). That credential rides in a URL and is
+   * therefore recorded in Vercel's and Unipile's request logs, so it is the one
+   * caller that might be a stranger — and store-first would let a stranger fill
+   * the object store with junk and read a 202 "success" while doing it. With
+   * this on, an attacker must already know a valid opaque provider_account_id
+   * before they can cost us a single byte.
+   */
+  requireKnownAccount?: boolean;
+}
+
+export async function ingestEvent(
+  normalized: NormalizedEvent,
+  opts: IngestOptions = {},
+): Promise<IngestOutcome> {
   const db = supabaseAdmin();
 
   // 1. Tenant resolution (also provides identity for own-origin detection)
@@ -36,6 +58,12 @@ export async function ingestEvent(normalized: NormalizedEvent): Promise<IngestOu
     .eq("provider_account_id", normalized.providerAccountId)
     .eq("status", "active")
     .maybeSingle();
+
+  // 1b. The one place an event is refused before storage — and only for a
+  //     caller that authenticated with the logged query token. See IngestOptions.
+  if (opts.requireKnownAccount && !account) {
+    return { status: "unknown_account" };
+  }
 
   // 2. Verbatim storage FIRST — the R2 key is event-id based, so retries
   //    overwrite idempotently; a failure here is safe to retry (no dedup yet).
