@@ -1,0 +1,293 @@
+{
+  "task": "text_chunking",
+  "version": 1,
+  "description": "chunkText() as shipped, at small maxChars so the expected arrays stay legible. Pins the guards a regression would silently remove: line-boundary back-off across the WHOLE window, guaranteed forward progress, the throw when overlap >= maxChars/2, and the documented mid-line split when one line exceeds maxChars.",
+  "min_cases": 2,
+  "schema_version": "extract.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "c-rnd-01-under-limit",
+      "task": "text_chunking",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"text\":\"short text\",\"maxChars\":100,\"overlap\":10}",
+      "expected": {
+        "chunks": [
+          "short text"
+        ],
+        "count": 1,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "identity",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-rnd-02-position-list",
+      "task": "text_chunking",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"text\":\"MV VESSEL 0 56,000 open Skaw\\nMV VESSEL 1 56,000 open Skaw\\nMV VESSEL 2 56,000 open Skaw\\nMV VESSEL 3 56,000 open Skaw\\nMV VESSEL 4 56,000 open Skaw\\nMV VESSEL 5 56,000 open Skaw\\nMV VESSEL 6 56,000 open Skaw\\nMV VESSEL 7 56,000 open Skaw\\nMV VESSEL 8 56,000 open Skaw\\nMV VESSEL 9 56,000 open Skaw\\nMV VESSEL 10 56,000 open Skaw\\nMV VESSEL 11 56,000 open Skaw\",\"maxChars\":80,\"overlap\":20}",
+      "expected": {
+        "chunks": [
+          "MV VESSEL 0 56,000 open Skaw\nMV VESSEL 1 56,000 open Skaw",
+          "L 1 56,000 open Skaw\nMV VESSEL 2 56,000 open Skaw\nMV VESSEL 3 56,000 open Skaw",
+          "L 3 56,000 open Skaw\nMV VESSEL 4 56,000 open Skaw\nMV VESSEL 5 56,000 open Skaw",
+          "L 5 56,000 open Skaw\nMV VESSEL 6 56,000 open Skaw\nMV VESSEL 7 56,000 open Skaw",
+          "L 7 56,000 open Skaw\nMV VESSEL 8 56,000 open Skaw\nMV VESSEL 9 56,000 open Skaw",
+          "L 9 56,000 open Skaw\nMV VESSEL 10 56,000 open Skaw\nMV VESSEL 11 56,000 open Skaw"
+        ],
+        "count": 6,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "position_list",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-rnd-03-tight-overlap",
+      "task": "text_chunking",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"text\":\"MV VESSEL 0 56,000 open Skaw\\nMV VESSEL 1 56,000 open Skaw\\nMV VESSEL 2 56,000 open Skaw\\nMV VESSEL 3 56,000 open Skaw\\nMV VESSEL 4 56,000 open Skaw\\nMV VESSEL 5 56,000 open Skaw\\nMV VESSEL 6 56,000 open Skaw\\nMV VESSEL 7 56,000 open Skaw\\nMV VESSEL 8 56,000 open Skaw\\nMV VESSEL 9 56,000 open Skaw\\nMV VESSEL 10 56,000 open Skaw\\nMV VESSEL 11 56,000 open Skaw\",\"maxChars\":60,\"overlap\":0}",
+      "expected": {
+        "chunks": [
+          "MV VESSEL 0 56,000 open Skaw\nMV VESSEL 1 56,000 open Skaw",
+          "\nMV VESSEL 2 56,000 open Skaw\nMV VESSEL 3 56,000 open Skaw",
+          "\nMV VESSEL 4 56,000 open Skaw\nMV VESSEL 5 56,000 open Skaw",
+          "\nMV VESSEL 6 56,000 open Skaw\nMV VESSEL 7 56,000 open Skaw",
+          "\nMV VESSEL 8 56,000 open Skaw\nMV VESSEL 9 56,000 open Skaw",
+          "\nMV VESSEL 10 56,000 open Skaw\nMV VESSEL 11 56,000 open Skaw"
+        ],
+        "count": 6,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "position_list",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-adv-01-one-huge-line",
+      "task": "text_chunking",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"text\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"maxChars\":50,\"overlap\":10}",
+      "expected": {
+        "chunks": [
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        ],
+        "count": 5,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "degenerate",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-adv-02-sparse-newlines",
+      "task": "text_chunking",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"text\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",\"maxChars\":60,\"overlap\":10}",
+      "expected": {
+        "chunks": [
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "AAAAAAAAAA",
+          "AAAAAAAAA",
+          "AAAAAAAA",
+          "AAAAAAA",
+          "AAAAAA",
+          "AAAAA",
+          "AAAA",
+          "AAA",
+          "AA",
+          "A",
+          "\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+        ],
+        "count": 14,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "degenerate",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-adv-03-overlap-too-large",
+      "task": "text_chunking",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"text\":\"MV VESSEL 0 56,000 open Skaw\\nMV VESSEL 1 56,000 open Skaw\\nMV VESSEL 2 56,000 open Skaw\\nMV VESSEL 3 56,000 open Skaw\\nMV VESSEL 4 56,000 open Skaw\\nMV VESSEL 5 56,000 open Skaw\\nMV VESSEL 6 56,000 open Skaw\\nMV VESSEL 7 56,000 open Skaw\\nMV VESSEL 8 56,000 open Skaw\\nMV VESSEL 9 56,000 open Skaw\\nMV VESSEL 10 56,000 open Skaw\\nMV VESSEL 11 56,000 open Skaw\",\"maxChars\":50,\"overlap\":25}",
+      "expected": {
+        "threw": "chunkText: overlap 25 must be in [0, 25) — progress must be guaranteed"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "threw"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "guard",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-tn-01-empty",
+      "task": "text_chunking",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"text\":\"\",\"maxChars\":50,\"overlap\":10}",
+      "expected": {
+        "chunks": [
+          ""
+        ],
+        "count": 1,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "identity",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "c-tn-02-exactly-at-limit",
+      "task": "text_chunking",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"text\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"maxChars\":50,\"overlap\":10}",
+      "expected": {
+        "chunks": [
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "count": 1,
+        "covers_input": true,
+        "every_chunk_within_limit": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "chunks",
+          "count",
+          "covers_input",
+          "every_chunk_within_limit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "identity",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

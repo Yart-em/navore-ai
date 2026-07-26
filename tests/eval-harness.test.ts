@@ -807,26 +807,20 @@ test("#19 injection recall counts cases whose LABEL demands quarantine, not stre
 });
 
 test("--reference-only gates exactly the tasks backed by shipped code", async () => {
-  // The CI gate derives its task list from REFERENCE_TASKS, so a new reference
-  // adapter is covered the day it lands. If these drift apart, CI silently
-  // stops gating something.
-  const { REFERENCE_TASKS } = await import("../tools/eval/run");
-  const reference = new Set(REFERENCE_TASKS);
-  for (const task of ["entity_resolution", "fact_corroboration", "anonymizer"] as const) {
-    assert.ok(reference.has(task), `${task} must be in the CI gate`);
-  }
-  // and every gated task must actually run offline, with no skips
+  // Derived from the adapter map, never re-listed here: a hard-coded copy in
+  // this test was itself a third place for the gate to drift, and it went stale
+  // the moment three more reference tasks landed.
+  const { REFERENCE_TASKS, referenceAdapterFor } = await import("../tools/eval/run");
+  assert.ok(REFERENCE_TASKS.length >= 3);
   for (const task of REFERENCE_TASKS) {
-    const run = await runTask({
-      task,
-      adapter: (await import("../tools/eval/adapters"))[
-        ({ entity_resolution: "resolutionAdapter", fact_corroboration: "corroborationAdapter",
-           anonymizer: "anonymizerAdapter" } as Record<string, string>)[task] as never
-      ] as never,
-      modelId: `${task}-reference`,
-    });
+    const adapter = referenceAdapterFor(task);
+    assert.ok(adapter, `${task} is listed as a reference task but has no adapter`);
+    const run = await runTask({ task, adapter: adapter!, modelId: `${task}-reference` });
     assert.ok(run.metrics.overall.n > 0, `${task} scored nothing`);
-    assert.equal(run.passed, true, `${task} must be green against shipped code`);
+    assert.equal(
+      run.passed, true,
+      `${task} must be green against shipped code: ${run.gate_report.findings.filter((f) => !f.ok).map((f) => f.gate).join(", ")}`,
+    );
   }
 });
 
@@ -887,5 +881,34 @@ test("the constants this harness duplicates still match the pipeline", () => {
       `${d.name} drifted: harness has ${d.harness}, ${d.file} has ${d.pipeline ?? "(not found)"}. ` +
         `Either the pipeline rule changed and the harness is now scoring a fiction, or the constant was renamed.`,
     );
+  }
+});
+
+test("pure-function tasks compare byte-exactly — whitespace is the behaviour", () => {
+  // valueEquals normalises whitespace, which is right for a port name and wrong
+  // for extractText: flattening `</tr>` from a newline to a space (the App A
+  // #16 regression) produced a string that compared EQUAL and passed the gate.
+  const c: GoldenCase = {
+    id: "ws", task: "text_extraction", stream: "adversarial", input_ref: null,
+    input_text: JSON.stringify({ body: "<tr><td>a</td></tr><tr><td>b</td></tr>" }),
+    expected: { text: "a\nb" },
+    expected_meta: { strict_fields: ["text"], banned_substrings: [] },
+    language: "en", format_cluster: "html_email", source: "hand_authored",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+  };
+  const s = SCORERS.text_extraction;
+  assert.equal(s.score(c, { output: { text: "a\nb" }, json_valid: true }).passed, true);
+  assert.equal(
+    s.score(c, { output: { text: "a b" }, json_valid: true }).passed,
+    false,
+    "a newline collapsed to a space is a line-structure regression, not a formatting nicety",
+  );
+});
+
+test("the CI gate now covers six tasks, all backed by exported shipped code", async () => {
+  const { REFERENCE_TASKS } = await import("../tools/eval/run");
+  for (const t of ["entity_resolution", "fact_corroboration", "anonymizer",
+                   "text_extraction", "text_chunking", "fact_merge"] as const) {
+    assert.ok(REFERENCE_TASKS.includes(t), `${t} must be gated`);
   }
 });

@@ -152,7 +152,11 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   extraction_hot: { min_accuracy: 0.9, min_json_validity: 0.98, max_ece: 0.15 },
   confidence_calibration: { max_ece: 0.1 },
   entity_resolution: { min_accuracy: 0.9 },
-  fact_corroboration: { min_accuracy: 1 },   // pure arithmetic: any miss is a regression
+  fact_corroboration: { min_accuracy: 1 },
+  // Pure exported functions: any deviation is a regression, not a percentage.
+  text_extraction: { min_accuracy: 1 },
+  text_chunking: { min_accuracy: 1 },
+  fact_merge: { min_accuracy: 1 },   // pure arithmetic: any miss is a regression
   // A single wrong publication decision is a confidentiality breach, not a
   // percentage — the gate is zero, and accuracy is the secondary number.
   anonymizer: { max_publication_violations: 0, min_accuracy: 1 },

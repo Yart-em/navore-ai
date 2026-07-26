@@ -233,6 +233,42 @@ function extractionScorer(task: Task): Scorer {
 }
 
 /**
+ * Exact-output scorer for the pure exported functions.
+ *
+ * `valueEquals` normalises whitespace on strings, which is right for a port
+ * name ("Santos" vs " santos ") and WRONG here: for extractText the line
+ * structure IS the behaviour under test. Flattening `</tr>` from a newline to a
+ * space — the App A #16 regression — produced a string that compared EQUAL
+ * under normalisation and passed. These tasks compare byte-for-byte.
+ */
+function exactOutputScorer(task: Task): Scorer {
+  return {
+    task,
+    score(c, o) {
+      const r = base(c, o);
+      const exp = asRecord(c.expected) ?? {};
+      const act = asRecord(o.output);
+      if (!o.json_valid || !act) {
+        r.notes.push("no output");
+        for (const f of Object.keys(exp)) {
+          r.field_scores.push({ field: f, strict: true, expected: exp[f], actual: null, correct: false });
+        }
+        return r;
+      }
+      let ok = true;
+      for (const f of Object.keys(exp)) {
+        // JSON round-trip equality: exact on strings, deep on arrays/objects.
+        const correct = JSON.stringify(exp[f]) === JSON.stringify(act[f] ?? null);
+        r.field_scores.push({ field: f, strict: true, expected: exp[f], actual: act[f] ?? null, correct });
+        if (!correct) ok = false;
+      }
+      r.passed = ok;
+      return r;
+    },
+  };
+}
+
+/**
  * entity_resolution — merge / no-merge / queue.
  *
  * Deterministic in production (no LLM), so this is a regression harness over
@@ -382,6 +418,11 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   entity_resolution: entityResolution,
   fact_corroboration: factCorroboration,
   anonymizer,
+  // Byte-exact: these score pure exported functions where whitespace and
+  // ordering are the behaviour, not incidental formatting.
+  text_extraction: exactOutputScorer("text_extraction"),
+  text_chunking: exactOutputScorer("text_chunking"),
+  fact_merge: exactOutputScorer("fact_merge"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

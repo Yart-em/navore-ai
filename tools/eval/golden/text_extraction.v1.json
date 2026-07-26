@@ -1,0 +1,210 @@
+{
+  "task": "text_extraction",
+  "version": 1,
+  "description": "extractText() as shipped: which payload fields are joined, and stripHtml preserving block tags as LINE STRUCTURE — flattening them merges position-list rows into one mega-line and degrades chunkText to hard cuts.",
+  "min_cases": 2,
+  "schema_version": "extract.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "x-rnd-01-plain-body",
+      "task": "text_extraction",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"body_plain\":\"Owners offer USD 33.50/mt fio.\"}",
+      "expected": {
+        "text": "Owners offer USD 33.50/mt fio."
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "plain_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-rnd-02-subject-joined",
+      "task": "text_extraction",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"subject\":\"MV OCEAN STAR - Santos/Ravenna\",\"body_plain\":\"Counter 33.50.\"}",
+      "expected": {
+        "text": "MV OCEAN STAR - Santos/Ravenna\n\nCounter 33.50."
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "plain_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-rnd-03-nested-message",
+      "task": "text_extraction",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"message\":{\"text\":\"Position list attached.\"}}",
+      "expected": {
+        "text": "Position list attached."
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "unipile_envelope",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-adv-01-html-line-structure",
+      "task": "text_extraction",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"body\":\"<table><tr><td>MV ELBE TRADER 33,400</td></tr><tr><td>MV DANUBE STAR 37,000</td></tr></table>\"}",
+      "expected": {
+        "text": "MV ELBE TRADER 33,400\nMV DANUBE STAR 37,000"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "html_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-adv-02-script-and-entities",
+      "task": "text_extraction",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"body\":\"<div>Rate &gt; 33 &amp; firm<script>alert(1)</script></div>\"}",
+      "expected": {
+        "text": "Rate > 33 & firm"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "html_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-adv-03-br-tags",
+      "task": "text_extraction",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"body\":\"Line one<br>Line two<br/>Line three\"}",
+      "expected": {
+        "text": "Line one\nLine two\nLine three"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "html_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-tn-01-no-text-fields",
+      "task": "text_extraction",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"irrelevant\":42}",
+      "expected": {
+        "text": "{\"irrelevant\":42}"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "malformed",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "x-tn-02-empty-strings",
+      "task": "text_extraction",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"subject\":\"\",\"body_plain\":\"\"}",
+      "expected": {
+        "text": "{\"subject\":\"\",\"body_plain\":\"\"}"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "text"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "malformed",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

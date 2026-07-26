@@ -12,7 +12,10 @@ import { readFileSync } from "fs";
 import { aggregate, canaryTokenLeak, gate } from "./aggregate";
 import { gatingCases, loadSet } from "./loader";
 import { SCORERS } from "./scorers";
-import { anonymizerAdapter, corroborationAdapter, replayAdapter, resolutionAdapter } from "./adapters";
+import {
+  anonymizerAdapter, corroborationAdapter, factMergeAdapter, replayAdapter,
+  resolutionAdapter, textChunkingAdapter, textExtractionAdapter,
+} from "./adapters";
 import { persistRun } from "./store";
 import { mcnemar } from "./metrics";
 import { TASKS, type Adapter, type CaseResult, type EvalRun, type Task } from "./types";
@@ -28,12 +31,19 @@ const REFERENCE_ADAPTERS = {
   entity_resolution: resolutionAdapter,
   fact_corroboration: corroborationAdapter,
   anonymizer: anonymizerAdapter,
+  text_extraction: textExtractionAdapter,
+  text_chunking: textChunkingAdapter,
+  fact_merge: factMergeAdapter,
 } satisfies Partial<Record<Task, Adapter>>;
 
 export const REFERENCE_TASKS = Object.keys(REFERENCE_ADAPTERS) as Task[];
 
-/** Typed lookup — the map is narrowed to its own keys, Task is the wider union. */
-function referenceAdapterFor(task: Task): Adapter | undefined {
+/**
+ * Typed lookup — the map is narrowed to its own keys, Task is the wider union.
+ * Exported so tests use THIS map rather than keeping their own copy: a
+ * hard-coded task→adapter map in a test is a third place for the gate to drift.
+ */
+export function referenceAdapterFor(task: Task): Adapter | undefined {
   return (REFERENCE_ADAPTERS as Partial<Record<Task, Adapter>>)[task];
 }
 

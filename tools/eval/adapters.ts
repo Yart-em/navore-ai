@@ -34,6 +34,7 @@
  * mirrors. If it cannot cite one, it does not belong here.
  */
 import { noisyOr } from "../../lib/pipeline/resolve";
+import { chunkText, extractText, mergeFacts } from "../../lib/pipeline/extract";
 import { dwtBucket, contributorHashHex } from "../../lib/pipeline/anonymize";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
@@ -213,6 +214,60 @@ export const brokenAdapter: Adapter = (): AdapterOutput => ({
   model_id: "broken",
   raw: "not json{",
 });
+
+/* ──────────────── untrusted-text handling (genuinely shipped) ──────────────── */
+
+/**
+ * These three ARE the shipped implementation — `extract.ts` exports them, so
+ * unlike the merge/publication adapters above there is no mirroring and no
+ * duplicated constant. They are the first code that touches untrusted input,
+ * and `chunkText` in particular has a defect history (mid-line cuts, a
+ * back-off that only searched the tail, an overlap that could step backwards
+ * into an infinite loop), which is exactly the kind of thing a golden set
+ * should hold still.
+ */
+export const textExtractionAdapter: Adapter = (c: GoldenCase): AdapterOutput => ({
+  output: { text: extractText(JSON.parse(c.input_text)) },
+  json_valid: true,
+  model_id: "extractText-shipped",
+});
+
+export const textChunkingAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as { text: string; maxChars?: number; overlap?: number };
+  try {
+    const chunks = chunkText(p.text, p.maxChars, p.overlap);
+    return {
+      output: {
+        chunks,
+        count: chunks.length,
+        // Properties a regression would break silently. Coverage is asserted as
+        // "every character survives somewhere", because overlap means the
+        // concatenation is longer than the input by design.
+        covers_input: chunks.join("").length >= p.text.length,
+        every_chunk_within_limit:
+          chunks.every((ch) => ch.length <= (p.maxChars ?? 6000)),
+      },
+      json_valid: true,
+      model_id: "chunkText-shipped",
+    };
+  } catch (e) {
+    // A thrown guard is behaviour worth pinning, not an adapter crash.
+    return {
+      output: { threw: e instanceof Error ? e.message : String(e) },
+      json_valid: true,
+      model_id: "chunkText-shipped",
+    };
+  }
+};
+
+export const factMergeAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as { factSets: Record<string, unknown>[][] };
+  return {
+    output: { facts: mergeFacts(p.factSets) },
+    json_valid: true,
+    model_id: "mergeFacts-shipped",
+  };
+};
 
 /* ─────────────────────── drift detection (stopgap) ─────────────────────── */
 

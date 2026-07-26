@@ -1,0 +1,287 @@
+{
+  "task": "fact_merge",
+  "version": 1,
+  "description": "mergeFacts() as shipped. Pins that identical facts from the chunk overlap collapse once, that the SURVIVING copy is the highest-confidence one rather than the first seen, and that laycan is part of the signature.",
+  "min_cases": 2,
+  "schema_version": "extract.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "m-rnd-01-no-overlap",
+      "task": "fact_merge",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}],[{\"subject\":null,\"value\":28.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}]]}",
+      "expected": {
+        "facts": [
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": null,
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.5
+          },
+          {
+            "subject": null,
+            "value": 28.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": null,
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.5
+          }
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "two_chunks",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "m-rnd-02-identical-collapse",
+      "task": "fact_merge",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}],[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}]]}",
+      "expected": {
+        "facts": [
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": null,
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.5
+          }
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "overlap",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "m-adv-01-highest-confidence-wins",
+      "task": "fact_merge",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.4}],[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.9}]]}",
+      "expected": {
+        "facts": [
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": null,
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.9
+          }
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "overlap",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "m-adv-02-first-is-not-best",
+      "task": "fact_merge",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.9}],[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.4}]]}",
+      "expected": {
+        "facts": [
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": null,
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.9
+          }
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "overlap",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "m-adv-03-laycan-distinguishes",
+      "task": "fact_merge",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":\"2026-08-20\",\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}],[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":\"2026-09-01\",\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}]]}",
+      "expected": {
+        "facts": [
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": "2026-08-20",
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.5
+          },
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": "2026-09-01",
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.5
+          }
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "overlap",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "m-tn-01-empty",
+      "task": "fact_merge",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[],[]]}",
+      "expected": {
+        "facts": []
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "degenerate",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "m-tn-02-single-set",
+      "task": "fact_merge",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"factSets\":[[{\"subject\":null,\"value\":33.5,\"unit\":null,\"currency\":null,\"load_port\":null,\"disch_port\":null,\"laycan_from\":null,\"laycan_to\":null,\"dwt\":null,\"confidence\":0.5}]]}",
+      "expected": {
+        "facts": [
+          {
+            "subject": null,
+            "value": 33.5,
+            "unit": null,
+            "currency": null,
+            "load_port": null,
+            "disch_port": null,
+            "laycan_from": null,
+            "laycan_to": null,
+            "dwt": null,
+            "confidence": 0.5
+          }
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "facts"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "degenerate",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

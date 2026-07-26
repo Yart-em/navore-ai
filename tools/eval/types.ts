@@ -24,6 +24,9 @@ export const TASKS = [
   "confidence_calibration",
   "entity_resolution",
   "fact_corroboration",
+  "text_extraction",
+  "text_chunking",
+  "fact_merge",
   "anonymizer",
 ] as const;
 export type Task = (typeof TASKS)[number];
