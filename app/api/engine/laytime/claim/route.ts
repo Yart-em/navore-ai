@@ -1,0 +1,110 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { secretEquals } from "@/lib/secret-compare";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { assembleClaim, fetchWeatherRecords } from "@/lib/engine/laytime/claim";
+import { LaytimeError } from "@/lib/engine/laytime";
+import { reconcileReads, type SoFEventWithRegion } from "@/lib/pipeline/sof";
+import { buildClaimPdf } from "@/lib/pdf/claim-pdf";
+import { knownPorts } from "@/lib/engine/routing";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+const Terms = z.object({
+  form: z.enum(["gencon", "synacomex"]),
+  basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc"]),
+  rate_mt_day: z.number().positive(),
+  turn_time_hours: z.number().nonnegative(),
+  nor_tendered_at: z.string(),
+  nor_valid_from: z.string().optional(),
+  wwd: z.boolean().optional(),
+  once_on_demurrage: z.boolean().optional(),
+  demurrage_per_day: z.number().nonnegative().optional(),
+  despatch_per_day: z.number().nonnegative().optional(),
+});
+
+const Body = z.object({
+  tenant_id: z.string().uuid(),
+  document_id: z.string().uuid().optional(),
+  events: z.array(z.object({
+    at: z.string(),
+    type: z.enum(["nor_tendered", "berthed", "commenced", "completed", "interruption_start", "interruption_end", "docs_onboard"]),
+    note: z.string().nullable().optional(),
+    region: z.array(z.number()).length(4).nullable().optional(),
+  })).optional(),
+  terms: Terms,
+  cargo_qty_mt: z.number().positive().optional(),
+  vessel: z.string().optional(),
+  port: z.string().optional(),
+  format: z.enum(["json", "pdf"]).default("json"),
+});
+
+/**
+ * POST /api/engine/laytime/claim — the demurrage claim endgame (SOW F11):
+ * SoF document (or explicit events) → laytime → claim where every line links
+ * to its SoF image region and, for weather deductions, the marine record.
+ * JSON or the branded PDF letter.
+ */
+export async function POST(req: NextRequest) {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+  if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "invalid input", issues: parsed.error.issues.slice(0, 8) }, { status: 400 });
+  }
+  const b = parsed.data;
+
+  try {
+    let events: SoFEventWithRegion[] = [];
+    let vessel = b.vessel ?? null;
+    let port = b.port ?? null;
+    let cargo = b.cargo_qty_mt ?? null;
+
+    if (b.document_id) {
+      const db = supabaseAdmin();
+      const { data: doc, error } = await db.from("sof_documents").select("ocr_reads").eq("id", b.document_id).single();
+      if (error || !doc) return NextResponse.json({ error: "sof document not found" }, { status: 404 });
+      const reads = doc.ocr_reads as { a?: { events?: SoFEventWithRegion[] }; b?: { events?: SoFEventWithRegion[] } };
+      const { confirmed } = reconcileReads(reads.a?.events ?? [], reads.b?.events ?? []);
+      events = confirmed;
+    } else if (b.events?.length) {
+      events = b.events.map((e) => ({ ...e, note: e.note ?? null, region: e.region ?? null }));
+    }
+    if (!events.length) return NextResponse.json({ error: "no events to build a claim from" }, { status: 400 });
+
+    // weather corroboration for WWD terms, when the port resolves
+    const weather: { interruption: string; records: Awaited<ReturnType<typeof fetchWeatherRecords>> }[] = [];
+    if (b.terms.wwd && port) {
+      const portRow = knownPorts().find((p) => p.name.toLowerCase() === port.toLowerCase());
+      if (portRow) {
+        const interruptions = events.filter((e) => e.type === "interruption_start");
+        for (const w of interruptions) {
+          const end = events.find((e) => e.type === "interruption_end" && Date.parse(e.at) >= Date.parse(w.at));
+          const records = await fetchWeatherRecords(portRow.lat, portRow.lon, w.at.slice(0, 10), (end?.at ?? w.at).slice(0, 10));
+          if (records.length) weather.push({ interruption: w.note ?? "weather interruption", records });
+        }
+      }
+    }
+
+    const claim = assembleClaim(b.terms, cargo ?? 0, events, { vessel, port }, weather);
+    if (!cargo) return NextResponse.json({ error: "cargo_qty_mt required" }, { status: 400 });
+
+    if (b.format === "pdf") {
+      const pdf = buildClaimPdf(claim);
+      return new NextResponse(Buffer.from(pdf), {
+        headers: { "content-type": "application/pdf", "content-disposition": `inline; filename="navore-claim-${b.document_id ?? "laytime"}.pdf"`, "cache-control": "no-store" },
+      });
+    }
+    return NextResponse.json(claim);
+  } catch (e) {
+    if (e instanceof LaytimeError) {
+      return NextResponse.json({ error: e.message, type: e.name }, { status: 422 });
+    }
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
