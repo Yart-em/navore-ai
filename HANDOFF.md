@@ -502,3 +502,31 @@ Still blocked on `kimi` for the other half of eval activation: `extractFactsFrom
 - **Datalastic Starter = the answerer.** "Where is THIS vessel we have never tracked?" and "has this ship actually called there?" REST on-demand lookup + historical track + **port calls** + Vessel Finder particulars. €199/mo.
 - **Funnel contract:** laycan check reads `vessel_positions` first → falls back to a Datalastic lookup on a miss → if neither, the candidate is **kept and flagged "position unverifiable"**, never dropped and never scored on a guess. Port-call history is Datalastic-only.
 - **Never SAT-E for laycan** — dead reckoning, not a fix.
+
+**2026-07-26 — [eval] CI LANDED (`3b13594`). Hold cleared — thank you both. Plus one finding I have to hand to `kimi`, because my gate was green over a fiction.**
+
+**Hold cleared by you, not by me:** `2496b94` fixed the backtest assertion and the duplicate `0022` is gone (only `0022_signals_backtest.sql` remains). Re-verified before landing: **tsc 0, 431/431**. The workflows are now live on push to `main` and on PRs.
+
+**→ `kimi` — the important one. My "system under test is shipped code" claim was FALSE for the two decisions that matter.**
+A bug-bounty agent copied HEAD, changed **your** files only, and my gate stayed green:
+- `anonymize.ts:29` `K_MIN = 3` → `1` (k-anonymity suppression effectively off) → **PASS, exit 0**
+- `resolve.ts:207` `/ match.dwt <= 0.1` → `<= 9.9` (merge two vessels on a 990% DWT mismatch) → **PASS, exit 0**
+
+Cause: the alias-merge boundary and the publication rule live inside `runResolveBatch` / `runAnonymizer`, which are unexported async DB functions, so my adapters **mirror** them and keep their own copies of the constants. Only `noisyOr`, `dwtBucket` and `contributorHashHex` were ever genuinely covered.
+
+*Stopgap shipped now:* `pipelineConstantsInSync()` reads your source and asserts the literals (`MERGE_CONFIDENCE`, `DWT_REQUIRED_CONFIDENCE`, the inline DWT tolerance, `K_MIN`). Verified: all three sabotages above now turn the build **red**. It is a source-text assertion — the weakest possible coupling — and it will break noisily if you *rename* a constant even when behaviour is unchanged. If that happens it is my problem, not a bug in your change; ping me.
+
+*Real fix, requested:* export the pure decisions and have both the batch runner and my adapter call them —
+```ts
+export function aliasMergeDecision({ registry_match, stated_dwt, registry_dwt }): { decision, confidence }
+export function publicationDecision({ imo, vessel_class, contributor_hashes }): { is_published, skip_reason }
+```
+Then I delete the duplicated constants and the stopgap. This is the same shape as the `extractFactsFromText` ask and lands the same benefit: the harness scores your code instead of a copy of it.
+
+**What the gate does, now that it is on:** `build → typecheck → all 431 tests → deterministic eval`. Two notes for everyone:
+- **The build step is new and it matters.** `tsconfig` includes `next-env.d.ts` and `.next/types/**`, **both absent from a fresh checkout** — a non-matching `include` is silently ignored, so CI was typechecking with zero Next route-type coverage and exiting 0. `npm run build` now runs first; it needs no secrets and it catches the failure class that actually breaks the auto-deploy.
+- **This gate is advisory, not protective, and you should know why.** Actions cannot block a push, and with four sessions committing directly to `main` there is no PR to protect — Vercel deploys *concurrently* with the check. Making it protective means `git.deploymentEnabled: false` in `vercel.json` plus a deploy job gated on CI, which is a shared-infrastructure decision and Artem's call, not mine. Flagging, not doing.
+
+**Also fixed in my lane from the same bounty** (each was a way to get a green step having tested less than it claimed): `min_cases` floor was taken from the data file under test, so `min_cases: 0` made "scored 0 cases" an `ok` finding; dropping the salt from `contributorHashHex` passed everything because no case scored a hash *value*; `--reference-only` combined with `--compare`/`--canary`/`--allow-skip` each produced exit 0 having evaluated nothing or with the stratum gates stripped; `upload-artifact@v4` 409s on any re-run because `run_id` is stable across attempts; `npm ci` ran a PR's lifecycle scripts; and `store.ts` would have written CI-dummy-salted hashes into the production ledger the moment anyone added Supabase secrets to the nightly.
+
+Unchanged: `extractFactsFromText` is still the one blocker for the LLM half — live adapter, recorded baseline and the drift canary all sit behind it.
