@@ -72,6 +72,11 @@ const CHANNELS: {
   },
 ];
 
+const PROVIDERS_IN_UI = CHANNELS.map((c) => c.provider);
+function isKnownProvider(v: string): v is Provider {
+  return (PROVIDERS_IN_UI as string[]).includes(v);
+}
+
 const LABELS: Record<string, string> = Object.fromEntries(
   CHANNELS.map((c) => [c.provider, c.label]),
 );
@@ -108,6 +113,16 @@ export function ConnectView() {
   // says "Waiting for confirmation…" after the account is visibly connected is
   // just as wrong as one that never appears.
   const awaiting = useRef<string | null>(null);
+  /**
+   * The account ids that already existed when a connection flow started.
+   *
+   * The arrival check used to match on PROVIDER alone, so a desk that already
+   * had Gmail connected and clicked "Connect another Gmail" was told "Gmail
+   * connected." by the row that predated the click — even when the callback had
+   * just refused with a 409. A notice that fires on pre-existing state is not
+   * evidence of anything.
+   */
+  const knownIds = useRef<Set<string>>(new Set());
 
   // Monotonic sequence: a slow poll issued before a disconnect must not land
   // after it and resurrect the row it deleted.
@@ -131,13 +146,17 @@ export function ConnectView() {
       if (!live.current || mine !== seq.current) return; // superseded
       if (awaiting.current) {
         const arrived = r.accounts.find(
-          (a) => a.status === "active" && a.identity?.hosted_provider === awaiting.current,
+          (a) =>
+            a.status === "active" &&
+            a.identity?.hosted_provider === awaiting.current &&
+            !knownIds.current.has(a.id),
         );
         if (arrived) {
           setNotice(`${LABELS[awaiting.current] ?? awaiting.current} connected.`);
           awaiting.current = null;
         }
       }
+      if (!awaiting.current) knownIds.current = new Set(r.accounts.map((a) => a.id));
       setAccounts(r.accounts);
       setTraffic(r.traffic);
       setLoadError(null);
@@ -163,6 +182,24 @@ export function ConnectView() {
     } else if (connected) {
       awaiting.current = connected;
       setNotice(`${LABELS[connected] ?? connected} sign-in finished. Waiting for confirmation…`);
+      /*
+       * The callback answers UNIPILE, not this browser — the redirect happens
+       * because their hosted page finished, whatever the notify POST returned.
+       * So every designed failure (409 already connected elsewhere, 400 unknown
+       * account, 500, 502) presented as a permanent "Waiting for confirmation…".
+       * The one outcome the design phrases most carefully was the one the broker
+       * could never learn about.
+       */
+      window.setTimeout(() => {
+        if (awaiting.current !== connected) return;
+        awaiting.current = null;
+        setNotice(null);
+        setActionError(
+          `${LABELS[connected] ?? connected} signed in, but no account arrived. It may already be ` +
+            `connected to another desk, or the provider callback did not reach us. Try again, and ` +
+            `if it keeps happening the connection was refused rather than lost.`,
+        );
+      }, 90_000);
     }
     if (failed || connected) {
       // Clear the query so a refresh does not replay a stale outcome.
@@ -270,8 +307,9 @@ export function ConnectView() {
         <h1>Connect a channel</h1>
         <p>
           Navore reads the traffic you connect and turns it into positions, cargoes and fixtures.
-          It drafts replies — <strong>Navore never sends anything on its own</strong>. Outbound stays
-          switched off until you ask us to turn it on for your desk. Connecting an inbox also makes
+          It drafts replies, and <strong>a draft only leaves once a person releases it</strong> — there
+          is no self-serve send in the product yet, so connecting a mailbox cannot start outbound of
+          its own accord. Connecting an inbox also makes
           your desk a contributor to the shared market view, on the terms below — read them before
           you connect, not after.
         </p>
@@ -290,17 +328,37 @@ export function ConnectView() {
           <h2>Reconnection needed</h2>
           <p>
             {stalled.length === 1 ? "A mailbox has" : `${stalled.length} mailboxes have`} stopped
-            delivering — the provider is asking for sign-in again. Nothing is being read from{" "}
-            {stalled.length === 1 ? "it" : "them"} until you reconnect, and no mail is lost in the
-            meantime: it stays in the mailbox, and Navore resumes from the moment you do.
+            delivering — the provider is asking for sign-in again. Reconnect below. Mail that
+            arrives in the meantime is still recorded, but it is not read into your board until the
+            mailbox is signed in again, and <strong>nothing is fetched retroactively</strong> — the
+            longer it sits, the more of the gap stays unread.
           </p>
           <ul>
-            {stalled.map((a) => (
-              <li key={a.id}>
-                {accountLabel(a)} <span className={s.mono}>({a.channel})</span> — last connected{" "}
-                <Age iso={a.connected_at} />
-              </li>
-            ))}
+            {stalled.map((a) => {
+              // The provider that opened it, so Reconnect re-runs the SAME
+              // hosted-auth flow rather than making the broker guess which card
+              // to press. A panel that names a problem and offers no way out is
+              // an alert nobody can clear.
+              const prov = (a.identity?.hosted_provider ?? "") as Provider;
+              return (
+                <li key={a.id}>
+                  {accountLabel(a)} <span className={s.mono}>({a.channel})</span> — last connected{" "}
+                  <Age iso={a.connected_at} />
+                  {isKnownProvider(prov) ? (
+                    <>
+                      {" · "}
+                      <button
+                        className="btn quiet"
+                        disabled={busy !== null}
+                        onClick={() => void connect(prov)}
+                      >
+                        Reconnect
+                      </button>
+                    </>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}

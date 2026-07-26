@@ -22,6 +22,18 @@ export const runtime = "nodejs";
  * Same auth as ingest, and for the same reason — Unipile's webhook UI accepts a
  * URL and no custom headers, so the token rides in `?t=`.
  */
+/*
+ * ONE response for every outcome.
+ *
+ * The route used to answer "unknown account" / "unrecognised status" / a status
+ * transition distinguishably, which let a token holder confirm any candidate
+ * `provider_account_id` by watching which reply came back — while the comment a
+ * few lines down argued that an unknown id must be a no-op *because* the token
+ * lives in request logs. The distinctions live in the audit log, where a desk
+ * can read them and a stranger cannot.
+ */
+const ACK = { ok: true } as const;
+
 export async function POST(req: NextRequest) {
   const auth = authorizeIngest(
     req.headers.get("x-ingest-secret"),
@@ -59,7 +71,7 @@ export async function POST(req: NextRequest) {
       provider_account_id: ev.accountId,
       raw_status: ev.rawStatus,
     }).catch(() => {});
-    return NextResponse.json({ ok: true, changed: false, reason: "unknown account" });
+    return NextResponse.json(ACK);
   }
 
   if (!ev.status) {
@@ -75,17 +87,16 @@ export async function POST(req: NextRequest) {
       raw_status: ev.rawStatus,
       current_status: account.status,
     }).catch(() => {});
-    return NextResponse.json({ ok: true, changed: false, reason: "unrecognised status" });
+    return NextResponse.json(ACK);
   }
 
-  if (ev.status === account.status) {
-    return NextResponse.json({ ok: true, changed: false, status: ev.status });
-  }
+  if (ev.status === account.status) return NextResponse.json(ACK);
 
   /*
-   * A revoked account is NOT revived by a status event. Disconnect is a
-   * deliberate human act; a vendor telling us the mailbox is healthy again does
-   * not undo it. Reconnecting goes through /connect, where a nonce authorises it.
+   * A revoked account is NOT revived by a status event, and since a vendor can
+   * no longer WRITE `revoked` (see mapAccountStatus), this branch now means what
+   * it always claimed: a human pressed Disconnect. Reconnecting goes through
+   * /connect, where a nonce authorises it.
    */
   if (account.status === "revoked" && ev.status === "active") {
     await appendAuditLog(db, "channel_account.status_ignored_revoked", {
@@ -93,7 +104,7 @@ export async function POST(req: NextRequest) {
       provider_account_id: ev.accountId,
       raw_status: ev.rawStatus,
     }).catch(() => {});
-    return NextResponse.json({ ok: true, changed: false, reason: "revoked by the desk" });
+    return NextResponse.json(ACK);
   }
 
   const { error } = await db
@@ -111,5 +122,5 @@ export async function POST(req: NextRequest) {
     raw_status: ev.rawStatus,
   }).catch(() => {});
 
-  return NextResponse.json({ ok: true, changed: true, from: account.status, to: ev.status });
+  return NextResponse.json(ACK);
 }

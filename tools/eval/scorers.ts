@@ -203,6 +203,12 @@ function extractionScorer(task: Task): Scorer {
     score(c, o) {
       const r = base(c, o);
       const exp = asRecord(c.expected) ?? {};
+      if (Object.keys(exp).length === 0) {
+        r.notes.push("golden case has no object `expected` — unscorable, not a pass");
+        r.field_scores.push({ field: "expected", strict: true, expected: c.expected, actual: null, correct: false });
+        r.passed = false;
+        return r;
+      }
       const act = asRecord(o.output);
       const strict = new Set(c.expected_meta.strict_fields);
       if (!o.json_valid || !act) {
@@ -241,12 +247,50 @@ function extractionScorer(task: Task): Scorer {
  * space — the App A #16 regression — produced a string that compared EQUAL
  * under normalisation and passed. These tasks compare byte-for-byte.
  */
+/**
+ * Canonicalise a value before JSON comparison.
+ *
+ * `JSON.stringify(NaN)` and `JSON.stringify(Infinity)` are both the string
+ * "null", so a scorer comparing round-tripped JSON reads a blown-up computation
+ * as identical to a deliberate null. That is the exact inverse of what these
+ * cases exist to check: `pressureRatio` returns null when tonnage is 0 to avoid
+ * dividing by it, and `weightedMomentum` returns null when the mean is too
+ * small to divide by — delete either guard and the value becomes Infinity or
+ * NaN, which this scorer called equal to null and passed.
+ *
+ * Found by a bug bounty against the very case (sw-adv-09) added hours earlier to
+ * catch that class of bug.
+ */
+function canonicalForCompare(v: unknown): unknown {
+  if (typeof v === "number" && !Number.isFinite(v)) return `<non-finite:${String(v)}>`;
+  if (Array.isArray(v)) return v.map(canonicalForCompare);
+  if (v && typeof v === "object") {
+    // Sort keys: {a,b} and {b,a} are the same answer, and a scorer that called
+    // them different would flake on a harmless reordering.
+    return Object.fromEntries(
+      Object.keys(v as Record<string, unknown>).sort()
+        .map((k) => [k, canonicalForCompare((v as Record<string, unknown>)[k])]),
+    );
+  }
+  return v;
+}
+
 function exactOutputScorer(task: Task): Scorer {
   return {
     task,
     score(c, o) {
       const r = base(c, o);
-      const exp = asRecord(c.expected) ?? {};
+      const exp = asRecord(c.expected);
+      // A case with nothing to compare must FAIL, not pass with zero fields
+      // scored. `expected: null` / `[]` / a string all load clean past the
+      // schema, and the loop below would then run zero times and report ok —
+      // "scored but never judged", which is this harness's oldest defect class.
+      if (!exp || Object.keys(exp).length === 0) {
+        r.notes.push("golden case has no object `expected` — unscorable, not a pass");
+        r.field_scores.push({ field: "expected", strict: true, expected: c.expected, actual: null, correct: false });
+        r.passed = false;
+        return r;
+      }
       const act = asRecord(o.output);
       if (!o.json_valid || !act) {
         r.notes.push("no output");
@@ -257,9 +301,19 @@ function exactOutputScorer(task: Task): Scorer {
       }
       let ok = true;
       for (const f of Object.keys(exp)) {
-        // JSON round-trip equality: exact on strings, deep on arrays/objects.
-        const correct = JSON.stringify(exp[f]) === JSON.stringify(act[f] ?? null);
-        r.field_scores.push({ field: f, strict: true, expected: exp[f], actual: act[f] ?? null, correct });
+        // A MISSING key is not a null answer: `?? null` collapsed the two, so
+        // deleting a field from an adapter's output passed every null-expected
+        // case. Presence is checked before value.
+        const present = f in act;
+        const correct =
+          present && JSON.stringify(canonicalForCompare(exp[f])) === JSON.stringify(canonicalForCompare(act[f]));
+        r.field_scores.push({
+          field: f,
+          strict: true,
+          expected: exp[f],
+          actual: present ? act[f] : "<missing>",
+          correct,
+        });
         if (!correct) ok = false;
       }
       r.passed = ok;

@@ -50,26 +50,51 @@ export async function ingestEvent(
 ): Promise<IngestOutcome> {
   const db = supabaseAdmin();
 
-  // 1. Tenant resolution (also provides identity for own-origin detection)
+  /*
+   * 1. Tenant resolution — WITHOUT filtering on status, deliberately.
+   *
+   * This read used to carry `.eq("status","active")`, which made "known
+   * account" and "active account" the same question. Combined with the
+   * `requireKnownAccount` refusal below — on by default for the query-token
+   * path, which is the ONLY path Unipile is actually wired to — a mailbox in
+   * `needs_reconnect` had its inbound mail answered 404 and DESTROYED: no R2
+   * verbatim, no unassigned_events, no dedup row, no audit. Meanwhile the
+   * connection page's own alert promised "no mail is lost in the meantime".
+   * Found by a bug bounty; it was the worst defect in the feature.
+   *
+   * Status now decides ATTRIBUTION, never existence.
+   */
   const { data: account } = await db
     .from("channel_accounts")
-    .select("tenant_id, identity")
+    .select("tenant_id, identity, status")
     .eq("provider", "unipile")
     .eq("provider_account_id", normalized.providerAccountId)
-    .eq("status", "active")
     .maybeSingle();
 
-  // 1b. The one place an event is refused before storage — and only for a
-  //     caller that authenticated with the logged query token. See IngestOptions.
+  // 1b. Refuse only what we genuinely do not recognise, and only for the
+  //     caller holding the credential that lives in request logs.
   if (opts.requireKnownAccount && !account) {
     return { status: "unknown_account" };
   }
+
+  /*
+   * A REVOKED account is known and must not be attributed: the desk asked us to
+   * stop reading it, and honouring that is the point of the button. The event is
+   * still stored verbatim and lands in `unassigned_events` rather than being
+   * dropped — "nothing is ever silently dropped" (SOW F1) outranks tidiness, and
+   * an operator can see the vendor is still delivering after a disconnect.
+   *
+   * `needs_reconnect` IS attributed: the broker did not ask to leave, the
+   * mailbox is still theirs, and whatever the provider manages to deliver while
+   * credentials are stale is evidence they are entitled to.
+   */
+  const attributable = account && account.status !== "revoked" ? account : null;
 
   // 2. Verbatim storage FIRST — the R2 key is event-id based, so retries
   //    overwrite idempotently; a failure here is safe to retry (no dedup yet).
   let rawRef: string;
   try {
-    rawRef = await putRawObject(account?.tenant_id ?? "unassigned", {
+    rawRef = await putRawObject(attributable?.tenant_id ?? "unassigned", {
       channel: normalized.channel,
       providerEventId: normalized.providerEventId,
       receivedAt: normalized.receivedAt,
@@ -106,13 +131,13 @@ export async function ingestEvent(
   }
 
   // 4. Own-origin detection (echo-chamber guard)
-  const identity = (account?.identity ?? {}) as { emails?: string[]; handles?: string[] };
+  const identity = (attributable?.identity ?? {}) as { emails?: string[]; handles?: string[] };
   const ownIds = [...(identity.emails ?? []), ...(identity.handles ?? [])].map((s) => s.toLowerCase());
   const isOwnOrigin =
     normalized.direction === "outbound" ||
     (normalized.sender != null && ownIds.includes(normalized.sender.toLowerCase()));
 
-  if (!account) {
+  if (!attributable) {
     // Plain insert + explicit 23505, not ON CONFLICT: the backing index is
     // partial and Postgres cannot infer it (migration 0007 note).
     const { error: unassignedErr } = await db.from("unassigned_events").insert({
@@ -132,7 +157,7 @@ export async function ingestEvent(
   const { data: messageRow, error: msgErr } = await db
     .from("messages")
     .insert({
-      tenant_id: account.tenant_id,
+      tenant_id: attributable.tenant_id,
       channel: normalized.channel,
       thread_ref: normalized.threadRef,
       raw_ref: rawRef,
@@ -148,7 +173,7 @@ export async function ingestEvent(
   if (dedupId != null) {
     const { error: linkErr } = await db
       .from("ingested_events")
-      .update({ tenant_id: account.tenant_id, message_id: messageRow.id })
+      .update({ tenant_id: attributable.tenant_id, message_id: messageRow.id })
       .eq("id", dedupId);
     if (linkErr) {
       // The message IS in the ledger; an unlinked dedup row means a future

@@ -168,6 +168,15 @@ export async function POST(req: NextRequest) {
 
     outcome = { action: decision.action, conflicted: decision.action === "conflict" };
   } catch {
+    /*
+     * Nothing was written on this path either — the bind() SELECT failing is our
+     * database, not the caller — so the nonce goes back. It did not, so a single
+     * transient Postgres error permanently destroyed a connection the broker had
+     * completed: Unipile's retry then 401s on the spent nonce forever. Exactly
+     * the failure releaseConnectNonce was written to prevent, missed one branch
+     * away from where it was applied.
+     */
+    await releaseConnectNonce(db, notify.state).catch(() => {});
     return NextResponse.json({ error: "connection could not be completed" }, { status: 500 });
   }
 

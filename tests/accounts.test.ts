@@ -15,6 +15,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+// fileURLToPath, not .pathname: this repo lives under "Ship Brokerage" and a
+// URL pathname keeps the %20, which spawns with a cwd that does not exist.
+import { fileURLToPath } from "node:url";
 
 import {
   ConnectStateInvalid,
@@ -428,14 +432,27 @@ test("channel_accounts is not writable by a tenant JWT, and the fix is in the ap
 
   const builder = readFileSync(new URL("../tools/build-apply-file.sh", import.meta.url), "utf8");
   assert.match(builder, /channel_accounts still tenant-writable/);
-  // The default arg list, not merely the string somewhere: the verification
-  // block asserts 0028/0029 unconditionally, so a stale default writes a file
-  // that VERIFIES migrations it does not CONTAIN — and HANDOFF says to paste it.
-  assert.match(
-    builder,
-    /MIGRATIONS=\$\{@:-"[^"]*0028 0029[^"]*"\}/,
-    "build-apply-file.sh's default must include the migrations its verification block asserts",
-  );
+  /*
+   * The PROPERTY, not the implementation: whatever the script's default resolves
+   * to must include the migrations its verification block asserts. A stale
+   * default writes a file that VERIFIES migrations it does not CONTAIN, and
+   * HANDOFF tells Artem to paste that file.
+   *
+   * An earlier version of this test matched a hardcoded `0028 0029` in the
+   * default string, and went red when another session replaced the list with a
+   * derivation that covers strictly more. That was the test pinning a spelling.
+   */
+  const defaultLine = /^MIGRATIONS=\$\{@:-(.*)\}$/m.exec(builder);
+  assert.ok(defaultLine, "build-apply-file.sh has no MIGRATIONS default");
+  const resolved = execFileSync("bash", ["-c", `echo ${defaultLine[1]}`], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+  });
+  for (const m of ["0028", "0029"]) {
+    assert.match(resolved, new RegExp(`\\b${m}\\b`),
+      `the default migration set resolves to "${resolved.trim()}", which omits ${m} — ` +
+      "the verification block asserts it unconditionally");
+  }
 });
 
 test("connect_nonces is service-role only", () => {

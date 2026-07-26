@@ -27,9 +27,18 @@ test("the status vocabulary maps to exactly three outcomes", () => {
   for (const s of ["CREDENTIALS", "PERMISSIONS", "ERROR", "STOPPED", "EXPIRED"]) {
     assert.equal(mapAccountStatus(s), "needs_reconnect", s);
   }
+  // A VENDOR may never write `revoked`. That word encodes a human decision, and
+  // this feed authenticates with a token that lives in request logs — so a
+  // phone going offline must not be able to switch a desk's mailbox off, hide
+  // the row from every UI, and refuse the CONNECTED that would have fixed it.
   for (const s of ["DELETED", "REMOVED", "DISCONNECTED"]) {
-    assert.equal(mapAccountStatus(s), "revoked", s);
+    assert.equal(mapAccountStatus(s), "needs_reconnect", s);
   }
+  const reachable = new Set(
+    ["OK","CONNECTED","RECONNECTED","CREATION_SUCCESS","SYNC_SUCCESS","CREDENTIALS","PERMISSIONS",
+     "ERROR","STOPPED","EXPIRED","DELETED","REMOVED","DISCONNECTED"].map((s) => mapAccountStatus(s)),
+  );
+  assert.ok(!reachable.has("revoked"), "no vendor string may reach `revoked`");
 });
 
 test("an unrecognised status changes nothing — this endpoint is not a kill switch", () => {
@@ -68,8 +77,13 @@ test("the status route refuses unknown accounts and never revives a revoked one"
   // delivery is for an unknown account, and vendors disable endpoints that keep
   // returning errors — a 404 here switches the feed off precisely when it is
   // about to start mattering.
-  assert.match(src, /reason: "unknown account"/);
   assert.doesNotMatch(src, /status: 404/, "an untracked account is ignored, not rejected");
+  // …and every outcome answers identically, or the route is an oracle: a token
+  // holder could confirm any candidate provider_account_id by watching which
+  // reply came back. The distinctions live in the audit log.
+  assert.match(src, /const ACK = \{ ok: true \} as const;/);
+  assert.doesNotMatch(src, /reason: "unknown account"/);
+  assert.doesNotMatch(src, /changed: true/, "the response must not say whether anything changed");
   // Disconnect is a deliberate human act; a vendor saying "healthy" does not undo it.
   assert.match(src, /account\.status === "revoked" && ev\.status === "active"/);
   assert.match(src, /status_ignored_revoked/);
@@ -94,6 +108,18 @@ test("an unparsable timestamp does not become an Invalid Date on the row", () =>
   const ev = parseTracking({ message_id: "m1", event: "mail_opened", timestamp: "not-a-date" });
   assert.ok(ev);
   assert.ok(!Number.isNaN(Date.parse(ev.at)), "falls back to now, never NaN");
+});
+
+test("out-of-order delivery does not move the first/last timestamps", () => {
+  // Webhooks retry and reorder, so `?? ev.at` kept whichever event ARRIVED
+  // first — making "first opened" really "first delivered", biased toward
+  // making a counterparty look more attentive than they were. That is the one
+  // number a broker times a follow-up off.
+  let meta = applyTracking(null, { kind: "opened", providerMessageId: "m", at: "2026-07-26T11:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "opened", providerMessageId: "m", at: "2026-07-26T09:00:00.000Z", url: null });
+  const t = meta.tracking as Record<string, unknown>;
+  assert.equal(t.first_opened_at, "2026-07-26T09:00:00.000Z", "earliest by CLOCK, not by arrival");
+  assert.equal(t.last_event_at, "2026-07-26T11:00:00.000Z", "last_event_at must never move backwards");
 });
 
 test("opens accumulate as counts, and the FIRST open is the one kept", () => {

@@ -22,6 +22,14 @@
 export type AccountStatus = "active" | "needs_reconnect" | "revoked";
 
 /**
+ * What a VENDOR webhook is permitted to write. `revoked` is deliberately absent:
+ * it encodes a human decision, and the account feed authenticates with a token
+ * that lives in request logs (see lib/secret-compare.ts). A credential that can
+ * be read out of a log must not be able to switch a desk's mailbox off.
+ */
+export type VendorWritableStatus = Exclude<AccountStatus, "revoked">;
+
+/**
  * Unipile's account-status vocabulary → ours.
  *
  * Anything unrecognised maps to null and changes NOTHING. A status webhook that
@@ -41,9 +49,24 @@ export function mapAccountStatus(raw: string): AccountStatus | null {
   if (["CREDENTIALS", "PERMISSIONS", "ERROR", "STOPPED", "EXPIRED"].includes(s)) {
     return "needs_reconnect";
   }
-  // Gone at the provider. `revoked` is the same terminal state the disconnect
-  // button writes, so one meaning, one value.
-  if (["DELETED", "REMOVED", "DISCONNECTED"].includes(s)) return "revoked";
+  /*
+   * Gone at the provider — and STILL `needs_reconnect`, never `revoked`.
+   *
+   * This returned `revoked` on the reasoning that it is "the same terminal state
+   * the disconnect button writes, so one meaning, one value". The two meanings
+   * were exactly the problem. `revoked` is what justifies the never-revive rule
+   * one layer up ("disconnect is a deliberate human act"), and it is what makes
+   * `lib/ingest/store.ts` refuse to attribute inbound mail. Reaching it from a
+   * vendor string meant a phone going offline could:
+   *   - stop a desk's ingestion,
+   *   - remove the row from every UI (nothing renders `revoked`),
+   *   - refuse the later CONNECTED that would have fixed it,
+   *   - and write an audit reason claiming the desk did it.
+   *
+   * A vendor can only ever tell us a mailbox NEEDS ATTENTION. Only a human
+   * pressing Disconnect writes `revoked`, and only our own DELETE route does it.
+   */
+  if (["DELETED", "REMOVED", "DISCONNECTED"].includes(s)) return "needs_reconnect";
   return null;
 }
 
@@ -121,13 +144,32 @@ export function applyTracking(
   const countKey = ev.kind === "opened" ? "opens" : "clicks";
   const firstKey = ev.kind === "opened" ? "first_opened_at" : "first_clicked_at";
   const prev = typeof t[countKey] === "number" ? (t[countKey] as number) : 0;
+  /*
+   * EARLIEST and LATEST by timestamp, not by delivery order.
+   *
+   * `?? ev.at` kept whichever event ARRIVED first, and `last_event_at = ev.at`
+   * moved backwards on a late delivery. Webhooks retry and reorder, so "first
+   * opened" was really "first delivered" — and it biased the one number a
+   * broker times a follow-up off, in the direction that makes a counterparty
+   * look more attentive than they were.
+   */
+  const earlier = (a: unknown, b: string): string => {
+    const prevAt = typeof a === "string" ? a : null;
+    if (!prevAt) return b;
+    return Date.parse(b) < Date.parse(prevAt) ? b : prevAt;
+  };
+  const later = (a: unknown, b: string): string => {
+    const prevAt = typeof a === "string" ? a : null;
+    if (!prevAt) return b;
+    return Date.parse(b) > Date.parse(prevAt) ? b : prevAt;
+  };
   return {
     ...base,
     tracking: {
       ...t,
       [countKey]: prev + 1,
-      [firstKey]: (t[firstKey] as string | undefined) ?? ev.at,
-      last_event_at: ev.at,
+      [firstKey]: earlier(t[firstKey], ev.at),
+      last_event_at: later(t.last_event_at, ev.at),
       ...(ev.kind === "clicked" && ev.url ? { last_url: ev.url } : {}),
     },
   };

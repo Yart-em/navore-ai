@@ -114,3 +114,45 @@ test("an unknown account is refused BEFORE storage, but only on the query path",
   // is wrong and tells a real misconfiguration exactly the same thing.
   assert.match(route, /status === "unknown_account"[\s\S]{0,400}status: 404/);
 });
+
+test("a mailbox needing re-auth is KNOWN — its mail is attributed, never destroyed", () => {
+  /*
+   * The worst defect this feature shipped, and it was invisible because the two
+   * halves lived in different files.
+   *
+   * The tenant lookup filtered `.eq("status","active")`, so "known account" and
+   * "active account" were the same question. Combined with requireKnownAccount —
+   * on for the query-token path, which is the ONLY path Unipile is wired to — a
+   * mailbox in `needs_reconnect` had its inbound mail answered 404 and dropped
+   * before the R2 write: no verbatim, no unassigned_events, no dedup row, no
+   * audit. Meanwhile /connect's alert promised "no mail is lost in the meantime".
+   *
+   * Status now decides ATTRIBUTION, never existence.
+   */
+  const store = readFileSync(new URL("../lib/ingest/store.ts", import.meta.url), "utf8");
+  const lookup = store.slice(store.indexOf('.from("channel_accounts")'), store.indexOf("requireKnownAccount"));
+  assert.doesNotMatch(lookup, /\.eq\("status", "active"\)/,
+    "the resolution read must not filter on status — that is what made needs_reconnect look unknown");
+  assert.match(store, /status !== "revoked"/,
+    "revoked must still refuse attribution: the desk asked us to stop reading it");
+  // …and a revoked account is stored unassigned rather than 404'd, so a vendor
+  // still delivering after a disconnect is visible instead of silent.
+  assert.match(store, /const attributable = /);
+});
+
+test("a vendor webhook can never write `revoked`", () => {
+  /*
+   * `revoked` justifies the never-revive rule and makes ingest refuse
+   * attribution. It has to mean "a human pressed Disconnect". Reachable from a
+   * vendor string, a phone going offline could stop a desk's ingestion, remove
+   * the row from every UI, refuse the CONNECTED that would fix it, and write an
+   * audit reason claiming the desk did it — with a credential that lives in
+   * request logs.
+   */
+  const events = readFileSync(new URL("../lib/unipile-events.ts", import.meta.url), "utf8");
+  const mapper = events.slice(events.indexOf("export function mapAccountStatus"), events.indexOf("export interface AccountStatusEvent"));
+  assert.doesNotMatch(mapper, /return "revoked"/, "no vendor string may map to revoked");
+  // The only writer of `revoked` is the human disconnect path.
+  const accountsRoute = readFileSync(new URL("../app/api/accounts/route.ts", import.meta.url), "utf8");
+  assert.match(accountsRoute, /revokeAccount\(/);
+});
