@@ -25,8 +25,7 @@ export class MarketFeedError extends Error {
 }
 
 /** Parse Yahoo chart JSON into dated closes (nulls dropped, order preserved). */
-export function parseChartSeries(payload: unknown): { at: string; close: number }[] {
-  const chart = payload as { chart?: { result?: { timestamp?: number[]; indicators?: { quote?: { close?: (number | null)[] }[] } }[] } };
+export function parseChartSeries(payload: unknown): { at: string; close: number }[] {  const chart = payload as { chart?: { result?: { timestamp?: number[]; indicators?: { quote?: { close?: (number | null)[] }[] } }[] } };
   const r = chart.chart?.result?.[0];
   const ts = r?.timestamp ?? [];
   const closes = r?.indicators?.quote?.[0]?.close ?? [];
@@ -57,7 +56,50 @@ export function seriesToFeed(symbol: string, name: string, series: { at: string;
   };
 }
 
+/**
+ * EIA.gov (US Energy Information Administration) — the production path.
+ * Official US-gov daily spot prices, free with a registration key, no
+ * aggressive shared-IP limiting (Yahoo 429s Vercel's egress range).
+ */
+const EIA_SERIES: Record<string, { series: string; name: string }> = {
+  "BZ=F": { series: "RBRTE", name: "Brent daily spot" },
+  "CL=F": { series: "RWTC", name: "WTI daily spot" },
+};
+
+export function parseEiaSeries(payload: unknown): { at: string; close: number }[] {
+  const data = (payload as { response?: { data?: { period?: string; value?: number | string | null }[] } }).response?.data ?? [];
+  const out: { at: string; close: number }[] = [];
+  for (const row of data) {
+    const v = typeof row.value === "string" ? Number(row.value) : row.value;
+    if (row.period && typeof v === "number" && v > 0) out.push({ at: row.period, close: v });
+  }
+  out.sort((a, b) => a.at.localeCompare(b.at));
+  return out;
+}
+
+async function fetchOilFeedEia(symbol: "BZ=F" | "CL=F", name: string): Promise<OilFeed> {
+  const apiKey = process.env.EIA_API_KEY;
+  if (!apiKey) throw new MarketFeedError("EIA_API_KEY not set — falling back to Yahoo");
+  const { series } = EIA_SERIES[symbol];
+  const url =
+    `https://api.eia.gov/v2/petroleum/pri/spt/data/?api_key=${apiKey}` +
+    `&facets[series][]=${series}&data[]=value&sort[0][column]=period&sort[0][direction]=desc&length=15`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new MarketFeedError(`EIA ${res.status} for ${symbol}`);
+  const seriesData = parseEiaSeries(await res.json());
+  const feed = seriesToFeed(symbol, EIA_SERIES[symbol].name, seriesData);
+  if (!feed) throw new MarketFeedError(`no usable EIA series for ${symbol}`);
+  return { ...feed, source: "EIA.gov (US Energy Information Administration, official)" };
+}
+
 export async function fetchOilFeed(symbol: "BZ=F" | "CL=F", name: string): Promise<OilFeed> {
+  if (process.env.EIA_API_KEY) {
+    try {
+      return await fetchOilFeedEia(symbol, name);
+    } catch {
+      // EIA failure falls through to Yahoo — one honest source down is not both
+    }
+  }
   const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1mo`;
   const hosts = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"];
   let lastErr = "";
