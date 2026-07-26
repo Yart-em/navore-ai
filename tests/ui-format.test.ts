@@ -94,17 +94,28 @@ test("threadTitle truncates opaque provider ids and survives empties", () => {
   assert.ok(out.endsWith("…"));
 });
 
-test("threadTitle never splits an emoji or a ZWJ sequence (the old slice did)", () => {
-  // 60 family emoji: each is a multi-codepoint ZWJ cluster. A UTF-16 slice
-  // emits a lone surrogate (renders as U+FFFD); a code-point slice splits the
-  // family into separate people. Neither may happen.
-  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
-  const out = threadTitle({ thread_key: family.repeat(60) });
+test("threadTitle never splits a ZWJ cluster — and this test FAILS on the code-point slice", () => {
+  // The previous version of this test was vacuous: its fixture was a 5-code-point
+  // family repeated, and the cut is at 45 code points, so BOTH the old Array.from
+  // slice and the grapheme segmenter landed on exactly 9 whole families. It could
+  // only ever have caught a UTF-16 .split(""), which was never the shipped code.
+  //
+  // This fixture puts the boundary INSIDE a cluster: 44 plain chars then families,
+  // so code point #45 is the man of the first family. Array.from() keeps that lone
+  // man (a fragment); Intl.Segmenter keeps the whole family or none of it.
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";   // 👨‍👩‍👧, 5 code points
+  const out = threadTitle({ thread_key: "a".repeat(44) + family.repeat(10) });
   assert.ok(out.endsWith("…"), "should truncate");
   assert.ok(!out.includes("\uFFFD"), "no replacement char");
-  // every retained cluster must still be a whole family, not a fragment
   const kept = out.slice(0, -1);
-  assert.equal(kept.length % family.length, 0, `truncated mid-cluster: ${JSON.stringify(kept.slice(-8))}`);
+  // the fragment the old implementation produced is a bare 👨 with no ZWJ after it
+  assert.ok(
+    !/\u{1F468}(?!\u200D)/u.test(kept),
+    `kept a bare man with no ZWJ — cluster was split: ${JSON.stringify(kept.slice(-6))}`,
+  );
+  // and a retained family must be whole
+  const tail = kept.slice(44);
+  assert.equal(tail.length % family.length, 0, `partial cluster retained: ${JSON.stringify(tail)}`);
 });
 
 test("threadTitle leaves short unicode titles untouched", () => {

@@ -266,7 +266,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 
 /* Progress/status meter: deliberately NOT the gilded data gradient. */
 .meter .track { display: block; width: 46px; height: 4px; border-radius: 3px; background: var(--onyx); overflow: hidden; }
-.meter .fill { display: block; height: 100%; border-radius: 3px; background: var(--smoke); }  /* 3.05:1 on the onyx track — visible, still not the data gradient */
+.meter .fill { display: block; height: 100%; border-radius: 3px; background: var(--ink-icon); }  /* MEASURED 3.99:1 on the onyx track. --smoke was 2.26:1 and an earlier comment here claimed 3.05 without measuring — the same token this file already uses for .conf.thin .fill, and still not the data gradient. */
 
 /* ---------- states ---------- */
 .empty { padding: 40px 8px; color: var(--fog); font-size: 13px; font-weight: 300; max-width: 62ch; }
