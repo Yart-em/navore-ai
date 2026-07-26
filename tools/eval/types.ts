@@ -28,6 +28,7 @@ export const TASKS = [
   "text_chunking",
   "fact_merge",
   "anonymizer",
+  "signals_weighting",
 ] as const;
 export type Task = (typeof TASKS)[number];
 

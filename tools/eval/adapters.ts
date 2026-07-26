@@ -45,6 +45,10 @@ import {
   kAnonymityPass,
   publicationDecision,
 } from "../../lib/pipeline/anonymize";
+import { timeDecayWeight } from "../../lib/engine/signals/model";
+import { assembleVerdict, weightedMomentum } from "../../lib/signals/verdict";
+import { computeNegoLead } from "../../lib/signals/nego-lead";
+import { pressureRatio } from "../../lib/signals/market-plane-feeds";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -341,4 +345,72 @@ export const liveExtractionAdapter: Adapter = async (c: GoldenCase): Promise<Ada
 /** Live adapters, by task. Absent = that task has no live path yet. */
 export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
   extraction_bulk: liveExtractionAdapter,
+};
+
+/* ────────────────── signals & timing v2 (SOW X4 / X9) ────────────────── */
+
+/**
+ * The five pure cores behind the timing verdict, scored as one set because the
+ * SOW names one (`signals-weighting`, X9) and because they compose: a momentum
+ * slope only means anything through `assembleVerdict`.
+ *
+ * Every one is imported. `fn` in the case selects which — a dispatcher, not a
+ * re-implementation; there is no arithmetic in this adapter at all, which is
+ * the property to preserve if cases are added.
+ *
+ * `now` is always supplied by the case, never `new Date()`: a golden set whose
+ * expected output drifts with wall-clock time is not a golden set.
+ */
+export const signalsWeightingAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as { fn: string; now?: string; [k: string]: unknown };
+  const now = new Date(p.now ?? "2026-07-26T12:00:00.000Z");
+  let output: unknown;
+
+  switch (p.fn) {
+    case "timeDecayWeight": {
+      const w = timeDecayWeight(p.at as string, now, p.half_life_hours as number);
+      // Rounded HERE, not in the pipeline: the function returns a raw float and
+      // a golden file cannot carry one reproducibly across platforms.
+      output = { weight: Math.round(w * 1e6) / 1e6 };
+      break;
+    }
+    case "weightedMomentum":
+      output = weightedMomentum(
+        p.points as { at: string; level: number }[],
+        now,
+        p.half_life_hours as number,
+      );
+      break;
+    case "computeNegoLead":
+      output = computeNegoLead(
+        p.levels as { value: number; at: string }[],
+        (p.last_done ?? null) as { value: number; at: string } | null,
+      );
+      break;
+    case "pressureRatio":
+      output = { ratio: pressureRatio(p.cargoes as number, p.tonnage as number) };
+      break;
+    case "assembleVerdict": {
+      const v = assembleVerdict(
+        { ...(p.input as object), now } as Parameters<typeof assembleVerdict>[0],
+        (p.seat as "charterer" | "owner" | undefined) ?? "charterer",
+      );
+      // The whole verdict is large and mostly pass-through. Score the decisions:
+      // what direction it called, what it told the seat to do, and where it set
+      // the trip wire — the three things a broker acts on.
+      output = {
+        direction: v.direction,
+        stance: v.stance,
+        flip_threshold_pct: v.flip_condition?.threshold_pct ?? null,
+        forward: v.forward,
+        hit_rate_quoted: v.hit_rate !== null,
+      };
+      break;
+    }
+    default:
+      // An unknown fn is a broken case, not a pass. Fail closed, loudly.
+      return { output: null, json_valid: false, model_id: "signals-reference", raw: `unknown fn ${p.fn}` };
+  }
+
+  return { output, json_valid: true, model_id: "signals-reference" };
 };

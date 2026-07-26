@@ -15,7 +15,7 @@ import { SCORERS } from "./scorers";
 import {
   LIVE_ADAPTERS,
   anonymizerAdapter, corroborationAdapter, factMergeAdapter, replayAdapter,
-  resolutionAdapter, textChunkingAdapter, textExtractionAdapter,
+  resolutionAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter,
 } from "./adapters";
 import { persistRun } from "./store";
 import { mcnemar } from "./metrics";
@@ -35,6 +35,7 @@ const REFERENCE_ADAPTERS = {
   text_extraction: textExtractionAdapter,
   text_chunking: textChunkingAdapter,
   fact_merge: factMergeAdapter,
+  signals_weighting: signalsWeightingAdapter,
 } satisfies Partial<Record<Task, Adapter>>;
 
 export const REFERENCE_TASKS = Object.keys(REFERENCE_ADAPTERS) as Task[];

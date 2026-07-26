@@ -423,6 +423,9 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   text_extraction: exactOutputScorer("text_extraction"),
   text_chunking: exactOutputScorer("text_chunking"),
   fact_merge: exactOutputScorer("fact_merge"),
+  // Deterministic money-adjacent math: byte-exact, never tolerant. A
+  // momentum slope that is "close" is a different number on a broker's screen.
+  signals_weighting: exactOutputScorer("signals_weighting"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

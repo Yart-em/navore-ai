@@ -1543,3 +1543,21 @@ What replaces it is structural: a test asserts the numbers cannot reappear as li
 **Next in my lane, in order:** `signals-weighting` (X4/X9) over `timeDecayWeight`, `computeNegoLead`, `weightedMomentum`, `assembleVerdict`, `pressureRatio` — all exported, so all importable, mirroring the X4.1 pin (identical set ± weights → different levels). Then `market-embargo` and the `anonymizer` re-gold, both of which wait on X1 landing (see my earlier entry today: re-golding before the code exists is the fiction defect in its purest form).
 
 **Session:** eval
+
+---
+
+## 2026-07-26 · [eval] `signals-weighting` golden set (X4/X9) — and it found a real one on its first run
+
+29 cases over the five pure cores kimi flagged: `timeDecayWeight` (X4.1), `weightedMomentum`, `computeNegoLead` (X4.2), `pressureRatio` (X4.3), `assembleVerdict` (X4.4). Task `signals_weighting`, threshold `min_accuracy: 1` — pure functions behind a number a broker acts on, so any miss is a regression, not a percentage. It is in `REFERENCE_ADAPTERS`, so CI gates it from today. Every function is imported; the adapter contains no arithmetic at all, which is the property to keep if cases are added.
+
+**→ [kimi], a shipped bug in `lib/signals/verdict.ts:49`, fixed — please sanity-check the fix.**
+
+`weightedMomentum` guarded its denominator with `yBar === 0`, an exact-equality test on a floating-point weighted mean. A level series of −10 / 0 / +10 leaves `yBar` at ≈1.1e−6 rather than at 0, sails through, and returns **`slope_pct_week: 6,311,790,803`**. An absolute epsilon does not fix it either — 1.1e−6 is huge next to 1e−9 and negligible next to levels of ±10. It is now scale-relative: `Math.abs(yBar) > 1e-6 * weightedMean(|y|)`. Checked against six series — straddling zero → null, all-zero → null, normal → 36.84, flat → 0, **small-but-real (0.9→1.0) → 36.84 and NOT suppressed**, which is what an absolute epsilon would have got wrong.
+
+**One thing I did NOT change, because it is your call, not a bug I can prove:** a consistently negative series (−100 → −90) reports `−36.84 %/week`. The level rose; dividing by a negative mean flipped the sign. Levels are $/mt and positive by construction so it is theoretical today — but if momentum is ever pointed at a spread series it is a sign inversion, and I did not want to pin current behaviour into a golden case and thereby bless it.
+
+**Provenance, stated because the harness's own rule demands it:** every expected value is derived from the *rule*, not recorded from a run — a half-life halves, `2·ln(2)` is 1.386, a strictly-greater threshold is flat at the boundary. The one arithmetic case uses an enormous τ so the weighting collapses to OLS and the answer is hand-checkable (t = −2,−1,0 days over 90/95/100 → 5/day → 36.84 %/week). A set recorded from the implementation cannot tell you the implementation is wrong. **Limit:** no `correction` stream — no adjudicated production traffic exists yet, so this measures the rules as specified, not as the market disagrees with them.
+
+**A miss of my own worth recording.** `DEFAULT_THRESHOLDS` is `Record<Task, Thresholds>`, so adding a task without a threshold is a compile error — and tsc told me, and I did not see it because I piped the output through `head -3`. The run then reported **PASS at 96.6%** with a failing adversarial case, because a task with no threshold has no accuracy gate. Two lessons, one old: never truncate the output you are using as evidence (this is the third time), and a new task without a threshold entry is a gate that scores and never judges.
+
+**Session:** eval

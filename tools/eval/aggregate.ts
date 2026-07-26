@@ -160,6 +160,9 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   // A single wrong publication decision is a confidentiality breach, not a
   // percentage — the gate is zero, and accuracy is the secondary number.
   anonymizer: { max_publication_violations: 0, min_accuracy: 1 },
+  // Five pure functions behind a number a broker acts on. Any miss is a
+  // regression, not a percentage — same standing as the other pure tasks.
+  signals_weighting: { min_accuracy: 1 },
 };
 
 export interface GateOptions {

@@ -47,7 +47,25 @@ export function weightedMomentum(
     sTT += p.w * (p.t - tBar) ** 2;
     sTY += p.w * (p.t - tBar) * (p.y - yBar);
   }
-  if (sTT < 1e-9 || yBar === 0) return { slope_pct_week: null, band_pct: null, n: pts.length };
+  /*
+   * The denominator guard, RELATIVE to the data rather than absolute.
+   *
+   * This was `yBar === 0` — an exact-equality test on a floating-point weighted
+   * mean, which is a different question from "is the mean too small to divide
+   * by". A series of −10 / 0 / +10 leaves yBar at about 1.1e−6 rather than at
+   * zero, sails through, and reports a slope of 6,311,790,803 %/week. An
+   * absolute epsilon does not fix it either: 1.1e−6 is large next to 1e−9 and
+   * negligible next to levels of ±10. What matters is the ratio.
+   *
+   * A series straddling zero has no meaningful percentage change anyway, so
+   * nulls are the honest answer, not a rescaled number.
+   *
+   * Found by the signals_weighting golden set (sw-adv-09) on its first run.
+   */
+  const scale = pts.reduce((a, p) => a + p.w * Math.abs(p.y), 0) / wSum;
+  if (sTT < 1e-9 || !(Math.abs(yBar) > 1e-6 * scale)) {
+    return { slope_pct_week: null, band_pct: null, n: pts.length };
+  }
   const slopePerDay = sTY / sTT;
   const slopePctWeek = (slopePerDay * 7) / yBar * 100;
 
