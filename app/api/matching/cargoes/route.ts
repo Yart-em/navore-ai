@@ -197,6 +197,10 @@ export async function POST(req: NextRequest) {
           disch_port: String(p.disch_port).toUpperCase(),
           laycan_from: String(p.laycan_from ?? "").slice(0, 10),
           laycan_to: String(p.laycan_to ?? p.laycan_from ?? "").slice(0, 10),
+          // X3.2: the indicated rate the extraction now captures (extract-v0.4)
+          indicated_rate: typeof p.indicated_rate === "number"
+            ? { value: p.indicated_rate, unit: (p.indicated_rate_unit as string) ?? null, currency: (p.currency as string) ?? null }
+            : null,
           confidence: scoreByKey.get(key) ?? 0.5,
           pool_source: "own",
         });
