@@ -168,6 +168,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "estimate not found for this tenant" }, { status: 404 });
     }
 
+    // The actor. I had recorded `created_by`/`confirmed_by`/`retracted_by` as
+    // blocked on `authenticateRead` not returning a user id — that was wrong.
+    // The RLS-scoped client can answer it directly, which `/api/market/private`
+    // was already doing. "Which desk taught this" is the question calibration
+    // has to be able to answer before it trusts anything.
+    const { data: authUser } = await auth.db.auth.getUser();
+    const actorId = authUser.user?.id ?? null;
+
     const scenarioFields = Array.isArray(body.scenario_fields)
       ? (body.scenario_fields as unknown[]).filter((x): x is string => typeof x === "string")
       : [];
@@ -193,6 +201,7 @@ export async function POST(req: NextRequest) {
       graph_version: typeof body.graph_version === "string" ? body.graph_version : null,
       source,
       confirmed,
+      created_by: actorId,
       // `undefined`, not `null`, when the caller said nothing: the store
       // distinguishes "did not say" (allowed only on a chain this call just
       // seeded) from "said null".
@@ -281,6 +290,8 @@ export async function PATCH(req: NextRequest) {
   const reason = typeof body?.retraction_reason === "string"
     ? body.retraction_reason.trim().slice(0, MAX_REASON_CHARS)
     : "";
+  const { data: patchUser } = await auth.db.auth.getUser();
+  const actorId = patchUser.user?.id ?? null;
   if (!revisionId || !UUID_RE.test(revisionId)) {
     return NextResponse.json({ error: "revision_id (uuid) is required" }, { status: 400 });
   }
@@ -317,7 +328,11 @@ export async function PATCH(req: NextRequest) {
     // losing the race is zero rows, not an error.
     const { data, error } = await supabaseAdmin()
       .from("estimate_revisions")
-      .update({ retracted_at: new Date().toISOString(), retraction_reason: reason })
+      .update({
+        retracted_at: new Date().toISOString(),
+        retraction_reason: reason,
+        retracted_by: actorId,
+      })
       .eq("id", revisionId).eq("tenant_id", auth.tenantId).is("retracted_at", null)
       .select("*").maybeSingle();
     if (error) return NextResponse.json(...asSurfaced(error));
@@ -368,6 +383,9 @@ async function confirmRevision(
   auth: { db: SupabaseClient; tenantId: string },
   revisionId: string,
 ): Promise<NextResponse> {
+  const { data: authUser } = await auth.db.auth.getUser();
+  const actorId = authUser.user?.id ?? null;
+
   const { data: owned, error: ownErr } = await auth.db
     .from("estimate_revisions")
     .select("id, confirmed, retracted_at, edited_fields")
@@ -403,7 +421,7 @@ async function confirmRevision(
     // just deleted. The guard was in the WHERE clause and nowhere else.
     const { data: applied, error } = await supabaseAdmin()
       .from("estimate_revisions")
-      .update({ confirmed: true, confirmed_at: new Date().toISOString() })
+      .update({ confirmed: true, confirmed_at: new Date().toISOString(), confirmed_by: actorId })
       .eq("id", revisionId).eq("tenant_id", auth.tenantId)
       .eq("confirmed", false).is("retracted_at", null)
       .select("id").maybeSingle();

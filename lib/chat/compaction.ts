@@ -452,7 +452,8 @@ function haystackTokens(parts: string[]): Set<string> {
     let prevEnd = 0;
     for (const m of text.matchAll(HAY_TOKEN_RE)) {
       const start = m.index ?? 0;
-      if (/[.,;:!?/|()[\]{}"]/.test(text.slice(prevEnd, start))) {
+      // The GAP between tokens, for marks that sit outside a token.
+      if (/[;:!?/|()[\]{}"]/.test(text.slice(prevEnd, start))) {
         addPhrases(out, phraseRun);
         phraseRun = [];
       }
@@ -464,6 +465,20 @@ function haystackTokens(parts: string[]): Set<string> {
       if (/^\d/.test(t)) out.add(numKey(t));
       seq.push(t);
       phraseRun.push(t);
+
+      // …AND THE TRAILING MARK, for the two that sit INSIDE one.
+      //
+      // `HAY_TOKEN_RE` allows `.` and `,` in a token body — they carry decimals
+      // and thousands groups — so "ocean, star" tokenises as ["ocean,","star"]
+      // and the gap the test above reads is a bare space. The break never fired
+      // for the two marks it was written for, which are the two that actually
+      // end a name in a recap: "PACIFIC OCEAN, STAR PIONEER" still conserved
+      // `ocean star`. A number keeps its marks INSIDE (`12.5`, `56,800`), so
+      // only a mark at the END of a token is a separator.
+      if (/[.,]$/.test(m[0])) {
+        addPhrases(out, phraseRun);
+        phraseRun = [];
+      }
     }
     addPhrases(out, phraseRun);
     addUnitBigrams(out, seq);

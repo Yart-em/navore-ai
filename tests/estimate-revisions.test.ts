@@ -363,7 +363,11 @@ test("a whole section is a guess, however the diff reached it", () => {
   // the market cell off nothing but "the bunkers section appeared", with the
   // whole section blob as the correction's value.
   const cases = [
-    diffInputs({ rows: [{ port: "NLRTM" }] }, { rows: [{ port: "NLAMS" }] }),
+    // A LENGTH CHANGE is where the array is still opaque: inserting a leg
+    // shifts every later one, so position stops meaning anything and the whole
+    // array is emitted. An in-place correction now diffs per leg — see the next
+    // test.
+    diffInputs({ rows: [{ port: "NLRTM" }] }, { rows: [{ port: "NLRTM" }, { port: "NLAMS" }] }),
     diffInputs({ b: null }, { b: { pFo: 700 } }),
   ];
   for (const edits of cases) {
@@ -394,4 +398,33 @@ test("the hire-terms and emissions leaves teach again", () => {
     assert.equal(c.confident, true, `${field} must be able to teach`);
   }
   assert.deepEqual(overlappingFieldNames(), {}, "and the sets stay disjoint");
+});
+
+test("an itinerary correction can teach again", () => {
+  // `diffInputs` compared arrays whole, so EVERY itinerary edit emitted a bare
+  // `rows` — a section, therefore a guess, therefore unteachable. A desk
+  // correcting a load port, the commonest correction there is, taught nothing,
+  // and all fourteen ItineraryRow leaves were unreachable however many names
+  // the field sets carried.
+  const before = { rows: [{ port: "SANTOS", rate: 12000 }, { port: "QINGDAO", rate: 8000 }] };
+  const after = { rows: [{ port: "PARANAGUA", rate: 12000 }, { port: "QINGDAO", rate: 8000 }] };
+
+  const edits = diffInputs(before, after);
+  assert.deepEqual(edits.map((e) => e.field), ["rows[0].port"], "per leg, not the whole array");
+  const classified = edits.map((e) => classifyEdit(e));
+  assert.equal(classified[0].edit_class, "source_correction");
+  assert.equal(classified[0].confident, true);
+  assert.equal(teachableEdits(classified, true).length, 1);
+
+  // Position is only trustworthy when nothing was inserted or removed.
+  const inserted = diffInputs(before, {
+    rows: [{ port: "SANTOS", rate: 12000 }, { port: "X" }, { port: "QINGDAO", rate: 8000 }],
+  });
+  assert.deepEqual(inserted.map((e) => e.field), ["rows"], "an insertion is not a dozen edits");
+
+  // And the one array path the docstring describes can be declared a what-if.
+  assert.equal(
+    classifyEdit(edits[0], { scenarioFields: ["rows[0].port"] }).edit_class, "scenario",
+  );
+  assert.equal(classifyEdit(edits[0], { scenarioFields: ["rows.port"] }).edit_class, "scenario");
 });

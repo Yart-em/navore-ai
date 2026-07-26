@@ -139,6 +139,12 @@ export async function PATCH(req: NextRequest) {
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : null;
 
   try {
+    const { data: authUser } = await auth.db.auth.getUser();
+    const actorId = authUser.user?.id ?? null;
+    if (!actorId) {
+      return NextResponse.json({ error: "invalid or expired token" }, { status: 401 });
+    }
+
     const { data, error } = await auth.db
       .from("chat_threads")
       .update({
@@ -194,17 +200,34 @@ export async function PATCH(req: NextRequest) {
         cascadeWarnings.push(`linked_refs.${key} is not a uuid — nothing was marked for it`);
         continue;
       }
-      const { error: markErr } = await supabaseAdmin()
+      // THE UPDATE HAS TO REPORT WHETHER IT APPLIED. A zero-row update is not
+      // an error, so a well-formed id that does not exist — or belongs to
+      // another tenant — produced a `cascaded_to` entry AND a hash-chained
+      // audit record asserting P&C was claimed on a row nothing ever marked.
+      // The estimates route in this repo carries this lesson in capitals; it
+      // did not travel two files.
+      const { data: marked, error: markErr } = await supabaseAdmin()
         .from(table).update({ private: true })
-        .eq("id", id).eq("tenant_id", auth.tenantId);
-      if (markErr) {
-        cascadeWarnings.push(`${table} ${id} was not marked private — mark it directly via /api/market/private`);
+        .eq("id", id).eq("tenant_id", auth.tenantId)
+        .select("id");
+      if (markErr || !marked || marked.length === 0) {
+        cascadeWarnings.push(
+          `${table} ${id} was NOT marked private (${markErr ? "write failed" : "no such row for this tenant"}) ` +
+          `— mark it directly via /api/market/private`,
+        );
         continue;
       }
       cascaded.push(`${table}:${id}`);
       try {
         await appendAuditLog(supabaseAdmin(), "market:private_flag", {
           tenant_id: auth.tenantId,
+          // The ACTOR is the whole reason this goes through the audited path
+          // rather than a trigger — "when did this desk claim P&C on this
+          // fixture" is the question a charterparty dispute asks, and it is not
+          // answerable by a tenant id. I had recorded this as blocked on
+          // `authenticateRead` not exposing a user id; `/api/market/private`
+          // shows it is one call away on the RLS-scoped client.
+          actor: actorId,
           source_table: table,
           source_id: id,
           private: true,

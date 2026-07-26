@@ -125,12 +125,18 @@ const SOURCE_FIELDS = new Set([
   "c.qty", "c.basis", "c.addcom", "c.brokerage", "c.ftax",
   "addcom", "brokerage", "ftax", "qty", "basis",
   "canal", "crewWar", "guards", "otherSec",
+  // Itinerary leaves — reachable now that same-length arrays diff positionally.
+  // v1 carried `load_port`/`disch_port`/`load_rate`/`disch_rate`; the v2 rollout
+  // dropped their equivalents and nothing replaced them.
+  "rows.port", "rows.unlocode", "rows.fn", "rows.nm", "rows.rate", "rows.terms",
+  "rows.da", "rows.days", "rows.pdays", "rows.qty", "rows.factor",
+  "port", "unlocode", "fn", "nm", "da", "pdays", "factor",
   // Owner-side hire terms: read out of the recap, not observed in the market.
   // These were simply absent, so nine of thirteen HireTerms leaves fell back to
   // the section and could never teach — a pure omission, not a judgement.
   "t.bonus", "t.acHire", "t.cve", "t.ilohc", "t.surveys", "t.insDay", "t.wxr",
   "t.misc", "t.opexOwner",
-  "bonus", "acHire", "cve", "ilohc", "surveys", "insDay", "wxr", "opexOwner",
+  "bonus", "acHire", "cve", "ilohc", "surveys", "insDay", "wxr", "misc", "opexOwner",
   // Emissions inputs that are regulatory facts about the voyage, not prices.
   // (`e.eua` and `e.eurUsd` are traded and stay in MARKET.)
   "e.uplift", "e.ghgi", "e.ghgTarget", "e.fuelEuPool",
@@ -252,9 +258,14 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
   // is a what-if" was stored as a confident, teachable market_correction, the
   // class this file says "moves a cell that prices other desks' deals".
   const declared = opts.scenarioFields ?? [];
-  const declaredScenario = declared.some(
-    (d) => names.includes(d) || names.some((n) => d.startsWith(`${n}.`)),
-  );
+  // The declaration is normalised the same way the field is, so `rows[0].port`
+  // and `rows.port` are the same declaration — otherwise the one array path the
+  // docstring describes could not be declared a what-if at all.
+  const declaredScenario = declared.some((raw) => {
+    const d = raw.replace(/\[\d+\]/g, "");
+    return names.includes(raw) || names.includes(d) ||
+      names.some((n) => d.startsWith(`${n}.`) || raw.startsWith(`${n}.`));
+  });
   if (opts.wholeRevisionIsScenario || declaredScenario) {
     return {
       ...edit,
@@ -349,6 +360,36 @@ function walk(
     // an edit whose `from` and `to` were BOTH null — a confident, teachable
     // `market_correction` that changed nothing, written into `corrections`.
     if (isNullish(av) && isNullish(bv)) continue;
+    // ARRAYS OF THE SAME LENGTH ARE DIFFED POSITIONALLY.
+    //
+    // Comparing them whole meant EVERY itinerary edit emitted a bare `rows` —
+    // a section, therefore a guess, therefore unteachable. So a desk correcting
+    // a load port, the single commonest correction there is, could never teach
+    // anything, and all fourteen `ItineraryRow` leaves were unreachable no
+    // matter how many names the field sets carried.
+    //
+    // The length guard is what makes position safe to trust: inserting a leg
+    // shifts every later one, and a positional diff would then report a dozen
+    // edits for one insertion. Equal lengths mean nothing was inserted or
+    // removed, so index N really is the same leg on both sides. Unequal lengths
+    // fall back to the whole array, which is honest about not knowing.
+    const sameLengthArrays =
+      Array.isArray(av) && Array.isArray(bv) && av.length === bv.length;
+    if (sameLengthArrays && depth < MAX_DEPTH) {
+      for (let i = 0; i < (av as unknown[]).length; i++) {
+        const ai = (av as unknown[])[i];
+        const bi = (bv as unknown[])[i];
+        if (stable(ai) === stable(bi)) continue;
+        if (isPlainObject(ai) && isPlainObject(bi)) {
+          walk(ai as Record<string, unknown>, bi as Record<string, unknown>,
+            `${path}[${i}]`, depth + 1, out);
+        } else {
+          out.push({ field: `${path}[${i}]`, from: ai ?? null, to: bi ?? null });
+        }
+      }
+      continue;
+    }
+
     const descend =
       depth < MAX_DEPTH &&
       isPlainObject(av) && isPlainObject(bv);

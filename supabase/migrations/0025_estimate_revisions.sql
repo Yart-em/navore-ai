@@ -103,11 +103,10 @@ alter table estimate_revisions add column if not exists retraction_reason text;
  * exists to prevent.
  */
 alter table estimate_revisions add column if not exists confirmed_at timestamptz;
--- NOT WRITTEN YET, and said so rather than implied: `authenticateRead` (owner:
--- `ui`) verifies the JWT and then discards `data.user.id`, so this column and
--- `created_by`/`retracted_by` are permanently NULL. The schema is right and the
--- plumbing is one field away; until it lands, "which desk taught this" is
--- answerable at tenant granularity only.
+-- Written by the route, which reads the actor from the RLS-scoped client. I had
+-- recorded these as blocked on `authenticateRead` not exposing a user id; that
+-- was wrong, and `/api/market/private` was already doing it. Recording the
+-- mistake because the wrong version of it sat in this file as fact.
 alter table estimate_revisions add column if not exists confirmed_by uuid references users(id);
 
 do $$
@@ -289,7 +288,11 @@ begin
      and new.created_by         is not distinct from old.created_by
      and new.source             is not distinct from old.source
      and new.retraction_reason  is not distinct from old.retraction_reason
+     -- Pinned here too: confirming must not name a retractor. `retracted_at` is
+     -- already required null on both sides, and a `retracted_by` without it
+     -- would be a retraction that never happened.
      and new.retracted_by       is not distinct from old.retracted_by
+
      -- Confirming must RECORD that it happened; a confirmation with no stamp is
      -- indistinguishable from a row that was written confirmed.
      and new.confirmed_at       is not null

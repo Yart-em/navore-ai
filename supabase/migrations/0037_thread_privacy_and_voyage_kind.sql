@@ -32,8 +32,11 @@ alter table chat_threads drop constraint if exists chat_threads_kind_ck;
 alter table chat_threads add constraint chat_threads_kind_ck
   check (kind in ('brief', 'negotiation', 'matching', 'estimate', 'voyage', 'adhoc'));
 
--- Partial index: the release worker asks "is this thread private?", and the
--- answer is no for almost every row.
+-- Partial index over the flagged threads. NOT for the release worker — that
+-- worker reads the deal rows, never `chat_threads`, and saying otherwise
+-- described a query nobody makes. This flag's effect is the cascade at PATCH
+-- time plus the record of what the desk claimed; the index serves listing those
+-- claims, which is what a dispute asks for.
 create index if not exists chat_threads_private_idx
   on chat_threads (tenant_id, id) where private;
 
