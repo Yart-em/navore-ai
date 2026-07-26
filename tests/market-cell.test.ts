@@ -38,6 +38,15 @@ test("resolveRegion tolerates one extra token but never fuzzy-guesses", () => {
   assert.equal(resolveRegion(undefined), null);
 });
 
+test("resolveRegion returns null on AMBIGUOUS two-port input, never an order-dependent guess (#20)", () => {
+  // both ends resolve to DIFFERENT regions → ambiguous → null, regardless of order
+  assert.equal(resolveRegion("santos rotterdam"), null);
+  assert.equal(resolveRegion("rotterdam santos"), null);
+  // one end resolves → that region; both agree → that region
+  assert.equal(resolveRegion("santos xyz"), "ECSA");
+  assert.equal(resolveRegion("xyz santos"), "ECSA");
+});
+
 // ---------- dwtToClass: beachhead buckets only ----------
 
 test("dwtToClass buckets beachhead classes and refuses the rest", () => {

@@ -45,16 +45,28 @@ export async function POST(req: NextRequest) {
   const hour = (v: unknown): number | null =>
     typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 23 ? v : null;
 
+  // Merge over the EXISTING row (or defaults), not a fresh full row: a partial
+  // update (e.g. one-tap mute) must not silently reset cooldown/cap/quiet/tz.
+  // A full-row upsert with hardcoded defaults would un-mute a desk on the next
+  // unrelated change — the "derived write clobbers user intent" class this
+  // codebase avoids elsewhere.
+  const { data: existing } = await auth.db
+    .from("watch_prefs").select("muted, cooldown_hours, daily_cap, quiet_from, quiet_to, tz")
+    .eq("desk_id", b.desk_id).eq("topic", b.topic).maybeSingle();
+  const base = existing ?? { muted: false, cooldown_hours: 6, daily_cap: 10, quiet_from: null, quiet_to: null, tz: "UTC" };
+
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
   const row = {
     tenant_id: auth.tenantId,
     desk_id: b.desk_id,
     topic: b.topic,
-    muted: typeof b.muted === "boolean" ? b.muted : false,
-    cooldown_hours: typeof b.cooldown_hours === "number" && b.cooldown_hours >= 0 && b.cooldown_hours <= 168 ? b.cooldown_hours : 6,
-    daily_cap: typeof b.daily_cap === "number" && Number.isInteger(b.daily_cap) && b.daily_cap >= 0 && b.daily_cap <= 100 ? b.daily_cap : 10,
-    quiet_from: hour(b.quiet_from),
-    quiet_to: hour(b.quiet_to),
-    tz: typeof b.tz === "string" && b.tz.length <= 64 ? b.tz : "UTC",
+    muted: typeof b.muted === "boolean" ? b.muted : base.muted,
+    cooldown_hours: typeof b.cooldown_hours === "number" && b.cooldown_hours >= 0 && b.cooldown_hours <= 168 ? b.cooldown_hours : base.cooldown_hours,
+    daily_cap: typeof b.daily_cap === "number" && Number.isInteger(b.daily_cap) && b.daily_cap >= 0 && b.daily_cap <= 100 ? b.daily_cap : base.daily_cap,
+    // hours are explicitly nullable, so only overwrite when the key is present
+    quiet_from: has("quiet_from") ? hour(b.quiet_from) : base.quiet_from,
+    quiet_to: has("quiet_to") ? hour(b.quiet_to) : base.quiet_to,
+    tz: typeof b.tz === "string" && b.tz.length <= 64 ? b.tz : base.tz,
     updated_at: new Date().toISOString(),
   };
 

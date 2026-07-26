@@ -42,14 +42,20 @@ export async function POST(req: NextRequest) {
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const body = (await req.json().catch(() => null)) as { ids?: unknown } | null;
-  const ids = Array.isArray(body?.ids) ? body.ids.filter((i): i is string => typeof i === "string").slice(0, 200) : [];
-  if (ids.length === 0) return NextResponse.json({ error: "ids: string[] required" }, { status: 400 });
+  const allIds = Array.isArray(body?.ids) ? body.ids.filter((i): i is string => typeof i === "string") : [];
+  if (allIds.length === 0) return NextResponse.json({ error: "ids: string[] required" }, { status: 400 });
+  // Cap the batch, but REJECT an over-cap request rather than silently marking
+  // 200 and returning ok — a caller that thinks it read 500 must not be lied to.
+  const MAX_IDS = 200;
+  if (allIds.length > MAX_IDS) {
+    return NextResponse.json({ error: `too many ids (${allIds.length}); max ${MAX_IDS} per request` }, { status: 400 });
+  }
 
   const { error } = await auth.db
     .from("proactive_updates")
     .update({ read_at: new Date().toISOString() })
-    .in("id", ids)
+    .in("id", allIds)
     .is("read_at", null);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ status: "ok" });
+  return NextResponse.json({ status: "ok", marked: allIds.length });
 }

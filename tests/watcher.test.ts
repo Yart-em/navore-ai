@@ -9,7 +9,7 @@ import {
   parseProfile, relevance, severity, throttle, inQuietHours,
   DEFAULT_PREFS, SEND_THRESHOLD, type ProfileFootprint,
 } from "../lib/watcher/score";
-import { enrichEvent, type EnrichMaps } from "../lib/watcher/enrich";
+import { enrichEvent, enrichProfile, type EnrichMaps } from "../lib/watcher/enrich";
 import { firstOrderImpact, DEFAULT_STEM_MT } from "../lib/watcher/impact";
 import { localHourFor, localDayStart } from "../lib/watcher/run";
 
@@ -169,6 +169,18 @@ test("severity: urgent requires corroboration — single source caps at 2", () =
   assert.equal(severity({ ...big, corroboration: { nSources: 3, singleSource: false } }).level, 3);
 });
 
+test("corroboration: own_paid DA provenance does NOT bleed into congestion/war-risk (#9)", () => {
+  // one own_paid port_context row: DA gets 2 sources, congestion & war-risk stay single
+  const evs = detectPortContextChanges(
+    pc({ congestion_days: 4, da_estimate_usd: 40_000, war_risk_level: 1 }),
+    pc({ id: 2, congestion_days: 9, da_estimate_usd: 48_200, war_risk_level: 3, da_source: "own_paid", as_of: "2026-07-02T00:00:00Z" }),
+  );
+  const byTopic = Object.fromEntries(evs.map((e) => [e.topic, e.corroboration]));
+  assert.equal(byTopic.port_da.singleSource, false);        // DA is own_paid → 2 sources
+  assert.equal(byTopic.port_congestion.singleSource, true); // congestion rides the same row → still single
+  assert.equal(byTopic.port_restriction.singleSource, true);
+});
+
 // ---------- throttling ----------
 
 test("throttle precedence: muted > cap > cooldown > quiet", () => {
@@ -229,6 +241,41 @@ test("parseProfile survives garbage jsonb and drops non-integer cells", () => {
   const p = parseProfile({ desk_id: "d", tenant_id: "t", lanes: null, watched_ports: "oops", watched_cells: [1, "x", 2, 3.5, NaN], active_inquiries: [{ load_port: 5 }, null, { disch_port: "Santos" }] });
   assert.deepEqual(p.watchedCells, [1, 2]); // 3.5 and NaN dropped
   assert.deepEqual(p.watchedPorts, []);
-  assert.equal(p.activeInquiries.length, 2);
-  assert.equal(p.activeInquiries[1].dischPort, "Santos");
+  // {load_port:5} has no valid port and no label → yields nothing (not a null inquiry)
+  assert.equal(p.activeInquiries.length, 1);
+  assert.equal(p.activeInquiries[0].dischPort, "Santos");
+});
+
+test("parseProfile reads F9's real shape (lane strings + inquiry labels + code ports)", () => {
+  const p = parseProfile({
+    desk_id: "d", tenant_id: "t",
+    lanes: [{ lane: "EGALY→USNYC", n: 4 }],
+    active_inquiries: [{ id: "q1", label: "EGALY→USNYC 50000mt laycan 07-12" }],
+    watched_ports: ["EGALY", "USNYC"],
+    watched_cells: [7],
+  });
+  assert.deepEqual(p.lanes, [{ load: "EGALY", disch: "USNYC" }]);
+  assert.deepEqual(p.activeInquiries, [{ loadPort: "EGALY", dischPort: "USNYC" }]);
+  assert.deepEqual(p.watchedPorts, ["EGALY", "USNYC"]);
+});
+
+test("SEAM #2: F9 code-shaped profile reaches events after enrichProfile", () => {
+  // the real integration bug — a code-keyed desk profile vs name/region events
+  const raw = parseProfile({
+    desk_id: "d", tenant_id: "t",
+    lanes: [{ lane: "EGALY→USNYC", n: 4 }],
+    active_inquiries: [{ id: "q1", label: "EGALY→USNYC 50000mt" }],
+    watched_ports: ["EGALY"],
+    watched_cells: [],
+  });
+  const portsMap = new Map([
+    ["EGALY", { name: "Alexandria", region: "Med" }],
+    ["USNYC", { name: "New York", region: "USEC" }],
+  ]);
+  const enriched = enrichProfile(raw, portsMap);
+  assert.deepEqual(enriched.lanes, [{ load: "Med", disch: "USEC" }]);
+  assert.deepEqual(enriched.watchedPorts, ["Alexandria"]);
+  assert.equal(enriched.activeInquiries[0].loadPort, "Alexandria");
+  // the Alexandria congestion event (enriched to name/Med) now scores as a hit
+  assert.ok(relevance(alexCongestion, enriched) >= SEND_THRESHOLD, "code profile must reach the event post-enrich");
 });

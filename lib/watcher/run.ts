@@ -8,7 +8,7 @@ import {
   parseProfile, relevance, severity, throttle,
   SEND_THRESHOLD, type ProfileFootprint, type ThrottlePrefs, DEFAULT_PREFS,
 } from "./score";
-import { enrichEvent, type EnrichMaps } from "./enrich";
+import { enrichEvent, enrichProfile, type EnrichMaps } from "./enrich";
 import { firstOrderImpact } from "./impact";
 
 /**
@@ -173,7 +173,7 @@ async function buildEnrichMaps(db: ReturnType<typeof supabaseAdmin>, events: Wat
 // ---------------------------------------------------------------------------
 // PHASE 1 — detect new source rows and persist durable watch_events
 // ---------------------------------------------------------------------------
-async function detectAndPersist(db: ReturnType<typeof supabaseAdmin>, stats: WatchStats): Promise<void> {
+async function detectAndPersist(db: ReturnType<typeof supabaseAdmin>, baseNow: Date, stats: WatchStats): Promise<void> {
   const cursors = await loadCursors(db);
   const next: CursorMap = { ...cursors };
   const raw: WatchEvent[] = [];
@@ -217,15 +217,34 @@ async function detectAndPersist(db: ReturnType<typeof supabaseAdmin>, stats: Wat
   stats.events_detected = raw.length;
   if (raw.length === 0) return;
 
+  const errorsBefore = stats.errors.length;
   const maps = await buildEnrichMaps(db, raw, stats);
+  // If enrichment errored, DO NOT persist: `ignoreDuplicates` means a degraded
+  // (empty port_names/regions) row written now would win against every later
+  // clean re-detection and score at the floor until expiry. Skip the upsert and
+  // leave the cursor (it only advances on a clean run), so the whole window is
+  // re-detected and enriched next run.
+  if (stats.errors.length > errorsBefore) {
+    stats.warnings.push("enrichment failed — events NOT persisted this run; window retried next run");
+    return;
+  }
+
+  const DEFAULT_TTL_MS = 7 * 86400_000;
   const rows = raw.map((e0) => {
     const e = enrichEvent(e0, maps);
+    // A risk event carries its own validity window; delivering past it is stale
+    // ("until <past date>"). Cap the delivery horizon at the source expiry when
+    // it is sooner than the default 7-day TTL.
+    let expiresAt = new Date(baseNow.getTime() + DEFAULT_TTL_MS);
+    const srcExp = typeof e.facts.expires_at === "string" ? new Date(e.facts.expires_at) : null;
+    if (srcExp && !isNaN(srcExp.getTime()) && srcExp < expiresAt) expiresAt = srcExp;
     return {
       event_key: e.eventKey, topic: e.topic,
       ports: e.ports, port_names: e.portNames, regions: e.regions,
       cell_ids: e.cellIds, route_ids: e.routeIds,
       magnitude: e.magnitude, corroboration: e.corroboration,
       facts: e.facts, source_refs: e.sourceRefs,
+      expires_at: expiresAt.toISOString(),
     };
   });
   // Idempotent on event_key: a re-detected row (cursor didn't advance last run)
@@ -292,21 +311,49 @@ async function deliver(db: ReturnType<typeof supabaseAdmin>, now: Date, stats: W
   const events = ((eventRows ?? []) as WatchEventRow[]).map(toWatchEvent);
   const eventById = new Map(((eventRows ?? []) as WatchEventRow[]).map((r) => [r.event_key, r.id]));
   if (events.length === 0) return;
+  // id range of the live window — used to fetch each desk's already-delivered
+  // set as a bounded range query instead of a `.in(...2000 keys)` that would
+  // blow the PostgREST URL length.
+  const liveIds = ((eventRows ?? []) as WatchEventRow[]).map((r) => r.id);
+  const minEventId = liveIds[0], maxEventId = liveIds[liveIds.length - 1];
 
   const { data: profileRows, error: profErr } = await db
     .from("client_profiles").select("desk_id, tenant_id, lanes, watched_ports, watched_cells, active_inquiries");
   if (profErr) stats.errors.push(`client_profiles fetch: ${profErr.message}`);
-  const profiles: ProfileFootprint[] = (profileRows ?? []).map(parseProfile);
-  if (events.length > 0 && profiles.length === 0) {
+  const rawProfiles: ProfileFootprint[] = (profileRows ?? []).map(parseProfile);
+  if (events.length > 0 && rawProfiles.length === 0) {
     stats.warnings.push("live events exist but ZERO client profiles — nobody to notify; is the profile worker running?");
   }
 
+  // The producer (F9) stores lane/inquiry/watched endpoints as UN/LOCODEs;
+  // events are enriched to names/regions. Resolve the desk tokens through the
+  // SAME ports table so both halves speak one vocabulary — without this the
+  // relevance ladder scores every desk at the floor and the watcher, though
+  // green, delivers nothing.
+  const deskCodes = new Set<string>();
+  for (const fp of rawProfiles) {
+    for (const l of fp.lanes) { if (l.load) deskCodes.add(l.load); if (l.disch) deskCodes.add(l.disch); }
+    for (const p of fp.watchedPorts) deskCodes.add(p);
+    for (const q of fp.activeInquiries) { if (q.loadPort) deskCodes.add(q.loadPort); if (q.dischPort) deskCodes.add(q.dischPort); }
+  }
+  const deskPorts = new Map<string, { name: string; region: string | null }>();
+  if (deskCodes.size > 0) {
+    const { data: pr, error: prErr } = await db.from("ports").select("unlocode, name, region_id, regions(name)").in("unlocode", [...deskCodes]);
+    if (prErr) stats.errors.push(`desk ports enrich: ${prErr.message}`);
+    for (const p of pr ?? []) {
+      const region = (p as { regions?: { name?: string } | null }).regions?.name ?? null;
+      deskPorts.set(p.unlocode, { name: p.name, region });
+    }
+  }
+  const profiles = rawProfiles.map((fp) => enrichProfile(fp, deskPorts));
+
   for (const fp of profiles) {
     stats.desks_scored++;
-    // Which of these events has this desk already been delivered? (one query)
+    // Which of these events has this desk already been delivered? Bounded range
+    // query over the live window's id range (no giant IN list).
     const { data: doneRows, error: doneErr } = await db
       .from("proactive_updates").select("event_key").eq("desk_id", fp.deskId)
-      .in("event_key", events.map((e) => e.eventKey));
+      .gte("watch_event_id", minEventId).lte("watch_event_id", maxEventId);
     if (doneErr) { stats.errors.push(`delivered-set ${fp.deskId}: ${doneErr.message}`); continue; }
     const already = new Set((doneRows ?? []).map((r) => r.event_key));
 
@@ -395,7 +442,7 @@ export async function runWatchBatch(now = new Date()): Promise<WatchStats> {
     warnings: [], errors: [],
   };
 
-  await detectAndPersist(db, stats);
+  await detectAndPersist(db, now, stats);
   await deliver(db, now, stats);
 
   await appendAuditLog(db, "worker:watch", { stats });

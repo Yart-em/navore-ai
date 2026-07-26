@@ -111,12 +111,16 @@ export function resolveRegion(portText: string | null | undefined): string | nul
   const direct = ALIAS_TO_REGION.get(t);
   if (direct) return direct;
   // "santos brazil", "1sp santos" — try dropping one leading/trailing token.
+  // If BOTH ends resolve but to DIFFERENT regions ("santos rotterdam"), the
+  // input is ambiguous and the honest answer is null, not an order-dependent
+  // guess — the module's contract is "exact match, never a guess". Only a
+  // single unambiguous hit (or two that agree) resolves.
   const tokens = t.split(" ");
   if (tokens.length > 1) {
-    const dropLast = ALIAS_TO_REGION.get(tokens.slice(0, -1).join(" "));
-    if (dropLast) return dropLast;
-    const dropFirst = ALIAS_TO_REGION.get(tokens.slice(1).join(" "));
-    if (dropFirst) return dropFirst;
+    const dropLast = ALIAS_TO_REGION.get(tokens.slice(0, -1).join(" ")) ?? null;
+    const dropFirst = ALIAS_TO_REGION.get(tokens.slice(1).join(" ")) ?? null;
+    if (dropLast && dropFirst) return dropLast === dropFirst ? dropLast : null;
+    return dropLast ?? dropFirst;
   }
   return null;
 }

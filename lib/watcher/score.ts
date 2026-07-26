@@ -26,7 +26,22 @@ export interface ProfileFootprint {
   activeInquiries: { loadPort: string | null; dischPort: string | null }[];
 }
 
-/** Tolerant extraction from the client_profiles row — jsonb shapes may drift. */
+/** Split a "LOAD→DISCH" lane string into its two endpoints (either arrow form). */
+function splitLane(s: string): { load: string | null; disch: string | null } {
+  const parts = s.split(/→|->/);
+  return { load: parts[0]?.trim() || null, disch: parts[1]?.trim() || null };
+}
+
+/**
+ * Tolerant extraction from the client_profiles row. The producer (F9,
+ * `lib/pipeline/client-profile.ts`) writes:
+ *   lanes            [{lane:"EGALY→USNYC", n}]      — endpoints as UN/LOCODEs
+ *   active_inquiries [{id, label:"EGALY→USNYC …"}]  — no structured ports
+ *   watched_ports    ["EGALY", …]                    — UN/LOCODEs, not names
+ * The endpoints here are RAW TOKENS (codes or names); `enrichProfile` resolves
+ * them to the port names + basins the scorer matches on. Older `{load,disch}` /
+ * `{load_port,disch_port}` shapes are still read for back-compat.
+ */
 export function parseProfile(row: {
   desk_id: string;
   tenant_id: string;
@@ -38,8 +53,10 @@ export function parseProfile(row: {
   const lanes: ProfileFootprint["lanes"] = [];
   if (Array.isArray(row.lanes)) {
     for (const l of row.lanes) {
+      if (typeof l === "string") { lanes.push(splitLane(l)); continue; }
       if (l && typeof l === "object") {
         const o = l as Record<string, unknown>;
+        if (typeof o.lane === "string") { lanes.push(splitLane(o.lane)); continue; }
         lanes.push({
           load: typeof o.load === "string" ? o.load : typeof o.load_region === "string" ? o.load_region : null,
           disch: typeof o.disch === "string" ? o.disch : typeof o.disch_region === "string" ? o.disch_region : null,
@@ -52,10 +69,17 @@ export function parseProfile(row: {
     for (const q of row.active_inquiries) {
       if (q && typeof q === "object") {
         const o = q as Record<string, unknown>;
-        inquiries.push({
-          loadPort: typeof o.load_port === "string" ? o.load_port : null,
-          dischPort: typeof o.disch_port === "string" ? o.disch_port : null,
-        });
+        if (typeof o.load_port === "string" || typeof o.disch_port === "string") {
+          inquiries.push({
+            loadPort: typeof o.load_port === "string" ? o.load_port : null,
+            dischPort: typeof o.disch_port === "string" ? o.disch_port : null,
+          });
+        } else if (typeof o.label === "string") {
+          // "EGALY→USNYC 50000mt laycan 07-12" → take the leading lane token
+          const head = o.label.split(/\s/)[0];
+          const { load, disch } = splitLane(head);
+          if (load || disch) inquiries.push({ loadPort: load, dischPort: disch });
+        }
       }
     }
   }

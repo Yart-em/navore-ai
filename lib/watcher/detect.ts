@@ -108,10 +108,15 @@ export interface PortContextRow {
 export function detectPortContextChanges(prev: PortContextRow | null, curr: PortContextRow): WatchEvent[] {
   if (!prev || prev.port_unlocode !== curr.port_unlocode) return [];
   const out: WatchEvent[] = [];
-  const corr: Corroboration = {
-    nSources: curr.da_source === "own_paid" ? 2 : 1,
-    singleSource: curr.da_source !== "own_paid",
-  };
+  // A port_context row is one feed observation. `da_source === "own_paid"` is a
+  // second source ONLY for the DA figure it describes — it says nothing about
+  // congestion or war-risk, which ride the same row. Attaching it to those
+  // topics would falsely label a single-feed congestion jump "2 sources" and
+  // let it escape the single-source severity cap. So only port_da may claim it.
+  const singleSourceCorr: Corroboration = { nSources: 1, singleSource: true };
+  const daCorr: Corroboration = curr.da_source === "own_paid"
+    ? { nSources: 2, singleSource: false }
+    : singleSourceCorr;
 
   if (prev.congestion_days != null && curr.congestion_days != null) {
     const d = curr.congestion_days - prev.congestion_days;
@@ -129,7 +134,7 @@ export function detectPortContextChanges(prev: PortContextRow | null, curr: Port
         portNames: [], regions: [],
         cellIds: [], routeIds: [],
         magnitude: Math.min(Math.abs(d) / 10, 1),
-        corroboration: corr,
+        corroboration: singleSourceCorr,
         facts: { port: curr.port_unlocode, from_days: prev.congestion_days, to_days: curr.congestion_days, delta_days: Math.round(d * 10) / 10 },
         sourceRefs: { port_context_id: curr.id, prev_port_context_id: prev.id },
       });
@@ -146,7 +151,7 @@ export function detectPortContextChanges(prev: PortContextRow | null, curr: Port
         portNames: [], regions: [],
         cellIds: [], routeIds: [],
         magnitude: Math.min(Math.abs(ratioDelta) / 0.5, 1),
-        corroboration: corr,
+        corroboration: daCorr,
         facts: { port: curr.port_unlocode, from_usd: prev.da_estimate_usd, to_usd: curr.da_estimate_usd, delta_usd: curr.da_estimate_usd - prev.da_estimate_usd },
         sourceRefs: { port_context_id: curr.id, prev_port_context_id: prev.id },
       });
@@ -161,7 +166,7 @@ export function detectPortContextChanges(prev: PortContextRow | null, curr: Port
       portNames: [], regions: [],
       cellIds: [], routeIds: [],
       magnitude: Math.min(Math.abs(curr.war_risk_level - prev.war_risk_level) / 3, 1),
-      corroboration: corr,
+      corroboration: singleSourceCorr,
       facts: { port: curr.port_unlocode, from_level: prev.war_risk_level, to_level: curr.war_risk_level },
       sourceRefs: { port_context_id: curr.id, prev_port_context_id: prev.id },
     });
@@ -205,8 +210,11 @@ export function detectCellMove(trailing: IndexSnapshotRow[], latest: IndexSnapsh
   if (sd === 0) {
     if (latest.level === mean) return null;
     // A first move off a perfectly flat series is reportable but unquantifiable
-    // in σ — magnitude from relative change instead.
-    const rel = mean !== 0 ? Math.abs(latest.level - mean) / Math.abs(mean) : 1;
+    // in σ — magnitude from relative change instead. MUST clamp to 1: magnitude
+    // is persisted to numeric(4,3) (max 9.999), and a >10× move off a
+    // placeholder level would overflow the insert, stall the cursor, and wedge
+    // the watcher permanently (the z-branch already clamps — this must too).
+    const rel = mean !== 0 ? Math.min(Math.abs(latest.level - mean) / Math.abs(mean), 1) : 1;
     return cellMoveEvent(latest, mean, null, rel);
   }
   const z = (latest.level - mean) / sd;

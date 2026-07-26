@@ -1,5 +1,6 @@
 import { resolveRegion } from "@/lib/market-cells";
 import type { WatchEvent } from "./detect";
+import type { ProfileFootprint } from "./score";
 
 /**
  * F10 watcher — ENRICHMENT (pure). Detectors emit UN/LOCODE ports and route
@@ -55,4 +56,33 @@ export function enrichEvent(event: WatchEvent, maps: EnrichMaps): WatchEvent {
   }
 
   return { ...event, portNames: [...portNames], regions: [...regions] };
+}
+
+/**
+ * Resolve a desk footprint's raw tokens (UN/LOCODEs or names) to the port names
+ * + basins the scorer matches on — the profile-side mirror of `enrichEvent`.
+ * F9 stores lane/inquiry/watched endpoints as codes ("EGALY"); events are
+ * enriched to names/regions ("Alexandria"/"Med"). Without this the two halves
+ * speak different vocabularies and every tier scores at the floor. Idempotent
+ * on already-resolved footprints (a region/name token resolves to itself).
+ */
+export function enrichProfile(fp: ProfileFootprint, ports: Map<string, PortInfo>): ProfileFootprint {
+  const tokenName = (tok: string | null): string | null => {
+    if (!tok) return null;
+    const info = ports.get(tok) ?? ports.get(tok.toUpperCase());
+    return info ? info.name : tok; // a name/region passes through unchanged
+  };
+  const tokenRegion = (tok: string | null): string | null => {
+    if (!tok) return null;
+    const info = ports.get(tok) ?? ports.get(tok.toUpperCase());
+    return info ? info.region : resolveRegion(tok);
+  };
+  return {
+    deskId: fp.deskId,
+    tenantId: fp.tenantId,
+    watchedCells: fp.watchedCells,
+    lanes: fp.lanes.map((l) => ({ load: tokenRegion(l.load), disch: tokenRegion(l.disch) })),
+    watchedPorts: fp.watchedPorts.map((p) => tokenName(p)).filter((p): p is string => !!p),
+    activeInquiries: fp.activeInquiries.map((q) => ({ loadPort: tokenName(q.loadPort), dischPort: tokenName(q.dischPort) })),
+  };
 }

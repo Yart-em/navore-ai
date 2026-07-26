@@ -79,8 +79,9 @@ export async function authenticateRead(authorization: string | null): Promise<Re
   try {
     const { data, error } = await db.auth.getUser(token);
     if (error) {
-      const retryable = error.name === "AuthRetryableFetchError" || (typeof error.status === "number" && error.status >= 500);
-      if (retryable) return { ok: false, status: 503, error: "auth service unreachable — retry" };
+      const retryable = error.name === "AuthRetryableFetchError"
+        || (typeof error.status === "number" && (error.status >= 500 || error.status === 429));
+      if (retryable) return { ok: false, status: 503, error: "auth service unavailable — retry" };
       return { ok: false, status: 401, error: "invalid or expired token" };
     }
     userOk = Boolean(data?.user);

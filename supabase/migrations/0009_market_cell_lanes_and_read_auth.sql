@@ -14,6 +14,15 @@
 alter view open_tonnage_current set (security_invoker = true);
 
 -- ============================================================
+-- E0. Uniqueness the seed (and the resolver) ASSUME but 0001 never declared.
+-- Without these, any non-seed insert path can create duplicate regions/lanes,
+-- and E3 would then seed duplicate class×lane cells. The `where not exists`
+-- guards below only protect the seed itself — these make it a real invariant.
+-- ============================================================
+create unique index if not exists regions_name_uidx on regions (name);
+create unique index if not exists routes_lane_uidx on routes (load_region_id, disch_region_id);
+
+-- ============================================================
 -- E1. Beachhead basins (regions). Idempotent by name.
 -- ============================================================
 insert into regions (name)
