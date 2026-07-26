@@ -110,3 +110,29 @@ test("X3.2: charterer max-age and gear constraints drop only when STATED (never 
 test("X3.2: garbage stem dates fail loudly at the door, never silently feasible", () => {
   assert.throws(() => runCargoFunnel(VESSEL, [stem({ laycan_to: "next friday" })], { now: NOW }), /laycan_to/);
 });
+
+test("garbage open_date keeps the stem with a flag — never a RangeError (the bounty H4)", () => {
+  const r = runCargoFunnel({ ...VESSEL, open_date: "ppt" }, [stem({})], { now: NOW });
+  assert.equal(r.survivors.length, 1);
+  assert.ok(r.survivors[0].flags.some((f) => f.includes("open_date") && f.includes("unparseable")));
+  assert.equal(r.survivors[0].tce_usd_day, undefined, "unverifiable feasibility → no priced TCE");
+});
+
+test("a zero indicated rate is 'none heard', never priced as free freight", () => {
+  const r = runCargoFunnel(VESSEL, [stem({ indicated_rate: { value: 0, unit: "usd_per_mt", currency: "USD" } })], { now: NOW });
+  assert.equal(r.survivors[0].rate_basis, "none");
+});
+
+test("cargo laycan_to is END-OF-DAY: ETA on the cancelling date survives", () => {
+  const onDate = stem({ laycan_from: "2026-08-10", laycan_to: "2026-08-20" });
+  const r = runCargoFunnel({ ...VESSEL, open_port: "NLRTM", open_date: "2026-08-19" }, [onDate], { now: NOW });
+  // vessel at the load port, ballast 0 nm + 1 d buffer → ETA 2026-08-20
+  assert.equal(r.dropped.filter((d) => d.stage === "laycan").length, 0);
+  assert.equal(r.survivors.length, 1);
+});
+
+test("panamax stems carry the ultramax-particulars flag and the blanket assumed ledger", () => {
+  const r = runCargoFunnel({ ...VESSEL, vessel_class: "panamax" }, [stem({})], { now: NOW });
+  assert.ok(r.survivors[0].flags.some((f) => f.includes("ultramax particulars")));
+  assert.ok(r.survivors[0].flags.some((f) => f.includes("one-off deal items zeroed")));
+});

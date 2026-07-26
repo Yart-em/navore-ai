@@ -47,7 +47,7 @@ export interface CargoStem {
   stowage_factor?: number;
   needs_geared?: boolean;
   max_age_y?: number;
-  indicated_rate?: { value: number; unit: string | null; currency: string | null } | null;
+  indicated_rate?: { value: number; unit: string | null; currency: string | null; note?: string | null } | null;
   /** The lane's pooled cell level for THIS stem's route (route-resolved, X3.3);
    *  used only when no indicated rate was heard. */
   cell_rate?: { value: number; note?: string } | null;
@@ -105,8 +105,12 @@ function vesselInput(v: VesselSpec, stem: CargoStem, assumed: string[]): Estimat
   const cls = (v.vessel_class ?? "supramax").toLowerCase();
   const preset = (CLASS_PRESET[cls] ?? ecsa)();
   if (!CLASS_PRESET[cls]) assumed.push(`no desk-case preset for class "${cls}" — supramax particulars (assumed)`);
+  if (CLASS_PRESET[cls] === suez && cls !== "ultramax") {
+    assumed.push(`class "${cls}" priced on ultramax particulars (assumed)`);
+  }
   if (v.dwt == null) assumed.push(`dwt unverified — class-typical ${preset.v.dwt} (assumed)`);
   if (stem.stowage_factor == null) assumed.push("stowage volume unchecked — no SF on the stem");
+  assumed.push("port DAs $50k flat, no war AP, handling 10k mt/d, one-off deal items zeroed (assumed)");
   return {
     ...preset,
     meta: { ...preset.meta, name: `cargo funnel · ${v.name}`, dely: "dop" },
@@ -116,6 +120,7 @@ function vesselInput(v: VesselSpec, stem: CargoStem, assumed: string[]): Estimat
       draftAllow: v.draft_m ?? preset.v.draftDes,
       sf: stem.stowage_factor ?? 0,
     },
+    t: { ...preset.t, bonus: 0 }, // one-off deal items are not a class breakeven (bug-bounty)
   };
 }
 
@@ -166,6 +171,13 @@ export function runCargoFunnel(
       layOut.push({ stem, st, assumed, ballastNm: 0, ballastFrom: "", etaDate: "", idleDays: 0, flags });
       continue;
     }
+    // one bad open_date must not take the whole batch down (same guard the
+    // vessel side carries — a broker-written "ppt" is not a date)
+    if (!isFinite(openFrom)) {
+      flags.push(`open_date "${vessel.open_date}" unparseable — feasibility unverifiable, stem kept`);
+      layOut.push({ stem, st, assumed, ballastNm: 0, ballastFrom: "", etaDate: "", idleDays: 0, flags });
+      continue;
+    }
     let best: { nm: number; port: string } | null = null;
     let failures = 0;
     for (const code of positionCodes) {
@@ -185,7 +197,9 @@ export function runCargoFunnel(
     const days = best.nm / (speed * 24) + bufferDays;
     const eta = openFrom + days * DAYS;
     const etaDate = new Date(eta).toISOString().slice(0, 10);
-    const laycanTo = Date.parse(stem.laycan_to);
+    // Date-only laycan_to is END-OF-DAY: an arrival ON the cancelling date is
+    // inside the window (was: dropped with a self-contradictory reason).
+    const laycanTo = Date.parse(stem.laycan_to) + (stem.laycan_to.trim().length <= 10 ? DAYS : 0);
     if (eta > laycanTo) {
       dropped.push({
         stem,
@@ -206,9 +220,11 @@ export function runCargoFunnel(
   // ---- stage 3: TCE ranking (the mirror's whole point: earnings, not headline rate)
   const survivors: RankedStem[] = [];
   for (const { stem, st, ballastNm, ballastFrom, etaDate, idleDays, flags } of layOut) {
-    const rateValue = stem.indicated_rate?.value ?? stem.cell_rate?.value ?? opts.cellRate ?? null;
+    // zero is not a price signal (nullish passes 0 — a zero rate is "none heard")
+    const rawRate = stem.indicated_rate?.value ?? stem.cell_rate?.value ?? opts.cellRate ?? null;
+    const rateValue = rawRate != null && rawRate > 0 ? rawRate : null;
     const rateBasis: RankedStem["rate_basis"] =
-      stem.indicated_rate?.value != null ? "indicated" : (stem.cell_rate?.value ?? opts.cellRate) != null ? "cell" : "none";
+      rateValue == null ? "none" : stem.indicated_rate?.value != null && stem.indicated_rate.value > 0 ? "indicated" : "cell";
     if (rateValue == null) {
       survivors.push({
         ...stem, rate_basis: "none", flags: [...flags, "no rate basis — TCE uncomputable, ranked last"],
@@ -243,7 +259,7 @@ export function runCargoFunnel(
         { port: stem.disch_port, unlocode: stem.disch_port, purpose: "disch", eu: false, ecaPort: false, nm: ladenNm, eca: 0, wf: 0, qty: stem.qty_mt, rate: 10000, terms: 1.0, turn: 12, extra: 0, da: 50000 },
       ],
       c: { ...st.c, qty: stem.qty_mt, basis: "per_mt", freight: rateValue, lumpsum: 0 },
-      t: { ...st.t, hire: st.t.altTce },
+      t: { ...st.t, hire: st.t.altTce, bonus: 0 },
       x: { canal: 0, warAp: 0, crewWar: 0, guards: 0, otherSec: 0 },
     };
     const R = runMode(estSt, { balKn: estSt.m.balKnF, balFo: estSt.m.balFoF, ladKn: estSt.m.ladKnF, ladFo: estSt.m.ladFoF });
@@ -251,6 +267,10 @@ export function runCargoFunnel(
     const tce = Math.round(o.tce);
     const beFreight = Math.round(o.beFreight * 100) / 100;
     const ik = intake(estSt);
+    // ballast days from the ENGINE's own legs (preset speed) — not the
+    // feasibility speed, so the decomposition never quotes 12kn against a
+    // 13.5kn TCE (bug-bounty LOW, proven inconsistent)
+    const engineBallastDays = R.legs[1]?.d ?? ballastNm / (estSt.m.balKnF * 24);
     survivors.push({
       ...stem,
       tce_usd_day: tce,
@@ -261,8 +281,8 @@ export function runCargoFunnel(
       ballast_nm: ballastNm || undefined,
       flags,
       decomposition: [
-        `rate $${rateValue}/mt (${rateBasis === "indicated" ? "indicated, sourced" : "cell pooled, sourced"}) vs breakeven $${beFreight}/mt`,
-        `ballast ${Math.round(ballastNm)} nm from ${ballastFrom} (${(ballastNm / (speed * 24)).toFixed(1)} d)`,
+        `rate $${rateValue}/mt (${rateBasis === "indicated" ? "indicated, sourced" : "cell pooled, sourced"}${stem.indicated_rate?.note ? ` — ${stem.indicated_rate.note}` : ""}) vs breakeven $${beFreight}/mt`,
+        `ballast ${Math.round(ballastNm)} nm from ${ballastFrom} (${engineBallastDays.toFixed(1)} d at preset ${estSt.m.balKnF} kn)`,
         idleDays > 0 ? `idle ${idleDays} d priced at load-berth idle` : "no idle — arrives in laycan",
         `intake max ${Math.round(ik.max)} mt vs stem ${stem.qty_mt} mt`,
         `TCE $${tce.toLocaleString("en-US")}/day over ${o.days.toFixed(1)} d`,
@@ -279,7 +299,9 @@ export function runCargoFunnel(
     stages: {
       spec: { in: stems.length, out: specOut.length },
       laycan: { in: specOut.length, out: layOut.length },
-      rate: { in: layOut.length, out: survivors.filter((s) => s.tce_usd_day != null).length },
+      // kept candidates count as `out` (the vessel convention): unpriced is a
+      // state on the survivor, not a disappearance from the accounting.
+      rate: { in: layOut.length, out: survivors.length },
     },
   };
 }

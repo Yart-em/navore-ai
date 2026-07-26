@@ -9,6 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runMatchingFunnel, type CargoRequirement, type TonnageCandidate } from "../lib/engine/matching/funnel";
+import { buildMiniEstimateInput } from "../lib/engine/matching/tce";
 
 const NOW = new Date("2026-07-26T00:00:00Z");
 
@@ -75,6 +76,13 @@ test("X2.5: the ranking FLIPS — old score favors the idle candidate, earnings 
   assert.ok(second.score > first.score, `old score should favor MV EARLY (${second.score} vs ${first.score})`);
   assert.ok(second.idle_days! > 10, `MV EARLY should carry priced idle days, got ${second.idle_days}`);
   assert.ok(first.be_freight_usd_mt! < second.be_freight_usd_mt!);
+});
+
+test("X2.5: no phantom one-off bonus inflates the breakeven (the $60k desk-case bonus is zeroed)", () => {
+  const assumed: string[] = [];
+  const st = buildMiniEstimateInput(cand({}), REQ, "NLRTM", { ballast: 0, laden: 5400 }, assumed);
+  assert.equal(st.t.bonus, 0, "one-off deal items are not a class breakeven");
+  assert.ok(assumed.some((f) => f.includes("one-off")));
 });
 
 test("X2.5: early-arrival idle days make the breakeven measurably worse (idle priced, not just flagged)", () => {

@@ -115,8 +115,7 @@ function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string
   if (req.min_dwt != null && c.dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
   if (req.max_dwt != null && c.dwt != null && c.dwt > req.max_dwt) return `dwt ${c.dwt} above maximum ${req.max_dwt}`;
   if (req.max_draft_m != null && c.draft_m != null && c.draft_m > req.max_draft_m)
-    return `draft ${c.draft_m} m exceeds ${req.max_draft_m} m`;
-  if (req.max_age_y != null && c.built_year != null && now.getUTCFullYear() - c.built_year > req.max_age_y)
+    return `draft ${c.draft_m} m exceeds ${req.max_draft_m} m`;  if (req.max_age_y != null && c.built_year != null && now.getUTCFullYear() - c.built_year > req.max_age_y)
     return `built ${c.built_year} exceeds max age ${req.max_age_y} y`;
   if (req.needs_geared && c.geared === false) return "not geared";
   if (req.needs_grain && c.grain_fitted === false) return "not grain-fitted";
@@ -134,8 +133,11 @@ export function runMatchingFunnel(
   // Input-level guards: an invalid requirement fails loudly at the door —
   // garbage dates/speed must never let every candidate pass as feasible.
   if (!(speed > 0)) throw new MatchInputError(`service_speed_kn must be > 0, got ${speed}`);
-  const laycanTo = Date.parse(req.laycan_to);
-  if (!isFinite(laycanTo)) throw new MatchInputError(`laycan_to "${req.laycan_to}" is not a parseable date`);
+  // Date-only laycan_to is END-OF-DAY, not 00:00: an arrival ON the cancelling
+  // date is inside the window (was: dropped with a self-contradictory reason —
+  // "ETA 2026-09-06 past laycan 2026-09-06").
+  const laycanTo = Date.parse(req.laycan_to) + (req.laycan_to.trim().length <= 10 ? DAYS : 0);
+  if (!isFinite(Date.parse(req.laycan_to))) throw new MatchInputError(`laycan_to "${req.laycan_to}" is not a parseable date`);
   if (req.laycan_from && !isFinite(Date.parse(req.laycan_from))) {
     throw new MatchInputError(`laycan_from "${req.laycan_from}" is not a parseable date`);
   }
@@ -155,6 +157,9 @@ export function runMatchingFunnel(
   for (const c of specOut) {
     const flags: string[] = [];
     if (c.dwt == null) flags.push("dwt unverified — kept, never spec-dropped (X2.1)");
+    if (req.max_draft_m != null && c.draft_m == null) {
+      flags.push("draft unverified — max_draft_m not enforceable (no draft data in the registry)");
+    }
     if (c.open_date && c.open_date_source === "assumed") {
       flags.push("open date is last-heard, not an extracted open/ETA date (assumed, X2.2)");
     }
@@ -172,6 +177,7 @@ export function runMatchingFunnel(
       flags.push(`range position (${positionCodes.length} member ports) — nearest member assumed (X2.6)`);
     }
     // one bad open_date must not take the whole batch down (bounty-round finding)
+    if (!c.open_date) flags.push("no open date heard — treated as open now (assumed)");
     const openFrom = c.open_date ? Date.parse(c.open_date) : now.getTime();
     if (!isFinite(openFrom)) {
       flags.push(`open_date "${c.open_date}" unparseable — laycan unverifiable, kept`);

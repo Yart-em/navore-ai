@@ -33,14 +33,17 @@ export interface EvidencePayload {
 const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 let portByName: Map<string, string> | null = null;
+const poisonedNames = new Set<string>(); // 3+ ports share a name — it must never come back (never a guess)
 function nameIndex(): Map<string, string> {
   if (!portByName) {
     portByName = new Map();
     for (const p of knownPorts()) {
       const key = norm(p.name);
+      if (poisonedNames.has(key)) continue;
       const prev = portByName.get(key);
       if (prev && prev !== p.code) {
         portByName.delete(key); // ambiguous name — neither wins, never a guess
+        poisonedNames.add(key);
       } else {
         portByName.set(key, p.code);
       }

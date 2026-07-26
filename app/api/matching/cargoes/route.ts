@@ -4,6 +4,8 @@ import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { runCargoFunnel, type CargoStem, type VesselSpec } from "@/lib/engine/matching/cargo-funnel";
+import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { MatchInputError } from "@/lib/engine/matching/funnel";
 import { cargoKey } from "@/lib/market/identity";
 import { resolveCell, laneKey, type CellMaps } from "@/lib/market-cells";
 
@@ -105,6 +107,7 @@ export async function POST(req: NextRequest) {
             .select("payload, observed_at")
             .eq("tenant_id", tenant_id)
             .eq("fact_type", "open_tonnage")
+            .eq("quarantined", false) // a quarantined outlier is not a position
             .eq("imo", vIn.imo)
             .order("observed_at", { ascending: false })
             .limit(1);
@@ -116,12 +119,17 @@ export async function POST(req: NextRequest) {
           }
         }
         if (!v.open_port) {
-          const { data: mkt } = await db
+          // multiple released rows per imo are normal (identity is per position,
+          // not per vessel): freshest wins; the error is surfaced, not swallowed.
+          const { data: mkt, error: mktPosErr } = await db
             .from("market_tonnage")
             .select("open_port, open_date")
             .eq("imo", vIn.imo)
             .eq("is_released", true)
+            .order("open_date", { ascending: false })
+            .limit(1)
             .maybeSingle();
+          if (mktPosErr) return NextResponse.json({ error: `market position lookup: ${mktPosErr.message}` }, { status: 500 });
           if (mkt?.open_port) {
             v.open_port = mkt.open_port;
             v.open_date = mkt.open_date ?? undefined;
@@ -149,6 +157,7 @@ export async function POST(req: NextRequest) {
     // ---- stems: explicit, or the market-wide pool (X3.1) ----
     const stems: CargoStem[] = [];
     const skipped_unkeyed: string[] = [];
+    const skipped_rates: { stem: string; reason: string }[] = [];
     if (explicitStems) {
       for (const s of explicitStems) {
         stems.push({ ...s, commodity: s.commodity ?? null, confidence: 1.0, pool_source: "explicit" });
@@ -189,18 +198,36 @@ export async function POST(req: NextRequest) {
         if (!key || !scoreByKey.has(key) || seenPayloadKeys.has(key)) continue;
         seenPayloadKeys.add(key);
         seenKeys.add(key);
+        // X2.6 for cargoes: extraction payloads carry FREE TEXT ports ("Santos")
+        // — resolve to codes for routing, exactly like the vessel pool does
+        // (raw text rides stem_key/identity, codes drive the router).
+        const loadCode = matchPortCode(String(p.load_port ?? "")) ?? String(p.load_port).toUpperCase();
+        const dischCode = matchPortCode(String(p.disch_port ?? "")) ?? String(p.disch_port).toUpperCase();
+        // Rate units are honored, never assumed (bug-bounty HIGH): a lumpsum
+        // idea is not $/mt, a day-rate is not $/mt, EUR is not USD.
+        const qty = typeof p.value === "number" ? p.value : 0;
+        const unit = p.indicated_rate_unit as string | null;
+        const ccy = (p.currency as string) ?? "USD";
+        let indicated: CargoStem["indicated_rate"] = null;
+        if (typeof p.indicated_rate === "number") {
+          if (unit === "usd_per_mt" && ccy === "USD") {
+            indicated = { value: p.indicated_rate, unit, currency: ccy };
+          } else if (unit === "lumpsum" && ccy === "USD" && qty > 0) {
+            indicated = { value: Math.round((p.indicated_rate / qty) * 100) / 100, unit: "usd_per_mt", currency: ccy, note: "converted from lumpsum" };
+          } else {
+            skipped_rates.push({ stem: key, reason: `indicated rate unit "${unit ?? "none"}"${ccy !== "USD" ? ` in ${ccy}` : ""} — shown unpriced, never mis-scaled (§2.6a)` });
+          }
+        }
         stems.push({
           stem_key: key,
           commodity: (p.subject as string) ?? null,
-          qty_mt: typeof p.value === "number" ? p.value : 0,
-          load_port: String(p.load_port).toUpperCase(),
-          disch_port: String(p.disch_port).toUpperCase(),
+          qty_mt: qty,
+          load_port: loadCode,
+          disch_port: dischCode,
           laycan_from: String(p.laycan_from ?? "").slice(0, 10),
           laycan_to: String(p.laycan_to ?? p.laycan_from ?? "").slice(0, 10),
           // X3.2: the indicated rate the extraction now captures (extract-v0.4)
-          indicated_rate: typeof p.indicated_rate === "number"
-            ? { value: p.indicated_rate, unit: (p.indicated_rate_unit as string) ?? null, currency: (p.currency as string) ?? null }
-            : null,
+          indicated_rate: indicated,
           confidence: scoreByKey.get(key) ?? 0.5,
           pool_source: "own",
         });
@@ -220,14 +247,34 @@ export async function POST(req: NextRequest) {
           stem_key: m.identity_key as string,
           commodity: m.commodity as string | null,
           qty_mt: Number(m.qty_mt),
-          load_port: String(m.load_port).toUpperCase(),
-          disch_port: String(m.disch_port).toUpperCase(),
+          load_port: matchPortCode(String(m.load_port ?? "")) ?? String(m.load_port).toUpperCase(),
+          disch_port: matchPortCode(String(m.disch_port ?? "")) ?? String(m.disch_port).toUpperCase(),
           laycan_from: String(m.laycan_from).slice(0, 10),
           laycan_to: String(m.laycan_to ?? m.laycan_from).slice(0, 10),
           account_class: m.account_class as string | null,
           confidence: 0.5, // market plane: corroboration, not a ledger confidence (assumed)
           pool_source: "market",
         });
+      }
+    }
+
+    // Pool stems with unusable dates/quantities are DROPPED LOUDLY, never
+    // thrown (one bad pool row must not take the whole endpoint down);
+    // explicit stems keep the strict door (MatchInputError → 400).
+    const pool_dropped: { stem: CargoStem; stage: string; reason: string }[] = [];
+    let funnelStems = stems;
+    if (!explicitStems) {
+      funnelStems = [];
+      for (const s of stems) {
+        if (!(s.qty_mt > 0)) {
+          pool_dropped.push({ stem: s, stage: "spec", reason: "no quantity heard — intake unprovable" });
+        } else if (!isFinite(Date.parse(s.laycan_to))) {
+          pool_dropped.push({ stem: s, stage: "spec", reason: `laycan_to "${s.laycan_to}" unparseable — feasibility unprovable` });
+        } else if (s.laycan_from && !isFinite(Date.parse(s.laycan_from))) {
+          pool_dropped.push({ stem: s, stage: "spec", reason: `laycan_from "${s.laycan_from}" unparseable` });
+        } else {
+          funnelStems.push(s);
+        }
       }
     }
 
@@ -299,7 +346,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const funnel = runCargoFunnel(v, stems, { now: new Date() });
+    const funnel = runCargoFunnel(v, funnelStems, { now: new Date() });
     for (const s of funnel.survivors) {
       const routeKey = `${s.load_port}→${s.disch_port}|${(v.vessel_class ?? "").toLowerCase()}`;
       const lead = negoLeadByRoute.get(routeKey);
@@ -361,10 +408,17 @@ export async function POST(req: NextRequest) {
       vessel: v,
       stages: funnel.stages,
       skipped_unkeyed,
-      dropped: funnel.dropped.map((d) => ({ stem: d.stem, stage: d.stage, reason: d.reason })),
+      skipped_rates,
+      dropped: [
+        ...pool_dropped,
+        ...funnel.dropped.map((d) => ({ stem: d.stem, stage: d.stage, reason: d.reason })),
+      ],
       survivors: funnel.survivors,
     });
   } catch (e) {
+    if (e instanceof MatchInputError) {
+      return NextResponse.json({ error: e.message, type: e.name }, { status: 400 });
+    }
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
 }

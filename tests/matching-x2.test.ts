@@ -83,6 +83,21 @@ test("X2.3: arrival past laycan_to still drops with the routing math in the reas
   assert.ok(r.dropped[0].reason.includes("past laycan"));
 });
 
+test("laycan_to is END-OF-DAY: an ETA ON the cancelling date survives (the self-contradictory drop is dead)", () => {
+  // Vessel at the load port itself: ETA = open + 1 d buffer = 2026-08-20,
+  // which IS laycan_to. Date-only input must read end-of-day, not 00:00.
+  const r = runMatchingFunnel(
+    { ...REQ, laycan_from: "2026-08-10", laycan_to: "2026-08-20" },
+    [cand({ open_port: "NLRTM", open_date: "2026-08-19" })],
+    { now: NOW },
+  );
+  assert.equal(r.dropped.length, 0, r.dropped.map((d) => d.reason).join("; "));
+  assert.equal(r.survivors.length, 1);
+  // and the day AFTER the cancelling date still drops loudly
+  const late = runMatchingFunnel(REQ, [cand({ open_port: "NLRTM", open_date: "2026-08-21" })], { now: NOW });
+  assert.equal(late.survivors.length, 0);
+});
+
 /* ─── X2.6: range/area grammar ─── */
 
 test("X2.6: 'Skaw-Passero' resolves as a RANGE containing Rotterdam (the acceptance pin)", () => {

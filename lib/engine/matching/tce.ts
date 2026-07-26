@@ -87,14 +87,18 @@ export function buildMiniEstimateInput(
       { port: req.disch_port!, unlocode: req.disch_port!, purpose: "disch", eu: false, ecaPort: false, nm: legs.laden, eca: 0, wf: 0, qty: req.qty_mt, rate: 10000, terms: 1.0, turn: 12, extra: 0, da: 50000 },
     ],
     c: { ...preset.c, qty: req.qty_mt, freight: 0, lumpsum: 0 },
-    t: { ...preset.t, hire: preset.t.altTce }, // breakeven struck at class TC
+    // One-off deal items from the transcribed desk case are NOT part of a
+    // generic class breakeven: ecsa's $60k bonus would inflate every supramax
+    // (and unknown-class) be_freight by ~$1.3/mt for a cost that does not
+    // exist (bug-bounty HIGH). hire stays the class TC.
+    t: { ...preset.t, hire: preset.t.altTce, bonus: 0 },
     x: { canal: 0, warAp: 0, crewWar: 0, guards: 0, otherSec: 0 },
   };
   if (candidate.dwt == null) assumed.push(`dwt unverified — class-typical ${preset.v.dwt} (assumed)`);
   if (req.max_draft_m == null) assumed.push("no draft restriction given — design draft (assumed)");
   if (req.stowage_factor == null) assumed.push("stowage volume unchecked — no SF on the requirement");
   if (idleDays > 0) assumed.push(`${idleDays} d idle before laycan priced at load-berth idle (X2.3)`);
-  assumed.push("port DAs $50k flat, no war AP, no ECA fuel split, handling 10k mt/d, class TC " + preset.t.altTce + " (assumed)");
+  assumed.push("port DAs $50k flat, no war AP, no ECA fuel split, handling 10k mt/d, one-off deal items zeroed, class TC " + preset.t.altTce + " (assumed)");
   return st;
 }
 
