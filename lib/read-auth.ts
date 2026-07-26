@@ -1,4 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { marketAccess, type MarketAccess } from "@/lib/market/participation";
 
 /**
  * Read-API auth (SOW §6 / HANDOFF §6.5): Supabase Auth JWT → RLS-scoped client.
@@ -23,7 +25,29 @@ export interface ReadAuthOk {
   ok: true;
   tenantId: string;
   db: SupabaseClient;
+  /**
+   * X1.7 / X8.1 market-plane participation, resolved lazily.
+   *
+   * NOT a boundary — the boundary is `market_participation_ok()` in the
+   * `market_read` policies (0036), because PostgREST reaches those tables
+   * without passing through any route here. This exists so a gated tenant is
+   * TOLD why the market is empty. Zero rows with no explanation reads as "the
+   * market is quiet", which for a liquidity product is the worst available
+   * failure: the customer concludes the product is useless rather than that
+   * they have not signed the agreement.
+   *
+   * Lazy because most read routes never touch the market plane and this costs
+   * two queries; a route that needs it awaits it, the rest never pay.
+   *
+   * The predicate itself lives in `lib/market/participation.ts` — ONE
+   * definition, because two copies of an access rule drift and the copy that
+   * drifts is the one that lets an unconsented firm through. I had written a
+   * second copy here; it is deleted.
+   */
+  marketAccess: () => Promise<MarketAccess>;
 }
+
+export type { MarketAccess } from "@/lib/market/participation";
 export interface ReadAuthErr {
   ok: false;
   status: number;
@@ -102,5 +126,6 @@ export async function authenticateRead(authorization: string | null): Promise<Re
     };
   }
 
-  return { ok: true, tenantId, db };
+  return { ok: true, tenantId, db, marketAccess: () => marketAccess(supabaseAdmin(), tenantId) };
 }
+

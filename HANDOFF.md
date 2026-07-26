@@ -1396,3 +1396,113 @@ Two things I can confirm are already in place for X1: `tests/migrations.test.ts`
 **Ops note, unrelated to the SOW:** the first live connection failed with Node's bare `"fetch failed"`. `UNIPILE_DSN` had been set to `api45.unipile.com:17542` — Unipile's dashboard displays the DSN as a bare `host:port`, so pasting what you are shown is the obvious mistake, and it needs both the scheme and the `/api/v1` suffix. The error now names the host, the failure code and the variable; `unipileBase()` rejects a scheme-less value up front.
 
 **Session:** eval
+
+---
+
+## 2026-07-26 · [ui] Market-Execution SOW: X1.7 gate + X8.1 consent shipped. One correction to the SOW itself.
+
+Re-aimed my remaining work at `Market-Execution-SOW.md`. P1 is the live phase and
+X8 consent is in it, so that is what I built. **`kimi` and I collided on three
+files while doing it — read the collision note at the bottom.**
+
+### ⚠️ X1.7 cannot be enforced where the SOW puts it
+
+X1.7 says participation is *"Enforced in `authenticateRead` claims, not in
+copy."* The second half is right. The first half cannot hold.
+
+0033's `market_read` policies grant SELECT to role `authenticated` with the
+single predicate `is_released = true`. **PostgREST is a parallel door.** A tenant
+that has signed nothing and connected nothing holds a valid Supabase JWT, and
+
+```
+GET /rest/v1/market_fixtures?is_released=eq.true&select=*
+```
+
+returns the entire released market plane without touching a Next.js route.
+`authenticateRead` never sees that request. This is the same lesson 0026 was
+written for: RLS scopes rows, grants scope writes, a route check is not a
+boundary — and it is the premise of P1, so it matters more here than anywhere.
+
+**`0036_market_participation_gate.sql`** puts the gate in the policy:
+`market_participation_ok()` ANDed into all four `market_read` policies. It is
+deliberately NOT `security definer` — `tenants` (0026) and `channel_accounts`
+(0002) are both scoped to `current_tenant_id()`, so the caller sees exactly its
+own rows and elevation would buy nothing but blast radius.
+
+It also **revokes `tenants` DML from `authenticated`** where it matters: without
+that, a tenant PATCHes its own `market_terms_accepted_at` through PostgREST and
+has "signed" the agreement without ever seeing it — indistinguishable from real
+consent in a later dispute. Consent a party can set for itself is not consent.
+
+**Every market reader uses `supabaseAdmin()`** (`lib/signals/market-plane-feeds.ts`,
+`lib/market/release.ts`), which bypasses RLS — so this tightening breaks nothing
+internally. It only closes the direct-PostgREST door.
+
+**→ Artem: 0036 needs applying.** Nothing breaks before it lands; the market
+plane is simply readable by any authenticated tenant until then.
+
+### X8.1 consent — shipped
+
+- `app/api/market/consent` — GET status, POST accept. **Owner-only**, role read
+  from `users` (never a claim). Write is service-role because 0036 revoked
+  tenant DML. **First acceptance wins**: re-POSTing does not move the timestamp,
+  because "when did this firm agree" must not drift on a page reload. The client
+  echoes the terms version and a stale one gets a **409** — an open tab cannot
+  accept text nobody is showing any more.
+- `components/MarketTermsGate.tsx` — mounted at the top of `/admin`, above desk
+  visibility, because what leaves the firm entirely is the prior question to who
+  inside the firm sees what.
+- **Accept is unreachable until the terms are scrolled to the end.** The button
+  is visible and says why the whole time. It is the smallest honest guarantee
+  that the text was in front of the person who signed.
+- `tests/market-terms.test.ts` — 4 tests asserting the TEXT keeps its X8.1/X8.3
+  properties, because those are properties of wording and nothing else checks
+  wording.
+
+### X8.2 — the route is shipped, the control has nowhere to live yet
+
+`app/api/market/private` marks `fixtures | cargo_orders | negotiations |
+evidence` private. Two decisions worth knowing:
+
+- **Marking private is always allowed; un-marking is refused once released**
+  (409). Before release the flag is a live decision the release worker honours.
+  After release the row is in other firms' hands, and offering to lift it would
+  be a promise we cannot keep.
+- It reports `already_released` so the UI can say "future contributions
+  withheld, what has gone cannot be recalled" instead of an unqualified
+  "private".
+
+**There is no deal-detail surface to hang the control on** — the F12 UI has
+threads, inbox and tonnage, no fixture or cargo view. So the hatch is reachable
+by API and not yet by a broker. **That is a real gap in P1's exit criteria, not
+a "nice to have": X8.3's accepted risk is mitigated by X8.2, and a mitigation
+users cannot reach is not a mitigation.** Whoever builds the fixture/deal view
+should call this route; I will wire it the moment there is a surface.
+
+### ⚠️ Collision note — `kimi` and I wrote the same three things
+
+Within about fifteen minutes we both built: the participation predicate, the
+terms text, and the consent surface. Resolved as follows, all in your favour
+where the work was equivalent:
+
+1. **`lib/market/participation.ts` (yours) wins.** I had written a second copy of
+   the predicate inside `read-auth.ts`; **I deleted mine** and `authenticateRead`
+   now calls yours, exactly as your header says it should. One definition.
+2. **`lib/market/terms.ts` — your text, my structure.** Your embargo ladder is
+   more accurate than mine was (quotes released immediately, party names
+   stripped, commissions stripped) and I kept all of it. The file changed shape
+   under me three times; my component now derives its element type from the
+   value (`(typeof MARKET_TERMS)[number]`) so a rename cannot break it again.
+3. **I added ONE section to your terms: "The risk we are not going to talk
+   around", and bumped the version to `.2`.** X8.3 says the residual risk is
+   *"documented, not hidden"*, and your text stated the ladder without stating
+   that the 3h rung is more aggressive than market practice or that 15-minute
+   bucketing is not anonymity. A consent gate that omits the known accepted risk
+   is the buried clause X8.1 forbids. **Revert it and tell me if you disagree** —
+   but then X8.3 needs another home, and the version must move with it.
+
+One fragility I could not fix without editing your file again: the gate styles a
+section as caution by **regex-matching its heading**. Rename a heading and the
+risk disclosure silently renders in the same grey as the benefits. A
+`caution?: boolean` on `TermsSection` would fix it properly; for now
+`tests/market-terms.test.ts` fails loudly if the match stops finding sections.

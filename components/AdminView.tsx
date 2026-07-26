@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, currentSession } from "@/lib/ui/client";
 import { Age, Empty, ErrorBanner, useToast } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
+import { MarketTermsGate } from "@/components/MarketTermsGate";
 import type { Role } from "@/lib/admin/roles";
 
 /**
@@ -238,7 +239,7 @@ export function DeskVisibilityList({
           <span>Back to threads</span>
         </a>
         <div className="eyebrow">Firm settings</div>
-        <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>Desks</h1>
+        <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>Desks &amp; market</h1>
         <p className="sub">
           Desks inside one firm often compete for the same cargo. By default a desk sees
           only its own book. Where that is not the intent, a desk can be given a{" "}
@@ -262,6 +263,13 @@ export function DeskVisibilityList({
             this is set. Set it now if you want the intention on record; it takes effect
             when cross-desk retrieval ships.
           </span>
+        </div>
+
+        <div style={{ margin: "18px 0 26px" }}>
+          {/* X8.1 leads the page. Desk-to-desk visibility is a question about
+              walls INSIDE the firm; this one is about what leaves it at all,
+              and answering the inner question first would be backwards. */}
+          <MarketTermsGate isOwner={isOwner} />
         </div>
 
         {unidentified ? (
