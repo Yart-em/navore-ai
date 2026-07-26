@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
+import { WATCH_TOPICS } from "@/lib/watcher/detect";
 
 export const runtime = "nodejs";
 
-const TOPICS = new Set(["*", "risk_event", "port_congestion", "port_da", "port_restriction", "cell_move"]);
+// Derived, never hand-copied: this list drifted behind WatchTopic once already
+// and a desk could not mute the four X5.4 voyage topics. "*" is the
+// all-topics default row, which is a prefs concept and not a watcher topic.
+const TOPICS = new Set<string>(["*", ...WATCH_TOPICS]);
 
 /** GET /api/data/updates/prefs — this tenant's watch preferences (RLS-scoped). */
 export async function GET(req: NextRequest) {

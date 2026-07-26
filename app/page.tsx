@@ -5,6 +5,7 @@ import { Shell, type ThreadSummary, type ViewKey } from "@/components/Shell";
 import { ThreadView, type Turn } from "@/components/ThreadView";
 import { InboxView } from "@/components/InboxView";
 import { TonnageView } from "@/components/TonnageView";
+import { UpdatesView } from "@/components/UpdatesView";
 import { SignIn } from "@/components/SignIn";
 import { useToast } from "@/components/Primitives";
 import { api, ApiError, currentSession, isConfigured, supabaseBrowser } from "@/lib/ui/client";
@@ -28,6 +29,9 @@ export default function App() {
     setTurnsByThread((m) => ({ ...m, [threadId]: update(m[threadId] ?? []) }));
   }, []);
   const { toast, node: toastNode } = useToast();
+  /** Unread watcher updates, for the rail badge. Cheap: the list endpoint is
+   *  already RLS-scoped and capped, and the view refetches its own data. */
+  const [updatesCount, setUpdatesCount] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -88,6 +92,18 @@ export default function App() {
     setThreads((ts) => ts.map((t) => (t.id === threadId ? { ...t, private: true } : t)));
   }, []);
 
+  useEffect(() => {
+    if (!signedIn) return;
+    let live = true;
+    void (async () => {
+      try {
+        const r = await api<{ count: number }>("/api/data/updates?unread=1&limit=200");
+        if (live) setUpdatesCount(r.count ?? 0);
+      } catch { /* a missing badge is not worth a toast — the view reports it */ }
+    })();
+    return () => { live = false; };
+  }, [signedIn, view]);
+
   const onFlag = useCallback((subject: string) => {
     toast(`Flagged: ${subject} — correction queue lands with the supersede endpoint`);
   }, [toast]);
@@ -141,6 +157,7 @@ export default function App() {
         activeThread={active}
         onThread={setActive}
         onNewThread={() => void newThread()}
+        updatesCount={updatesCount}
       >
         {/* key={active}: a thread switch REMOUNTS the view, so one thread's turns,
             draft and errors can never render under another thread's title. */}
@@ -156,6 +173,7 @@ export default function App() {
           /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
+        {view === "updates" ? <UpdatesView onFlag={onFlag} /> : null}
       </Shell>
       {toastNode}
     </>

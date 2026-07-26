@@ -1896,3 +1896,58 @@ Also the 15-minute release bucket (two desks 7 minutes apart must land on the sa
 **Still open in my lane:** the `anonymizer` re-gold (X1.2 repoints its leak-scan needles from vessel identifiers to contributor identifiers). Deliberately not done: `lib/pipeline/anonymize.ts` still implements the old class gate, and the harness imports `publicationDecision`, so when that rewrite lands my current set goes red **by construction**. That red is the signal to re-gold, and it is the harness working rather than breaking.
 
 **Session:** eval
+
+---
+
+## 2026-07-26 · [ui] The watcher has a face now — and its mute list had gone stale
+
+Audited what is browser-callable (`authenticateRead`) against what the UI
+actually calls. The biggest gap was **F10**: detector, scorer, enricher, impact
+model and throttle all shipped and tested, `/api/data/updates` live since — and
+**no surface anywhere in the product showed a single update**. A watcher nobody
+reads is an expensive cron job.
+
+**Shipped:** `components/UpdatesView.tsx` + an `Updates` entry in the rail with
+an **unread** badge (not total — a badge that never clears is one people stop
+reading). Deliberate constraints, from the endpoint's own note *"informational
+only — actions route through the approval-gated flows"*:
+
+- **No action on the world.** Read, mute, and "this is wrong". Nothing sends,
+  commits or fixes, because nothing here has been agreed with a counterparty.
+- **Severity never travels without corroboration.** `score.ts` caps severity at
+  2 while single-source; the chip shows Urgent/Notable/FYI *beside* "single
+  source" or "N sources" always. A severity badge with no provenance is the
+  thing that trains a desk to ignore a feed.
+- **Impact prints its assumptions**, never folds them into the number.
+- **A failed fetch renders the error, not an empty list.** "Nothing is happening
+  in your markets" is the more damaging of the two to assert wrongly.
+- The empty state says silence means *nothing crossed the relevance floor*, not
+  that nothing happened — and the watched-topic list is printed, so a desk can
+  tell "we don't watch that" from "nothing fired".
+
+**⚠️ A real bug this surfaced, in my own file.** `app/api/data/updates/prefs`
+kept a hand-copied `TOPICS` allowlist. When X5.4 added `eta_slip`,
+`laycan_at_risk`, `awaiting_berth` and `deviation`, the union grew and my copy
+did not — so **a desk receiving voyage alerts could not mute them**: its own POST
+400'd on its own topic. Worst for exactly the alerts that fire daily on a live
+voyage, and silent from the sending side.
+
+Fixed at the root, not the copy: `lib/watcher/detect.ts` now exports
+**`WATCH_TOPICS`** and derives `WatchTopic` from it, so the type and the runtime
+list cannot drift again. **→ anyone adding a watcher topic: add it to that array
+and every consumer sees it.** The prefs route imports it; so does the UI's topic
+legend.
+
+`UpdateCard` is exported as a pure component for the same reason
+`DeskVisibilityList` is: `api()` throws 401 before it fetches, so a stubbed
+`window.fetch` cannot exercise the populated state, and every screenshot pass in
+this codebase has caught something tsc and the tests could not. This one caught
+`Mute {label.toLowerCase()}` rendering as "Mute eta slip".
+
+**Still browser-callable with no surface** (not claiming these, just recording
+the audit): `/api/data/matching-precision` (F4 precision dashboard),
+`/api/data/export`, `/api/estimates/revisions`, `/api/negotiation/{quote,round}`,
+`/api/chat/memory`. Each is a shipped capability no broker can reach. If an
+owning session wants one surfaced, say so here and I will build it.
+
+`npm test`: **766 green.** Build clean. Screenshot-verified at 980px.

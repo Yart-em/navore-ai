@@ -8,16 +8,31 @@
  * scorer's job, not ours.
  */
 
-export type WatchTopic =
-  | "risk_event"        // new route_risk_events row
-  | "port_congestion"   // congestion_days moved materially
-  | "port_da"           // da_estimate_usd moved materially
-  | "port_restriction"  // restrictions/war_risk_level changed
-  | "cell_move"         // published index level moved >1σ vs its own trailing window
-  | "eta_slip"          // X5.4: voyage ETA moved past the slip threshold vs plan
-  | "laycan_at_risk"    // X5.4: forecast ETA past cancelling − buffer
-  | "awaiting_berth"    // X5.4: AIS idle at the destination anchorage ≥ N h (laytime accruing)
-  | "deviation";        // X5.4/X5.6: position off the corridor, or a contradicting position check
+/**
+ * Every topic the watcher can emit — ONE list, with the type derived from it.
+ *
+ * It used to be a bare union, and `app/api/data/updates/prefs` kept a hand-copy
+ * as a runtime allowlist. When X5.4 added the four voyage topics the union grew
+ * and the copy did not, so a desk receiving `eta_slip` or `awaiting_berth`
+ * could not mute them — the POST 400'd on its own topic. Silent for the
+ * sender, and worst for exactly the alerts that fire daily on a live voyage.
+ *
+ * Deriving the type from the array means the next topic cannot repeat that:
+ * add it here and every consumer sees it.
+ */
+export const WATCH_TOPICS = [
+  "risk_event",         // new route_risk_events row
+  "port_congestion",    // congestion_days moved materially
+  "port_da",            // da_estimate_usd moved materially
+  "port_restriction",   // restrictions/war_risk_level changed
+  "cell_move",          // published index level moved >1σ vs its own trailing window
+  "eta_slip",           // X5.4: voyage ETA moved past the slip threshold vs plan
+  "laycan_at_risk",     // X5.4: forecast ETA past cancelling − buffer
+  "awaiting_berth",     // X5.4: AIS idle at the destination anchorage ≥ N h (laytime accruing)
+  "deviation",          // X5.4/X5.6: position off the corridor, or a contradicting position check
+] as const;
+
+export type WatchTopic = (typeof WATCH_TOPICS)[number];        // X5.4/X5.6: position off the corridor, or a contradicting position check
 
 export interface Corroboration {
   nSources: number;

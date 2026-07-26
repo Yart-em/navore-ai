@@ -11,7 +11,7 @@ import { isConfigured, currentSession, supabaseBrowser } from "@/lib/ui/client";
  * artifact cards.
  */
 
-export type ViewKey = "threads" | "inbox" | "tonnage";
+export type ViewKey = "threads" | "inbox" | "tonnage" | "updates";
 
 export interface ThreadSummary {
   id: string;
@@ -27,7 +27,7 @@ const KIND_ICON: Record<string, IconName> = {
 };
 
 export function Shell({
-  view, onView, threads, activeThread, onThread, onNewThread, children, unreadCount,
+  view, onView, threads, activeThread, onThread, onNewThread, children, unreadCount, updatesCount,
 }: {
   view: ViewKey;
   onView: (v: ViewKey) => void;
@@ -39,6 +39,8 @@ export function Shell({
   /** Omitted until read markers exist — a badge with no read state is a
    *  fabricated number, and the inbox already learned that lesson. */
   unreadCount?: number;
+  /** UNREAD watcher updates. See the nav entry for why it is not the total. */
+  updatesCount?: number;
 }) {
   return (
     <div className="shell">
@@ -85,6 +87,14 @@ export function Shell({
             <button className={`nav-item${view === "tonnage" ? " on" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>
               <Icon name="ship" /> Tonnage board
             </button>
+            {/* F10. The watcher has been running and scoring since it shipped;
+                until this entry existed there was no way to see a single thing
+                it found. The count is UNREAD, not total — a badge that never
+                clears is a badge people stop reading. */}
+            <button className={`nav-item${view === "updates" ? " on" : ""}`} aria-current={view === "updates" ? "page" : undefined} onClick={() => onView("updates")}>
+              <Icon name="spark" /> Updates
+              {updatesCount ? <span className="count">{updatesCount}</span> : null}
+            </button>
             {/* A real link, not an onView tab: /connect is its own route so it
                 can be sent in an onboarding email and reached before there is
                 any desk data to show. Without an entry here the page is only
@@ -112,6 +122,7 @@ export function Shell({
           <button className={`chip${view === "threads" ? " copper" : ""}`} aria-current={view === "threads" ? "page" : undefined} onClick={() => onView("threads")}>Threads</button>
           <button className={`chip${view === "inbox" ? " copper" : ""}`} aria-current={view === "inbox" ? "page" : undefined} onClick={() => onView("inbox")}>Inbox</button>
           <button className={`chip${view === "tonnage" ? " copper" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>Tonnage</button>
+          <button className={`chip${view === "updates" ? " copper" : ""}`} aria-current={view === "updates" ? "page" : undefined} onClick={() => onView("updates")}>Updates{updatesCount ? ` ${updatesCount}` : ""}</button>
           <button className="chip" onClick={onNewThread}>+ New</button>
         </nav>
         {children}
