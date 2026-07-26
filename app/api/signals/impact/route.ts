@@ -4,6 +4,7 @@ import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { decomposeImpact, partialPool, DEFAULT_POOL, type RateObservation, type Seat, type SignalDelta, type VoyageProfile } from "@/lib/engine/signals/model";
 import { feedsToDeltas, cellTrendFeeds, insuranceTrendFeeds, cargoTonnageFeeds } from "@/lib/signals/feeds";
+import { oilFeedsLive } from "@/lib/signals/market-feeds";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -83,11 +84,14 @@ export async function POST(req: NextRequest) {
     const hitRateFeed = await db.from("signals_feeds").select("payload").eq("feed", "model_hit_rate").eq("scope", "signals-v0").order("as_of", { ascending: false }).limit(1).maybeSingle();
 
     const decomposition = decomposeImpact(voyage, estimate, deltas, b.seat as Seat);
+    // oil futures are time-sensitive: fetched LIVE per request, never from a snapshot
+    const oil = await oilFeedsLive();
     return NextResponse.json({
       voyage,
       seat: b.seat,
       estimate,
       decomposition,
+      oil_futures: { live: oil.live, cached_at: oil.cached_at, feeds: oil.feeds, errors: oil.errors },
       insurance_trend: insuranceFeeds,
       model_hit_rate: (hitRateFeed?.data?.payload as Record<string, unknown>) ?? null,
       honesty: "below the fitted-n floor the lines carry direction only — no fabricated Δ$/mt",

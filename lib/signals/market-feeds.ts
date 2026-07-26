@@ -80,3 +80,20 @@ export async function oilFeeds(): Promise<{ feeds: OilFeed[]; errors: string[] }
   }
   return { feeds: out, errors };
 }
+
+/**
+ * Oil futures are TIME-SENSITIVE: consumers fetch them live when they need
+ * them, not from a snapshot. The 60 s TTL is only a politeness buffer for
+ * bursty callers on the same instance — it never substitutes for a live read.
+ */
+let oilCache: { at: number; result: { feeds: OilFeed[]; errors: string[] } } | null = null;
+const OIL_TTL_MS = 60_000;
+
+export async function oilFeedsLive(): Promise<{ feeds: OilFeed[]; errors: string[]; live: true; cached_at: string }> {
+  if (oilCache && Date.now() - oilCache.at < OIL_TTL_MS) {
+    return { ...oilCache.result, live: true, cached_at: new Date(oilCache.at).toISOString() };
+  }
+  const result = await oilFeeds();
+  oilCache = { at: Date.now(), result };
+  return { ...result, live: true, cached_at: new Date(oilCache.at).toISOString() };
+}
