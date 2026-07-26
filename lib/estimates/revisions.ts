@@ -40,6 +40,29 @@ export interface RevisionRow {
   created_at: string;
 }
 
+export type RevisionAction = "confirm" | "retract";
+
+/**
+ * Which of the two acts a PATCH body asks for, or `null` if it does not say.
+ *
+ * Extracted from the route and given a name because the previous form was
+ * `body.action === "confirm" ? "confirm" : "retract"` — a DESTRUCTIVE DEFAULT.
+ * `"Confirm"`, `"confirm "`, `1`, a client that omits the field on the confirm
+ * button: every one of them retracted. And retraction is the irreversible half
+ * (a second attempt 409s) and the half that deletes this revision's
+ * corrections, so a typo did the opposite of what the desk pressed, for good.
+ *
+ * A destructive act is asked for by name. The one inference kept is the shape
+ * the endpoint documents — a `retraction_reason` on its own — because naming a
+ * reason for retracting is not ambiguous about what is wanted.
+ */
+export function parseRevisionAction(rawAction: unknown, reason: string): RevisionAction | null {
+  if (rawAction === undefined || rawAction === null) {
+    return reason.trim().length > 0 ? "retract" : null;
+  }
+  return rawAction === "confirm" || rawAction === "retract" ? rawAction : null;
+}
+
 export class RevisionConflictError extends Error {
   constructor(estimateId: string, detail?: string) {
     super(detail ?? `estimate ${estimateId} gained a revision since this one was based — reload and re-apply`);

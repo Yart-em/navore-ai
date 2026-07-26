@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
 import {
-  appendRevision, countChain, loadChain, loadRevisionNo, RevisionConflictError,
+  appendRevision, countChain, loadChain, loadRevisionNo, parseRevisionAction,
+  RevisionConflictError,
 } from "@/lib/estimates/revisions";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { surfaceEstimateError } from "@/lib/estimates/errors";
@@ -269,8 +270,13 @@ export async function POST(req: NextRequest) {
 /**
  * PATCH /api/estimates/revisions — confirm or retract a revision.
  *
- *   {revision_id, action: "confirm"}                      → the desk asserts it
- *   {revision_id, retraction_reason: "…"}                 → the desk disagrees
+ *   {revision_id, action: "confirm"}                        → the desk asserts it
+ *   {revision_id, action: "retract", retraction_reason: "…"} → the desk disagrees
+ *   {revision_id, retraction_reason: "…"}                    → the same, shorthand
+ *
+ * `action` is one of those two exactly, or the request is a 400. Anything else
+ * used to mean retract, which made a mis-typed confirmation into the one act
+ * that cannot be taken back — see `parseRevisionAction`.
  *
  * Two opposite acts on the same row, and both are one-directional: the chain
  * stays append-only, so neither can rewrite an input or a class.
@@ -287,14 +293,24 @@ export async function PATCH(req: NextRequest) {
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const revisionId = typeof body?.revision_id === "string" ? body.revision_id : null;
-  const action = body?.action === "confirm" ? "confirm" : "retract";
   const reason = typeof body?.retraction_reason === "string"
     ? body.retraction_reason.trim().slice(0, MAX_REASON_CHARS)
     : "";
-  const actor = await resolveActor(auth.db, auth.tenantId);
-  const actorId = actor.rosterId;
+
+  // THE UNRECOGNISED ACTION IS NOT A RETRACTION — see `parseRevisionAction`.
+  const action = parseRevisionAction(body?.action, reason);
+
   if (!revisionId || !UUID_RE.test(revisionId)) {
     return NextResponse.json({ error: "revision_id (uuid) is required" }, { status: 400 });
+  }
+  if (action === null) {
+    return NextResponse.json(
+      {
+        error:
+          'action must be "confirm" or "retract" (or supply retraction_reason on its own to retract)',
+      },
+      { status: 400 },
+    );
   }
   if (action === "retract" && reason.length === 0) {
     return NextResponse.json(
@@ -305,6 +321,12 @@ export async function PATCH(req: NextRequest) {
 
   try {
     if (action === "confirm") return await confirmRevision(auth, revisionId);
+
+    // Resolved AFTER validation and after the confirm dispatch: it is two round
+    // trips, `confirmRevision` does its own, and a malformed body should not pay
+    // for either.
+    const actor = await resolveActor(auth.db, auth.tenantId);
+    const actorId = actor.rosterId;
 
     // Ownership proved on the caller's own RLS-scoped client before the
     // service-role write, exactly as the append path does.

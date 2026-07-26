@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
 import { getThread, loadHistory, loadState } from "@/lib/chat/store";
+import { numberParam } from "@/lib/http-query";
 
 export const runtime = "nodejs";
 
@@ -44,8 +45,11 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const limitRaw = Number(p.get("limit") ?? "100");
-  const limit = Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 100;
+  // An empty `?limit=` is the parameter absent, not a request for zero: `??`
+  // only fires on a missing key, so `Number("")` was 0, passed the finite check,
+  // and `loadHistory` clamped it to 1 — a transcript request answered with one
+  // message and `truncated: true`. `loadHistory` still applies the real bounds.
+  const limit = Math.floor(numberParam(p.get("limit"), 100));
 
   try {
     // Ownership before content. loadHistory is tenant-filtered, but an

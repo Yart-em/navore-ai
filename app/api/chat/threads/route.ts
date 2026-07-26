@@ -4,6 +4,7 @@ import { authenticateRead } from "@/lib/read-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { resolveActor } from "@/lib/actor";
+import { numberParam } from "@/lib/http-query";
 import type { ThreadKind } from "@/lib/chat/types";
 
 export const runtime = "nodejs";
@@ -46,8 +47,11 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const p = req.nextUrl.searchParams;
-  const limitRaw = Number(p.get("limit") ?? "50");
-  const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 50, 1), 200);
+  // `?limit=` with nothing after it is the parameter NOT being supplied, not a
+  // request for zero — see `numberParam`. `?? "50"` fired only on a MISSING key,
+  // so an empty value became 0, passed the finite check, and the clamp took it
+  // to 1: the rail asked for a list and was handed one thread marked truncated.
+  const limit = Math.min(Math.max(Math.floor(numberParam(p.get("limit"), 50)), 1), 200);
 
   try {
     // Over-fetch by one to KNOW whether more exist. Comparing the returned

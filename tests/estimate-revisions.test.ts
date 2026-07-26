@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   classifyEdit, diffInputs, overlappingFieldNames, teachableEdits,
 } from "../lib/estimates/classify";
+import { parseRevisionAction } from "../lib/estimates/revisions";
 import { verifyNumbers } from "../lib/chat/reply";
 
 // ---------------------------------------------------------------------------
@@ -461,4 +462,36 @@ test("a what-if covers its own path and nothing beside it", () => {
       "scenario", `declaring ${declared} did not cover ${field}`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// PATCH action — the destructive act is asked for by name
+// ---------------------------------------------------------------------------
+
+test("an unrecognised action is refused, not treated as a retraction", () => {
+  // `body.action === "confirm" ? "confirm" : "retract"` sent every near-miss to
+  // the irreversible branch. Retraction 409s on a second attempt and deletes
+  // the revision's corrections, so a typo on the confirm button did the exact
+  // opposite of what the desk pressed, permanently.
+  for (const near of ["Confirm", "CONFIRM", "confirm ", " confirm", "confirmed", "c", 1, true, {}, []]) {
+    assert.equal(
+      parseRevisionAction(near, "because I say so"), null,
+      `${JSON.stringify(near)} must not silently retract`,
+    );
+  }
+  // Even with a reason present — a body that names BOTH a bad action and a
+  // reason is a client that is confused, not a client asking to retract.
+  assert.equal(parseRevisionAction("retrct", "typo in the reason path"), null);
+
+  assert.equal(parseRevisionAction("confirm", ""), "confirm");
+  assert.equal(parseRevisionAction("retract", "wrong figure"), "retract");
+});
+
+test("a retraction_reason on its own still retracts, and nothing else is inferred", () => {
+  // The documented shorthand. Naming a reason for retracting is unambiguous
+  // about what is wanted; an empty body is not.
+  assert.equal(parseRevisionAction(undefined, "wrong bunker price"), "retract");
+  assert.equal(parseRevisionAction(null, "wrong bunker price"), "retract");
+  assert.equal(parseRevisionAction(undefined, ""), null, "an empty body decides nothing");
+  assert.equal(parseRevisionAction(undefined, "   "), null, "nor does a blank reason");
 });
