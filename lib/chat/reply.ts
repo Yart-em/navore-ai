@@ -205,7 +205,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /(?<!\d,)\d{1,3}(?:[\u002c\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c\u0027\u2019\u02bc]\d{3})+(?:\.\d+)?(?!\d)|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /\d{1,3}(?:[\u002c\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c\u0027\u2019\u02bc]\d{3})+(?:\.\d+)?(?!\d)|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -445,10 +445,7 @@ export interface VerifyOptions {
 export interface NumberReport {
   /** Stated in the prose, absent from the context. Fabricated. */
   unverified: string[];
-  /**
-   * Present as digits, but not as the same CLAIM — a different unit, or the
-   * opposite sign.
-   */
+  /** Present as digits, but used as a different KIND of quantity. */
   unitMismatched: string[];
 }
 
@@ -629,7 +626,13 @@ export async function generateReply(
     // it is the only evidence that survives when presence checking cannot tell
     // whose 18,500 was quoted.
     const declared = new Set<string>();
-    for (const u of parsed.used_numbers) for (const k of numKeys(u.value.replace(/[^\d.,]/g, ""))) declared.add(k);
+    // The declared value is parsed with the SAME rules as the prose, suffix and
+    // all. Stripping non-digits turned a correctly declared "18k" into the key
+    // 18 while the figure keyed 18000, so a model that listed its figures
+    // exactly as asked was told it had not listed them.
+    for (const u of parsed.used_numbers) {
+      for (const f of figures(u.value)) for (const k of f.keys) declared.add(k);
+    }
     const undeclared: string[] = [];
     for (const f of figures(spoken)) {
       if (!f.marked && Number(f.keys[0]) <= 20) continue;

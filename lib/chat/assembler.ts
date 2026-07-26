@@ -244,10 +244,26 @@ function renderLayer(layer: LayerSpec, units: Unit[], cap: number): LayerPlan {
   let result = admitUnits(layer, units, cap);
   let dropped = result.elided.filter((e) => e.degraded_to === null);
 
-  if (dropped.length > 0) {
+  // ITERATE TO A FIXED POINT, don't reserve once.
+  //
+  // Reserving from pass 1's dropped set and then building the tail from pass
+  // 2's — which is LARGER, because reserving space evicted more — let the tail
+  // outgrow its own reserve and the layer overrun its cap. Measured at 29% over
+  // on a plain `turns` layer, which breaks `used_tokens <= budget_tokens` with
+  // no neverDrop layer involved at all, and then reports it to the desk as "an
+  // obligation-bearing layer overran", naming a cause that is not the cause.
+  //
+  // Each round drops at least one more unit, so the loop terminates; the bound
+  // is a backstop, and the final tail is always built from the final dropped
+  // set, which is what keeps the marker honest about what was actually dropped.
+  for (let pass = 0; pass < units.length + 1 && dropped.length > 0; pass++) {
     const reserve = estimateUnitTokens(buildTail(layer, dropped));
-    result = admitUnits(layer, units, Math.max(0, cap - reserve));
-    dropped = result.elided.filter((e) => e.degraded_to === null);
+    const next = admitUnits(layer, units, Math.max(0, cap - reserve));
+    const nextDropped = next.elided.filter((e) => e.degraded_to === null);
+    const settled = nextDropped.length === dropped.length;
+    result = next;
+    dropped = nextDropped;
+    if (settled) break;
   }
 
   const tail = buildTail(layer, dropped);

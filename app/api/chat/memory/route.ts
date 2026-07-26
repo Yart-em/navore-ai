@@ -39,8 +39,16 @@ type Retractable = (typeof RETRACTABLE)[number];
 
 const SEATS = ["charterer", "owner", "operator"];
 
+/**
+ * `broker_for_<party>` was accepted with ANY tail — unbounded length, newlines
+ * and all — and the value is persisted and rendered into the `state` header, a
+ * neverDrop layer. Self-inflicted per tenant rather than an isolation break, but
+ * a header line is not a place to put arbitrary text.
+ */
+const BROKER_FOR_RE = /^broker_for_[a-z0-9][a-z0-9 _.-]{0,48}$/i;
+
 function isSeat(v: string): v is ActingFor {
-  return SEATS.includes(v) || v.startsWith("broker_for_");
+  return SEATS.includes(v) || BROKER_FOR_RE.test(v);
 }
 
 const visible = (items: StateItem[]) =>
@@ -102,6 +110,12 @@ export async function POST(req: NextRequest) {
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const threadId = typeof body?.thread_id === "string" ? body.thread_id : null;
+  // Validated here as it is on every sibling route: a non-uuid reaches Postgres
+  // as a cast error and returns a 500 quoting the database. This was the one
+  // handler that did not.
+  if (threadId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)) {
+    return NextResponse.json({ error: "thread_id must be a uuid" }, { status: 400 });
+  }
   const action = typeof body?.action === "string" ? body.action : null;
   if (!body || !threadId || !action) {
     return NextResponse.json({ error: "thread_id and action are required" }, { status: 400 });

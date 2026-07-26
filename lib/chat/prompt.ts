@@ -10,7 +10,7 @@ import type {
   ChatMessage, ClientProfileDigest, DegradeForm, StageOutcome, StateItem,
   ThreadState, Unit,
 } from "./types";
-import { renderStageOutcome } from "./degrade";
+import { renderStageOutcome, stableJson } from "./degrade";
 
 /** Above this rendered size the current turn offers an excerpt form. */
 const CURRENT_EXCERPT_CHARS = 6000;
@@ -211,6 +211,29 @@ export function renderOutcomeUnits(outcomes: StageOutcome[]): Unit[] {
   return outcomes.map((o, i) => renderStageOutcome(o, outcomes.length - i));
 }
 
+/**
+ * If a retrieved unit IS a JSON document, re-render it the way we render our own.
+ *
+ * `stableJson` spaces structural commas so `[14, 500]` cannot be read as one
+ * grouped figure — but it only covered stage outcomes. `retrieved[].text` is
+ * caller-supplied and rendered raw, and a worker handing back a JSON document is
+ * the intended use of that field, so the same phantom key was reachable by the
+ * ordinary path: `{"legs":[14,500]}` certified a day rate of 14,500 that nobody
+ * computed.
+ *
+ * Only text that actually parses is touched; anything else passes through
+ * untouched, so prose and email bodies are unaffected.
+ */
+function normaliseJsonText(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return text;
+  try {
+    return stableJson(JSON.parse(trimmed));
+  } catch {
+    return text;
+  }
+}
+
 /** Layer 2 — the current turn plus whatever retrieval was done for it. */
 export function renderCurrentUnits(
   userMessage: string,
@@ -248,7 +271,7 @@ export function renderCurrentUnits(
       weight: r.weight ?? 500 - i,
       seq: i + 1,
       forms: {
-        full: `[${r.kind} ${r.id}] ${r.text}`,
+        full: `[${r.kind} ${r.id}] ${normaliseJsonText(r.text)}`,
         ref: `[${r.kind} ${r.id} omitted for budget — retrievable by id]`,
       },
     });
