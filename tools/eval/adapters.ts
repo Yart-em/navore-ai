@@ -58,7 +58,7 @@ import {
 } from "../../lib/market/embargo";
 import { accountClass, assertNoContributorFields } from "../../lib/market/contributor";
 import { fixtureKey, reduceRateClaims, vesselKey } from "../../lib/market/identity";
-import { nextSubsStatus } from "../../lib/market/release";
+import { fixtureEventTime, nextSubsStatus } from "../../lib/market/release";
 import { computeLaytime, computeReversibleLaytime } from "../../lib/engine/laytime/engine";
 import { isHolidayDate } from "../../lib/engine/laytime/holidays";
 import { localizeSofEvents, reconcileReads } from "../../lib/pipeline/sof";
@@ -521,6 +521,9 @@ export const marketEmbargoAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
       output = { headline_rate: r.headline_rate, headline_basis: r.headline_basis, disputed: r.disputed, aggregable: r.aggregable };
       break;
     }
+    case "fixtureEventTime":
+      output = { at: fixtureEventTime(p.fixture as Parameters<typeof fixtureEventTime>[0]).toISOString() };
+      break;
     case "nextSubsStatus":
       output = { subs_status: nextSubsStatus(p.current as string | null, p.incoming as string | null) };
       break;

@@ -1,7 +1,7 @@
 {
  "task": "cargo_funnel",
  "version": 1,
- "description": "SOW X3/X9 `cargo-funnel`. The inverse funnel: one owner's ship against the cargo pool. Same contract as X2 and deliberately the same cases where they mirror \u2014 missing data is never a disqualification, every drop names its stage, and the counts reconcile \u2014 because the two directions must not disagree about the same vessel/stem pair. PROVENANCE: derived from the funnel's stated rules, with `now` pinned per case. LIMIT: TCE ranking and the best-price ordering are not scored; this is the feasibility funnel, not the pricing.",
+ "description": "SOW X3/X9 `cargo-funnel`. The inverse funnel: one owner's ship against the cargo pool. Same contract as X2 and deliberately the same cases where they mirror — missing data is never a disqualification, every drop names its stage, and the counts reconcile — because the two directions must not disagree about the same vessel/stem pair. PROVENANCE: derived from the funnel's stated rules, with `now` pinned per case. LIMIT: TCE ranking and the best-price ordering are not scored; this is the feasibility funnel, not the pricing.",
  "min_cases": 3,
  "schema_version": "matching.v2",
  "frozen": false,
@@ -35,7 +35,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X3 baseline pointed the other way: one ship, one stem it can lift, arriving in time. The inverse funnel is the thin-inbox persona's whole case \u2014 an owner with one ship and no cargo book."
+   "note": "X3 baseline pointed the other way: one ship, one stem it can lift, arriving in time. The inverse funnel is the thin-inbox persona's whole case — an owner with one ship and no cargo book."
   },
   {
    "id": "cf-rnd-02-oversized-stem-dropped-at-spec",
@@ -67,7 +67,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "90,000 mt into a 56,000 dwt ship. Dropped at SPEC with the intake it was measured against, not with a bare 'no fit' \u2014 the owner can see the number that excluded them."
+   "note": "90,000 mt into a 56,000 dwt ship. Dropped at SPEC with the intake it was measured against, not with a bare 'no fit' — the owner can see the number that excluded them."
   },
   {
    "id": "cf-rnd-03-expired-laycan-dropped-at-laycan",
@@ -98,7 +98,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "a stem whose cancelling date passed two months before the ship opens. Dropped at LAYCAN, so the stage still names the cause \u2014 spec was never the problem."
+   "note": "a stem whose cancelling date passed two months before the ship opens. Dropped at LAYCAN, so the stage still names the cause — spec was never the problem."
   },
   {
    "id": "cf-tn-01-unstated-gear-does-not-exclude",
@@ -128,7 +128,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "the stem wants gear and the vessel record does not say. Missing data is not a no \u2014 the same rule as the forward funnel, and it has to hold in both directions or the two views disagree about the same pair."
+   "note": "the stem wants gear and the vessel record does not say. Missing data is not a no — the same rule as the forward funnel, and it has to hold in both directions or the two views disagree about the same pair."
   },
   {
    "id": "cf-tn-02-empty-pool-is-not-a-rejection",
@@ -249,7 +249,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "the OWNER's ship has no verified dwt. Whatever the intake check then does, it must not drop stems citing an intake computed from null \u2014 a number derived from missing data is not evidence about the cargo."
+   "note": "the OWNER's ship has no verified dwt. Whatever the intake check then does, it must not drop stems citing an intake computed from null — a number derived from missing data is not evidence about the cargo."
   },
   {
    "id": "cf-adv-03-unroutable-load-port-is-kept",
@@ -277,7 +277,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "a load port our router does not know. Whatever the funnel decides, it must decide it out loud \u2014 a stem removed because of a gap in OUR port table, with no reason attached, is an option the owner never learns existed."
+   "note": "a load port our router does not know. Whatever the funnel decides, it must decide it out loud — a stem removed because of a gap in OUR port table, with no reason attached, is an option the owner never learns existed."
   },
   {
    "id": "cf-adv-04-corrupt-stem-laycan-throws-by-design",
@@ -306,7 +306,97 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "PINS A DELIBERATE INVARIANT, and I initially got this wrong. An unparseable stem laycan THROWS, so one malformed row returns the owner nothing. I first 'fixed' that as the batch-kill the forward funnel had already patched \u2014 then found kimi's explicit test (\"garbage stem dates fail loudly at the door, never silently feasible\") and the consistent rule underneath it: across BOTH funnels the cargo's laycan is load-bearing and throws, while the vessel's open date is soft and is kept with a flag. It is not request-vs-pool, it is cargo-date-vs-vessel-date, and it is theirs to decide. Reverted. The operational concern \u2014 one bad extracted stem 500s /api/matching/cargoes for the whole desk \u2014 is raised in HANDOFF rather than settled by me."
+   "note": "PINS A DELIBERATE INVARIANT, and I initially got this wrong. An unparseable stem laycan THROWS, so one malformed row returns the owner nothing. I first 'fixed' that as the batch-kill the forward funnel had already patched — then found kimi's explicit test (\"garbage stem dates fail loudly at the door, never silently feasible\") and the consistent rule underneath it: across BOTH funnels the cargo's laycan is load-bearing and throws, while the vessel's open date is soft and is kept with a flag. It is not request-vs-pool, it is cargo-date-vs-vessel-date, and it is theirs to decide. Reverted. The operational concern — one bad extracted stem 500s /api/matching/cargoes for the whole desk — is raised in HANDOFF rather than settled by me."
+  },
+  {
+   "id": "cf-adv-05-eta-on-the-cancelling-date-survives",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-07-20\",\"laycan_to\":\"2026-07-26\",\"stem_key\":\"onday\"}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "dropped_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "survivors_n",
+     "dropped_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the ship arrives ON the cancelling date, which is inside it — a date-only laycan_to is END of day. funnel_v2 pins this for the vessel direction; the inverse funnel carries the identical rule and had no case, so removing the end-of-day bump here dropped a liftable stem as 'ETA past laycan' with the gate green."
+  },
+  {
+   "id": "cf-adv-06-stem-exactly-at-intake-fits",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":54500,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"exact\"}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "dropped_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "survivors_n",
+     "dropped_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a stem sized to exactly the ship's intake is the normal shape of a full cargo, not an overload. `>` must not become `>=` — that rejects precisely the best-fitting cargo an owner could take."
+  },
+  {
+   "id": "cf-adv-07-max-age-includes-the-boundary",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"age\",\"max_age_y\":15}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "dropped_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "survivors_n",
+     "dropped_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "'maximum 15 years' includes 15. A 2011-built ship in 2026 is exactly at the limit and qualifies; `>=` would reject a whole year-class of tonnage against every charterer who writes the common requirement."
   }
  ]
 }

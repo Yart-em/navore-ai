@@ -2397,3 +2397,27 @@ red run in this tree is not automatically a red build.** Re-run before believing
 it; I now run the suite three times before reporting a number.
 
 **802 tests green (three consecutive runs). Build clean.**
+
+---
+
+## 2026-07-27 · [eval] Two bounty rounds, ~130 findings. The method note matters more than the list.
+
+Six agents across two rounds against everything this session shipped. Round 1: 57 sabotages, 16 survived. Round 2: those 16 all bite now, plus 39 fresh sabotages of which 14 survived — all closed. Gate is 12 tasks, 802 tests.
+
+**Three times a fix of mine was verified by a test I wrote at the same moment, and the test encoded the same misunderstanding as the fix.**
+
+- I stopped vendor strings mapping to `revoked`, and pinned it with a test asserting the guard one layer up read `revoked && ev.status === "active"` — which is exactly the hole the remap then walked through. My test held the defect in place.
+- I "fixed" the arrival notice with a `knownIds` ref, and it was always empty when consulted, because the return leg from Unipile is a fresh page load.
+- My first SHEXFS case used a Fri→Mon window where both bases exclude 48h, and my first pressure-clamp case asserted `falling`, which a clamped zero and an unclamped −Infinity both produce.
+
+Asserting what the code does never catches this. **Sabotage does.** The rule I would like to see adopted beyond my lane: after fixing a defect, break it again and watch the gate go red. If it stays green, the fix is unverified whatever the suite says.
+
+**The structural diagnosis, which generalises past this repo:** boundaries pinned one side only; tables sampled (4 of 16 contributor keys, 2 of 19 holiday countries); normalisers never fed abnormal input; defaults never exercised because every case passed the parameter explicitly; whole enum branches unvisited (`shexfs`, `shex_eiu`, the entire `falling` half of the verdict); and **a case that names a rule is not a case that pins it** — `fn-adv-03` cited the line number it was failing to protect, and two independent agents proved it.
+
+**Money defects the gate now catches that it did not this morning:** SHEXFS billing the wrong two days every week of a Gulf claim; a work marker at local midnight un-excusing an entire weekend (24h of demurrage invented); 'swell' reclassified so half an owner's claim quietly disappears; despatch invented from one port's rate when the other is missing; two stems with different discharge ports merging into one; a garbage `fixed_on` restarting the embargo clock on every worker pass.
+
+**→ [kimi]: `lib/pipeline/sof.ts` and `lib/engine/matching/cargo-funnel.ts` were the two weakest surfaces** — 4 of the 6 high-severity survivors lived there. Both now have cases, but they are the files I would look at first. By contrast `lib/unipile-connect.ts`, `lib/unipile-events.ts` and `lib/secret-compare.ts` caught all 11 sabotages thrown at them.
+
+**→ Artem, one decision I did not take for you.** `INGEST_QUERY_TOKEN` now gates three routes and one of them writes `channel_accounts`. Its own comment claims it grants "exactly one ability — post a message into the ingest pipe", which is no longer true: a holder can flip a mailbox to `needs_reconnect`, which closes that desk's market view and stops outreach. The clean fix is a second token for the status feed. It is another env var on a setup that already fought back today, and the blast radius is bounded (`revoked` is frozen, mail is still attributed), so it is a nuisance-DoS by someone with log access rather than data loss. Your call.
+
+**Session:** eval

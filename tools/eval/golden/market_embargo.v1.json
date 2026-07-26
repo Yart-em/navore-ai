@@ -1408,6 +1408,58 @@
    },
    "tenant_id": null,
    "note": "every corroboration case carries an IMO, so vesselKey short-circuited and the DWT band was never computed at all — widening it 5,000 → 50,000 passed. 56,732 floors to the 55k band, which is what stops two different ships merging on a shared name."
+  },
+  {
+   "id": "me-adv-40-garbage-fixed-on-falls-back",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"fixtureEventTime\",\"fixture\":{\"fixed_on\":\"TBN\",\"heard_at\":\"2026-03-01T09:00:00Z\"}}",
+   "expected": {
+    "at": "2026-03-01T09:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "'TBN' is what an extractor prints when the fixture date is not stated. Falling through to when we HEARD it keeps the embargo clock honest; returning `new Date()` restarts the clock on every worker pass, so the row never releases and its rate claim is stamped with run time — poisoning the decay weighting that prices every lane."
+  },
+  {
+   "id": "me-tn-20-missing-fixed-on-falls-back",
+   "task": "market_embargo",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"fixtureEventTime\",\"fixture\":{\"fixed_on\":null,\"heard_at\":\"2026-03-01T09:00:00Z\"}}",
+   "expected": {
+    "at": "2026-03-01T09:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "absent and unparseable must behave identically — the distinction is about our data, never about the fixture."
   }
  ]
 }

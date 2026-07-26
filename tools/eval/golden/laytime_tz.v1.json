@@ -1,7 +1,7 @@
 {
  "task": "laytime_tz",
  "version": 1,
- "description": "SOW X7/X9 `laytime-tz`. Port-local calendars, the curated holiday table, and the UU/EIU axis \u2014 the arithmetic that turns an SoF into a demurrage invoice. PROVENANCE: allowed_hours is qty/rate*24 by definition; every used_hours is the wall-clock span minus the excluded days named in the case. Two cases are deliberately PAIRED (UTC vs Pacific/Auckland, port_country vs none) so a green run proves the variable is used rather than that a number came out \u2014 an unpaired timezone case passes whether or not port_tz is read at all. LIMIT: single-port only; reversible laytime across load and discharge is not covered here.",
+ "description": "SOW X7/X9 `laytime-tz`. Port-local calendars, the curated holiday table, and the UU/EIU axis — the arithmetic that turns an SoF into a demurrage invoice. PROVENANCE: allowed_hours is qty/rate*24 by definition; every used_hours is the wall-clock span minus the excluded days named in the case. Two cases are deliberately PAIRED (UTC vs Pacific/Auckland, port_country vs none) so a green run proves the variable is used rather than that a number came out — an unpaired timezone case passes whether or not port_tz is read at all. LIMIT: single-port only; reversible laytime across load and discharge is not covered here.",
  "min_cases": 3,
  "schema_version": "laytime.v2",
  "frozen": false,
@@ -125,7 +125,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X7.1 \u2014 a calendar rule needs a calendar. Without port_tz the engine REFUSES rather than silently assuming UTC; guessing the zone at a Turkish port is a wrong invoice delivered confidently."
+   "note": "X7.1 — a calendar rule needs a calendar. Without port_tz the engine REFUSES rather than silently assuming UTC; guessing the zone at a Turkish port is a wrong invoice delivered confidently."
   },
   {
    "id": "lt-adv-02-the-zone-changes-the-money",
@@ -216,7 +216,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "2026-06-02 is a TUESDAY and Italy's Republic Day \u2014 deliberately a weekday, so the holiday is isolated from any weekend. A holiday case landing on a Saturday would pass whether or not holidays work at all."
+   "note": "2026-06-02 is a TUESDAY and Italy's Republic Day — deliberately a weekday, so the holiday is isolated from any weekend. A holiday case landing on a Saturday would pass whether or not holidays work at all."
   },
   {
    "id": "lt-tn-01-no-country-no-holiday",
@@ -300,7 +300,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "SHINC means every hour counts. A port_country on a SHINC fixture must not quietly start deducting \u2014 the basis decides, not the metadata."
+   "note": "SHINC means every hour counts. A port_country on a SHINC fixture must not quietly start deducting — the basis decides, not the metadata."
   },
   {
    "id": "lt-adv-03-uu-refuses-without-evidence",
@@ -328,7 +328,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X7.2 \u2014 'unless used' asks whether work happened, and a SoF with no work events cannot answer. Falling back to the SHEX answer would silently bill the EIU number on a UU charter."
+   "note": "X7.2 — 'unless used' asks whether work happened, and a SoF with no work events cannot answer. Falling back to the SHEX answer would silently bill the EIU number on a UU charter."
   },
   {
    "id": "lt-rnd-07-uu-counts-the-day-worked",
@@ -491,7 +491,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "SHEXFS is the GULF weekend \u2014 FRIDAY and Saturday. Window Fri 00:00 \u2192 Sun 00:00: both days are excluded, so nothing counts. There were zero shexfs cases and a bounty flipped the pair to Sat/Sun with the gate green \u2014 on a Gulf charter that bills the wrong two days every week. The window is chosen so the two bases DIFFER: over Fri\u2192Mon they both exclude 48h and the case would have proved nothing, which is the mistake I made writing it the first time."
+   "note": "SHEXFS is the GULF weekend — FRIDAY and Saturday. Window Fri 00:00 → Sun 00:00: both days are excluded, so nothing counts. There were zero shexfs cases and a bounty flipped the pair to Sat/Sun with the gate green — on a Gulf charter that bills the wrong two days every week. The window is chosen so the two bases DIFFER: over Fri→Mon they both exclude 48h and the case would have proved nothing, which is the mistake I made writing it the first time."
   },
   {
    "id": "lt-rnd-10-shex-on-the-same-days",
@@ -546,7 +546,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "EIU means 'even if used': the Saturday work does NOT make the weekend count. The identical SoF under shex_uu excludes 24h instead of 48 \u2014 one clause, one day of demurrage, and the set previously scored the UU side only."
+   "note": "EIU means 'even if used': the Saturday work does NOT make the weekend count. The identical SoF under shex_uu excludes 24h instead of 48 — one clause, one day of demurrage, and the set previously scored the UU side only."
   },
   {
    "id": "lt-rnd-11-holiday-brazil",
@@ -572,7 +572,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "Brazilian Independence Day. The table has 19 countries and the set pinned two of them, so emptying BR's list left the gate green \u2014 a Santos SHEX claim would count four national holidays as laytime."
+   "note": "Brazilian Independence Day. The table has 19 countries and the set pinned two of them, so emptying BR's list left the gate green — a Santos SHEX claim would count four national holidays as laytime."
   },
   {
    "id": "lt-rnd-12-holiday-japan",
@@ -598,7 +598,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "a second uncovered country, chosen because JP's dates share no month-day with GB/US/BR \u2014 a per-country list that had quietly become shared would show up here."
+   "note": "a second uncovered country, chosen because JP's dates share no month-day with GB/US/BR — a per-country list that had quietly become shared would show up here."
   },
   {
    "id": "lt-adv-06-holiday-lists-are-not-shared",
@@ -625,6 +625,86 @@
    },
    "tenant_id": null,
    "note": "Brazil's national day is an ordinary Monday in Britain. Paired with the case above, this is what proves the table is keyed by country rather than by date."
+  },
+  {
+   "id": "lt-adv-07-uu-marker-at-midnight-marks-one-day",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex_uu\",\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":36000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"commenced\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-15T00:00:00Z\",\"type\":\"commenced\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-17T00:00:00Z\",\"type\":\"completed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}}",
+   "expected": {
+    "used_hours": 72,
+    "excluded_hours": 24
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a work marker printed at exactly local midnight belongs to ONE day. A closed window (`t <= day.toMs`) marks both adjacent days as worked, so a Sunday 00:00 entry also un-excuses the Saturday — 24 hours of demurrage invented against the charterer. The engine already carries a fix comment for this; nothing pinned it."
+  },
+  {
+   "id": "lt-adv-08-swell-is-weather",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"wwd\":false,\"nor_tendered_at\":\"2026-03-10T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"commenced\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-11T00:00:00Z\",\"type\":\"interruption_start\",\"note\":\"heavy swell at berth\",\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-11T12:00:00Z\",\"type\":\"interruption_end\",\"note\":\"heavy swell at berth\",\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-14T00:00:00Z\",\"type\":\"completed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}}",
+   "expected": {
+    "used_hours": 96
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "'heavy swell' is WEATHER, and this charter is not weather-working — so the stoppage counts and the owner keeps the full claim. Drop `swell` from the classifier and it becomes an `other` interruption that deducts anyway: 96h to 84h, half the demurrage, quietly."
+  },
+  {
+   "id": "lt-rnd-13-swell-does-deduct-on-wwd",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"wwd\":true,\"nor_tendered_at\":\"2026-03-10T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"commenced\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-11T00:00:00Z\",\"type\":\"interruption_start\",\"note\":\"heavy swell at berth\",\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-11T12:00:00Z\",\"type\":\"interruption_end\",\"note\":\"heavy swell at berth\",\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-14T00:00:00Z\",\"type\":\"completed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}}",
+   "expected": {
+    "used_hours": 84
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the same swell on a WEATHER-WORKING charter does deduct. The pair is what proves the classifier reads the note AND the clause — either case alone passes if one of the two is ignored."
   }
  ]
 }
