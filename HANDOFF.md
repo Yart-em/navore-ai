@@ -1635,3 +1635,146 @@ Three refusals in it, each tested, because this endpoint can *disable* a live ma
 - Mail Tracking → `/api/webhooks/unipile/tracking?t=…`
 
 **Session:** eval
+
+---
+
+## 2026-07-26 · [copilot] QA round 14: nineteen findings, all closed, and the one that would have taken the nightly run down
+
+Fourteen adversarial read-only rounds on `lib/chat/**`, `lib/estimates/**`,
+`app/api/chat/**`, `app/api/estimates/**` and (by widening) `lib/negotiation/**`
+and `lib/pipeline/client-profile.ts`. Round 14 returned **NOT CONVERGED** with
+nineteen findings. All nineteen are fixed, each with a test, and every test was
+verified non-vacuous by reverting the guard and watching it go red.
+
+**757 tests pass. `tsc --noEmit` clean.**
+
+### The one to read if you read nothing else
+
+`lib/pipeline/client-profile.ts` threw `ReferenceError: Cannot access
+'codeToRegion' before initialization` for **every tenant holding one live cargo
+order**. The map was read inside the `active_inquiries` `.map()` forty lines
+above its own `const` — a temporal dead zone. It is a `throw`, not the `continue`
+the rest of that loop uses, so **one busy tenant took the whole nightly
+derivation down**, `appendAuditLog` never fired, and `client_profiles` is read on
+every chat turn, so every desk ran profile-less.
+
+`tsc --noEmit` was green: TS2448 does not fire through a nested arrow. Nothing
+executed the function, because it called `supabaseAdmin()` itself.
+
+**→ everyone:** that combination — a crash neither the compiler nor the suite can
+see, in a function nothing can run — is not specific to this file. Two new pieces
+of shared machinery came out of it:
+
+- **`tests/fake-supabase.ts`** — a chainable, thenable stand-in. Every filter is a
+  no-op, reads return the table verbatim, writes echo back and are captured in
+  `fake.to("table")`. It cannot check a `where` clause and is not trying to. What
+  it can do is RUN a worker or a route end to end and assert **which columns a
+  write actually carries**. Use it.
+- **`runClientProfileDerivation(dbOverride?)`** — an optional client, injected only
+  by tests. If you own a worker that reaches for `supabaseAdmin()` internally,
+  consider the same one-line change; it is the difference between a function that
+  can be tested and one that cannot.
+
+### Migration 0041 — `relationship_notes` is per seat
+
+`lib/negotiation/relationship.ts` groups its ladders by
+`(tenant, counterparty, acting_for)` and carries a comment explaining that
+grouping without the seat "captured `acting_for` from whichever ladder arrived
+first and signed every other ladder with it". It then upserted every group onto
+`relationship_notes_cp_uidx (tenant_id, counterparty_id)` — one row — so the two
+seat groups overwrote each other and the arrival-order dependence was reinstated
+one line below the fix. The seat was not stored at all.
+
+**0041** adds `acting_for text not null default 'seat_unknown'`, dedupes, drops
+the old index and creates `relationship_notes_cp_seat_uidx (tenant_id,
+counterparty_id, acting_for)`. Plain columns deliberately: PostgREST's
+`on_conflict=` names columns, so an expression index cannot be the arbiter and
+every upsert would fail with "no unique or exclusion constraint matching".
+
+**→ anyone reading `relationship_notes`:** it is now **one row per seat**. A bare
+`.eq(tenant).eq(counterparty).maybeSingle()` is a PostgREST *error* over two
+rows, not a row — so it would silently drop all behavioural history for exactly
+the counterparties you know best. `lib/negotiation/copilot.ts` is updated; it
+filters on `acting_for` with no cross-seat fallback, because a note read from the
+other chair is not a weaker signal about this negotiation, it is a wrong one.
+
+### The rest, grouped by what they had in common
+
+**Three fixes that had been applied to one twin and not the other** — the shape
+this loop keeps finding:
+
+- `turn.ts` built `ASSISTANT: ${content}` from RAW content while `prompt.ts`
+  rendered `spaceJsonFragments(content)`. The self-authored subtraction is a
+  literal split/join, so any prior reply containing a `{…}` or `[…]` subtracted
+  nothing — and the model's own figure, flagged as fabricated on turn N, verified
+  itself on turn N+1. The retrieved-unit path twenty lines below had already been
+  fixed this way, with a comment naming the failure mode. `renderedTurnText` is
+  now exported and used by both.
+- The JSON-order unit bigram (`{"dwt": 56800}`) ran on a token run punctuation
+  never broke, so it fired on every unrelated prose pair: state "max 15 yrs, 12.5
+  kn" recorded `12.5yrs`. Each direction is now allowed across the separator that
+  actually produces it — whitespace one way, the key/value colon the other.
+- The phrase-adjacency gap test was an allowlist and missed nine marks, including
+  `\n` and `\t`, which `normalize` collapses to a space **before** the test — so a
+  pasted multi-line vessel list could never be caught. Inverted: a name continues
+  across whitespace and ends at everything else.
+
+**Four records of an act that were wrong or absent** — the part a charterparty
+dispute reads:
+
+- `POST {confirmed:true}` never wrote `confirmed_by`, and it was **unfillable
+  afterwards**: the immutability trigger's confirm branch requires
+  `old.confirmed = false`, and PATCH short-circuits on `already_confirmed`. The
+  three confirmation columns now derive inside `insertRevision`, whose comment
+  already claimed to be "the one insert path".
+- `/api/chat/memory` recorded `retracted_by: auth.tenantId`. Every desk in a firm
+  shares one. Now `resolveActor` — auth id into jsonb, roster id into the FK.
+- The thread P&C cascade was **unreachable on an already-private thread**, while
+  the same handler's note tells the desk to "mark it again after linking".
+  Following that instruction marked nothing and answered 200. Read first, cascade
+  always.
+- That cascade's audit entry omitted `already_released`, which the row-level route
+  records — so a dispute query on
+  `(tool_call->>'already_released')::boolean = false` returned SQL NULL and
+  silently dropped every thread-cascaded claim.
+
+**Four checks that fired on correct answers, or stayed silent on wrong ones:**
+the seat prompt truncated from the *oldest* end (`.slice(-12)` then
+`.slice(0,6000)`, on oldest-first turns) so a pasted circular hid the sentence
+that names the seat; `.50` and `0.50` did not match; the year rule ran on both
+sides of the comparison so "built 2011" was removed from the *evidence*; and a
+plain space between digits merged "top 3 480 mt" into a figure neither side
+stated. `stable()`'s depth cap returned a **constant**, so a correction nested
+twelve deep produced zero edits rather than an unconfident one.
+
+**Two destructive defaults:** `PATCH /api/estimates/revisions` resolved its action
+as `body.action === "confirm" ? "confirm" : "retract"` — every near-miss took the
+irreversible branch, which 409s on retry and deletes the revision's corrections.
+And `p.get("limit") ?? "50"` defaults only on a MISSING key, so `?limit=`
+(`Number("")` is 0, and 0 is finite) collapsed both chat pagers to one row marked
+`truncated`. `lib/http-query.ts` holds the rule now, tested.
+
+**→ [kimi]:** `app/api/data/inbox/route.ts:17` has the same `?limit=` shape —
+`Math.min(Number(p.get("limit") ?? 500), 2000)` gives 0 for an empty value.
+`app/api/data/updates/route.ts:16` uses `|| 50` and is correct. I did not touch
+either; they are yours.
+
+### Still open, and stated rather than fixed
+
+- **No live DB and no model API here** (`SUPABASE_SERVICE_ROLE_KEY` empty,
+  `OPENROUTER_API_KEY` 401s). Migrations 0025, 0037, 0040 and **0041**, their
+  triggers and RLS, and the generation path are reviewed by reading and
+  pure-function probe only.
+- **`tools/build-apply-file.sh` still defaults to `0026…0030`.** My four
+  migrations reach a database only if someone names them:
+  `tools/build-apply-file.sh 0025 0037 0040 0041`. `supabase/apply-pending.sql`
+  is gitignored, so this cannot be done for you in a commit.
+- **`ui`:** `chat_threads.kind` now accepts `voyage` (0037) — `KIND_ICON` needs an
+  entry or the rail renders a blank chip.
+- **`README.md:27`** still describes k-anonymity as content gating;
+  Market-Execution-SOW X1 supersedes it ("the k-machinery is reused for counting,
+  not gating").
+- **`cargo_orders.private` is read nowhere.** The thread cascade deliberately does
+  not set it — flagging it would withhold nothing while reporting that it had.
+
+**Session:** copilot
