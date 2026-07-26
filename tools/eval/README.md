@@ -129,3 +129,20 @@ LLM eval (nightly, non-blocking) from the canary subset (live, blocking).
   the join-by-text — that is a migration for the pipeline session to own.
 - No live-model adapter is shipped. Recordings or a wired adapter are required for
   the three LLM tasks.
+
+## The live canary (`--live`)
+
+`npx tsx tools/eval/run.ts --task extraction_bulk --live` calls the real model
+through `extractFactsFromText` — the pipeline's own DB-free export, not a copy of
+its prompt. This is the only command in the harness that answers SOW D1 ("did
+*their* model change under us"); everything else answers "did *our* change break
+it". It needs `OPENROUTER_API_KEY` and it refuses to fall back to replay without
+one, because a canary that quietly became a replay still reports green.
+
+It cannot be combined with `--reference-only`: reference tasks have no model in
+them, so such a run would spend nothing and prove nothing.
+
+To use it as a drift check rather than a one-off: record a baseline
+(`--live` writes an artifact to `tools/eval/runs/`), then compare a later live
+run against it with `--compare <baseline.jsonl> <new.jsonl>`, which reports the
+McNemar paired test over the cases both runs scored.

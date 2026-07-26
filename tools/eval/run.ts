@@ -13,6 +13,7 @@ import { aggregate, canaryTokenLeak, gate } from "./aggregate";
 import { gatingCases, loadSet } from "./loader";
 import { SCORERS } from "./scorers";
 import {
+  LIVE_ADAPTERS,
   anonymizerAdapter, corroborationAdapter, factMergeAdapter, replayAdapter,
   resolutionAdapter, textChunkingAdapter, textExtractionAdapter,
 } from "./adapters";
@@ -253,6 +254,20 @@ async function main() {
   // workflow file, so a task that gains a reference adapter is gated the day it
   // lands instead of the day someone remembers to edit CI.
   const referenceOnly = has("reference-only");
+  const live = has("live");
+  if (referenceOnly && live) {
+    console.error(
+      "\n--reference-only cannot be combined with --live: reference tasks have no model in them, " +
+        "so the run would spend nothing and prove nothing about model drift.",
+    );
+    process.exit(2);
+  }
+  if (live && !process.env.OPENROUTER_API_KEY) {
+    // Fail loudly rather than quietly replaying: a canary that silently became
+    // a replay is worse than no canary, because the dashboard still says green.
+    console.error("\n--live needs OPENROUTER_API_KEY. Refusing to fall back to replay.");
+    process.exit(2);
+  }
   const only = arg("task") as Task | undefined;
   if (referenceOnly && only && !REFERENCE_TASKS.includes(only)) {
     console.error(
@@ -289,10 +304,21 @@ async function main() {
     // system under test is shipped code. Replaying a JSON file while CI believes
     // it exercised resolve.ts/anonymize.ts is a false green.
     const reference = referenceAdapterFor(task);
-    const adapter = reference ?? (recorded ? replayAdapter(recorded) : undefined);
+    /*
+     * --live: call the real model. This is the drift canary and the ONLY thing
+     * that answers SOW D1 — replay answers "did our change break it", never
+     * "did their model change under us". Opt-in because it costs money and
+     * needs a key; a reference task never uses it, because for those the
+     * shipped code IS the system under test.
+     */
+    const liveAdapter = live && !reference ? LIVE_ADAPTERS[task] : undefined;
+    if (live && !reference && !liveAdapter) {
+      console.log(`\n  note  ${task} has no live adapter — falling back to --recorded if supplied.`);
+    }
+    const adapter = reference ?? liveAdapter ?? (recorded ? replayAdapter(recorded) : undefined);
     if (!adapter) {
       console.log(
-        `\nSKIP  ${task} — needs model output. Pass --recorded <file.json> (map of case_id → output) or wire a live adapter.`,
+        `\nSKIP  ${task} — needs model output. Pass --recorded <file.json> (map of case_id → output), --live, or wire a live adapter.`,
       );
       skipped.push(task);
       continue;
@@ -313,7 +339,7 @@ async function main() {
       adapter,
       // Provenance follows the adapter that actually ran, not the flag that was
       // passed: a reference task is never "replay" even when --recorded is set.
-      modelId: reference ? `${task}-reference` : "replay",
+      modelId: reference ? `${task}-reference` : adapter === liveAdapter ? "live" : "replay",
       canary: has("canary"),
       canarySize: arg("canary-size") ? Number(arg("canary-size")) : undefined,
     });

@@ -917,3 +917,26 @@ test("the CI gate now covers six tasks, all backed by exported shipped code", as
     assert.ok(REFERENCE_TASKS.includes(t), `${t} must be gated`);
   }
 });
+
+test("the live canary cannot silently become a replay", () => {
+  // SOW D1: replay says "did our change break it", only a live call says "did
+  // their model change under us". A --live run that quietly fell back to replay
+  // would leave that risk unmitigated while the dashboard stayed green — which
+  // is worse than having no canary, because nobody goes looking.
+  const src = readFileSync(new URL("../tools/eval/run.ts", import.meta.url), "utf8");
+  assert.match(src, /--live needs OPENROUTER_API_KEY\. Refusing to fall back to replay/);
+  assert.match(src, /--reference-only cannot be combined with --live/);
+  // Provenance must name what actually ran; "replay" on a live run would make
+  // every recorded baseline uncomparable.
+  assert.match(src, /adapter === liveAdapter \? "live" : "replay"/);
+});
+
+test("the live extraction adapter calls the pipeline's own function", () => {
+  // The recurring defect in this file's history: an adapter that re-implements
+  // the prompt scores a fiction. The live path must import extract.ts's export.
+  const src = readFileSync(new URL("../tools/eval/adapters.ts", import.meta.url), "utf8");
+  assert.match(src, /import \{[^}]*extractFactsFromText[^}]*\} from "\.\.\/\.\.\/lib\/pipeline\/extract"/s);
+  assert.match(src, /await extractFactsFromText\(c\.input_text, "extraction_bulk"\)/);
+  // No prompt of its own anywhere in the harness.
+  assert.doesNotMatch(src, /system:\s*["`]/, "the harness must never carry its own prompt");
+});
