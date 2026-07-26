@@ -12,7 +12,16 @@ const fixture = (() => {
   const t0 = Date.parse("2026-07-01T00:00:00Z") / 1000;
   const ts = Array.from({ length: 20 }, (_, i) => t0 + i * DAY);
   const closes = ts.map((_, i) => (i === 12 ? null : 70 + i * 0.5));
-  return { chart: { result: [{ timestamp: ts, indicators: { quote: [{ close: closes }] } }] };
+  return {
+    chart: {
+      result: [
+        {
+          timestamp: ts,
+          indicators: { quote: [{ close: closes }] },
+        },
+      ],
+    },
+  };
 })();
 
 test("chart JSON parses to dated closes, nulls dropped", () => {
