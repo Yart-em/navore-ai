@@ -700,3 +700,26 @@ This is the tenant-level two-plane architecture recursed one level down: a desk-
 | UI disclosure: every sibling-derived line visibly marked as such | **`ui`** — a hint the desk cannot distinguish from its own sourced fact is worse than no hint, for the same reason provenance chips exist |
 
 **Sequencing:** `desk_id` attribution first (nothing else is possible without it) → coarsening unit + its tests → two-lane retrieval → toggle + RLS → UI marking. **Until the toggle ships, Layer 2 stays off**; today's behaviour (one shared firm-wide picture, no sibling hints) is the safe default and should remain the shipped behaviour.
+
+**2026-07-26 — [ui] Desk visibility: the GATE is shipped (`0027_desk_visibility.sql`, ⚠️ needs applying with 0026). The coarsening unit is REASSIGNED TO `kimi` by Artem — requirements below, not code.**
+
+**Shipped by `ui` (my half of the split):**
+- `desk_visibility` table: one row per READER desk — `sibling_layer boolean not null default false`, `min_rows smallint default 5`, plus `enabled_by` / `enabled_reason` so opting in is *recorded*, never inferred.
+- RLS: tenant may SELECT its own desks' settings (so the UI can show them); **`revoke insert/update/delete from anon, authenticated`** — enabling Layer 2 must go through the admin route's owner check and cannot be done straight through PostgREST. Same lesson as 0026: RLS scopes rows, grants scope writes.
+- `desk_sees_siblings(uuid) → boolean`, **absent row = FALSE**. A function, not a raw join, so there is exactly ONE definition of "may this desk see sibling signals" in the system.
+- Ships the gate BEFORE the feature deliberately: the safe default now lives in the database rather than in someone's memory, and the retrieval half has something to ask when it arrives.
+
+**→ `kimi`: the coarsening function + its floor, as a pure tested unit.** I had drafted this before Artem reassigned it; I have taken it out of the repo rather than leave it in a lane I do not own. Draft available if wanted, but these are the requirements that matter — they are the reasoning, not the syntax:
+
+1. **PURE and single.** No I/O, no clock read inside (inject `now`). **There must be exactly one of these in the codebase** — two copies of a confidentiality rule drift, and the copy that drifts is the one that leaks.
+2. **Return NOTHING when the floor is not met.** Emitting null is the safe direction: a desk learning nothing is correct; a desk learning a sibling's exact position is a leak that cannot be undone. Hard-floor at ≥2 rows regardless of what `min_rows` is configured to.
+3. **Bands, never points.** A cluster of near-identical values must still widen (suggest ≥±3% of the midpoint), or "$33.00–33.00" hands over the number you were hiding.
+4. **One cell, one unit, one currency per signal.** Mixing them lets a desk *difference two signals and recover a single row* — the classic aggregation attack.
+5. **Coarse recency** ("this week"), never a timestamp — a timestamp plus a cell is often a unique key.
+6. **The output must NOT claim anonymity.** Within a 2–5 desk firm nothing is truly anonymous; cross-tenant k≥3 does not transfer. Suggested label: *"from elsewhere in your firm · de-identified, not quotable"*. Honest; "anonymous" would not be.
+7. **A boundary assertion** that throws if `counterparty` / `vessel_name` / `imo` / `desk_id` / `tenant_id` survives into an outbound payload. Retrieval should never hand raw rows onward, but this failure is silent when it happens and expensive when it ships.
+8. **Tests must include the attack, not just the happy path**: two-signal differencing, a below-floor set returning null, a single-row set, identical values, and mixed cells/currencies rejected.
+
+**Reminder for whoever wires retrieval (`copilot`): coarsen BEFORE the context window, never at render.** Raw sibling values in the prompt plus an instruction to "only hint" is not a boundary, it is a request.
+
+**Still blocked on attribution:** the deal tables carry no `desk_id`, so nothing above can actually run yet. That remains the first domino.
