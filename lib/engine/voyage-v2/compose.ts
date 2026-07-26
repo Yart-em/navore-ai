@@ -5,7 +5,7 @@
 
 import { ENGINE_VERSION } from "./types";
 import type { EstimateInput } from "./types";
-import { cash, intake, modes, runMode, sensitivityGrid, sweep } from "./engine";
+import { cash, ciiScore, intake, modes, runMode, sensitivityGrid, sweep } from "./engine";
 import { resolveLegs } from "./route";
 import type { ResolvedInput } from "./route";
 import { priceCanal, type CanalPackage } from "./canal-tariffs";
@@ -126,6 +126,7 @@ export function estimate(
       rate: opts.fx,
     };
   }
+  const sweepResult = sweep(resolved.input);
   return {
     engine_version: ENGINE_VERSION,
     graph_version: resolved.input.route.graph_version,
@@ -135,7 +136,8 @@ export function estimate(
     fx: fxBlock,
     modes: m,
     intake: intake(resolved.input),
-    sweep: sweep(resolved.input),
+    sweep: sweepResult,
+    cii: ciiScore(resolved.input, runF),
     sensitivity: sensitivityGrid(resolved.input),
     cash: cash(resolved.input, runF, m.F),
   };

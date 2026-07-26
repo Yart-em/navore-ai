@@ -205,13 +205,17 @@ export function exps(st: EstimateInput): { bal: number; lad: number } {
 }
 
 /** S13 optimal-speed sweep — the charterer's lever. */
-export function sweep(st: EstimateInput): { pts: SweepPoint[]; best: SweepPoint } {
+export function sweep(st: EstimateInput): { pts: SweepPoint[]; best: SweepPoint; capped_by_epl: boolean } {
   const E = exps(st);
   const out: SweepPoint[] = [];
   const base = st.m.ladKnF;
   const bb = st.m.balKnF;
   const off = bb - base;
-  for (let kn = 9.5; kn <= 15.01; kn += 0.25) {
+  // EPL/SPL cap (spec S13, 2026): a "full speed" above the warranted maximum
+  // is not attainable and must not be estimated.
+  const knMax = st.v.epl_kn_max != null && st.v.epl_kn_max > 0 ? Math.min(15, st.v.epl_kn_max) : 15;
+  const capped_by_epl = knMax < Math.min(15, base);
+  for (let kn = 9.5; kn <= knMax + 1e-9; kn += 0.25) {
     const bk = kn + off;
     const sp: SpeedPair = {
       balKn: bk,
@@ -225,7 +229,54 @@ export function sweep(st: EstimateInput): { pts: SweepPoint[]; best: SweepPoint 
   }
   let bestI = 0;
   for (let i = 1; i < out.length; i++) if (out[i].result > out[bestI].result) bestI = i;
-  return { pts: out, best: out[bestI] };
+  return { pts: out, best: out[bestI], capped_by_epl };
+}
+
+/**
+ * Voyage carbon intensity vs the vessel's CII plan (spec S13, 2026).
+ * attained = voyage CO2 (g) / (dwt × nm); boundaries from the IMO bulk-carrier
+ * formula required = a·capacity^(-c) with 2026 z-reduction, rated on the IMO
+ * d-ratios. Documented approximation, flagged assumed — the desk's CII plan
+ * number replaces it.
+ */
+export interface CiiResult {
+  attained_g_tnm: number;
+  required_g_tnm: number;
+  band: "A" | "B" | "C" | "D" | "E";
+  degrades_required: boolean | null;
+  note: string;
+}
+
+const CII_A = 4745;
+const CII_C = 0.622;
+const CII_Z_2026 = 0.89; // 2026 reduction factor (11% below 2019 reference)
+const D_RATIOS = [0.83, 0.94, 1.06, 1.18];
+
+export function ciiScore(st: EstimateInput, R: RunResult): CiiResult | null {
+  const nm = R.legs.reduce((a, l) => a + l.d * 24 * l.kn, 0);
+  if (!(nm > 0) || !(st.v.dwt > 0)) return null;
+  // CII is total-fuel CO2, NOT the ETS-scoped share (R.co2) — different metrics.
+  const co2_g = (R.fo * 3.114 + R.mgo * 3.206) * 1_000_000;
+  const attained = co2_g / (st.v.dwt * nm);
+  const required = CII_A * Math.pow(st.v.dwt, -CII_C) * CII_Z_2026;
+  const band: CiiResult["band"] =
+    attained <= required * D_RATIOS[0] ? "A"
+    : attained <= required * D_RATIOS[1] ? "B"
+    : attained <= required * D_RATIOS[2] ? "C"
+    : attained <= required * D_RATIOS[3] ? "D"
+    : "E";
+  const BAND_RANK = { A: 0, B: 1, C: 2, D: 3, E: 4 } as const;
+  const degrades = st.v.cii_required_band != null ? BAND_RANK[band] > BAND_RANK[st.v.cii_required_band] : null;
+  return {
+    attained_g_tnm: Math.round(attained * 1000) / 1000,
+    required_g_tnm: Math.round(required * 1000) / 1000,
+    band,
+    degrades_required: degrades,
+    note:
+      (degrades === true
+        ? `voyage rates ${band}, outside the required ${st.v.cii_required_band} band — BIMCO CII clauses let parties adjust speed for compliance; the sweep's constrained alternative applies`
+        : `attained vs required CII (IMO bulk-carrier formula, 2026 z-factor — approximation, flagged assumed)`),
+  };
 }
 
 /**

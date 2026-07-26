@@ -57,6 +57,18 @@ export interface Vessel {
    * assumed whenever set below salt water.
    */
   waterDensity?: number;
+  /**
+   * Warranted maximum speed under the engine power limitation (EPL/SPL), kn
+   * (spec S13, 2026 reality). A "full speed" above this is not attainable and
+   * must not be estimated — the sweep caps at it and says so.
+   */
+  epl_kn_max?: number;
+  /**
+   * The CII rating band the vessel must stay inside this year (BIMCO CII
+   * clauses let parties adjust speed for compliance). When the estimated
+   * voyage would push the annual rating out of it, the estimate flags it.
+   */
+  cii_required_band?: "A" | "B" | "C" | "D" | "E";
 }
 
 /** Speed/consumption matrix: two quoted points per condition (§2.1, S13). */
