@@ -2,26 +2,49 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
-import { Empty, ErrorBanner, Figure } from "./Primitives";
+import { Empty, ErrorBanner, Figure, WrongTap } from "./Primitives";
 import { api, ApiError } from "@/lib/ui/client";
 import { fmtNum } from "@/lib/ui/format";
 
 /**
- * The chat surface (SOW F12). One honest constraint drives its shape:
- * `POST /api/chat/turn` appends the user's message and returns the ASSEMBLED
- * CONTEXT + memory state — it does not generate an assistant reply (no model
- * call exists in `lib/chat/turn.ts` yet). So this view renders what the system
- * actually did: the memory it assembled, what it kept, what it elided, and the
- * constraints it is holding. It does NOT fabricate an answer.
+ * The chat surface (SOW F12).
  *
- * When the backend starts returning an assistant message, `renderTurn` gains a
- * branch — nothing else here changes.
+ * `POST /api/chat/turn` now returns BOTH an assistant reply and the assembled
+ * memory, so a turn renders as two things: the answer, and — beneath it — what
+ * the system actually had in hand when it answered (what was admitted, what was
+ * elided, the constraints it is holding). The card is not debug output; on a
+ * surface that promises every number carries its provenance, the desk should be
+ * able to see the material behind the prose without leaving the thread.
+ *
+ * `reply` is nullable by contract: when generation is unavailable the card
+ * alone renders, so the surface degrades instead of breaking. That was the only
+ * state this view could show before the model call shipped.
  */
 
 interface Layer { name: string; cap_tokens: number; used_tokens: number; admitted: number; elided: number }
+
+/**
+ * The assistant turn. Null when generation was unavailable — the assembly card
+ * is the fallback, so a missing reply degrades the surface instead of breaking
+ * it (`lib/chat/turn.ts` states the same contract from the other side).
+ */
+interface Reply {
+  text: string;
+  cited_ids: string[];
+  asked: string | null;
+  model_id: string;
+  latency_ms: number;
+  /** Figures the model stated that were NOT in its context — invented. */
+  unverified_numbers: string[];
+  /** Digits present in context but as a different KIND of number. */
+  unit_mismatched_numbers: string[];
+}
+
 interface TurnResult {
   status: string;
   message_id: string;
+  reply: Reply | null;
+  assistant_message_id: string | null;
   context: {
     assembler_version: string;
     budget_tokens: number;
@@ -142,7 +165,10 @@ export function ThreadView({
                     <Icon name="shield" /> <span>{t.error}</span>
                   </div>
                 ) : t.result ? (
-                  <AssemblyCard result={t.result} onFlag={onFlag} />
+                  <>
+                    {t.result.reply ? <ReplyTurn reply={t.result.reply} onFlag={onFlag} /> : null}
+                    <AssemblyCard result={t.result} onFlag={onFlag} />
+                  </>
                 ) : (
                   <div className="turn-ai" style={{ color: "var(--ink-meta)" }}>assembling context…</div>
                 )}
@@ -182,6 +208,59 @@ export function ThreadView({
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * The assistant's answer.
+ *
+ * The two number arrays are the reason this is not just `<p>{text}</p>`. The
+ * backend checks every figure in the prose against the context it was given:
+ * `unverified_numbers` are figures that were NOT there — invented — and
+ * `unit_mismatched_numbers` are digits that appear in context as a different
+ * kind of number (a distance quoted as a day rate). Both are computed server
+ * side and would otherwise reach the desk buried in `warnings`. On a surface
+ * whose entire promise is that every number carries its provenance, an
+ * unsourced figure has to be marked ON the answer, not footnoted.
+ */
+function ReplyTurn({ reply, onFlag }: { reply: Reply; onFlag: (s: string) => void }) {
+  const invented = reply.unverified_numbers ?? [];
+  const mismatched = reply.unit_mismatched_numbers ?? [];
+  return (
+    <div className="turn-ai rise">
+      {reply.text}
+      {reply.asked ? (
+        <div className="note" style={{ marginTop: 10 }}>
+          <b>Asked:</b> {reply.asked}
+        </div>
+      ) : null}
+
+      {invented.length > 0 || mismatched.length > 0 ? (
+        <div className="banner err" role="alert" style={{ borderRadius: 10, marginTop: 12, display: "block" }}>
+          {invented.length > 0 ? (
+            <div>
+              <b>{invented.length} figure{invented.length === 1 ? "" : "s"} not in the source material:</b>{" "}
+              <span className="num">{invented.join(", ")}</span> — treat as unsourced, do not quote onward.
+            </div>
+          ) : null}
+          {mismatched.length > 0 ? (
+            <div style={{ marginTop: invented.length ? 6 : 0 }}>
+              <b>{mismatched.length} figure{mismatched.length === 1 ? "" : "s"} may be the wrong kind of number:</b>{" "}
+              <span className="num">{mismatched.join(", ")}</span> — the digits appear in context, but as something else.
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10, alignItems: "center" }}>
+        <span className="chip" title="the typed rows this answer was built from">
+          {reply.cited_ids.length} cited
+        </span>
+        <span className="chip">{reply.model_id}</span>
+        <span className="chip">{fmtNum(reply.latency_ms)} ms</span>
+        <WrongTap subject="this answer" onFlag={onFlag} />
+      </div>
+    </div>
   );
 }
 
