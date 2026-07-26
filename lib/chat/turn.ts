@@ -17,6 +17,7 @@ import {
   SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
   renderProfileDigest, renderStateUnits, renderTurnUnits,
 } from "./prompt";
+import { generateReply, type AssistantReply } from "./reply";
 import {
   appendMessage, getThread, loadBacklogSince, loadOutcomes, loadRecentTurns,
   loadState, loadTurnsByIds, recordAssembly, saveState, type TurnCursor,
@@ -24,14 +25,23 @@ import {
 import type { AssembledContext, ChatMessage, ClientProfileDigest, ThreadState } from "./types";
 
 /**
- * How many of the most recent turns stay verbatim and are never compacted.
+ * How many recent EXCHANGES stay verbatim and are never compacted.
  *
  * Compaction is lossy about *phrasing* even when it is lossless about
  * obligations, and the last few turns are where phrasing still carries meaning
  * ("no, the other one"). Anything older has had its obligations extracted and
  * is better served by typed state.
+ *
+ * Counted in EXCHANGES rather than messages because the transcript now
+ * alternates. When the assistant reply was added, a flat 6-message tail
+ * silently became 3 user turns plus 3 replies — halving the desk's own recent
+ * words without anything appearing to change. An exchange is a user turn and
+ * its answer, which is what "the last few turns" was always meant to mean.
  */
-export const VERBATIM_TAIL = 6;
+export const VERBATIM_TAIL_EXCHANGES = 6;
+
+/** Messages fetched for the tail: one user turn plus one reply per exchange. */
+export const VERBATIM_TAIL = VERBATIM_TAIL_EXCHANGES * 2;
 
 /**
  * Obligation count past which a thread is too big to assemble comfortably.
@@ -80,8 +90,22 @@ export interface TurnResult {
   state: ThreadState;
   context: AssembledContext;
   conservation: ConservationReport;
+  /**
+   * The assistant's answer, or null when generation was unavailable.
+   *
+   * ONE branch for the caller: render `reply.text` when present, otherwise show
+   * the assembled state as before. Everything else in this result is unchanged
+   * by generation, so a null reply degrades the surface rather than breaking it.
+   */
+  reply: AssistantReply | null;
+  /** Whether the assistant turn reached the transcript. */
+  assistant_message_id: string | null;
   warnings: string[];
 }
+
+/** `outcome_ids` is a uuid[]; a model-invented citation must not break the insert. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (s: string): boolean => UUID_RE.test(s);
 
 async function loadProfileDigest(
   db: SupabaseClient,
@@ -121,6 +145,12 @@ export async function runTurn(
     user_message: string;
     retrieved?: { id: string; kind: string; text: string; weight?: number }[];
     budget_tokens?: number;
+    /**
+     * Skip generation and return assembly only. The assembled window is the
+     * auditable half of F14 and is worth being able to inspect on its own —
+     * this is how you see exactly what the model WOULD have been given.
+     */
+    skip_reply?: boolean;
   },
 ): Promise<TurnResult> {
   const warnings: string[] = [];
@@ -341,5 +371,42 @@ export async function runTurn(
     );
   }
 
-  return { message, state: finalState, context, conservation: compaction.report, warnings };
+  // --- the assistant's turn -------------------------------------------------
+  // Generation runs LAST, on the finished window, and its failure cannot cost
+  // the caller the memory work above.
+  let reply: AssistantReply | null = null;
+  let assistant_message_id: string | null = null;
+
+  if (!input.skip_reply) {
+    const outcome = await generateReply(context.prompt);
+    warnings.push(...outcome.warnings);
+    if (outcome.reply) {
+      reply = outcome.reply;
+      // Append-only: the assistant turn joins the transcript, so the next turn's
+      // backlog compacts it like any other. Without this the thread would
+      // remember only one side of its own conversation.
+      try {
+        const row = await appendMessage(db, {
+          tenant_id: input.tenant_id,
+          thread_id: input.thread_id,
+          role: "assistant",
+          content: outcome.reply.text,
+          outcome_ids: outcome.reply.cited_ids.filter(isUuid),
+        });
+        assistant_message_id = row.id;
+      } catch (e) {
+        warnings.push(
+          `assistant reply generated but not persisted (${(e as Error).message}) — it is ` +
+          `shown to the desk and will NOT be in the thread on reload`,
+        );
+      }
+    } else if (outcome.reason) {
+      warnings.push(outcome.reason);
+    }
+  }
+
+  return {
+    message, state: finalState, context, conservation: compaction.report,
+    reply, assistant_message_id, warnings,
+  };
 }

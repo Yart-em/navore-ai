@@ -71,6 +71,78 @@ export async function getThread(db: Db, tenantId: string, threadId: string): Pro
   return (data as ThreadRow) ?? null;
 }
 
+/**
+ * Threads for the rail, newest activity first.
+ *
+ * Ordered by the thread's own `created_at` rather than by last message: a
+ * last-activity sort needs a per-thread aggregate over a partitioned table, and
+ * on a rail that reloads constantly that is the wrong cost. Archived threads are
+ * excluded unless asked for.
+ */
+export async function listThreads(
+  db: Db,
+  tenantId: string,
+  opts: { limit?: number; includeArchived?: boolean } = {},
+): Promise<ThreadRow[]> {
+  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+  let q = db
+    .from("chat_threads")
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (!opts.includeArchived) q = q.is("archived_at", null);
+
+  const { data, error } = await q;
+  if (error) throw new Error(`listThreads failed: ${error.message}`);
+  return (data ?? []) as ThreadRow[];
+}
+
+/**
+ * One thread's transcript, oldest first — what the UI renders on reload.
+ *
+ * Paged on the same (created_at, id) keyset the compaction backlog uses, so a
+ * message sharing a timestamp with another cannot be skipped by the pager the
+ * way a naive `created_at >` cursor would skip it.
+ */
+export async function loadHistory(
+  db: Db,
+  tenantId: string,
+  threadId: string,
+  opts: { limit?: number; after?: TurnCursor | null } = {},
+): Promise<{ messages: ChatMessage[]; next: TurnCursor | null; truncated: boolean }> {
+  const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
+  let q = db
+    .from("chat_messages")
+    .select("id, thread_id, role, content, outcome_ids, created_at")
+    .eq("tenant_id", tenantId)
+    .eq("thread_id", threadId)
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(limit + 1);
+  if (opts.after) {
+    q = q.or(
+      `created_at.gt.${opts.after.created_at},` +
+      `and(created_at.eq.${opts.after.created_at},id.gt.${opts.after.id})`,
+    );
+  }
+
+  const { data, error } = await q;
+  if (error) throw new Error(`loadHistory failed: ${error.message}`);
+
+  // Over-fetch by one to detect more without a second round trip, and report
+  // truncation rather than letting the caller assume it saw the whole thread.
+  const rows = (data ?? []) as ChatMessage[];
+  const truncated = rows.length > limit;
+  const messages = truncated ? rows.slice(0, limit) : rows;
+  const last = messages[messages.length - 1];
+  return {
+    messages,
+    next: truncated && last ? { created_at: last.created_at, id: last.id } : null,
+    truncated,
+  };
+}
+
 export async function appendMessage(
   db: Db,
   input: { tenant_id: string; thread_id: string; role: ChatRole; content: string; outcome_ids?: string[] },

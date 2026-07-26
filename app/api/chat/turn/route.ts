@@ -79,11 +79,29 @@ export async function POST(req: NextRequest) {
         body.budget_tokens > 0
           ? body.budget_tokens
           : undefined,
+      // Inspect-only mode: returns the window the model WOULD have been given,
+      // without spending a generation on it.
+      skip_reply: body?.skip_reply === true,
     });
 
     return NextResponse.json({
       status: "ok",
       message_id: result.message.id,
+      // THE assistant turn. Null when generation was unavailable — render the
+      // assembled state in that case; everything else here is unaffected.
+      reply: result.reply
+        ? {
+            text: result.reply.text,
+            cited_ids: result.reply.cited_ids,
+            asked: result.reply.asked,
+            model_id: result.reply.model_id,
+            latency_ms: result.reply.latency_ms,
+            // Figures the model stated that were NOT in its context. Non-empty
+            // means it invented them; show them as unsourced, never quote onward.
+            unverified_numbers: result.reply.unverified_numbers,
+          }
+        : null,
+      assistant_message_id: result.assistant_message_id,
       context: {
         assembler_version: result.context.assembler_version,
         budget_tokens: result.context.budget_tokens,

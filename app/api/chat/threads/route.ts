@@ -1,11 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createThread } from "@/lib/chat/store";
+import { createThread, listThreads } from "@/lib/chat/store";
 import { authenticateRead } from "@/lib/read-auth";
 import type { ThreadKind } from "@/lib/chat/types";
 
 export const runtime = "nodejs";
 
 const KINDS: ThreadKind[] = ["brief", "negotiation", "matching", "estimate", "adhoc"];
+
+/**
+ * GET /api/chat/threads — the rail.
+ *
+ * Standing `ui` request: without it the thread list is empty after every reload,
+ * so the surface could only ever show the turns from the session in front of it.
+ */
+export async function GET(req: NextRequest) {
+  const auth = await authenticateRead(req.headers.get("authorization"));
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const p = req.nextUrl.searchParams;
+  const limitRaw = Number(p.get("limit") ?? "50");
+  const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
+
+  try {
+    const threads = await listThreads(auth.db, auth.tenantId, {
+      limit,
+      includeArchived: p.get("include_archived") === "true",
+    });
+    return NextResponse.json({
+      count: threads.length,
+      // Say when the page is full, so the rail does not present a capped list as
+      // the whole set.
+      truncated: threads.length >= Math.min(Math.max(limit, 1), 200),
+      threads,
+    });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
 
 /**
  * POST /api/chat/threads — open a thread (F12: one per vessel/negotiation/job).
