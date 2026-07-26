@@ -70,7 +70,7 @@ export async function POST(req: NextRequest) {
     const db = (await import("@/lib/supabase-admin")).supabaseAdmin();
     if (tenantId) {
       try {
-        // Desk attribution (0030): optional, tenant-validated; null = unattributed, never guessed.
+        // Desk attribution (0032): optional, tenant-validated; null = unattributed, never guessed.
         const deskId = await resolveStampDeskId(db, tenantId, (body as { desk_id?: string } | null)?.desk_id);
         await db.from("estimates").insert({
           tenant_id: tenantId,

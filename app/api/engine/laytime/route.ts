@@ -31,7 +31,7 @@ const Body = z.object({
   events: z.array(Event),
   fixture_id: z.string().uuid().optional(),
   tenant_id: z.string().uuid().optional(),
-  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
+  desk_id: z.string().uuid().optional(), // 0032: tenant-validated before stamping
 });
 
 /**

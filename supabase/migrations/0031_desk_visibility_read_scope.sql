@@ -38,6 +38,21 @@ create policy tenant_read on desk_visibility
     )
   );
 
+-- Two notes on the shape.
+--
+-- `auth.uid()` is new to this schema — every other policy uses
+-- `current_tenant_id()`, which reads a JWT claim. It is safe: `users.id` IS the
+-- auth user id (see the invite path in /api/admin), and /api/admin already
+-- depends on that identity via `auth.getUser()`.
+--
+-- 0001 defines `current_desk_id()`, reading a `desk_id` JWT claim, and that
+-- would be cheaper than this subquery. Deliberately not used: the claim exists
+-- only if the access-token hook emits it, and `read-auth.ts` hard-fails on a
+-- missing `tenant_id` but knows nothing about `desk_id` — so a desk claim that
+-- silently stopped being minted would make this predicate quietly false and
+-- then, one refactor later, quietly true. The users table is the record of who
+-- sits on which desk, 0026 revoked its DML, and that is the thing to ask.
+--
 -- No recursion risk: this policy reads `users`, whose own policy (0026) is a
 -- plain `tenant_id = current_tenant_id()` and does not read back.
 

@@ -92,7 +92,6 @@ export async function mintConnectNonce(
   db: SupabaseClient,
   tenantId: string,
   provider: Provider,
-  createdBy?: string | null,
   now = Date.now(),
 ): Promise<string> {
   const nonce = randomBytes(32).toString("base64url");
@@ -100,7 +99,6 @@ export async function mintConnectNonce(
     nonce,
     tenant_id: tenantId,
     provider,
-    created_by: createdBy ?? null,
     expires_at: new Date(now + NONCE_TTL_MS).toISOString(),
   });
   if (error) throw new Error(`connect nonce: ${error.message}`);
@@ -137,6 +135,22 @@ export async function consumeConnectNonce(
   if (!data) throw new ConnectStateInvalid("unknown, already used, or expired");
   if (!isProvider(data.provider)) throw new ConnectStateInvalid("unknown provider");
   return { tenantId: data.tenant_id as string, provider: data.provider };
+}
+
+/**
+ * Put a burned nonce back, for a failure that is OURS.
+ *
+ * Burning before the outbound call is right — an unauthorised caller must not
+ * be able to make us issue Unipile requests. But a 15-second timeout against
+ * Unipile would then destroy a connection the broker completed correctly:
+ * every retry 401s on the spent nonce, no row is ever written, and the page
+ * sits on "Waiting for confirmation…" forever. So a transient failure releases
+ * it and the vendor's retry works.
+ *
+ * Only ever called on a path that wrote nothing. Never on a rejection.
+ */
+export async function releaseConnectNonce(db: SupabaseClient, nonce: string): Promise<void> {
+  await db.from("connect_nonces").update({ consumed_at: null }).eq("nonce", nonce);
 }
 
 /**
@@ -235,7 +249,9 @@ export function parseNotify(body: unknown, urlState: string | null): NotifyPaylo
  * Returns null when Unipile says 404. Throws on anything else — a lookup we
  * could not complete must not be read as "the account is fine".
  */
-export async function fetchUnipileAccount(accountId: string): Promise<{ id: string } | null> {
+export async function fetchUnipileAccount(
+  accountId: string,
+): Promise<{ id: string; type: string | null } | null> {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new UnipileNotConfigured();
   const res = await fetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
@@ -244,8 +260,17 @@ export async function fetchUnipileAccount(accountId: string): Promise<{ id: stri
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Unipile account lookup ${res.status}`);
-  const payload = (await res.json()) as { id?: string; object?: string };
-  return payload?.id ? { id: payload.id } : null;
+  const payload = (await res.json()) as { id?: string; type?: string; provider?: string };
+  if (!payload?.id) return null;
+  /*
+   * The type is REPORTED, not enforced. PROVIDER_MAP's Unipile enum values are
+   * the one thing in this file not verified against a live account, and
+   * refusing a connection on an unverified constant would break every real
+   * sign-in to protect against a case the nonce already narrows to "an account
+   * under our own API key". It goes into the audit log instead, where a
+   * mismatch is visible without being fatal.
+   */
+  return { id: payload.id, type: payload.type ?? payload.provider ?? null };
 }
 
 /**

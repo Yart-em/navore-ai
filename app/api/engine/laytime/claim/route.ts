@@ -27,7 +27,7 @@ const Terms = z.object({
 
 const Body = z.object({
   tenant_id: z.string().uuid(),
-  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
+  desk_id: z.string().uuid().optional(), // 0032: tenant-validated before stamping
   document_id: z.string().uuid().optional(),
   events: z.array(z.object({
     at: z.string(),

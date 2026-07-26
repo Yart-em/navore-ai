@@ -107,7 +107,16 @@ export function ConnectView() {
   // after it and resurrect the row it deleted.
   const seq = useRef(0);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => {
+    // Set on mount, not only cleared on unmount. React StrictMode runs
+    // effect → cleanup → effect on the SAME instance, so a ref that is only
+    // ever set to false latches: every load() returns early, `loading` never
+    // clears, and the page shows "Loading…" forever while Disconnect still
+    // reports success. app/connect/page.tsx uses the plain `let live = true`
+    // form for this reason; hoisting it to a ref is what broke it.
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -163,14 +172,21 @@ export function ConnectView() {
     };
     // Back from Unipile via bfcache restores React state as it was, including a
     // `busy` that will never clear on its own — every button would stay dead.
-    const onPageShow = () => { setBusy(null); void load(); };
+    const onPageShow = (e: PageTransitionEvent) => {
+      // Only a bfcache restore. The ordinary first pageshow would double the
+      // initial fetch, and this endpoint counts a partitioned table.
+      if (!e.persisted) return;
+      setBusy(null);
+      void load();
+      if (document.visibilityState === "visible") start();
+    };
     if (document.visibilityState === "visible") start();
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("pageshow", onPageShow as EventListener);
     return () => {
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("pageshow", onPageShow as EventListener);
     };
   }, [load]);
 
@@ -229,7 +245,7 @@ export function ConnectView() {
         <h1>Connect a channel</h1>
         <p>
           Navore reads the traffic you connect and turns it into positions, cargoes and fixtures.
-          It drafts replies for you to approve — <strong>nothing is ever sent without a human tap</strong>.
+          It drafts replies — <strong>Navore never sends anything on its own</strong>. Outbound stays switched off until you ask us to turn it on for your desk.
         </p>
       </header>
 
@@ -344,7 +360,9 @@ export function ConnectView() {
             positions, cargoes, rates — each linked back to the message it came from.
           </li>
           <li>
-            <strong>Never sent without you.</strong> Every outbound draft waits for an approval tap.
+            <strong>Nothing goes out.</strong> Outbound is off. Drafts sit in the log until someone
+            with operator access releases them, and no broker-facing send exists yet — so connecting
+            a mailbox cannot cause a message to leave it.
           </li>
           <li>
             <strong>Your data stays yours.</strong> Anything that reaches the shared market index is

@@ -28,7 +28,7 @@ const BUNKER_HUBS: Record<string, [number, number]> = {
 
 export interface VoyageInput {
   tenant_id?: string;
-  desk_id?: string | null;         // 0030: stamped on the estimates row after tenant validation; null = unattributed
+  desk_id?: string | null;         // 0032: stamped on the estimates row after tenant validation; null = unattributed
   load_port: string;
   disch_port: string;
   cargo_qty_mt: number;

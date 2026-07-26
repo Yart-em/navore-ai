@@ -1,4 +1,4 @@
--- 0030: desk attribution on the deal tables — the first domino of the desk
+-- 0032: desk attribution on the deal tables — the first domino of the desk
 -- visibility model (HANDOFF 2026-07-26, Artem's decision).
 --
 -- The desk boundary is a DISCLOSURE boundary, not an access wall: the model

@@ -935,7 +935,7 @@ test("the live extraction adapter calls the pipeline's own function", () => {
   // The recurring defect in this file's history: an adapter that re-implements
   // the prompt scores a fiction. The live path must import extract.ts's export.
   const src = readFileSync(new URL("../tools/eval/adapters.ts", import.meta.url), "utf8");
-  assert.match(src, /import \{[^}]*extractFactsFromText[^}]*\} from "\.\.\/\.\.\/lib\/pipeline\/extract"/s);
+  assert.match(src, /import \{[^}]*extractFactsFromText[^}]*\} from "\.\.\/\.\.\/lib\/pipeline\/extract"/);
   assert.match(src, /await extractFactsFromText\(c\.input_text, "extraction_bulk"\)/);
   // No prompt of its own anywhere in the harness.
   assert.doesNotMatch(src, /system:\s*["`]/, "the harness must never carry its own prompt");

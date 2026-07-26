@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 /**
- * Desk attribution for service-role writes (HANDOFF 2026-07-26, migration 0030).
+ * Desk attribution for service-role writes (HANDOFF 2026-07-26, migration 0032).
  *
  * The engine/API write routes are secret-gated machine endpoints: the only
  * identity in the request is tenant_id, so a desk can only arrive as an

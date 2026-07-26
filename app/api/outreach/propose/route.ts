@@ -15,7 +15,7 @@ const Body = z.object({
   contact_id: z.string().uuid().optional(),
   imo: z.number().optional(),
   cargo_order_id: z.string().uuid().optional(),
-  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
+  desk_id: z.string().uuid().optional(), // 0032: tenant-validated before stamping
   draft: z.record(z.string(), z.unknown()).optional(), // the proposed message (subject/body/…)
 });
 

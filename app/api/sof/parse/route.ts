@@ -23,7 +23,7 @@ const Terms = z.object({
 
 const Body = z.object({
   tenant_id: z.string().uuid(),
-  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
+  desk_id: z.string().uuid().optional(), // 0032: tenant-validated before stamping
   image_ref: z.string(),
   terms: Terms.optional(),
   cargo_qty_mt: z.number().positive().optional(),
