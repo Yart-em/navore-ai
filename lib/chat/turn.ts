@@ -394,9 +394,19 @@ export async function runTurn(
     // and subtracting only the tail left it able to certify its own figures.
     // Prefixed exactly as the window renders it, so the subtraction removes the
     // model's own line and cannot erase the identical words from a desk turn.
-    const selfAuthored = verbatim
-      .filter((t) => t.role === "assistant")
-      .map((t) => `ASSISTANT: ${t.content}`);
+    const assistantTurns = verbatim.filter((t) => t.role === "assistant");
+    const selfAuthored = assistantTurns.map((t) => `ASSISTANT: ${t.content}`);
+
+    // Retrieval can re-import the model's own prose. Units are caller-supplied
+    // and a retrieval path that indexes `chat_messages` would render an old
+    // assistant reply into the window under a different heading — reopening the
+    // self-certification hole from the other side. Matched by content, so only
+    // a unit that genuinely carries the reply is subtracted.
+    for (const unit of input.retrieved ?? []) {
+      if (assistantTurns.some((t) => t.content.length > 0 && unit.text.includes(t.content))) {
+        selfAuthored.push(unit.text);
+      }
+    }
     const outcome = await generateReply(context.prompt, { selfAuthored });
     warnings.push(...outcome.warnings);
     if (outcome.reply) {

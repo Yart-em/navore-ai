@@ -95,6 +95,27 @@ alter table estimate_revisions add column if not exists retraction_reason text;
 
 do $$
 begin
+  -- The revision-number key lives in the inert `create table if not exists`
+  -- above, so on a table from an earlier draft it may simply not be there — and
+  -- `insertRevision`'s 23505 race detector would then have nothing behind it,
+  -- silently losing a concurrent seeding of revision 0 instead of returning a
+  -- 409. Named explicitly so it is re-runnable.
+  if not exists (select 1 from pg_constraint where conname = 'estimate_revisions_no_uniq') then
+    if not exists (
+      select 1 from pg_constraint c
+      join pg_class t on t.oid = c.conrelid
+      where t.relname = 'estimate_revisions' and c.contype = 'u'
+        and c.conkey @> (
+          select array_agg(a.attnum order by a.attnum)
+          from pg_attribute a
+          where a.attrelid = t.oid and a.attname in ('estimate_id', 'revision_no')
+        )
+    ) then
+      alter table estimate_revisions
+        add constraint estimate_revisions_no_uniq unique (estimate_id, revision_no);
+    end if;
+  end if;
+
   -- No forks. One child per parent, enforced by the database rather than by the
   -- one client that currently happens to append correctly. NULLS are distinct,
   -- so every estimate keeps its own parentless revision 0.

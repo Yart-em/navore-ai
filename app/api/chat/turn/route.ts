@@ -9,6 +9,9 @@ export const maxDuration = 60;
 /** Max retrieval units accepted per turn; the assembler caps tokens, not count. */
 const MAX_RETRIEVED = 50;
 
+/** Below this the assembler cannot fit the contractual layers; see assembler.ts. */
+const MIN_BUDGET_TOKENS = 1200;
+
 function parseRetrieved(
   raw: unknown,
 ): { id: string; kind: string; text: string; weight?: number }[] {
@@ -62,6 +65,13 @@ export async function POST(req: NextRequest) {
   // extraction, the conservation scan) is at best linear in length, and
   // silently cutting the message is precisely the half-cut-data failure the
   // whole design forbids — so an oversized turn is an error, not a trim.
+  if (typeof body?.budget_tokens === "number" &&
+      (!Number.isFinite(body.budget_tokens) || body.budget_tokens < MIN_BUDGET_TOKENS)) {
+    return NextResponse.json({
+      error: `budget_tokens must be at least ${MIN_BUDGET_TOKENS}; the system prompt, the ` +
+        `profile digest and the declaration of what was dropped are contractual and do not fit below it`,
+    }, { status: 400 });
+  }
   if (message.length > MAX_MESSAGE_CHARS) {
     return NextResponse.json({
       error: `message is ${message.length} chars, limit ${MAX_MESSAGE_CHARS}. ` +
@@ -79,10 +89,14 @@ export async function POST(req: NextRequest) {
       // which makes the admission sort — and therefore the whole prompt —
       // non-deterministic.
       retrieved: parseRetrieved(body?.retrieved),
+      // Floored at MIN_BUDGET_TOKENS. Any positive number was accepted, and the
+      // assembler refuses (correctly) to build a window too small for the fixed
+      // layers plus its elision markers — which surfaced as a 500 for what is
+      // plainly a bad request.
       budget_tokens:
         typeof body?.budget_tokens === "number" && Number.isFinite(body.budget_tokens) &&
-        body.budget_tokens > 0
-          ? body.budget_tokens
+        body.budget_tokens >= MIN_BUDGET_TOKENS
+          ? Math.floor(body.budget_tokens)
           : undefined,
       // Inspect-only mode: returns the window the model WOULD have been given,
       // without spending a generation on it.
