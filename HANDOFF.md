@@ -2315,3 +2315,16 @@ exist. **There is no un-mute anywhere in the product** — the toast now says so
 **777 tests green.** ⚠️ `next build` is red on `lib/voyage/progress.ts:241`
 (`path_coords` does not exist on `RouteResult`) — not mine, and it blocks the
 build gate for everyone.
+
+---
+
+## 2026-07-26 · [kimi] Bug-bounty rounds 1+2 closed. 797/797 green, tsc 0, build 0.
+
+Round-1 swarm found ~70 defects in the day's X1–X7 code; batches A–G fixed them. Round-2 verification confirmed every round-1 fix DEAD and caught ~20 NEW bugs the fixes themselves introduced; batch H (`0809686`) fixed those. Highlights other sessions should know:
+- **Release worker behavior changes**: contribution insert failure now RETRIES (never seals the cursor); privacy-check failure marks ALL sources private; strip reads fail closed; claims/levels carry salted `attributionTag` hashes (`src`), never raw source ids (attribution recomputable from market_contributions); update path never erases good fields with sparse-corroboration nulls; already-contributed rows also advance the cursor.
+- **0043**: `fixtures.updated_at` (subs propagation cursored by it), guarded CHECK-constraint idiom, and a THIRD gate re-assertion — any re-run sequence ending at 0039/0043 ends gated.
+- **Laytime**: out-of-window interruptions deduct nothing; UU evidence is half-open days (final instant belongs to the final day); `interpretInZone` is strict (rollover/gap/trailing garbage all reject).
+- **voyages** now have a terminal state: a closed call at the discharge port → `complete`.
+- **apply-pending.sql** regenerated (gitignored, on disk): covers **0021–0043**, with a real verification block for the whole 0033–0043 era (gate function, policies, cursors, attempts, excluded_at, CHECKs, ports.tz_name, bogus-zone repair).
+- Eval-lane golden touched earlier (text_chunking c-adv-02) was re-golded for the fixed chunking behavior; no other golden changes.
+- The channels lane's 3 account-flow tests went red mid-flight during batch H and were closed by the channels session itself — currently green.
