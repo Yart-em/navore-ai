@@ -34,11 +34,35 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const insurance = await fetchInsurancePrelude(parsed.data.v.dwt);
+    const input = parsed.data;
+    // F6 S1 weather sampling (opt-in): legs the user left at wf=0 get a
+    // per-leg factor from Open-Meteo along the routed polyline (v0 parity);
+    // user-entered wf always wins.
+    if ((body as { weather?: boolean } | null)?.weather) {
+      const { resolveLegs } = await import("@/lib/engine/voyage-v2/route");
+      const { deriveWeatherFactors } = await import("@/lib/engine/voyage-v2/weather");
+      const resolved = resolveLegs(input);
+      const wx = await deriveWeatherFactors(resolved.route.legs);
+      const sampled: Record<number, number> = {};
+      for (const [rowIdx, w] of wx) {
+        if (input.rows[rowIdx] && input.rows[rowIdx].wf === 0) {
+          input.rows[rowIdx].wf = w.wf;
+          sampled[rowIdx] = w.wf;
+        }
+      }
+      input.flags = {
+        ...(input.flags ?? {}),
+        weather: {
+          value: `per-leg wf from Open-Meteo marine (worst of 3 samples/leg): ${JSON.stringify(sampled)}`,
+          source: "sourced",
+        },
+      };
+    }
+    const insurance = await fetchInsurancePrelude(input.v.dwt);
     // F6 FX: non-USD inputs convert with a dated, sourced rate (never assumed)
-    const ccy = parsed.data.fx_ccy ?? "USD";
+    const ccy = input.fx_ccy ?? "USD";
     const fx = ccy !== "USD" ? await fetchFxRate(ccy, "USD") : undefined;
-    const result = estimate(parsed.data, { insurance, fx });
+    const result = estimate(input, { insurance, fx });
     // F6 calibration loop: every run logs full inputs/outputs/version — the
     // realized-vs-estimate bias is computed from these rows.
     const tenantId = (body as { tenant_id?: string } | null)?.tenant_id;

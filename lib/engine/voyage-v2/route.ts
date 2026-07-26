@@ -29,6 +29,8 @@ export interface ResolvedLeg {
   distance_source: Flagged<string>;
   via: string[];
   zone_miles: Record<string, number>;
+  /** Routed path for weather sampling (S1). Absent on user-entered legs. */
+  polyline?: [number, number][];
 }
 
 export interface ResolvedInput extends EstimateInput {
@@ -96,6 +98,7 @@ export function resolveLegs(input: EstimateInput): ResolvedInput {
     legs.push({
       from: prev.port, to: row.port, nm: r.distance_nm, eca_nm: row.eca,
       distance_source: { value: r.distance_source, source: "sourced" }, via: r.via, zone_miles: r.zone_miles,
+      polyline: r.polyline,
     });
   }
 
