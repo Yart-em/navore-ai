@@ -3,6 +3,7 @@ import { createThread, listThreads } from "@/lib/chat/store";
 import { authenticateRead } from "@/lib/read-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
+import { resolveActor } from "@/lib/actor";
 import type { ThreadKind } from "@/lib/chat/types";
 
 export const runtime = "nodejs";
@@ -176,11 +177,16 @@ export async function PATCH(req: NextRequest) {
   const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : null;
 
   try {
-    const { data: authUser } = await auth.db.auth.getUser();
-    const actorId = authUser.user?.id ?? null;
-    if (!actorId) {
-      return NextResponse.json({ error: "invalid or expired token" }, { status: 401 });
-    }
+    // NOT a 401 when the actor cannot be named. The caller already passed
+    // `authenticateRead`, which verified the token and deliberately answers an
+    // outage with 503 rather than 401 — "an outage must not read as your token
+    // is bad". Refusing a P&C claim because the auth service hiccuped would
+    // also be the wrong trade: the desk is trying to honour a contractual
+    // obligation, and the flag matters more than the name on it. So the claim
+    // proceeds and the gap in the record is stated, in the response and in the
+    // audit entry.
+    const actor = await resolveActor(auth.db, auth.tenantId);
+    const actorId = actor.authId;
 
     const { data, error } = await auth.db
       .from("chat_threads")
@@ -261,6 +267,7 @@ export async function PATCH(req: NextRequest) {
           // `authenticateRead` not exposing a user id; `/api/market/private`
           // shows it is one call away on the RLS-scoped client.
           actor: actorId,
+          actor_unavailable: actorId === null || undefined,
           source_table: table,
           source_id: id,
           private: true,
@@ -278,7 +285,9 @@ export async function PATCH(req: NextRequest) {
       // Named, not implied: the desk should be able to see what its one lever
       // actually reached.
       cascaded_to: cascaded,
-      ...(cascadeWarnings.length > 0 ? { warnings: cascadeWarnings } : {}),
+      ...(cascadeWarnings.length > 0 || actor.reason
+        ? { warnings: [...cascadeWarnings, ...(actor.reason ? [actor.reason] : [])] }
+        : {}),
       note:
         "This thread and the deal rows it points at will not release to the market plane. " +
         "It does NOT retract anything already released — firm negotiation data is on a " +

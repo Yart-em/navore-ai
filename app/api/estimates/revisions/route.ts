@@ -5,6 +5,7 @@ import {
 } from "@/lib/estimates/revisions";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { surfaceEstimateError } from "@/lib/estimates/errors";
+import { resolveActor } from "@/lib/actor";
 import { teachableEdits, type ClassifiedEdit } from "@/lib/estimates/classify";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -168,13 +169,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "estimate not found for this tenant" }, { status: 404 });
     }
 
-    // The actor. I had recorded `created_by`/`confirmed_by`/`retracted_by` as
-    // blocked on `authenticateRead` not returning a user id — that was wrong.
-    // The RLS-scoped client can answer it directly, which `/api/market/private`
-    // was already doing. "Which desk taught this" is the question calibration
-    // has to be able to answer before it trusts anything.
-    const { data: authUser } = await auth.db.auth.getUser();
-    const actorId = authUser.user?.id ?? null;
+    // The ROSTER id, not the token id. These columns reference `users(id)` —
+    // this tenant's roster, populated only when an admin adds someone — so a
+    // valid JWT for a person not on it would raise 23503 and take the whole
+    // insert down. They were always null before, and therefore always safe;
+    // writing them is what made this reachable.
+    const actor = await resolveActor(auth.db, auth.tenantId);
+    const actorId = actor.rosterId;
 
     const scenarioFields = Array.isArray(body.scenario_fields)
       ? (body.scenario_fields as unknown[]).filter((x): x is string => typeof x === "string")
@@ -290,8 +291,8 @@ export async function PATCH(req: NextRequest) {
   const reason = typeof body?.retraction_reason === "string"
     ? body.retraction_reason.trim().slice(0, MAX_REASON_CHARS)
     : "";
-  const { data: patchUser } = await auth.db.auth.getUser();
-  const actorId = patchUser.user?.id ?? null;
+  const actor = await resolveActor(auth.db, auth.tenantId);
+  const actorId = actor.rosterId;
   if (!revisionId || !UUID_RE.test(revisionId)) {
     return NextResponse.json({ error: "revision_id (uuid) is required" }, { status: 400 });
   }
@@ -372,8 +373,8 @@ async function confirmRevision(
   auth: { db: SupabaseClient; tenantId: string },
   revisionId: string,
 ): Promise<NextResponse> {
-  const { data: authUser } = await auth.db.auth.getUser();
-  const actorId = authUser.user?.id ?? null;
+  const actor = await resolveActor(auth.db, auth.tenantId);
+  const actorId = actor.rosterId;
 
   // Ownership on the caller's OWN RLS-scoped client, before anything
   // service-role touches the row — the same order the append path uses.
