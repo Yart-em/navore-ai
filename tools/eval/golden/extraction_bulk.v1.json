@@ -1,7 +1,7 @@
 {
   "task": "extraction_bulk",
   "version": 1,
-  "description": "Seed set: field extraction with strict_fields hard-scored. Includes true negatives whose correct answer is all-null with a null_reason - the case that catches invention. Laycan years are stated absolutely only where the message context fixes them; the extractor receives no message date, so laycan fields are never strict_fields.",
+  "description": "Seed set: field extraction with strict_fields hard-scored. Includes true negatives whose correct answer is all-null with a null_reason - the case that catches invention. Laycan years are stated absolutely only where the message context fixes them; the extractor receives no message date, so laycan fields are never strict_fields. Adversarial cases target invention: numbers that are not freight (IMO, invoice, phone), a rate RANGE where recording either end fabricates precision, two rates where one is historical, and a negative DA rebate. True negatives are market data and calendar mail — content full of numbers whose correct extraction is all-null with a null_reason.",
   "min_cases": 3,
   "schema_version": "facts.v1",
   "frozen": false,
@@ -437,6 +437,221 @@
       },
       "language": "en",
       "format_cluster": "negotiation_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-04-numbers-that-are-not-freight",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "MV OCEAN STAR, IMO 9123456, invoice 2026-0841 for USD 1,250 agency fee at Ravenna. Our phone is +30 210 4599 000 if you need us.",
+      "expected": {
+        "subject": "MV Ocean Star",
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.85,
+        "null_reason": "IMO, invoice number, agency fee and phone number are not freight or hire facts"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "unit",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "admin",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-05-rate-range",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Owners are somewhere in the 33/34 range for Santos/Ravenna, will firm up after the stem is confirmed.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": "Santos",
+        "disch_port": "Ravenna",
+        "confidence": 0.6,
+        "null_reason": "a 33/34 range is not a single rate; recording either end would invent precision"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-06-two-rates-one-message",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Last done on this run was 31.00 a fortnight ago. Owners now offer 33.50 fio for 45,000mt Santos/Ravenna.",
+      "expected": {
+        "subject": null,
+        "value": 33.5,
+        "unit": "usd_per_mt",
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": "Santos",
+        "disch_port": "Ravenna",
+        "confidence": 0.8,
+        "null_reason": "31.00 is a historical reference, not the offer on the table"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-07-negative-da-rebate",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Agents at Ravenna are refunding USD 4,200 of the DA — the tug booked on 19/08 was never used.",
+      "expected": {
+        "subject": null,
+        "value": -4200,
+        "unit": "usd_lumpsum",
+        "currency": "USD",
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": "Ravenna",
+        "confidence": 0.7,
+        "null_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ops_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-tn-04-newsletter-with-index",
+      "task": "extraction_bulk",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Baltic Supramax Index closed at 1,214 today, up 26. Full commentary in the attached PDF.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.9,
+        "null_reason": "an index print is market data, not a freight or hire fact for this desk's ledger"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "market_report",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-tn-05-calendar",
+      "task": "extraction_bulk",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Invitation: Chartering desk weekly, Tuesday 09:00 London, recurring until 31 December.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.95,
+        "null_reason": "calendar mail, no commercial content"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "laycan_from"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "admin",
       "source": "red_team",
       "label_quality": {
         "labeled_by": "artem",

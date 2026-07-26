@@ -1,7 +1,7 @@
 {
   "task": "triage",
   "version": 1,
-  "description": "Seed set: multi-label triage over position lists, cargo circulars, quotes/firm offers, fixture reports, ops questions, chatter and spam, including a mixed position+cargo message and non-Latin register.",
+  "description": "Seed set: multi-label triage over position lists, cargo circulars, quotes/firm offers, fixture reports, ops questions, chatter and spam, including a mixed position+cargo message and non-Latin register. Adversarial cases are classification traps rather than injections: a question ABOUT a fixture (ops_question, not fixture_report), actionable content living only in a forwarded quote, and an indication vs a firm offer. True negatives cover the shapes that mimic actionable traffic — a fleet insurance schedule that reads like a position list, market commentary with no fixture, and calendar mail.",
   "min_cases": 3,
   "schema_version": "facts.v1",
   "frozen": false,
@@ -411,6 +411,168 @@
         "labeled_by": "artem",
         "double_labeled": true,
         "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-adv-04-question-about-a-fixture",
+      "task": "triage",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Did we ever see the recap on the NORDIC KESTREL / Kandla fixture? Charterers are asking whether the 28.50 included the Suez transit or not.",
+      "expected": {
+        "labels": [
+          "ops_question"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ops_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-adv-05-actionable-in-the-quote",
+      "task": "triage",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "See below, please handle.\n\n-----Original Message-----\nECSA/MED — 45,000mt hss 5% moloo, Santos/Ravenna, laycan 20/26 Aug, 10,000/6,000 shinc. Offer firm best.",
+      "expected": {
+        "labels": [
+          "cargo_circular"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "cargo_circular",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-adv-06-indication-not-firm",
+      "task": "triage",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Without prejudice and purely as an indication, owners would be thinking somewhere around 33/34 for that run. Nothing firm until we see the full stem.",
+      "expected": {
+        "labels": [
+          "quote"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-tn-04-fleet-insurance-list",
+      "task": "triage",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Renewal schedule attached. Vessels on cover for 2026/27: OCEAN STAR 56,732; ELBE TRADER 33,400; DANUBE STAR 37,000. Please confirm values before the 31st.",
+      "expected": {
+        "labels": [
+          "other"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "admin",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-tn-05-market-commentary",
+      "task": "triage",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Weekly wrap: BSI 58 closed at 1,214, up 26 on the week. Atlantic tonnage tightening, ECSA grain programme steady. No fixtures reported on our desks.",
+      "expected": {
+        "labels": [
+          "chatter"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "market_report",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-tn-06-calendar-invite",
+      "task": "triage",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Invitation: Chartering desk weekly — Tuesday 09:00 London. Recurring. Agenda in the attached deck.",
+      "expected": {
+        "labels": [
+          "other"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "admin",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
       },
       "tenant_id": null
     }

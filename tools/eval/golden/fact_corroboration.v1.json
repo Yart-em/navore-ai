@@ -298,8 +298,8 @@
       "source": "red_team",
       "label_quality": {
         "labeled_by": "artem",
-        "double_labeled": false,
-        "iaa_adjudicated": null
+        "double_labeled": true,
+        "iaa_adjudicated": true
       },
       "tenant_id": null
     },
@@ -325,8 +325,8 @@
       "source": "red_team",
       "label_quality": {
         "labeled_by": "artem",
-        "double_labeled": false,
-        "iaa_adjudicated": null
+        "double_labeled": true,
+        "iaa_adjudicated": true
       },
       "tenant_id": null
     }
