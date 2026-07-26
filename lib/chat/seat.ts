@@ -51,6 +51,9 @@ export const SEAT_ASK_CONFIDENCE = 0.4;
 /** Turns needed before there is enough context to be worth asking. */
 export const SEAT_MIN_TURNS = 2;
 
+/** Longest counterparty name carried in the seat. A header line, not a field. */
+export const MAX_PARTY_CHARS = 48;
+
 const SeatResult = z.object({
   acting_for: z.enum(["charterer", "owner", "operator", "broker", "unknown"]),
   broker_for: z.string().nullable(),
@@ -114,7 +117,21 @@ function toActingFor(r: z.infer<typeof SeatResult>): ActingFor | null {
     case "operator":
       return r.acting_for;
     case "broker": {
-      const side = (r.broker_for ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+      // BOUNDED AT THE SOURCE. The party name comes from a model reading
+      // untrusted text, and `acting_for` is rendered into the thread-state
+      // header — a neverDrop layer with a 400-token cap. An unbounded name
+      // measured 1,632 tokens on its own, so a single inference could crowd out
+      // every obligation in the window. Bounding only the API path left this,
+      // the path a model actually takes, wide open.
+      //
+      // Unicode-aware: a counterparty is as likely to be 中远海运 as Cargill, and
+      // stripping to [a-z0-9] turned every non-Latin name into the same empty
+      // string — silently merging distinct counterparties into one seat.
+      const side = (r.broker_for ?? "")
+        .trim().toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, MAX_PARTY_CHARS);
       return side ? (`broker_for_${side}` as ActingFor) : null;
     }
     default:

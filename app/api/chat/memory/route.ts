@@ -44,8 +44,11 @@ const SEATS = ["charterer", "owner", "operator"];
  * and all — and the value is persisted and rendered into the `state` header, a
  * neverDrop layer. Self-inflicted per tenant rather than an isolation break, but
  * a header line is not a place to put arbitrary text.
+ *
+ * Unicode letters, because a counterparty is as likely to be 中远海运 as Cargill;
+ * an ASCII-only class rejected every non-Latin party name outright.
  */
-const BROKER_FOR_RE = /^broker_for_[a-z0-9][a-z0-9 _.-]{0,48}$/i;
+const BROKER_FOR_RE = /^broker_for_[\p{L}\p{N}][\p{L}\p{N} _.-]{0,48}$/u;
 
 function isSeat(v: string): v is ActingFor {
   return SEATS.includes(v) || BROKER_FOR_RE.test(v);

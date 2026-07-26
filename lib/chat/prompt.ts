@@ -175,7 +175,7 @@ export function renderTurnUnits(turns: ChatMessage[], unconservedIds: Set<string
 
   return turns.map((t, i) => {
     const speaker = t.role === "user" ? "USER" : "ASSISTANT";
-    const full = `${speaker}: ${t.content}`;
+    const full = `${speaker}: ${spaceJsonFragments(t.content)}`;
 
     // A turn the conservation check refused to fold is the ONLY copy of
     // something — its content is, by definition, not in typed state. Dropping
@@ -212,32 +212,77 @@ export function renderOutcomeUnits(outcomes: StageOutcome[]): Unit[] {
 }
 
 /**
- * If a retrieved unit IS a JSON document, re-render it the way we render our own.
+ * Space the structural commas of any JSON FRAGMENT inside a piece of text.
  *
- * The same spacing pass `stableJson` uses, so `[14, 500]` cannot be read as one
- * grouped figure — but that only covered stage outcomes. `retrieved[].text` is
- * caller-supplied and rendered raw, and a worker handing back a JSON document is
- * the intended use of that field, so the same phantom key was reachable by the
- * ordinary path: `{"legs":[14,500]}` certified a day rate of 14,500 that nobody
- * computed.
+ * The same pass `stableJson` applies to our own artifacts, so `[14, 500]` cannot
+ * be read as one grouped figure. It first covered stage outcomes, then whole
+ * retrieved documents — and both times the phantom simply moved: JSON embedded
+ * in prose ("engine result: {…}"), JSON Lines, and a desk pasting a payload into
+ * its own message all still manufactured a key nobody computed. The ordinary way
+ * a payload reaches a chartering conversation is pasted into a message.
  *
- * Only text that actually parses is touched; anything else passes through
- * untouched, so prose and email bodies are unaffected.
+ * So the fragments are found wherever they sit. A span is only rewritten if it
+ * PARSES, and only its commas are touched — values, key order and precision are
+ * untouched, because rewriting the desk's numbers to check the desk's numbers is
+ * backwards.
  */
-export function renderedRetrievedText(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return text;
-  try {
-    // Parse only to CONFIRM it is JSON. The spacing is then applied to the
-    // original text, because re-serialising silently rewrites the desk's data:
-    // `JSON.parse` rounds 12345678901234567890 to …567000, turns 1e999 into
-    // null, and drops the trailing zero from 14500.10. Changing a number in
-    // order to check numbers is precisely backwards.
-    JSON.parse(trimmed);
-    return spaceSeparators(text);
-  } catch {
-    return text;
+export function spaceJsonFragments(text: string): string {
+  // Cheap reject: no bracket, nothing to do. Keeps ordinary prose off the scan.
+  if (!text.includes("{") && !text.includes("[")) return text;
+
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c !== "{" && c !== "[") { out += c; i++; continue; }
+    const end = matchingBracket(text, i);
+    if (end === -1) { out += c; i++; continue; }
+    const span = text.slice(i, end + 1);
+    let spaced = span;
+    try {
+      JSON.parse(span);
+      spaced = spaceSeparators(span);
+    } catch {
+      // Not JSON — a markdown link, a bracketed aside, an array-looking phrase.
+      out += c;
+      i++;
+      continue;
+    }
+    out += spaced;
+    i = end + 1;
   }
+  return out;
+}
+
+/** Index of the bracket closing the one at `start`, or -1. String-aware. */
+function matchingBracket(text: string, start: number): number {
+  const open = text[start];
+  const close = open === "{" ? "}" : "]";
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '"') {
+        let slashes = 0;
+        for (let j = i - 1; j >= 0 && text[j] === "\\"; j--) slashes++;
+        if (slashes % 2 === 0) inString = false;
+      }
+      continue;
+    }
+    if (c === '"') { inString = true; continue; }
+    if (c === open) depth++;
+    else if (c === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** What the window shows for a retrieved unit — used by the self-authored subtraction. */
+export function renderedRetrievedText(text: string): string {
+  return spaceJsonFragments(text);
 }
 
 /** Layer 2 — the current turn plus whatever retrieval was done for it. */
@@ -246,7 +291,7 @@ export function renderCurrentUnits(
   retrieved: { id: string; kind: string; text: string; weight?: number }[] = [],
   messageId?: string,
 ): Unit[] {
-  const full = `CURRENT TURN\nUSER: ${userMessage}`;
+  const full = `CURRENT TURN\nUSER: ${spaceJsonFragments(userMessage)}`;
   const forms: Partial<Record<DegradeForm, string>> = { full };
 
   // A long pasted message needs a narrower COMPLETE form, or the layer's
