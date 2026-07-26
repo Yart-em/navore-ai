@@ -11,7 +11,7 @@
  *  1. BASIS-UNKNOWN quotes are not compared to a cell at all. A round-voyage
  *     number measured against a fronthaul cell is not a small error, it is a
  *     different market — the comparison would look fine and be meaningless.
- *  2. A cell below k-anonymity or past its freshness horizon yields no market
+ *  2. A cell below the corroboration floor or past its freshness horizon yields no market
  *     verdict, with the reason stated, rather than a level quoted from three
  *     stale observations.
  *  3. Every number carries `sourced | assumed`. A breakeven computed from a
@@ -84,7 +84,21 @@ export interface Verification {
 
 /** Freshness horizon for a cell read. Past this the level is history, not market. */
 export const MARKET_STALE_HOURS = 96;
-/** k-anonymity floor — below this a cell must not be quoted at all. */
+/**
+ * CORROBORATION floor — below this a cell is not a market read.
+ *
+ * This was a k-anonymity floor, and under the Market-Execution-SOW pivot that
+ * reading is wrong: the shared plane now carries vessel and cargo identity
+ * intact, and the only retained secrecy is CONTRIBUTOR anonymity, enforced
+ * structurally at write time (X1.2) rather than by suppressing thin cells. X1
+ * says it outright — the k-machinery is "reused for counting, not gating".
+ *
+ * The floor stays, because the evidence argument was always the stronger half:
+ * three observations is the difference between a market level and a rumour, and
+ * §2.6a's basis rule now applies to the shared plane too. What changes is what
+ * the desk is TOLD when it fires — telling them a privacy rule blocked it would
+ * send them looking for a permission that no longer exists.
+ */
 export const MARKET_MIN_CONTRIBUTORS = 3;
 /** Margin under this share of breakeven is "thin", not "workable". */
 export const THIN_MARGIN_PCT = 0.01;
@@ -246,9 +260,9 @@ export function marketAnchorFrom(
   if (snapshot.n_contributors < MARKET_MIN_CONTRIBUTORS) {
     return unavailableMarket(
       unit,
-      `market cell suppressed: ${snapshot.n_contributors} contributor(s), floor is ` +
-      `${MARKET_MIN_CONTRIBUTORS} — quoting it would both breach k-anonymity and pass ` +
-      `off a handful of observations as a market`,
+      `market cell not quotable: ${snapshot.n_contributors} corroborating source(s), ` +
+      `floor is ${MARKET_MIN_CONTRIBUTORS} — a handful of observations is a rumour, ` +
+      `not a market level`,
     );
   }
   if (ageH > MARKET_STALE_HOURS) {

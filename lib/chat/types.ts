@@ -14,7 +14,11 @@
  * paragraph can.
  */
 
-export type ThreadKind = "brief" | "negotiation" | "matching" | "estimate" | "adhoc";
+/**
+ * `voyage` per Market-Execution-SOW X5.1 — one thread per voyage, chat-first IA.
+ */
+export type ThreadKind =
+  | "brief" | "negotiation" | "matching" | "estimate" | "voyage" | "adhoc";
 export type ChatRole = "user" | "assistant";
 
 export type StageKind =

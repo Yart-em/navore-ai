@@ -232,6 +232,12 @@ begin
      and new.created_by         is not distinct from old.created_by
      and new.source             is not distinct from old.source
      and new.confirmed          is not distinct from old.confirmed
+     -- Added with the confirmation columns: this branch predates them, so
+     -- without these a "retract" could also rewrite when and by whom the row was
+     -- confirmed, while `confirmed` itself stayed pinned — an inconsistent row
+     -- through the one update the table permits.
+     and new.confirmed_at       is not distinct from old.confirmed_at
+     and new.confirmed_by       is not distinct from old.confirmed_by
      and new.created_at         is not distinct from old.created_at
   then
     return new;
@@ -257,6 +263,10 @@ begin
      and new.created_by         is not distinct from old.created_by
      and new.source             is not distinct from old.source
      and new.retraction_reason  is not distinct from old.retraction_reason
+     and new.retracted_by       is not distinct from old.retracted_by
+     -- Confirming must RECORD that it happened; a confirmation with no stamp is
+     -- indistinguishable from a row that was written confirmed.
+     and new.confirmed_at       is not null
      and new.created_at         is not distinct from old.created_at
   then
     return new;

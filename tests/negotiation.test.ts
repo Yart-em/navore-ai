@@ -381,14 +381,20 @@ test("a cell on a different basis is refused, not converted in place", () => {
   assert.ok(v.gaps.some((g) => /engine operation, not a comparison/.test(g)));
 });
 
-test("a sub-k cell is suppressed with its reason", () => {
+test("a thinly-corroborated cell is not quotable, and says why", () => {
   const m = marketAnchorFrom(
     { level: 14500, spread: 400, n_observations: 4, n_contributors: MARKET_MIN_CONTRIBUTORS - 1,
       computed_at: new Date().toISOString() },
     "usd_per_day",
   );
-  assert.ok(m.unavailable && /k-anonymity|contributor/.test(m.unavailable));
-  assert.equal(m.level, null, "a suppressed cell must not carry a level");
+  // The floor is an EVIDENCE floor, not a privacy one. Under the market-plane
+  // pivot the shared plane carries identity intact and only CONTRIBUTOR
+  // anonymity is retained — enforced at write time, not by suppressing thin
+  // cells. Telling the desk a privacy rule blocked the quote would send them
+  // looking for a permission that no longer exists.
+  assert.ok(m.unavailable && /corroborating source/.test(m.unavailable), m.unavailable ?? "");
+  assert.ok(!/k-anonym/.test(m.unavailable ?? ""), "the privacy framing is retired");
+  assert.equal(m.level, null, "a cell below the floor must not carry a level");
 });
 
 test("a stale cell is history, not market", () => {

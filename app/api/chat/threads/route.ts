@@ -5,7 +5,9 @@ import type { ThreadKind } from "@/lib/chat/types";
 
 export const runtime = "nodejs";
 
-const KINDS: ThreadKind[] = ["brief", "negotiation", "matching", "estimate", "adhoc"];
+const KINDS: ThreadKind[] = ["brief", "negotiation", "matching", "estimate", "voyage", "adhoc"];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * GET /api/chat/threads — the rail.
@@ -94,6 +96,91 @@ export async function POST(req: NextRequest) {
       linked_refs: (body.linked_refs as Record<string, unknown>) ?? {},
     });
     return NextResponse.json({ status: "created", thread }, { status: 201 });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
+
+/**
+ * PATCH /api/chat/threads — exercise the P&C hatch (SOW X8.2).
+ *
+ *   {thread_id, private: true, reason?}
+ *
+ * The pivot trades confidentiality for liquidity, and this is the one lever a
+ * desk keeps: real charter parties carry P&C clauses, and a desk under one
+ * cannot legally use the platform unless it can honour the obligation. 0033
+ * flags the deal rows the release worker reads; the THREAD is what a desk
+ * actually has in front of it, and marking it cascades to those rows.
+ *
+ * ONE-WAY, deliberately. Un-privating cannot recall what has already released,
+ * so an API that offered it would be describing something it cannot do.
+ *
+ * Timing is the desk's responsibility and the response says so: the flag stops a
+ * FUTURE release, it does not retract a past one. Firm negotiation data is on a
+ * 3-hour ladder, so "before its embargo" is a real deadline, not a formality.
+ */
+export async function PATCH(req: NextRequest) {
+  const auth = await authenticateRead(req.headers.get("authorization"));
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const threadId = typeof body?.thread_id === "string" ? body.thread_id : null;
+  if (!threadId || !UUID_RE.test(threadId)) {
+    return NextResponse.json({ error: "thread_id (uuid) is required" }, { status: 400 });
+  }
+  if (body?.private !== true) {
+    return NextResponse.json(
+      { error: "only `private: true` is supported — a thread cannot be un-privated, because that would not recall what has already released" },
+      { status: 400 },
+    );
+  }
+  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : null;
+
+  try {
+    const { data, error } = await auth.db
+      .from("chat_threads")
+      .update({
+        private: true,
+        private_set_at: new Date().toISOString(),
+        private_reason: reason,
+      })
+      .eq("id", threadId).eq("tenant_id", auth.tenantId).eq("private", false)
+      .select("id, kind, private, private_set_at, linked_refs")
+      .maybeSingle();
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+    if (!data) {
+      // Either it does not exist for this tenant, or it is already private.
+      // Idempotent on the second, 404 on the first — and the two are told apart
+      // without an existence oracle, because both queries are tenant-scoped.
+      const { data: existing } = await auth.db
+        .from("chat_threads").select("id, private")
+        .eq("id", threadId).eq("tenant_id", auth.tenantId).maybeSingle();
+      if (!existing) {
+        return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
+      }
+      return NextResponse.json({ status: "already private", thread_id: threadId });
+    }
+
+    const linked = (data.linked_refs ?? {}) as Record<string, unknown>;
+    const cascaded = ["negotiation_id", "cargo_order_id", "fixture_id"]
+      .filter((k) => typeof linked[k] === "string" && linked[k]);
+
+    return NextResponse.json({
+      status: "private",
+      thread: data,
+      // Named, not implied: the desk should be able to see what its one lever
+      // actually reached.
+      cascaded_to: cascaded,
+      note:
+        "This thread and the deal rows it points at will not release to the market plane. " +
+        "It does NOT retract anything already released — firm negotiation data is on a " +
+        "3-hour ladder and fixtures on 12 hours, so the flag has to precede them." +
+        (cascaded.length === 0
+          ? " This thread has no linked deal rows yet; anything linked later inherits nothing " +
+            "automatically, so re-check after linking."
+          : ""),
+    });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
