@@ -23,6 +23,18 @@ const MAX_CHAIN = 200;
 /** A retraction reason is a note, not a document. */
 const MAX_REASON_CHARS = 2_000;
 
+/**
+ * A Supabase error is a VALUE, not a throw, so `surfaceEstimateError` never saw
+ * these. Six call sites returned `error.message` verbatim — two of them the
+ * updates that reach the immutability trigger, whose text interpolates the
+ * estimate uuid. That is the exact leak the module was written to stop, in the
+ * same file it was added to.
+ */
+function asSurfaced(error: { message: string }): [Record<string, unknown>, { status: number }] {
+  const s = surfaceEstimateError(new Error(error.message));
+  return [{ error: s.error, ...(s.retryable ? { retryable: true } : {}) }, { status: s.status }];
+}
+
 const isPlainBlob = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -59,7 +71,7 @@ export async function GET(req: NextRequest) {
   try {
     const { data: estimate, error } = await auth.db
       .from("estimates").select("id").eq("id", estimateId).eq("tenant_id", auth.tenantId).maybeSingle();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json(...asSurfaced(error));
     if (!estimate) {
       return NextResponse.json({ error: "estimate not found for this tenant" }, { status: 404 });
     }
@@ -151,7 +163,7 @@ export async function POST(req: NextRequest) {
     const { data: estimate, error } = await auth.db
       .from("estimates").select("id, engine_version").eq("id", estimateId)
       .eq("tenant_id", auth.tenantId).maybeSingle();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json(...asSurfaced(error));
     if (!estimate) {
       return NextResponse.json({ error: "estimate not found for this tenant" }, { status: 404 });
     }
@@ -211,7 +223,7 @@ export async function POST(req: NextRequest) {
           source: `estimate_${e.edit_class}`,
         })),
       );
-      if (corrErr) warnings.push(`teachable edits not logged to corrections: ${corrErr.message}`);
+      if (corrErr) warnings.push("teachable edits were not logged to corrections");
     }
 
     return NextResponse.json({
@@ -288,7 +300,7 @@ export async function PATCH(req: NextRequest) {
       .from("estimate_revisions")
       .select("id, retracted_at")
       .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
-    if (ownErr) return NextResponse.json({ error: ownErr.message }, { status: 500 });
+    if (ownErr) return NextResponse.json(...asSurfaced(ownErr));
     if (!owned) {
       return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
     }
@@ -308,7 +320,7 @@ export async function PATCH(req: NextRequest) {
       .update({ retracted_at: new Date().toISOString(), retraction_reason: reason })
       .eq("id", revisionId).eq("tenant_id", auth.tenantId).is("retracted_at", null)
       .select("*").maybeSingle();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json(...asSurfaced(error));
     if (!data) {
       return NextResponse.json(
         { error: "revision was retracted by someone else first", retryable: false },
@@ -327,7 +339,7 @@ export async function PATCH(req: NextRequest) {
       status: "retracted",
       revision: data,
       ...(corrErr
-        ? { warnings: [`corrections for this revision were not withdrawn: ${corrErr.message}`] }
+        ? { warnings: ["corrections for this revision were not withdrawn — retry the retraction"] }
         : {}),
     });
   } catch (e) {
@@ -360,7 +372,7 @@ async function confirmRevision(
     .from("estimate_revisions")
     .select("id, confirmed, retracted_at, edited_fields")
     .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
-  if (ownErr) return NextResponse.json({ error: ownErr.message }, { status: 500 });
+  if (ownErr) return NextResponse.json(...asSurfaced(ownErr));
   if (!owned) {
     return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
   }
@@ -375,12 +387,30 @@ async function confirmRevision(
   const teachable = teachableEdits(classified, true);
 
   if (!owned.confirmed) {
-    const { error } = await supabaseAdmin()
+    // THE UPDATE HAS TO REPORT WHETHER IT APPLIED. A zero-row update is not an
+    // error, so without reading the result a confirm that lost a race to a
+    // concurrent retract reported "confirmed" on a row that is now retracted —
+    // and went on to write teachable corrections for it, which the retract had
+    // just deleted. The guard was in the WHERE clause and nowhere else.
+    const { data: applied, error } = await supabaseAdmin()
       .from("estimate_revisions")
       .update({ confirmed: true, confirmed_at: new Date().toISOString() })
       .eq("id", revisionId).eq("tenant_id", auth.tenantId)
-      .eq("confirmed", false).is("retracted_at", null);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      .eq("confirmed", false).is("retracted_at", null)
+      .select("id").maybeSingle();
+    if (error) {
+      const surfaced = surfaceEstimateError(new Error(error.message));
+      return NextResponse.json({ error: surfaced.error }, { status: surfaced.status });
+    }
+    if (!applied) {
+      return NextResponse.json(
+        {
+          error: "revision was retracted or confirmed by someone else first — nothing was written",
+          retryable: false,
+        },
+        { status: 409 },
+      );
+    }
   }
 
   // The teachable record is written HERE, on confirmation, because that is when
@@ -393,7 +423,7 @@ async function confirmRevision(
       .from("corrections")
       .select("id", { count: "exact", head: true })
       .eq("tenant_id", auth.tenantId).eq("target_ref", target);
-    if (readErr) warnings.push(`could not check existing corrections: ${readErr.message}`);
+    if (readErr) warnings.push("could not check for existing corrections");
     else if ((count ?? 0) === 0) {
       const { error: insErr } = await supabaseAdmin().from("corrections").insert(
         teachable.map((e) => ({
@@ -405,7 +435,7 @@ async function confirmRevision(
           source: `estimate_${e.edit_class}`,
         })),
       );
-      if (insErr) warnings.push(`teachable edits not logged to corrections: ${insErr.message}`);
+      if (insErr) warnings.push("teachable edits were not logged to corrections");
     }
   }
 

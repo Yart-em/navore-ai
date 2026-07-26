@@ -219,7 +219,15 @@ const MARKER_RESERVE = 48;
 
 function buildTail(layer: LayerSpec, dropped: Elision[], cap = Infinity): string {
   if (dropped.length === 0) return "";
-  if (dropped.length === 1) return dropped[0].marker;
+  if (dropped.length === 1) {
+    // Cap-checked like the multi-drop form. This early return skipped the
+    // bound entirely, so a layer squeezed to a zero cap still emitted its
+    // marker — small, but it is the same "the marker does not fit" case, and
+    // the overrun was then reported as an obligation-bearing layer overrunning.
+    const one = dropped[0].marker;
+    if (estimateUnitTokens(one) <= cap) return one;
+    return `[1 ${layer.name} item omitted for budget; its id does not fit this budget]`;
+  }
 
   // The marker itself has to FIT. Eight uuid ids cost ~120 tokens, so on a small
   // layer the tail alone could exceed the entire cap — `cap - reserve` clamped

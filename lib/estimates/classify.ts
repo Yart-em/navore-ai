@@ -152,10 +152,24 @@ export interface ClassifyOptions {
  * not individually listed would still be classified by the section it sits in
  * rather than defaulting to a guess.
  */
+/**
+ * The v2 section containers.
+ *
+ * A match on one of these is a match on a WHOLE SECTION, and that is a guess
+ * whatever the path looked like — which is the correction that matters here. The
+ * first attempt asked "was the match on the root of a dotted path", and
+ * `diffInputs` emits a BARE section name constantly: always for arrays, and for
+ * any section that was previously null or absent. So the net fired on the honest
+ * deep path (`t.opexOwner`) and not on the opaque shallow one (`b`, `rows`) —
+ * exactly inverted, with `b` teaching the market cell off nothing but "the
+ * bunkers section appeared".
+ */
+const SECTION_NAMES = new Set([
+  "meta", "v", "m", "rows", "b", "c", "t", "x", "e", "flags",
+]);
+
 interface Candidates {
   names: string[];
-  /** The bare section root, when the path has one. A match on it is a GUESS. */
-  root: string | null;
 }
 
 function candidateNames(field: string): Candidates {
@@ -176,7 +190,6 @@ function candidateNames(field: string): Candidates {
   return {
     names: [...new Set([field, generic, twoDeep, usableLeaf, root])]
       .filter((n): n is string => Boolean(n)),
-    root: parts.length > 1 ? root : null,
   };
 }
 
@@ -212,7 +225,7 @@ export function overlappingFieldNames(): Record<string, EditClass[]> {
 }
 
 export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): ClassifiedEdit {
-  const { names, root } = candidateNames(edit.field);
+  const { names } = candidateNames(edit.field);
 
   // Matched against the SAME candidate names the classes use. Declaring
   // `b.pFo` a what-if while the diff emitted `b` meant the declaration silently
@@ -251,16 +264,15 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
     for (const [set, cls, reason] of CLASS_SETS) {
       if (!set.has(name)) continue;
 
-      // A MATCH ON THE BARE SECTION ROOT IS A GUESS, and is marked as one.
+      // A MATCH ON A SECTION IS A GUESS, and is marked as one.
       //
-      // Every v2 root is in a set, and the root is always a candidate, so every
-      // real v2 path matched something — which made `confident: false`
+      // Every v2 section is in a set and the section is always a candidate, so
+      // every real path matched something — which made `confident: false`
       // unreachable and the "confirm on the card" safety net dead code, exactly
-      // where it was needed most: an unlisted field like `t.opexOwner` was
-      // classified with full confidence off nothing but the section it sits in.
-      // Knowing the SECTION is a useful default for what to show; it is not
-      // grounds to teach calibration.
-      const guessedFromSection = root !== null && name === root;
+      // where it was needed most. Knowing the SECTION is a useful default for
+      // what to show; it is not grounds to teach calibration, whether the path
+      // that got there was `t.opexOwner` or a bare `b`.
+      const guessedFromSection = SECTION_NAMES.has(name);
       return {
         ...edit,
         edit_class: cls,

@@ -39,6 +39,11 @@ function parseRetrieved(
 ): { id: string; kind: string; text: string; weight?: number }[] {
   if (!Array.isArray(raw)) return [];
   const out: { id: string; kind: string; text: string; weight?: number }[] = [];
+  if (raw.length > MAX_RETRIEVED) {
+    // Named, like the oversized ones. The comment below promised nothing is
+    // silently dropped while this slice dropped the tail without a word.
+    oversized.push(`${raw.length - MAX_RETRIEVED} unit(s) past the ${MAX_RETRIEVED}-unit limit`);
+  }
   for (const item of raw.slice(0, MAX_RETRIEVED)) {
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
@@ -192,8 +197,8 @@ export async function POST(req: NextRequest) {
       warnings: [
         ...result.warnings,
         ...(oversizedRetrieval.length > 0
-          ? [`retrieval unit(s) over ${MAX_RETRIEVED_CHARS} chars were not admitted: ` +
-             `${oversizedRetrieval.join(", ")} — split them at a semantic boundary`]
+          ? [`retrieval not admitted: ${oversizedRetrieval.join("; ")} — ` +
+             `split oversized units at a semantic boundary and send the rest in another turn`]
           : []),
       ],
     });

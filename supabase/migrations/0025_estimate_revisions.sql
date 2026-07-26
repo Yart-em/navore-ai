@@ -103,6 +103,11 @@ alter table estimate_revisions add column if not exists retraction_reason text;
  * exists to prevent.
  */
 alter table estimate_revisions add column if not exists confirmed_at timestamptz;
+-- NOT WRITTEN YET, and said so rather than implied: `authenticateRead` (owner:
+-- `ui`) verifies the JWT and then discards `data.user.id`, so this column and
+-- `created_by`/`retracted_by` are permanently NULL. The schema is right and the
+-- plumbing is one field away; until it lands, "which desk taught this" is
+-- answerable at tenant granularity only.
 alter table estimate_revisions add column if not exists confirmed_by uuid references users(id);
 
 do $$
@@ -149,6 +154,18 @@ begin
   ) then
     alter table estimate_revisions
       add constraint estimate_revisions_source_ck check (source in ('ui_card', 'api', 'worker'));
+  end if;
+  -- The stamp invariant, enforced for INSERT as well as UPDATE. The trigger
+  -- only sees updates, so without this a row could be born confirmed with no
+  -- record of when — the state the trigger's own guard forbids, reached through
+  -- the insert path.
+  if not exists (
+    select 1 from pg_constraint c
+    where c.conrelid = 'estimate_revisions'::regclass and c.conname = 'estimate_revisions_confirm_ck'
+  ) then
+    alter table estimate_revisions
+      add constraint estimate_revisions_confirm_ck
+      check (confirmed = (confirmed_at is not null));
   end if;
   if not exists (
     select 1 from pg_constraint c

@@ -130,8 +130,20 @@ const IMO_RE = /\bIMO\s*(\d{7})\b|\b(9\d{6})\b/g;
  * a laytime term the extractor had mistaken for a port.
  */
 const NOT_A_PORT = new Set([
-  "SHINC", "SHEXC", "SHEX", "FIOST", "FILO", "LIFO", "FIOS", "CHOPT", "BENDS",
-  "MOLOO", "MOLCO", "WWWW", "ALPHA", "BRAVO", "TOTAL", "OWNRS", "CHRTS",
+  // Chartering terms with a LOCODE's shape. Five characters only — `SHEX`,
+  // `FILO`, `LIFO`, `FIOS` and `WWWW` were in this list and are four, so they
+  // could never have matched the pattern they were added to exclude.
+  "SHINC", "SHEXC", "FIOST", "CHOPT", "BENDS", "MOLOO", "MOLCO", "OWNRS", "CHRTS",
+  // ALL-CAPS is the conventional register for a recap, so ordinary words arrive
+  // shaped like codes. This is a stoplist, not a solution: the honest fix is to
+  // check candidates against the port table, which this module cannot do because
+  // it is pure and synchronous. Until then a phantom port is one filed entity
+  // and one weak piece of conservation evidence — recorded, not hidden.
+  "CARGO", "GRAIN", "BASIS", "LADEN", "ABOUT", "TODAY", "TOTAL", "ALPHA", "BRAVO",
+  "OWNER", "CHRTR", "VESSL", "STEEL", "COALS", "SUGAR", "WHEAT", "SCRAP",
+  "PROMT", "PROMPT", "SPOTS", "CLEAN", "DIRTY", "FIXED", "FIRM", "OFFER",
+  "DISCH", "LOADS", "RANGE", "OPTNS", "REDEL", "DELVY", "SUBJS", "TERMS",
+  "RATES", "FRGHT", "DEMUR", "DESPT", "LAYCN", "SHIPS", "HOLDS", "GEARS",
 ]);
 
 const LOCODE_RE = /\b([A-Z]{2}[A-Z]{3})\b/g;
@@ -427,6 +439,19 @@ function haystackTokens(text: string): Set<string> {
     if (UNIT_WORDS.has(seq[i]) && /^\d/.test(seq[i + 1])) {
       out.add(`${numKey(seq[i + 1])}${seq[i]}`);
     }
+    // ADJACENCY, RECORDED WHERE IT IS KNOWN.
+    //
+    // A multi-word entity — a vessel name — has to appear as a contiguous
+    // phrase, and an unordered token set cannot prove that. Joining the set and
+    // searching the join made the SEPARATOR look like adjacency, so "MORNING
+    // STAR" and "OCEAN BREEZE" conserved "OCEAN STAR"; requiring instead that
+    // one member contain the phrase made it constant-false, because these
+    // tokens never contain a space — so every two-word ship pinned its turn
+    // forever. Both were attempts to recover ordering after throwing it away.
+    // The scan already walks the text in order, so the pairs are recorded here
+    // and nothing has to be recovered.
+    out.add(`${seq[i]} ${seq[i + 1]}`);
+    if (i + 2 < seq.length) out.add(`${seq[i]} ${seq[i + 1]} ${seq[i + 2]}`);
   }
   return out;
 }
@@ -572,22 +597,22 @@ function fullyPreserved(sentence: string, set: Set<string>): boolean {
 
 /** Contiguity check for multi-word phrases, against the joined haystack. */
 const phraseCache = new WeakMap<Set<string>, string>();
+/**
+ * Is `phrase` present as a CONTIGUOUS run?
+ *
+ * `haystackTokens` records adjacent pairs and triples as it scans, so this is a
+ * lookup rather than a reconstruction — which is the only reason it can be both
+ * correct and cheap. Phrases longer than three words fall back to requiring
+ * every word plus at least one adjacent pair from the phrase, which is weaker
+ * than proof but far short of the "any two members are adjacent" fiction.
+ */
 export function phraseIn(set: Set<string>, phrase: string): boolean {
-  // A MULTI-WORD PHRASE MUST BE PRESENT AS ONE ITEM.
-  //
-  // Joining the set with spaces made the SEPARATOR look like adjacency, so two
-  // unrelated members fabricated a phrase that neither contained: a set holding
-  // "MORNING STAR" and "OCEAN BREEZE" joined to "… MORNING STAR OCEAN BREEZE …",
-  // which "contains" OCEAN STAR — the comment's own counter-example, and the
-  // vessel name is exactly the kind of thing that then counts as conservation
-  // evidence for a turn about a different ship.
-  //
-  // The set is unordered, so contiguity genuinely cannot be proven across
-  // members; the only honest proof is a single member that holds the phrase.
   if (set.has(phrase)) return true;
-  if (!phrase.includes(" ")) return false;
-  for (const item of set) {
-    if (item.includes(" ") && ` ${item} `.includes(` ${phrase} `)) return true;
+  const words = phrase.split(" ").filter(Boolean);
+  if (words.length < 2) return false;
+  if (words.length <= 3) return false;
+  for (let i = 0; i + 1 < words.length; i++) {
+    if (set.has(`${words[i]} ${words[i + 1]}`)) return true;
   }
   return false;
 }

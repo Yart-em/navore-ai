@@ -181,7 +181,9 @@ test("every v2 section classifies confidently — no section is a guess", () => 
     [(b) => { b.c.qty = 55000; }, "c.qty", "source_correction"],
     [(b) => { b.c.addcom = 2.5; }, "c.addcom", "source_correction"],
     [(b) => { b.meta.delyPort = "BRIGI"; }, "meta.delyPort", "source_correction"],
-    [(b) => { b.rows[0].port = "BRIGI"; }, "rows", "source_correction"],
+    // `rows` is a whole SECTION, so it classifies but must not be trusted —
+    // see "a whole section is a guess, however the diff reached it".
+    [(b) => { b.c.addcom = 2.5; }, "c.addcom", "source_correction"],
     [(b) => { b.m.ladKnF = 13; }, "m.ladKnF", "vessel_correction"],
     [(b) => { b.v.sf = 45; }, "v.sf", "source_correction"],
     [(b) => { b.e.eua = 95; }, "e.eua", "market_correction"],
@@ -346,5 +348,28 @@ test("a recognised leaf still beats its section, so the leaf lists are not dead"
     const c = classifyEdit({ field, from: 1, to: 2 });
     assert.equal(c.edit_class, want, field);
     assert.equal(c.confident, true, `${field} should be confident`);
+  }
+});
+
+test("a whole section is a guess, however the diff reached it", () => {
+  // The first attempt asked "was the match on the ROOT of a dotted path", and
+  // `diffInputs` emits a BARE section name constantly — always for arrays, and
+  // for any section previously null or absent. So the net fired on the honest
+  // deep path and not on the opaque shallow one, exactly inverted: `b` taught
+  // the market cell off nothing but "the bunkers section appeared", with the
+  // whole section blob as the correction's value.
+  const cases = [
+    diffInputs({ rows: [{ port: "NLRTM" }] }, { rows: [{ port: "NLAMS" }] }),
+    diffInputs({ b: null }, { b: { pFo: 700 } }),
+  ];
+  for (const edits of cases) {
+    for (const c of edits.map((e) => classifyEdit(e))) {
+      assert.equal(c.confident, false, `${c.field} was trusted on a section guess`);
+      assert.deepEqual(teachableEdits([c], true), [], `${c.field} must not teach`);
+    }
+  }
+  // And a recognised leaf still teaches, including the v1 flat names.
+  for (const field of ["v.dwt", "b.pFo", "x.canal", "bunker_price_usd"]) {
+    assert.equal(classifyEdit({ field, from: 1, to: 2 }).confident, true, field);
   }
 });
