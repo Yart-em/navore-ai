@@ -420,16 +420,34 @@ export function salientTokens(msg: ChatMessage, threadId: string = msg.thread_id
  */
 const HAY_TOKEN_RE = /[a-z0-9$%][a-z0-9.,'’-]*/g;
 
-function haystackTokens(text: string): Set<string> {
+/**
+ * Tokens for the conservation haystack, ONE PART AT A TIME.
+ *
+ * The parts arrive separately rather than pre-joined, and that is the whole
+ * point: adjacency is only recorded WITHIN a part. Joining first and scanning
+ * the join makes the last word of one item adjacent to the first word of the
+ * next, so a state holding the vessel "MV OCEAN" beside an item beginning
+ * "STAR TRADER" would record the pair `ocean star` and conserve a turn about a
+ * ship nobody mentioned — the exact fabrication the pair recording exists to
+ * prevent, re-entered through the separator.
+ */
+function haystackTokens(parts: string[]): Set<string> {
   const out = new Set<string>();
-  const seq: string[] = [];
-  for (const m of normalize(text).matchAll(HAY_TOKEN_RE)) {
-    const t = m[0].replace(/[.,'’-]+$/, "");
-    if (!t) continue;
-    out.add(t);
-    if (/^\d/.test(t)) out.add(numKey(t));
-    seq.push(t);
+  for (const part of parts) {
+    const seq: string[] = [];
+    for (const m of normalize(part).matchAll(HAY_TOKEN_RE)) {
+      const t = m[0].replace(/[.,'’-]+$/, "");
+      if (!t) continue;
+      out.add(t);
+      if (/^\d/.test(t)) out.add(numKey(t));
+      seq.push(t);
+    }
+    addAdjacency(out, seq);
   }
+  return out;
+}
+
+function addAdjacency(out: Set<string>, seq: string[]): void {
   for (let i = 0; i + 1 < seq.length; i++) {
     // chat order: "56,800 dwt"
     if (/^\d/.test(seq[i]) && UNIT_WORDS.has(seq[i + 1])) {
@@ -453,7 +471,6 @@ function haystackTokens(text: string): Set<string> {
     out.add(`${seq[i]} ${seq[i + 1]}`);
     if (i + 2 < seq.length) out.add(`${seq[i]} ${seq[i + 1]} ${seq[i + 2]}`);
   }
-  return out;
 }
 
 /** Retracted items are not carried, so they cannot serve as evidence. */
@@ -467,8 +484,8 @@ const live = <T extends { retracted_at?: string | null }>(items: T[]): T[] =>
  * age 15" and we kept using that text as evidence, a later turn restating the
  * real constraint would be judged already-conserved and folded away.
  */
-function stateHaystack(state: ThreadState): string {
-  return normalize([
+function stateHaystack(state: ThreadState): string[] {
+  return ([
     state.intent ?? "",
     state.acting_for ?? "",
     ...live(state.constraints).map((c) => c.text),
@@ -476,11 +493,11 @@ function stateHaystack(state: ThreadState): string {
     ...live(state.commitments).map((c) => c.text),
     ...live(state.open_questions).map((q) => q.text),
     ...state.entities.map((e) => `${e.label} ${e.ref ?? ""}`),
-  ].join("   "));
+  ]);
 }
 
-function artifactHaystack(artifacts: StageOutcome[]): string {
-  return normalize(artifacts.map((a) => JSON.stringify(a.payload)).join("   "));
+function artifactHaystack(artifacts: StageOutcome[]): string[] {
+  return artifacts.map((a) => JSON.stringify(a.payload));
 }
 
 /** Ids of every typed obligation currently in state. */
