@@ -13,6 +13,7 @@ import { partialPool, timeDecayWeight, DEFAULT_POOL, type RateObservation } from
 import { computeNegoLead } from "../lib/signals/nego-lead";
 import { pressureRatio, pressureNote } from "../lib/signals/market-plane-feeds";
 import { weightedMomentum, assembleVerdict, FLIP_MIN_THRESHOLD_PCT } from "../lib/signals/verdict";
+import { decomposeImpact } from "../lib/engine/signals/model";
 
 const NOW = new Date("2026-07-26T00:00:00Z");
 const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
@@ -140,4 +141,36 @@ test("X4.4: flip threshold has a floor; forward is null-with-procurement; hit ra
   });
   assert.equal(thin.hit_rate, null, "n<3 is not a quotable record");
   assert.equal(thin.flip_condition, null, "no level → no trip wire");
+});
+
+test("favors is objective: a rate rise favors owners from BOTH seats (the seat-relative inversion is dead)", () => {
+  const est = { cell_id: "c1", basin_id: "b1", level: 25, sigma: 1, n_cell: 8, n_basin: 20, basis: "cell" as const, note: "" };
+  const v = { cargo_qty_mt: 45000, fuel_mt: 1000, days: 30, cell_id: "c1" };
+  const delta = [{ id: "x", label: "cell +5%", delta: 5, unit: "pct_cell_rate" as const, source: "t" }];
+  for (const seat of ["charterer", "owner"] as const) {
+    const d = decomposeImpact(v, est, delta, seat);
+    assert.equal(d.lines[0].favors, "owner", `seat=${seat} must not flip the answer`);
+  }
+  const down = decomposeImpact(v, est, [{ ...delta[0], delta: -5 }], "owner");
+  assert.equal(down.lines[0].favors, "charterer");
+});
+
+test("zero cargoes is EVIDENCE, not silence: pressure ratio 0 scores bearish and never reads 'below the floor'", () => {
+  const v = assembleVerdict({
+    cell_id: "c1",
+    level: { value: 24, sigma: 1, basis: "cell", note: "" },
+    momentum: null,
+    nego_lead: null,
+    pressure: { ratio: 0, cargoes: 0, tonnage: 8, note: "" },
+    event_risk: null,
+    hit_rate: null,
+    now: NOW,
+  }, "charterer");
+  assert.notEqual(v.stance, "no timing edge — below the evidence floor, direction only");
+  assert.equal(v.direction, "falling", "0 cargoes vs 8 ships is the most bearish readable point");
+});
+
+test("weightedMomentum refuses garbage τ (a negative half-life is not a trend)", () => {
+  const m = weightedMomentum([{ at: daysAgo(1), level: 20 }, { at: daysAgo(0), level: 21 }, { at: daysAgo(2), level: 19 }], NOW, -96);
+  assert.equal(m.slope_pct_week, null);
 });

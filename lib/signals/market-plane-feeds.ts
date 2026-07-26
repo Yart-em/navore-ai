@@ -29,11 +29,16 @@ export function pressureNote(cargoes: number, tonnage: number): string {
 /** X4.3 per-lane pressure: cargo stems vs open tonnage, both from the released plane. */
 export async function pressureFeeds(): Promise<FeedResult[]> {
   const db = supabaseAdmin();
-  const [{ data: cargoes }, { data: tonnage }, { data: lanes }] = await Promise.all([
+  const [cargoesR, tonnageR, lanesR] = await Promise.all([
     db.from("market_cargoes").select("load_port, disch_port").eq("is_released", true).limit(5000),
     db.from("market_tonnage").select("open_port, vessel_class").eq("is_released", true).limit(5000),
     db.from("market_cell_lanes").select("market_cell_id, vessel_class, load_region, disch_region"),
   ]);
+  // swallowed errors become "no market activity" presented as truth — check them
+  for (const [name, r] of [["market_cargoes", cargoesR], ["market_tonnage", tonnageR], ["market_cell_lanes", lanesR]] as const) {
+    if (r.error) throw new Error(`pressureFeeds ${name}: ${r.error.message}`);
+  }
+  const cargoes = cargoesR.data, tonnage = tonnageR.data, lanes = lanesR.data;
 
   const out: FeedResult[] = [];
   for (const l of lanes ?? []) {
@@ -65,21 +70,35 @@ export async function pressureFeeds(): Promise<FeedResult[]> {
 /** X4.2 per-route nego-lead: live firm counters (3h plane) vs last done (12h plane). */
 export async function negoLeadFeeds(): Promise<(FeedResult & { lead?: NegoLead })[]> {
   const db = supabaseAdmin();
-  const [{ data: negos }, { data: dones }] = await Promise.all([
+  const [negosR, donesR] = await Promise.all([
     db.from("market_negos").select("load_port, disch_port, size_class, levels, last_event_at").eq("is_released", true).limit(1000),
-    db.from("market_fixtures").select("load_port, disch_port, rate_value, released_at").eq("is_released", true).not("rate_value", "is", null).limit(1000),
+    // last done: concluded $/mt fixtures, aggregable, undisputed, not failed —
+    // sorted by FIXED date (a late-heard release is not a later deal)
+    db.from("market_fixtures")
+      .select("load_port, disch_port, rate_value, rate_unit, fixed_on, released_at")
+      .eq("is_released", true)
+      .eq("rate_unit", "usd_per_mt")
+      .eq("aggregable", true)
+      .eq("disputed", false)
+      .not("rate_value", "is", null)
+      .or("subs_status.is.null,subs_status.neq.failed")
+      .order("fixed_on", { ascending: false })
+      .limit(1000),
   ]);
+  for (const [name, r] of [["market_negos", negosR], ["market_fixtures", donesR]] as const) {
+    if (r.error) throw new Error(`negoLeadFeeds ${name}: ${r.error.message}`);
+  }
+  const negos = negosR.data, dones = donesR.data;
 
   const out: (FeedResult & { lead?: NegoLead })[] = [];
   for (const n of negos ?? []) {
-    const levels = ((n.levels ?? []) as { value?: number; occurred_at?: string }[])
-      .filter((l) => typeof l.value === "number" && l.occurred_at)
+    // unit-blindness kills the lead: only $/mt counters play (§2.6a)
+    const levels = ((n.levels ?? []) as { value?: number; unit?: string; occurred_at?: string }[])
+      .filter((l) => typeof l.value === "number" && l.occurred_at && l.unit === "usd_per_mt")
       .map((l) => ({ value: l.value as number, at: String(l.occurred_at) }));
-    const routeDones = (dones ?? [])
-      .filter((d) => d.load_port === n.load_port && d.disch_port === n.disch_port)
-      .sort((a, b) => String(b.released_at).localeCompare(String(a.released_at)));
+    const routeDones = (dones ?? []).filter((d) => d.load_port === n.load_port && d.disch_port === n.disch_port);
     const lastDone = routeDones.length
-      ? { value: routeDones[0].rate_value as number, at: String(routeDones[0].released_at) }
+      ? { value: routeDones[0].rate_value as number, at: String(routeDones[0].fixed_on ?? routeDones[0].released_at) }
       : null;
     const lead = computeNegoLead(levels, lastDone);
     out.push({

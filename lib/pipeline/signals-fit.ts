@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { resolveRegion } from "@/lib/market-cells";
+import { resolveRegion, dwtToClass } from "@/lib/market-cells";
 import { partialPool, DEFAULT_POOL, timeDecayWeight, type RateObservation, type PooledEstimate } from "@/lib/engine/signals/model";
 
 /**
@@ -98,12 +98,18 @@ export async function runSignalsFit(trigger: "scheduled" | "event" = "scheduled"
   }
   const laneToCell = (cls: string, load: string, disch: string) => laneMap.get(`${cls}|${load}|${disch}`) ?? null;
 
-  // fixtures: usd_per_mt concluded deals with both ports resolvable
+  // fixtures: usd_per_mt concluded deals with both ports resolvable.
+  // The P&C hatch binds the fit too (X8.2): a private fixture never moves a
+  // level the whole firm reads. Failed subs and disputed detections are not
+  // market evidence either — a collapsed deal's rate is a ghost print.
   const { data: fixtures, error: fxErr } = await db
     .from("fixtures")
     .select("rate, terms, fixed_on, imo")
     .not("rate", "is", null)
     .not("fixed_on", "is", null)
+    .eq("private", false)
+    .eq("disputed", false)
+    .or("subs_status.is.null,subs_status.neq.failed")
     .order("fixed_on", { ascending: false })
     .limit(5000);
   if (fxErr) throw new Error(`fixtures fetch: ${fxErr.message}`);
@@ -116,12 +122,13 @@ export async function runSignalsFit(trigger: "scheduled" | "event" = "scheduled"
     for (const v of vs ?? []) if (v.vessel_class) classByImo.set(v.imo as number, v.vessel_class as string);
   }
 
-  // quote evidence with a lane
+  // quote evidence with a lane (private-flagged excluded — same X8.2 contract)
   const { data: quotes, error: qErr } = await db
     .from("evidence")
     .select("payload, observed_at")
     .eq("fact_type", "quote")
     .eq("quarantined", false)
+    .eq("private", false)
     .order("observed_at", { ascending: false })
     .limit(5000);
   if (qErr) throw new Error(`quotes fetch: ${qErr.message}`);
@@ -139,7 +146,7 @@ export async function runSignalsFit(trigger: "scheduled" | "event" = "scheduled"
   const nQuotesPerCell = new Map<string, number>();
   for (const q of quotes ?? []) {
     const p = (q as QuoteRow).payload ?? {};
-    const cls = typeof p.dwt === "number" ? dwtClass(p.dwt) : null;
+    const cls = typeof p.dwt === "number" ? dwtToClass(p.dwt) : null;
     const o = quoteToObservation(q as QuoteRow, laneToCell, () => cls);
     if (o) {
       observations.push(o);
@@ -201,12 +208,4 @@ export async function runSignalsFit(trigger: "scheduled" | "event" = "scheduled"
 
   await appendAuditLog(db, "worker:signals-fit", { version: SIGNALS_FIT_VERSION, stats });
   return stats;
-}
-
-/** dwt → beachhead class for quote rows that carry tonnage but no vessel link. */
-function dwtClass(dwt: number): string | null {
-  if (dwt >= 50000 && dwt < 67000) return "supramax";
-  if (dwt >= 60000 && dwt < 70000) return "ultramax";
-  if (dwt >= 70000 && dwt < 100000) return "panamax";
-  return null;
 }

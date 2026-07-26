@@ -29,6 +29,7 @@ export function weightedMomentum(
   now: Date,
   halfLifeHours: number,
 ): { slope_pct_week: number | null; band_pct: number | null; n: number } {
+  if (!(halfLifeHours > 0)) return { slope_pct_week: null, band_pct: null, n: 0 }; // garbage τ is not a trend (bug-bounty)
   const pts = points
     .filter((p) => Number.isFinite(p.level) && Number.isFinite(Date.parse(p.at)))
     .map((p) => ({
@@ -127,7 +128,7 @@ export function assembleVerdict(input: VerdictInput, seat: "charterer" | "owner"
   let terms = 0;
   if (momentumPct != null) { score += momentumPct; terms++; }
   if (spreadPct != null) { score += spreadPct; terms++; }
-  if (ratio != null && ratio > 0) { score += 2 * Math.log(ratio); terms++; } // ln scaled: 2→+1.39, 0.5→−1.39
+  if (ratio != null) { score += 2 * Math.log(Math.max(ratio, 0.25)); terms++; } // zero cargoes IS evidence — clamp, never drop (bug-bounty)
   const direction: TimingVerdict["direction"] =
     terms === 0 ? "flat" : score > DIRECTION_THRESHOLD_PCT ? "rising" : score < -DIRECTION_THRESHOLD_PCT ? "falling" : "flat";
 

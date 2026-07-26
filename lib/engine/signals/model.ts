@@ -110,7 +110,9 @@ export function partialPool(
     return {
       cell_id: cellId, basin_id: basinId, level, sigma,
       n_cell: c.n, n_basin: b.n, basis: "cell",
-      note: `cell-level model, n=${c.n} fixtures (pooled with basin prior, k=${params.k})`,
+      // weighted-n may be fractional and may be quote-heavy — say what n IS,
+      // never "fixtures" when the weight is indications (bug-bounty MEDIUM)
+      note: `cell-level model, n=${Math.round(c.n * 10) / 10} weighted observations (pooled with basin prior, k=${params.k})`,
     };
   }
   if (b.n >= params.minN) {
@@ -118,7 +120,7 @@ export function partialPool(
     return {
       cell_id: cellId, basin_id: basinId, level: b.mean, sigma,
       n_cell: c.n, n_basin: b.n, basis: "basin",
-      note: `basin-level model, limited cell history (n=${c.n} in cell, ${b.n} in basin)`,
+      note: `basin-level model, limited cell history (n=${Math.round(c.n * 10) / 10} in cell, ${Math.round(b.n * 10) / 10} in basin, weighted)`,
     };
   }
   return {
@@ -206,8 +208,11 @@ export function decomposeImpact(
   const quantitative = estimate.basis !== "none";
   const lines: ImpactLine[] = deltas.map((d) => {
     const dir: ImpactLine["qualitative"] = d.delta > 0 ? "raises cost" : d.delta < 0 ? "lowers cost" : "neutral";
-    const favors: ImpactLine["favors"] =
-      d.delta === 0 ? null : seat === "charterer" ? (d.delta > 0 ? "owner" : "charterer") : d.delta > 0 ? "charterer" : "owner";
+    // favors is OBJECTIVE, seat-independent: a market/cost rise tightens the
+    // market and favors owners; a decline favors charterers. Computing it as
+    // "the opposite side from the viewer" told every owner that a rate rise
+    // favors the charterer (bug-bounty MEDIUM).
+    const favors: ImpactLine["favors"] = d.delta === 0 ? null : d.delta > 0 ? "owner" : "charterer";
     if (!quantitative) {
       return { id: d.id, label: d.label, delta_usd_mt: null, qualitative: dir, favors, sigma_usd_mt: null, source: d.source, basis: estimate.basis };
     }
