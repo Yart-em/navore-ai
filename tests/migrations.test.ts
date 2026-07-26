@@ -64,6 +64,28 @@ test("create-or-replace views are hardened with security_invoker by the last mig
   assert.deepEqual(problems, []);
 });
 
+test("every create policy is preceded by drop policy if exists (42710 class)", () => {
+  // create policy is NOT idempotent — a re-run of the apply file fails with
+  // "policy already exists" and rolls back the whole transaction (happened
+  // live on 0011/0014/0017).
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    const num = Number(file.slice(0, 4));
+    if (num < 7) continue;
+    const lines = sql.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/create\s+policy\s+(\w+)\s+on\s+(\w+)/i);
+      if (!m) continue;
+      const guard = new RegExp(`drop\\s+policy\\s+if\\s+exists\\s+${m[1]}\\s+on\\s+${m[2]}`, "i");
+      const before = lines.slice(0, i).join("\n");
+      if (!guard.test(before)) {
+        problems.push(`${file}:${i + 1}: create policy ${m[1]} on ${m[2]} without drop if exists`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("no ON CONFLICT without an explicit column target (42P10 class)", () => {
   const problems: string[] = [];
   for (const { file, sql } of contents) {

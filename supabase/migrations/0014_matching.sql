@@ -15,6 +15,7 @@ create table if not exists matching_runs (
   created_at     timestamptz not null default now()
 );
 alter table matching_runs enable row level security;
+drop policy if exists tenant_isolation on matching_runs;
 create policy tenant_isolation on matching_runs using (tenant_id = current_tenant_id());
 
 create table if not exists matching_candidates (
@@ -37,4 +38,5 @@ create table if not exists matching_candidates (
 create index if not exists matching_candidates_run_idx on matching_candidates (run_id, score desc);
 create index if not exists matching_candidates_outcome_idx on matching_candidates (tenant_id, outcome);
 alter table matching_candidates enable row level security;
+drop policy if exists tenant_isolation on matching_candidates;
 create policy tenant_isolation on matching_candidates using (tenant_id = current_tenant_id());

@@ -59,11 +59,13 @@ create index if not exists proactive_updates_feed_idx on proactive_updates (desk
 create index if not exists proactive_updates_throttle_idx on proactive_updates (desk_id, topic, created_at desc);
 
 alter table proactive_updates enable row level security;
+drop policy if exists tenant_select on proactive_updates;
 create policy tenant_select on proactive_updates for select using (tenant_id = current_tenant_id());
 -- Users may mark rows read. RLS scopes ROWS but cannot scope COLUMNS, so the
 -- column grant is what actually confines a tenant JWT to read_at — without it,
 -- authenticated holds table-wide UPDATE and could rewrite severity/impact/body
 -- on its own rows. (Same mechanism 0010 uses for audit_log/chat_messages.)
+drop policy if exists tenant_mark_read on proactive_updates;
 create policy tenant_mark_read on proactive_updates for update
   using (tenant_id = current_tenant_id())
   with check (tenant_id = current_tenant_id());
@@ -90,6 +92,7 @@ alter table watch_prefs enable row level security;
 -- desk_id must belong to the caller's tenant — WITHOUT the desks subquery a
 -- tenant could write a pref row against ANOTHER tenant's desk and mute it
 -- (the watcher reads prefs by desk_id). tenant_id alone is not enough.
+drop policy if exists tenant_all on watch_prefs;
 create policy tenant_all on watch_prefs
   using (desk_id in (select id from desks where tenant_id = current_tenant_id()))
   with check (

@@ -19,4 +19,5 @@ create table if not exists commission_ledger (
 create index if not exists commission_ledger_tenant_idx on commission_ledger (tenant_id, kind, status);
 create index if not exists commission_ledger_invoice_idx on commission_ledger (tenant_id, invoice_ref);
 alter table commission_ledger enable row level security;
+drop policy if exists tenant_isolation on commission_ledger;
 create policy tenant_isolation on commission_ledger using (tenant_id = current_tenant_id());
