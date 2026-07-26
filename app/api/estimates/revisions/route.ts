@@ -250,7 +250,9 @@ export async function POST(req: NextRequest) {
           })),
         },
       );
-      const status = (written as { status?: string } | null)?.status ?? null;
+      const result2 = written as { status?: string; corrections_written?: number } | null;
+      const status = result2?.status ?? null;
+      const count = result2?.corrections_written ?? null;
       if (corrErr) {
         warnings.push("teachable edits were not logged to corrections");
       } else if (status === "retracted") {
@@ -259,6 +261,21 @@ export async function POST(req: NextRequest) {
         // recorded would be the one claim this must never fake.
         warnings.push(
           "this revision was retracted before its teachable edits were recorded — nothing was logged",
+        );
+      } else if (status === "not_found") {
+        // Unreachable today — the revision was inserted three statements ago —
+        // but reported rather than assumed. An unhandled status reads as
+        // success, and the one thing this response must not do is claim edits
+        // were recorded when the row they attach to could not be found.
+        warnings.push(
+          "the revision could not be found when its teachable edits were written — nothing was logged",
+        );
+      } else if (count !== null && count !== result.teachable.length) {
+        // The RPC says how many rows it wrote, and it was being discarded.
+        // Comparing it costs nothing and is the only check that the record
+        // matches what this response is about to claim.
+        warnings.push(
+          `${result.teachable.length} teachable edit(s) were sent but ${count} were recorded`,
         );
       }
     }

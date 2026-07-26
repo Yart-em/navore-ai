@@ -495,6 +495,22 @@ function haystackTokens(parts: string[]): Set<string> {
       if (!t) continue;
       out.add(t);
       if (/^\d/.test(t)) out.add(numKey(t));
+
+      // `$14,500` IS ONE TOKEN, and it was producing no number key at all.
+      // `HAY_TOKEN_RE`'s first class admits `$` but its continuation class does
+      // not admit it back, so the symbol leads and `/^\d/` is false — a rate
+      // written the way a desk writes it could not be corroborated by a turn
+      // writing `14,500 usd`, and the turn pinned forever. Emitted in the word
+      // form too, because that is the shape the other spelling produces.
+      // `$` only: `€` and `£` never reach here, being outside the first class.
+      const cur = /^\$(\d[\d.,]*)$/.exec(t);
+      if (cur) {
+        const n = numKey(cur[1]);
+        out.add(n);
+        out.add(`${n}usd`);
+        out.add(`${n}$`);
+      }
+
       seq.push({ t, gapBefore });
       phraseRun.push(t);
     }
@@ -523,12 +539,27 @@ function haystackTokens(parts: string[]): Set<string> {
  * both are the dangerous direction: a fabricated key makes a turn look
  * conserved, so the pin releases and the real content is dropped.
  *
- * So each direction is allowed across the separator that actually produces it,
- * and nothing else. Prose writes "56,800 dwt": whitespace, in that order. JSON
- * writes `{"dwt": 56800}`: the key/value colon, in the other. A comma is not
- * either of them.
+ * The FIRST fix for that gated the unit-before-number direction on the colon
+ * alone, and lost the commonest figure in the trade: prose writes `USD 14,500`
+ * with the unit in FRONT, across a space. `MT 56,800` and `dwt 56,800` are the
+ * same shape. Eight forms regressed, `14500usd` among them, and an unaccounted
+ * number pins its turn forever — so a fix aimed at a fabrication removed
+ * conservation from every quoted rate. Twin one, twin two.
+ *
+ * What actually separates `USD 14,500` from `15 yrs, 12.5 kn` is not the
+ * separator, it is whether the unit ALREADY BOUND BACKWARDS. In "15 yrs 12.5 kn"
+ * the `yrs` belongs to the 15 that precedes it and cannot also own the 12.5; in
+ * "fixed USD 14,500" nothing precedes the `usd`, so the number after it is its
+ * own. That test costs one lookback and it covers both orders of both cases:
+ *
+ *   "max 15 yrs, 12.5 kn"     yrs is bound to 15  -> no `12.5yrs`
+ *   "18.50 usd, 25000 mt"     usd is bound to 18.50 -> no `25000usd`
+ *   "fixed USD 14,500 pd"     usd is bound to nothing -> `14500usd`
+ *   {"dwt": 56800}            across the colon, always -> `56800dwt`
  */
 function addUnitBigrams(out: Set<string>, seq: { t: string; gapBefore: string }[]): void {
+  const adjacent = (i: number) => /^\s*$/.test(seq[i].gapBefore);
+
   for (let i = 0; i + 1 < seq.length; i++) {
     const a = seq[i].t;
     const b = seq[i + 1].t;
@@ -538,9 +569,19 @@ function addUnitBigrams(out: Set<string>, seq: { t: string; gapBefore: string }[
     if (/^\d/.test(a) && UNIT_WORDS.has(b) && /^\s*$/.test(gap)) {
       out.add(`${numKey(a)}${b}`);
     }
-    // JSON order: {"dwt": 56800} normalises to [dwt, 56800]. Only across the
-    // colon that made it a key and a value; in prose this order is a coincidence.
-    if (UNIT_WORDS.has(a) && /^\d/.test(b) && gap.includes(":")) {
+
+    // unit first: "USD 14,500" in prose, {"dwt": 56800} in JSON.
+    //
+    // The colon is unconditional — it is what made one a key and the other a
+    // value. Across whitespace it is allowed only when this unit did not
+    // already bind to a number BEFORE it, by exactly the rule the chat-order
+    // branch above uses, so the two can never disagree about the same pair.
+    const boundBackwards =
+      i > 0 && /^\d/.test(seq[i - 1].t) && UNIT_WORDS.has(a) && adjacent(i);
+    if (
+      UNIT_WORDS.has(a) && /^\d/.test(b) &&
+      (gap.includes(":") || (/^\s*$/.test(gap) && !boundBackwards))
+    ) {
       out.add(`${numKey(b)}${a}`);
     }
   }

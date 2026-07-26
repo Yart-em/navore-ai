@@ -204,16 +204,44 @@ export function readLeverage(input: LeverageInputs): LeverageRead {
           known.length) * 100,
       ) / 100;
 
-  return { score, factors, unknown, summary: summarise(score, known.length, unknown.length) };
+  // A NEUTRAL SCORE HAS TWO CAUSES AND THEY MEAN OPPOSITE THINGS.
+  //
+  // The same reasoning this file already applies to unknown factors, one level
+  // up. An empty matching funnel — no alternative ships AND no competing
+  // cargoes, the commonest shape in a quiet week — fires both factors at 0.80
+  // in opposite directions and averages to exactly 0.00, which `summarise`
+  // then reported as "balanced (2 factor(s) measured)". That reads as a
+  // considered neutral off two strong, measured facts, when what actually
+  // happened is that two strong facts CONTRADICTED each other. A desk pricing
+  // off "balanced" is pricing off a coin that landed on its edge.
+  const strong = known.filter((f) => f.magnitude >= 0.5 && f.direction !== "neutral");
+  const conflicted =
+    score !== null && Math.abs(score) <= 0.15 &&
+    strong.some((f) => f.direction === "us") &&
+    strong.some((f) => f.direction === "counterparty");
+
+  return {
+    score,
+    factors,
+    unknown,
+    summary: summarise(score, known.length, unknown.length, conflicted),
+  };
 }
 
 function unknownFactor(id: string, label: string, why: string): LeverageFactor {
   return { id, label, direction: "neutral", magnitude: 0, known: false, evidence: why };
 }
 
-function summarise(score: number | null, nKnown: number, nUnknown: number): string {
+function summarise(
+  score: number | null,
+  nKnown: number,
+  nUnknown: number,
+  conflicted = false,
+): string {
   const coverage = `${nKnown} factor(s) measured${nUnknown > 0 ? `, ${nUnknown} unavailable` : ""}`;
   if (score === null) return `No leverage read possible — nothing measurable (${coverage}).`;
-  const who = score > 0.15 ? "we hold it" : score < -0.15 ? "they hold it" : "balanced";
+  const who = conflicted
+    ? "CONTESTED — strong factors point both ways and cancel; this is not a measured balance"
+    : score > 0.15 ? "we hold it" : score < -0.15 ? "they hold it" : "balanced";
   return `Leverage ${score > 0 ? "+" : ""}${score.toFixed(2)} — ${who} (${coverage}).`;
 }

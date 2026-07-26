@@ -373,10 +373,31 @@ export async function runClientProfileDerivation(
     // watcher scores proactive updates against exactly this list. Resolve the
     // codes to regions first, from ports.region_id (DB truth) with the shared
     // alias resolver as fallback for codes the table has not mapped yet.
-    const { data: regionRows } = await db.from("regions").select("id, name");
+    const { data: regionRows, error: regionErr } = await db.from("regions").select("id, name");
+    if (regionErr) {
+      // Not fatal — the profile is still worth writing — but SAID. A dropped
+      // error here empties `codeToRegion`, which empties `watched_cells` for
+      // every desk in the tenant, and the F10 watcher then scores every
+      // proactive update at zero. That is indistinguishable from "this desk
+      // trades nothing we track" unless someone says which it was.
+      stats.warnings.push(
+        `regions ${tenantId}: ${regionErr.message} — no lane could be resolved to a ` +
+        `region, so watched_cells is empty for reasons unrelated to this desk`,
+      );
+    }
     const regionName = new Map((regionRows ?? []).map((r) => [r.id as number, String(r.name)]));
 
-    const laneCodes = [...new Set(lanes.flatMap((l) => l.lane.split("→")))].filter(Boolean);
+    // The lane ports AND the live-order ports. Keyed on `lanes` alone, a stem on
+    // a lane below the observation floor — a one-off, which is exactly when a
+    // desk most wants the relevance watcher awake — got `load_region: null`
+    // even though `ports.region_id` had it. The lanes decide what is WATCHED;
+    // they should not decide what can be NAMED.
+    const orderCodes = (orders ?? []).flatMap((o) => [o.load_port, o.disch_port])
+      .filter((p): p is string => typeof p === "string" && p.length > 0);
+    const laneCodes = [...new Set([
+      ...lanes.flatMap((l) => l.lane.split("→")),
+      ...orderCodes,
+    ])].filter(Boolean);
     const codeToRegion = new Map<string, string>();
     if (laneCodes.length > 0) {
       const { data: portRows, error: portErr } = await db

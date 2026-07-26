@@ -672,3 +672,58 @@ test("a what-if declared INSIDE a section silences it, but not confidently", () 
   });
   assert.equal(whole.confident, true);
 });
+
+test("a change the diff can only report as a whole subtree never teaches", () => {
+  // `stable()`'s depth cap makes the diff report a whole subtree as one edit,
+  // and the last segment of that path can be any word — including a recognised
+  // one. `v.…k.dwt` matched `dwt`, classified vessel_correction with
+  // `confident: true`, and reached calibration as a teachable fact whose
+  // old_value/new_value were OBJECTS. The comment on `stable()` asserted this
+  // could not happen because a deep field "is not in any field set"; the sets
+  // are matched on the LEAF NAME, so depth never entered into it.
+  // The RECOGNISED leaf has to land at the cap, which is the whole point: the
+  // path stops being walked there and whatever segment is last decides the
+  // class. `dwt` is a vessel field.
+  const at = (leaf: unknown): unknown => {
+    const path = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "dwt"];
+    let v: unknown = leaf;
+    for (const seg of [...path].reverse()) v = { [seg]: v };
+    return v;
+  };
+  const deep = diffInputs({ v: at({ x: 1 }) }, { v: at({ x: 2 }) })
+    .map((e) => classifyEdit(e, {}));
+  assert.match(deep[0].field, /\.dwt$/, "the emitted path ends at the recognised leaf");
+  assert.equal(deep.length, 1, "the change is still reported, not silently dropped");
+  assert.equal(deep[0].confident, false, "but it is a guess about a whole structure");
+  assert.deepEqual(teachableEdits(deep, true), [], "so it cannot teach calibration");
+  assert.match(deep[0].reason, /whole structure/);
+
+  // An ordinary scalar leaf is unaffected and still teaches.
+  const scalar = diffInputs({ t: { hire: 12_000 } }, { t: { hire: 13_500 } })
+    .map((e) => classifyEdit(e, {}));
+  assert.equal(scalar[0].confident, true);
+  assert.equal(teachableEdits(scalar, true).length, 1);
+});
+
+test("the bare-leaf what-if shorthand covers its container too", () => {
+  // classify.ts says "A BARE LEAF is a legitimate shorthand — a desk writes
+  // `pFo`, not `b.pFo`". The partial-coverage fix was applied to the dotted
+  // form and not to the shorthand, so when the diff emitted the container —
+  // which the file says is the ordinary case for a previously-null section —
+  // the shorthand fell through and the desk's declared what-if was shown as a
+  // correction awaiting confirmation.
+  const c = (declared: string, field: string) =>
+    classifyEdit({ field, from: 1, to: 2 }, { scenarioFields: [declared] });
+
+  assert.equal(c("pFo", "b").edit_class, "scenario", "the same as `b.pFo` against `b`");
+  assert.equal(c("pFo", "b").confident, false, "and partial for the same reason");
+  assert.equal(c("name", "meta").edit_class, "scenario");
+
+  // Only where the leaf is a KNOWN member of that section. `pFo` covering a
+  // bare `v` would be a bunker what-if silencing a vessel correction, which is
+  // the over-match the coverage rule exists to remove.
+  assert.equal(c("pFo", "v").edit_class, "vessel_correction");
+  // And a sibling leaf is still untouched.
+  assert.equal(c("pFo", "b.pMgo").edit_class, "market_correction");
+  assert.equal(c("pFo", "b.pFo").confident, true, "the declaration IS the field");
+});

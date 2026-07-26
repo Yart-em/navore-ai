@@ -81,11 +81,13 @@ test("the derivation runs to completion for a tenant with a live cargo order", a
 });
 
 test("a live order carries its resolved regions, not just the port codes", async () => {
-  // The dead-zone read was not decorative: `active_inquiries` is what the F10
-  // watcher scores against, and `load_region`/`disch_region` are the fields
-  // that exist so it does not have to parse them back out of the label. A
-  // "fix" that moved the declaration but left the map reading an empty map
-  // would still write nulls here and still pass the crash test above.
+  // The dead-zone read was not decorative — but be precise about who reads it.
+  // `lib/watcher/score.ts` currently scores on `load_port`/`disch_port` and
+  // falls back to parsing the label, so `load_region`/`disch_region` are
+  // WRITE-ONLY today; they exist so that parse can go away, and they are noted
+  // for the watcher's owner in HANDOFF. What this test protects is that the
+  // resolution HAPPENS: a "fix" that moved the declaration but left the map
+  // empty would write nulls here and still pass the crash test above.
   const fake = fakeSupabase(busyTenant());
   await runClientProfileDerivation(fake.db);
 
@@ -125,7 +127,13 @@ test("a tenant with no lanes writes an empty profile rather than crashing or inv
   assert.deepEqual(profile.watched_cells, []);
   const active = profile.active_inquiries as Record<string, unknown>[];
   assert.equal(active.length, 1, "the order is still a live inquiry");
-  assert.equal(active[0].load_region, null, "no lane means no resolved region, not a crash");
+  // A one-off stem is exactly when a desk most wants the relevance watcher
+  // awake, so the port is still resolved to its region even though the lane is
+  // below the observation floor. The lanes decide what is WATCHED; they do not
+  // decide what can be NAMED. (This assertion previously pinned the opposite,
+  // which made a gap read as a decision.)
+  assert.equal(active[0].load_region, "Med", "a below-floor lane still names its region");
+  assert.equal(active[0].disch_region, "USAC");
   assert.ok(
     stats.warnings.some((w) => w.includes("no lanes met")),
     "and the empty picture is stated rather than passed off as a pattern",

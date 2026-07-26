@@ -95,6 +95,25 @@ const median = (xs: number[]): number | null => {
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
 /**
+ * The stored key for the chair a note was read from.
+ *
+ * NOT the raw `negotiations.acting_for`. That is free-ish text — `owner`,
+ * `Owners`, `broker_for_head_owners` all mean the tonnage chair — and keying a
+ * row on the spelling makes each variant its own note, which is the same
+ * fragmentation the seat key exists to prevent, one level down. Worse, the
+ * READER matches this value exactly: a miss returns no row, which `copilot.ts`
+ * reports as `thin: true`, silently losing a counterparty's entire history.
+ *
+ * `resolveSide` is where this vertical decides what a seat means; resolving here
+ * rather than storing the string keeps that one decision in one place. A seat it
+ * cannot classify is `seat_unknown` — which is also what the deriver withholds
+ * the signed statistics for, so the two agree by construction.
+ */
+export function seatKey(actingFor: string | null | undefined): string {
+  return resolveSide(actingFor ?? null) ?? "seat_unknown";
+}
+
+/**
  * Compute one counterparty's notes from their negotiation ladders.
  *
  * Exported and pure so the statistics can be tested against known ladders —
@@ -304,10 +323,29 @@ export async function runRelationshipNotes(): Promise<RelationshipStats> {
   {
     const negIds = [...new Set(rounds.map((r) => r.negotiation_id))];
     for (let i = 0; i < negIds.length; i += 200) {
-      const { data: negs } = await db
+      // THE ERROR IS CHECKED, and it is fatal, because this read is the
+      // mechanism the grouping key is derived from. Dropping it left
+      // `seatByNegotiation` empty, so every group keyed to `seat_unknown`, both
+      // chairs' ladders merged back into one row — the exact thing 0041 and the
+      // three-column key exist to prevent — and `opening_premium`/
+      // `concession_rate` came out null because "conceded" has no direction
+      // without a seat. `stats.written` still incremented and `stats.errors`
+      // stayed empty, so the audit log recorded a clean run over notes that had
+      // silently lost the distinction they are keyed on.
+      //
+      // Every other query in this file checks and throws; this was the one that
+      // did not, and it is the one whose failure is invisible in the output.
+      const { data: negs, error: negErr } = await db
         .from("negotiations")
         .select("id, acting_for")
         .in("id", negIds.slice(i, i + 200));
+      if (negErr) {
+        throw new Error(
+          `seat lookup failed (${negErr.message}) — refusing to derive relationship notes ` +
+          `without it: every counterparty would collapse to one seat-less row and quietly ` +
+          `overwrite the per-seat history`,
+        );
+      }
       for (const n of negs ?? []) seatByNegotiation.set(n.id as string, (n.acting_for as string | null) ?? null);
     }
   }
@@ -322,7 +360,7 @@ export async function runRelationshipNotes(): Promise<RelationshipStats> {
     // who conceded in both, published as "escalates ~0.6% per round", and the
     // result depended on row arrival order.
     const seat = seatByNegotiation.get(r.negotiation_id) ?? null;
-    const key = `${r.tenant_id ?? ""}|${r.counterparty_id}|${seat ?? "seat_unknown"}`;
+    const key = `${r.tenant_id ?? ""}|${r.counterparty_id}|${seatKey(seat)}`;
     const g = groups.get(key) ?? {
       tenant_id: (r.tenant_id ?? "") as string,
       counterparty_id: r.counterparty_id as string,
@@ -364,7 +402,16 @@ export async function runRelationshipNotes(): Promise<RelationshipStats> {
         // each other and the last iteration won — reinstating the arrival-order
         // dependence the comment twenty lines up says it fixed. 0041 adds the
         // column and the three-column unique index.
-        acting_for: g.acting_for ?? "seat_unknown",
+        //
+        // The RESOLVED SIDE, not the raw string. `negotiations.acting_for` is
+        // free-ish text — `owner`, `Owners`, `broker_for_head_owners` — and a
+        // raw key makes each spelling its own row, which is the same
+        // fragmentation the seat key exists to prevent, one level down. It is
+        // also what the READER has to match on, and a reader that misses gets
+        // `thin: true` and silently loses the counterparty's whole history.
+        // `resolveSide` is the one place this vertical decides what a seat
+        // means; using anything else here would be a second opinion.
+        acting_for: seatKey(g.acting_for),
         opening_premium: notes.opening_premium,
         settle_pattern: notes.settle_pattern,
         reliability: notes.reliability,

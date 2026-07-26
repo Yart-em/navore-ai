@@ -220,6 +220,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     const alreadyPrivate = existing.private === true;
+    /** Set when a concurrent PATCH won the flag between our read and our write. */
+    let raced = false;
     let data = existing;
     if (!alreadyPrivate) {
       const { data: updated, error } = await auth.db
@@ -237,7 +239,22 @@ export async function PATCH(req: NextRequest) {
       // is the same outcome this request wanted, so it is not a failure — the
       // cascade below still runs, which is the half that is not idempotent by
       // virtue of the flag alone.
-      if (updated) data = updated;
+      //
+      // But the row we already hold is the PRE-update one, and returning it
+      // would report `private: false, private_set_at: null` under a
+      // `status: "private"` — telling a desk the flag it just set was never set,
+      // on exactly the request that raced. Re-read the winner's row instead.
+      // `private_set_at` is the timestamp a P&C dispute reads; it is not a field
+      // to be approximately right about.
+      if (updated) {
+        data = updated;
+      } else {
+        const { data: won } = await auth.db
+          .from("chat_threads").select("id, kind, private, private_set_at, linked_refs")
+          .eq("id", threadId).eq("tenant_id", auth.tenantId).maybeSingle();
+        if (won) data = won;
+        raced = true;
+      }
     }
 
     // Delegate each linked deal row through the SAME audited path
@@ -298,16 +315,22 @@ export async function PATCH(req: NextRequest) {
       //
       // It is also the honest answer to the desk: a row whose contribution has
       // already left is withheld from here on, but the past is not recallable.
-      let alreadyReleased: boolean | null = null;
-      try {
-        const { data: released } = await supabaseAdmin()
-          .from("market_contributions").select("id")
-          .eq("source_table", table).eq("source_id", id).eq("is_released", true).limit(1);
-        alreadyReleased = Boolean(released && released.length > 0);
-      } catch {
-        // Unknown is recorded as unknown. Writing `false` here would assert
-        // nothing had released, which is the one claim this must never fake.
-        cascadeWarnings.push(`${table} ${id}: could not check whether it had already released`);
+      // THE ERROR IS A VALUE, NOT A THROW. This was a try/catch, and supabase-js
+      // resolves rather than rejects — so on a failed read `released` was null,
+      // `Boolean(null && …)` evaluated to FALSE, the catch never ran and its
+      // warning was dead code. The audit entry then recorded
+      // `already_released: false`, which is exactly the claim the comment in the
+      // catch said must never be faked, written by the branch that was supposed
+      // to prevent it. `error` is destructured now, and unknown stays null.
+      const { data: released, error: relErr } = await supabaseAdmin()
+        .from("market_contributions").select("id")
+        .eq("source_table", table).eq("source_id", id).eq("is_released", true).limit(1);
+      const alreadyReleased: boolean | null = relErr ? null : Boolean(released && released.length > 0);
+      if (relErr) {
+        cascadeWarnings.push(
+          `${table} ${id}: could not check whether it had already released ` +
+          `(${relErr.message}) — the audit entry records that as unknown, not as "nothing left"`,
+        );
       }
       if (alreadyReleased) releasedBefore.push(`${table}:${id}`);
 
@@ -346,7 +369,7 @@ export async function PATCH(req: NextRequest) {
       // The flag was already set before this request; the CASCADE still ran.
       // Saying so matters, because a desk re-marking after linking a fixture
       // needs to distinguish "nothing to do" from "the new row is now covered".
-      already_private: alreadyPrivate,
+      already_private: alreadyPrivate || raced,
       thread: data,
       // Named, not implied: the desk should be able to see what its one lever
       // actually reached.

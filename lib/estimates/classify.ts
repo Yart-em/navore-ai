@@ -229,6 +229,11 @@ const CLASS_SETS: [Set<string>, EditClass, (n: string) => string][] = [
     (n) => `${n} came from what we read, so changing it says we misread the source`],
 ];
 
+/** Is this dotted path one the field sets actually name? */
+function knownFieldName(name: string): boolean {
+  return CLASS_SETS.some(([set]) => set.has(name));
+}
+
 /** Every name, with the classes claiming it. Used to assert the sets are disjoint. */
 export function overlappingFieldNames(): Record<string, EditClass[]> {
   const seen = new Map<string, EditClass[]>();
@@ -308,6 +313,18 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
     // which is the whole failure being fixed here.
     const fieldLeaf = fieldGeneric.split(".").pop();
     if (!raw.includes(".") && raw === fieldLeaf) return "exact";
+    // And the shorthand against a CONTAINER, which is the same case `b.pFo`
+    // against `b` already handles — the diff emits the section whenever it was
+    // previously null or absent, so a desk writing `pFo` hit exactly the shape
+    // the dotted form was fixed for and fell through it. Twin one, twin two.
+    //
+    // Only where the leaf is a KNOWN member of that section: `pFo` covering a
+    // bare `v` would be a what-if about bunkers silencing a vessel correction,
+    // which is the over-match this whole block was written to remove. Partial,
+    // for the same reason the dotted form is.
+    if (!raw.includes(".") && !fieldGeneric.includes(".") && knownFieldName(`${fieldGeneric}.${raw}`)) {
+      return "partial";
+    }
     // An index-free declaration speaks about that leaf on every element.
     if (!hasIndex(raw)) return relation(d, fieldGeneric);
     // An INDEXED declaration against a CONTAINER field: the diff emitted the
@@ -360,14 +377,38 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
       // what to show; it is not grounds to teach calibration, whether the path
       // that got there was `t.opexOwner` or a bare `b`.
       const guessedFromSection = SECTION_NAMES.has(name);
+
+      // A SUBTREE IS NOT A LEAF, whatever its path is called.
+      //
+      // `stable()`'s depth cap makes the diff report a whole subtree as one
+      // edit, and the last segment of that path can be any word — including a
+      // recognised one. `v.a.b.…k.dwt` matched `dwt`, classified
+      // `vessel_correction, confident: true`, and went to calibration as a
+      // teachable fact whose `old_value`/`new_value` were OBJECTS. The comment
+      // on `stable()` asserted this could not happen because a deep field "is
+      // not in any field set"; the field sets are matched on the LEAF NAME, so
+      // depth never entered into it. The invariant is now maintained rather
+      // than described.
+      //
+      // The rule is general and not depth-specific: if the diff could only say
+      // "this whole thing changed", naming a class for it is a guess by exactly
+      // the same argument as a section match.
+      const wholeSubtree =
+        (typeof edit.from === "object" && edit.from !== null) ||
+        (typeof edit.to === "object" && edit.to !== null);
+      const confident = !guessedFromSection && !wholeSubtree;
+
       return {
         ...edit,
         edit_class: cls,
         reason: guessedFromSection
           ? `"${edit.field}" is not a field we recognise; classified from its section ` +
             `"${name}" — ${reason(name)}. Confirm on the card before this teaches anything.`
-          : reason(name),
-        confident: !guessedFromSection,
+          : wholeSubtree
+            ? `"${edit.field}" changed as a whole structure, not a single value — ${reason(name)}. ` +
+              `The diff could not narrow it further, so confirm on the card before this teaches anything.`
+            : reason(name),
+        confident,
       };
     }
   }
@@ -503,9 +544,16 @@ const isPlainObject = (v: unknown): boolean =>
  * Past the cap it hands off to `JSON.stringify`, which is native and does not
  * consume this recursion's stack frames, and falls back to the constant only if
  * even that gives up. Key order stops being normalised down there, so a
- * reordered deep object can read as an edit — but a field twelve levels down is
- * not in any field set, so it classifies `confident: false` and cannot teach.
- * An unteachable false edit is visible and arguable; a silent miss is neither.
+ * reordered deep object can read as an edit — but what the diff emits for it is
+ * a whole SUBTREE, and `classifyEdit` marks any subtree-valued edit
+ * `confident: false`, so it cannot teach. An unteachable false edit is visible
+ * and arguable; a silent miss is neither.
+ *
+ * That was asserted here before it was true: the claim was that a deep field
+ * "is not in any field set", but the sets are matched on the LEAF NAME, so
+ * `v.a.b.…k.dwt` matched `dwt` and went to calibration as a confident
+ * vessel_correction whose values were objects. The guard is in `classifyEdit`
+ * now, where it can hold.
  */
 function stable(v: unknown, depth = 0): string {
   if (v === undefined) return "\u0000undefined";

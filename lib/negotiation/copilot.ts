@@ -21,6 +21,7 @@ import { extractHotQuote, type HotQuote } from "@/lib/pipeline/hot-path";
 import { loadAnchors } from "./anchors";
 import { basisKey } from "./basis";
 import { readLeverage, type LeverageInputs, type LeverageRead } from "./leverage";
+import { seatKey } from "./relationship";
 import { priceOptions, type StrategyOptions } from "./options";
 import { verifyQuote, unavailableMarket, type Verification } from "./verify";
 
@@ -217,7 +218,7 @@ async function loadCounterpartyBehaviour(
     // No cross-seat fallback. A note read from the other chair is not a weaker
     // signal about this negotiation, it is a wrong one — its opening premium
     // and concession rate are signed by the seat that produced them.
-    .eq("acting_for", actingFor ?? "seat_unknown")
+    .eq("acting_for", seatKey(actingFor))
     .maybeSingle();
   if (error || !data) return { concession_rate: null, reply_median_hours: null, thin: true };
 

@@ -23,6 +23,17 @@
 alter table relationship_notes
   add column if not exists acting_for text not null default 'seat_unknown';
 
+-- BOTH HALVES, SEPARATELY, because `add column if not exists` is a no-op on the
+-- COLUMN and therefore also on its constraint. A partial earlier rollout that
+-- created `acting_for` nullable would keep its NULLs: the dedupe below compares
+-- `a.acting_for = b.acting_for`, which is NULL for two NULL seats and deletes
+-- neither, and the unique index then creates cleanly because Postgres treats
+-- NULLs as distinct — so the duplicate this migration exists to remove survives
+-- it, silently. Backfill first, then assert.
+update relationship_notes set acting_for = 'seat_unknown' where acting_for is null;
+alter table relationship_notes alter column acting_for set default 'seat_unknown';
+alter table relationship_notes alter column acting_for set not null;
+
 comment on column relationship_notes.acting_for is
   'The chair these statistics were read from. Part of the identity of the row, '
   'not an attribute of it: opening_premium and concession_rate are signed by the '

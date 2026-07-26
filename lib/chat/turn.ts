@@ -99,6 +99,24 @@ export const PIN_LOAD_LIMIT = 40;
  */
 export const PIN_STORE_LIMIT = 500;
 
+/**
+ * Slack in the budget floor for the one state item that can appear AFTER it is
+ * computed.
+ *
+ * The floor is measured on the compacted state, before the write. Everything
+ * after it either shrinks state (`releasePins`) or adds exactly one open
+ * question — the seat ask, raised when inference will not settle `acting_for`.
+ * That question renders as one obligation line in a `neverDrop` layer, so
+ * without an allowance the floor would be short by precisely one unit on the
+ * first turn of every thread that cannot name its seat, which is a common turn
+ * rather than an exotic one.
+ *
+ * Deliberately generous: an over-estimate refuses a budget that would just have
+ * fitted, which is visible and arguable; an under-estimate is the silent
+ * overrun this whole check exists to prevent.
+ */
+export const SEAT_QUESTION_ALLOWANCE = 120;
+
 export interface TurnResult {
   message: ChatMessage;
   state: ThreadState;
@@ -181,34 +199,6 @@ export async function runTurn(
   // failed. Both reads below are reads, so the answer costs nothing but latency.
   const profile = await loadProfileDigest(db, input.tenant_id, thread.desk_id);
   const state = await loadState(db, input.tenant_id, input.thread_id);
-  if (input.budget_tokens !== undefined) {
-    // THE `neverDrop` LAYERS ARE PART OF THE FLOOR, not just the fixed two.
-    // `state` and `current` overrun their caps rather than drop an obligation,
-    // so a floor that ignored them was answerable-in-principle and wrong in
-    // practice: a caller passing exactly this number still blew the budget, and
-    // the refusal that exists to precede the write did not happen.
-    //
-    // A placeholder message id of a real uuid's LENGTH, because the excerpt form
-    // prints it and the id does not exist yet — a shorter stand-in would make
-    // the floor smaller than what the assembler goes on to spend, which is the
-    // same defect one size down.
-    const floor = minimumBudgetTokens(SYSTEM_LAYER, renderProfileDigest(profile), {
-      state: renderStateUnits(state),
-      current: renderCurrentUnits(
-        input.user_message, input.retrieved, "00000000-0000-4000-8000-000000000000",
-      ),
-    });
-    if (input.budget_tokens < floor) {
-      throw new BudgetTooSmallError(input.budget_tokens, floor);
-    }
-  }
-
-  const message = await appendMessage(db, {
-    tenant_id: input.tenant_id,
-    thread_id: input.thread_id,
-    role: "user",
-    content: input.user_message,
-  });
 
   // Everything the cursor has not yet absorbed. The cursor stores a message id;
   // resolve it to a timestamp so the range read is index-friendly.
@@ -231,14 +221,65 @@ export async function runTurn(
   // tail is subtracted from the backlog rather than sliced off the end of it —
   // slicing assumed the two reads were the same list, and on a long thread they
   // are not.
+  //
+  // ALL OF THIS RUNS BEFORE THE WRITE, and that is the point. `compactThread`
+  // folds the backlog INTO state and is append-only, so `state` here and the
+  // state the window is built from are different sizes — and the budget floor
+  // below is measured on the `state` layer, which is `neverDrop` and therefore
+  // overruns its cap rather than dropping. Measuring the floor on the
+  // pre-compaction state under-reported it by a factor of eleven on a thread
+  // with one pasted questionnaire in the backlog: the caller passed exactly the
+  // number it was given and still blew the budget, which is the defect this
+  // check exists to prevent, one turn later.
   const backlog = await loadBacklogSince(db, input.tenant_id, input.thread_id, cursor);
-  const tail = await loadRecentTurns(db, input.tenant_id, input.thread_id, VERBATIM_TAIL);
-  const tailIds = new Set(tail.map((t) => t.id));
-  const foldable = backlog.filter((t) => !tailIds.has(t.id));
-
+  const tailBefore = await loadRecentTurns(db, input.tenant_id, input.thread_id, VERBATIM_TAIL);
   const outcomes = await loadOutcomes(db, input.tenant_id, input.thread_id);
 
+  // The tail AS IT WILL BE. This message takes the newest verbatim slot, so the
+  // oldest current occupant falls out of the tail and becomes foldable — which
+  // is why the tail is modelled with one slot reserved rather than read again
+  // afterwards. Reading it again would cost a query AND still be measured after
+  // the write it is meant to precede.
+  const tailIds = new Set(tailBefore.slice(-(VERBATIM_TAIL - 1)).map((t) => t.id));
+  const foldable = backlog.filter((t) => !tailIds.has(t.id));
+
   const compaction = compactThread(state, foldable, outcomes);
+
+  if (input.budget_tokens !== undefined) {
+    // THE `neverDrop` LAYERS ARE PART OF THE FLOOR, not just the fixed two.
+    // `state` and `current` overrun their caps rather than drop an obligation,
+    // so a floor that ignored them was answerable-in-principle and wrong in
+    // practice.
+    //
+    // Measured on `compaction.state` — what the window will actually be built
+    // from. Everything between here and assembly either shrinks state
+    // (`releasePins`) or adds at most the one seat question below, which is what
+    // `SEAT_QUESTION_ALLOWANCE` covers.
+    //
+    // A placeholder message id of a real uuid's LENGTH, because the excerpt form
+    // prints it and the id does not exist yet — a shorter stand-in would make
+    // the floor smaller than what the assembler goes on to spend, which is the
+    // same defect one size down.
+    const floor = minimumBudgetTokens(SYSTEM_LAYER, renderProfileDigest(profile), {
+      state: renderStateUnits(compaction.state),
+      current: renderCurrentUnits(
+        input.user_message, input.retrieved, "00000000-0000-4000-8000-000000000000",
+      ),
+    }) + SEAT_QUESTION_ALLOWANCE;
+    if (input.budget_tokens < floor) {
+      throw new BudgetTooSmallError(input.budget_tokens, floor);
+    }
+  }
+
+  const message = await appendMessage(db, {
+    tenant_id: input.tenant_id,
+    thread_id: input.thread_id,
+    role: "user",
+    content: input.user_message,
+  });
+
+  const tail = [...tailBefore, message].slice(-VERBATIM_TAIL);
+
   if (foldable.length > 0) {
     try {
       await saveState(db, input.tenant_id, compaction.state);

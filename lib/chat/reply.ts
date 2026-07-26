@@ -304,7 +304,13 @@ function unitAt(text: string, start: number, end: number): string | null {
     // whole group meant `%` had to be followed by a word char, so `5%.` at the
     // end of a sentence matched nothing, lost its unit, and fell back through
     // the small-integer exemption — the exact leak this check was rebuilt for.
-    /^\s*(?:(%)|\/\s*([a-z]{1,6})\b|([a-z]{1,6})\b(?:\s*\/\s*([a-z]{1,6})\b)?)/i,
+    // `per` JOINS TWO UNITS, it does not only precede the first. The filler was
+    // stripped above only when it sat between the number and the unit ("14,500
+    // per day"), so "18.000 usd per day" read as bare `usd` — money against a
+    // reply's `day`, no shared dimension, and a correct hire rate came back as
+    // the wrong KIND of number. `/` and `per` are the same connector written
+    // two ways.
+    /^\s*(?:(%)|\/\s*([a-z]{1,6})\b|([a-z]{1,6})\b(?:\s*(?:\/|per|pr|a|each)\s*([a-z]{1,6})\b)?)/i,
   );
   const before = text.slice(Math.max(0, start - 24), start);
 
@@ -374,33 +380,55 @@ function numKeys(raw: string): string[] {
     : plain;
   const canon = trimmed.replace(/^0+(?=\d)/, "") || "0";
   const keys = [canon];
-  if (/^\d{1,3}\.\d{3}$/.test(plain)) keys.push(plain.replace(".", "").replace(/^0+(?=\d)/, ""));
+  // The European-thousands reading is offered for `18.000`, and it is tested on
+  // `stripped` — the text as WRITTEN — not on the zero-prefixed form. A leading
+  // `.` can never be a thousands group, so `.375` was claiming the key `375`
+  // and a reply quoting "comm .375 pct" collided with an unrelated "375 tonnes"
+  // in the context. The prepend above is a canonicalisation, not a reading.
+  if (/^\d{1,3}\.\d{3}$/.test(stripped)) keys.push(stripped.replace(".", "").replace(/^0+(?=\d)/, ""));
   return keys;
 }
 
 interface Figure {
   raw: string;
   keys: string[];
+  /**
+   * Alternative readings of an ambiguous span, for PRESENCE only.
+   *
+   * A plain space between digits is both a thousands separator and the ordinary
+   * word separator, so "3 480" is either one number or two. Both readings count
+   * as present; neither may claim the figure's unit, which is why these are
+   * kept apart from `keys` rather than merged into it.
+   */
+  altKeys: string[];
   unit: string | null;
   marked: boolean;
 }
 
-/**
- * @param keepDates Scan the CONTEXT, where a date is evidence rather than a
- * claim. The date rule used to run on both sides of the comparison, and that
- * symmetry was the defect: skipping `2011` in "built 2011" removed it from the
- * corroborating set, so a reply saying "a 2011-built 58,000 dwt unit" — where
- * the cue is trailing, so the reply's copy was NOT skipped — was reported as
- * fabricated against a context that stated it plainly. Whether a correct figure
- * verified came down to which side of the number the word "built" sat on.
+/*
+ * THE DATE RULE RUNS ON BOTH SIDES, AND THAT SYMMETRY IS DELIBERATE.
  *
- * The two sides want opposite things. In the REPLY a date is not a quantity and
- * must not be flagged, because "revert by 2026" is ordinary phrasing and a
- * warning that fires on the right answer is worse than no warning. In the
- * CONTEXT it costs nothing to keep and is sometimes the only source for a year
- * the reply legitimately repeats.
+ * An earlier fix made the CONTEXT keep its dates, reasoning that skipping
+ * `2011` in "built 2011" removed the evidence for a reply saying "a 2011-built
+ * 58,000 dwt unit". The asymmetry was real, but keeping the dates was the wrong
+ * half to change: every year from 1900 to 2100 then sat in the corroborating
+ * set with no unit attached, so a fabricated MONEY figure with the same digits
+ * verified against it —
+ *
+ *   context: "MV OCEAN STAR, built 2015, 56,800 dwt"
+ *   reply  : "I'd counter at USD 2,015 per day."   -> silently verified
+ *
+ * — and a recap always carries a build year. That is a silent false negative on
+ * a rate, which is the one thing this checker exists to catch.
+ *
+ * What actually fixed the asymmetry is `yearCueAfter`: "2011-built" is now
+ * recognised as a date in the reply too, so it is not flagged, and the context
+ * does not have to become a wildcard to make that true. The residual is stated
+ * rather than hidden: a bare, un-cued four-digit year in a reply is still read
+ * as a figure and checked, because "counter at 2050" is a rate and nothing
+ * lexical separates the two.
  */
-function figures(text: string, keepDates = false): Figure[] {
+function figures(text: string): Figure[] {
   const clean = maskIds(normaliseDigits(text));
   const out: Figure[] = [];
   for (const m of clean.matchAll(NUM_RE)) {
@@ -438,8 +466,8 @@ function figures(text: string, keepDates = false): Figure[] {
     // A cue on EITHER side. "2011-built", "2011 blt" and "1998 built" are how a
     // recap writes a vessel's age, and reading only what precedes the digits
     // meant the commonest spelling in this trade was never recognised as a date.
-    const yearCueAfter = /^[-‐-―\s]?(?:built|blt|bld|delivery|dely|dlv)\b/i;
-    if (!keepDates && !unit && scale === 1 && /^\d{4}$/.test(plain) &&
+    const yearCueAfter = /^[-\u2010-\u2015\u2212\s]*(?:built|blt|bld|delivery|dely|dlv)\b/i;
+    if (!unit && scale === 1 && /^\d{4}$/.test(plain) &&
         Number(plain) >= 1900 && Number(plain) <= 2100 &&
         (yearCue.test(clean.slice(Math.max(0, start - 12), start)) ||
          yearCueAfter.test(clean.slice(end, end + 12)))) {
@@ -460,19 +488,31 @@ function figures(text: string, keepDates = false): Figure[] {
     // non-breaking and thin spaces in the class are unambiguous because someone
     // chose them to hold a group together, and they are left alone.
     //
-    // A figure verifies if ANY of its keys is present, so adding the components
-    // makes both readings acceptable. It loosens the check exactly where the
-    // text is ambiguous: a fabricated "12 500" now passes if the context happens
-    // to hold both a 12 and a 500 separately. That is the direction to fail in.
+    // A figure verifies if ANY of its keys is present, so offering the
+    // components makes both readings acceptable. It loosens the check exactly
+    // where the text is ambiguous: a fabricated "12 500" now passes if the
+    // context happens to hold both a 12 and a 500 separately. That is the
+    // direction to fail in.
+    //
+    // THEY GO IN `altKeys`, NOT `keys`, because the unit map is built from
+    // `keys` and these components do not carry the figure's unit. Registering
+    // them there made the split reading's unit authoritative for a number that
+    // was never quoted in it: context "top 3 480 mt cargoes" taught that `480`
+    // is a MASS, so a reply saying "the leg is 480 nm" — a distance the context
+    // never contradicts — was reported as the wrong KIND of number. A warning
+    // that fires on the right answer is worse than no warning, and this one
+    // came in through a loosening meant only to widen presence.
+    const altKeys: string[] = [];
     if (/\d \d/.test(m[0])) {
       for (const part of m[0].split(" ")) {
-        if (/^\d/.test(part)) keys.push(...numKeys(part));
+        if (/^\d/.test(part)) altKeys.push(...numKeys(part));
       }
     }
 
     out.push({
       raw: written,
       keys: [...new Set(keys)],
+      altKeys: [...new Set(altKeys)],
       unit,
       marked: unit !== null || scale !== 1 || /[.,]/.test(m[0]),
     });
@@ -556,8 +596,7 @@ export function checkNumbers(
 
   const present = new Set<string>();
   const unitsFor = new Map<string, Set<string>>();
-  // `keepDates`: in the context a year is evidence, not a claim — see `figures`.
-  for (const f of figures(corroborated, true)) {
+  for (const f of figures(corroborated)) {
     for (const k of f.keys) {
       present.add(k);
       if (f.unit) {
@@ -566,6 +605,9 @@ export function checkNumbers(
         unitsFor.set(k, set);
       }
     }
+    // Presence only — an alternative reading of an ambiguous span does not get
+    // to say what KIND of number the components are. See `altKeys`.
+    for (const k of f.altKeys) present.add(k);
   }
 
   const unverified: string[] = [];
@@ -573,7 +615,7 @@ export function checkNumbers(
   for (const f of figures(replyText)) {
     const bare = !f.marked && Number(f.keys[0]) <= 20;
     if (bare) continue;
-    if (!f.keys.some((k) => present.has(k))) {
+    if (![...f.keys, ...f.altKeys].some((k) => present.has(k))) {
       if (!unverified.includes(f.raw)) unverified.push(f.raw);
       continue;
     }
