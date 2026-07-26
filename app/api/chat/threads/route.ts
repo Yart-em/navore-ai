@@ -12,6 +12,29 @@ const KINDS: ThreadKind[] = ["brief", "negotiation", "matching", "estimate", "vo
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
+ * The `linked_refs` convention, stated where it is enforced.
+ *
+ * It was whatever a caller sent — unvalidated, and documented only as a "…" in
+ * 0010's column comment. The P&C hatch then cascades to the rows named here, so
+ * a key nobody writes is a row nobody protects, and a malformed id is a claim
+ * that silently covers nothing. `evidence_id` and `fixture_id` were added by
+ * the cascade with no writer at all; naming them here is what makes them a
+ * convention rather than a guess.
+ *
+ * `vessel_imo` is a number, not a uuid, and is not a P&C target.
+ */
+const LINKED_UUID_KEYS = [
+  "negotiation_id", "cargo_order_id", "fixture_id", "evidence_id", "estimate_id",
+] as const;
+
+/** The subset the P&C cascade can reach: exactly what the release worker reads. */
+const PRIVATE_CASCADE: [string, string][] = [
+  ["negotiation_id", "negotiations"],
+  ["fixture_id", "fixtures"],
+  ["evidence_id", "evidence"],
+];
+
+/**
  * GET /api/chat/threads — the rail.
  *
  * Standing `ui` request: without it the thread list is empty after every reload,
@@ -65,6 +88,20 @@ export async function POST(req: NextRequest) {
   }
 
   const deskId = typeof body.desk_id === "string" ? body.desk_id : null;
+
+  // Validated on the way IN. A malformed id here becomes a P&C claim that
+  // covers nothing later, and the desk has no way to see that from the
+  // response it got at creation time.
+  const linkedRefs = (body.linked_refs as Record<string, unknown>) ?? {};
+  const badRefs = LINKED_UUID_KEYS.filter(
+    (k) => linkedRefs[k] !== undefined && (typeof linkedRefs[k] !== "string" || !UUID_RE.test(linkedRefs[k] as string)),
+  );
+  if (badRefs.length > 0) {
+    return NextResponse.json(
+      { error: `linked_refs ${badRefs.join(", ")} must be uuids — a malformed link silently covers nothing when P&C is claimed` },
+      { status: 400 },
+    );
+  }
   // A non-uuid reaches Postgres as a cast error and is returned verbatim in a
   // 500 — the pattern the history route's comment condemns, still live here.
   if (deskId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deskId)) {
@@ -95,7 +132,7 @@ export async function POST(req: NextRequest) {
       desk_id: deskId,
       title: typeof body.title === "string" ? body.title : null,
       kind: kind as ThreadKind,
-      linked_refs: (body.linked_refs as Record<string, unknown>) ?? {},
+      linked_refs: linkedRefs,
     });
     return NextResponse.json({ status: "created", thread }, { status: 201 });
   } catch (e) {
@@ -186,11 +223,7 @@ export async function PATCH(req: NextRequest) {
     // `evidence` is the source for the tonnage and cargo tiers, and those
     // release IMMEDIATELY on corroboration — the shortest fuse of the whole
     // ladder, and the one that was not being flagged at all.
-    const REF_TABLES: [string, string][] = [
-      ["negotiation_id", "negotiations"],
-      ["fixture_id", "fixtures"],
-      ["evidence_id", "evidence"],
-    ];
+    const REF_TABLES = PRIVATE_CASCADE;
     const cascaded: string[] = [];
     const cascadeWarnings: string[] = [];
     for (const [key, table] of REF_TABLES) {

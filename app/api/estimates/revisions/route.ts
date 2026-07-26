@@ -309,53 +309,42 @@ export async function PATCH(req: NextRequest) {
     // service-role write, exactly as the append path does.
     const { data: owned, error: ownErr } = await auth.db
       .from("estimate_revisions")
-      .select("id, retracted_at")
+      .select("id")
       .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
     if (ownErr) return NextResponse.json(...asSurfaced(ownErr));
     if (!owned) {
       return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
     }
-    if (owned.retracted_at) {
-      return NextResponse.json({ error: "revision is already retracted" }, { status: 409 });
-    }
 
-    // `.is("retracted_at", null)` on the UPDATE, not only in the pre-check.
-    //
-    // Two concurrent retractions both passed the read above; the second reached
-    // the immutability trigger with `old.retracted_at` already set, fell out of
-    // the retraction branch, and raised "cannot be modified" — surfacing as a
-    // 500 rather than the 409 the pre-check exists to give. `maybeSingle` so
-    // losing the race is zero rows, not an error.
-    const { data, error } = await supabaseAdmin()
-      .from("estimate_revisions")
-      .update({
-        retracted_at: new Date().toISOString(),
-        retraction_reason: reason,
-        retracted_by: actorId,
-      })
-      .eq("id", revisionId).eq("tenant_id", auth.tenantId).is("retracted_at", null)
-      .select("*").maybeSingle();
+    // ONE STATEMENT (0040), for the same reason as the confirm. Setting
+    // `retracted_at` and then deleting the corrections separately meant a
+    // retraction could be RECORDED while what it retracted kept teaching — the
+    // route reported success with a warning. The two halves are one act.
+    const { data: result, error } = await supabaseAdmin().rpc("retract_estimate_revision", {
+      p_tenant: auth.tenantId,
+      p_revision: revisionId,
+      p_actor: actorId,
+      p_reason: reason,
+    });
     if (error) return NextResponse.json(...asSurfaced(error));
-    if (!data) {
+
+    const status = (result as { status?: string } | null)?.status ?? "unknown";
+    if (status === "not_found") {
+      return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
+    }
+    if (status === "already_retracted") {
       return NextResponse.json(
-        { error: "revision was retracted by someone else first", retryable: false },
+        { error: "revision is already retracted", retryable: false },
         { status: 409 },
       );
     }
 
-    // What was already taught is withdrawn too, or retraction would only change
-    // what the ribbon shows while calibration kept consuming the same rows.
-    const { error: corrErr } = await supabaseAdmin()
-      .from("corrections").delete()
-      .eq("tenant_id", auth.tenantId)
-      .eq("target_ref", `estimate_revision:${revisionId}`);
-
     return NextResponse.json({
       status: "retracted",
-      revision: data,
-      ...(corrErr
-        ? { warnings: ["corrections for this revision were not withdrawn — retry the retraction"] }
-        : {}),
+      revision_id: revisionId,
+      note:
+        "The revision stays in the chain — the history is append-only — but it no longer " +
+        "teaches, and the corrections it produced have been withdrawn in the same transaction.",
     });
   } catch (e) {
     const surfaced = surfaceEstimateError(e);
@@ -386,106 +375,58 @@ async function confirmRevision(
   const { data: authUser } = await auth.db.auth.getUser();
   const actorId = authUser.user?.id ?? null;
 
+  // Ownership on the caller's OWN RLS-scoped client, before anything
+  // service-role touches the row — the same order the append path uses.
   const { data: owned, error: ownErr } = await auth.db
     .from("estimate_revisions")
-    .select("id, confirmed, retracted_at, edited_fields")
+    .select("id, edited_fields")
     .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
   if (ownErr) return NextResponse.json(...asSurfaced(ownErr));
   if (!owned) {
     return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
   }
-  if (owned.retracted_at) {
-    return NextResponse.json(
-      { error: "a retracted revision cannot be confirmed — retraction says the classification was wrong" },
-      { status: 409 },
-    );
-  }
 
   const classified = (Array.isArray(owned.edited_fields) ? owned.edited_fields : []) as ClassifiedEdit[];
   const teachable = teachableEdits(classified, true);
 
-  // RE-READ AFTER THE WRITE, and let that decide.
-  //
-  // The guard only covered the not-yet-confirmed branch, so on an
-  // already-confirmed row the update was skipped entirely and a concurrent
-  // retract — which sets `retracted_at` AND deletes this revision's corrections
-  // — was followed by the confirm re-inserting them onto a retracted revision,
-  // permanently, because a second retract 409s. The insert is outside any
-  // transaction either way, so the decision has to be made from the row's state
-  // AFTER the write, not from the state read before it.
-  if (!owned.confirmed) {
-    // THE UPDATE HAS TO REPORT WHETHER IT APPLIED. A zero-row update is not an
-    // error, so without reading the result a confirm that lost a race to a
-    // concurrent retract reported "confirmed" on a row that is now retracted —
-    // and went on to write teachable corrections for it, which the retract had
-    // just deleted. The guard was in the WHERE clause and nowhere else.
-    const { data: applied, error } = await supabaseAdmin()
-      .from("estimate_revisions")
-      .update({ confirmed: true, confirmed_at: new Date().toISOString(), confirmed_by: actorId })
-      .eq("id", revisionId).eq("tenant_id", auth.tenantId)
-      .eq("confirmed", false).is("retracted_at", null)
-      .select("id").maybeSingle();
-    if (error) {
-      const surfaced = surfaceEstimateError(new Error(error.message));
-      return NextResponse.json({ error: surfaced.error }, { status: surfaced.status });
-    }
-    if (!applied) {
-      return NextResponse.json(
-        {
-          error: "revision was retracted or confirmed by someone else first — nothing was written",
-          retryable: false,
-        },
-        { status: 409 },
-      );
-    }
+  // ONE STATEMENT (0040). The confirm and the teachable write were three —
+  // re-read, count, insert — with no transaction, so a retract landing between
+  // them deleted this revision's corrections, the count read zero, and the
+  // insert put them back onto a retracted revision. Two rounds narrowed that
+  // window and neither closed it; a narrower race is still a race. The RPC
+  // locks the row `for update`, so there is no interleaving left to reason
+  // about.
+  const { data: result, error } = await supabaseAdmin().rpc("confirm_estimate_revision", {
+    p_tenant: auth.tenantId,
+    p_revision: revisionId,
+    p_actor: actorId,
+    p_corrections: teachable.map((e) => ({
+      field: e.field,
+      old_value: e.from ?? null,
+      new_value: e.to ?? null,
+      source: `estimate_${e.edit_class}`,
+    })),
+  });
+  if (error) return NextResponse.json(...asSurfaced(error));
+
+  const status = (result as { status?: string } | null)?.status ?? "unknown";
+  if (status === "not_found") {
+    return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
   }
-
-  // The teachable record is written HERE, on confirmation, because that is when
-  // the desk asserts it. Keyed by revision so a retraction can withdraw exactly
-  // this set.
-  const warnings: string[] = [];
-
-  const { data: after, error: afterErr } = await supabaseAdmin()
-    .from("estimate_revisions")
-    .select("confirmed, retracted_at")
-    .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
-  if (afterErr) return NextResponse.json(...asSurfaced(afterErr));
-  if (!after || after.retracted_at || !after.confirmed) {
+  if (status === "retracted") {
     return NextResponse.json(
       {
-        error: "revision was retracted before this confirmation completed — nothing was taught",
+        error: "a retracted revision cannot be confirmed — retraction says the classification was wrong",
         retryable: false,
       },
       { status: 409 },
     );
   }
 
-  if (teachable.length > 0) {
-    const target = `estimate_revision:${revisionId}`;
-    const { count, error: readErr } = await supabaseAdmin()
-      .from("corrections")
-      .select("id", { count: "exact", head: true })
-      .eq("tenant_id", auth.tenantId).eq("target_ref", target);
-    if (readErr) warnings.push("could not check for existing corrections");
-    else if ((count ?? 0) === 0) {
-      const { error: insErr } = await supabaseAdmin().from("corrections").insert(
-        teachable.map((e) => ({
-          tenant_id: auth.tenantId,
-          target_ref: target,
-          field: e.field,
-          old_value: e.from ?? null,
-          new_value: e.to ?? null,
-          source: `estimate_${e.edit_class}`,
-        })),
-      );
-      if (insErr) warnings.push("teachable edits were not logged to corrections");
-    }
-  }
-
   return NextResponse.json({
-    status: owned.confirmed ? "already confirmed" : "confirmed",
+    status: "confirmed",
     revision_id: revisionId,
     teachable,
-    ...(warnings.length > 0 ? { warnings } : {}),
+    corrections_written: (result as { corrections_written?: number } | null)?.corrections_written ?? 0,
   });
 }

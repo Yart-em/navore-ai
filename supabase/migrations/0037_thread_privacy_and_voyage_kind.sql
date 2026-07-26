@@ -58,7 +58,16 @@ create index if not exists chat_threads_private_idx
  * The route marks `negotiations`, `fixtures` and `evidence`: exactly the three
  * the release worker filters on. `cargo_orders.private` exists but is read
  * nowhere, so setting it would withhold nothing while reporting that it had.
+ *
+ * The reach of that cascade is exactly `linked_refs`, whose keys 0010 documents
+ * with a "…" and nothing validated. `POST /api/chat/threads` now names and
+ * checks them, because a key nobody writes is a row nobody protects and a
+ * malformed id is a claim that covers nothing.
  */
+comment on column chat_threads.linked_refs is
+  'What the thread is about: {vessel_imo, negotiation_id, cargo_order_id, '
+  'fixture_id, evidence_id, estimate_id}. The uuid keys are validated on POST '
+  'and are what the X8.2 P&C cascade reaches — an unlinked row is not covered.';
 
 /**
  * ONE-WAY, ENFORCED, not merely asserted in a comment.
