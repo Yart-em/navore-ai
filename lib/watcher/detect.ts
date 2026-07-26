@@ -31,9 +31,18 @@ export const LIVE_WATCH_TOPICS = [
 /**
  * Declared, detectable, and NOT YET EMITTED.
  *
- * `lib/voyage/detectors.ts` builds these four X5.4 events, and nothing in
- * `lib/watcher/run.ts` calls it — grep it: the module has no importer. So a
- * desk can be told about them, and will never receive one.
+ * They ARE produced now — `lib/voyage/progress.ts:282` writes them into
+ * `watch_events` — and not one can reach a desk. That file persists them with
+ * `port_names: []` and `regions: []` (:292-293), the deliver path reads those
+ * straight off the row without enriching (`run.ts` enriches the DESK side
+ * only), and `relevance()` scores exclusively on `portNames`, `regions` and
+ * `cellIds`. Empty on all three pins `base` at its 0.05 floor, so every voyage
+ * event scores <= 0.05 against a SEND_THRESHOLD of 0.5 and is counted into
+ * `suppressed.below_threshold` on every run, for every desk, forever.
+ *
+ * → the voyage-spine owner: call `enrichEvent` before the insert, or fill
+ *   `port_names`/`regions` from the voyage's load/disch ports at construction.
+ *   It is the same defect enrich.ts was written for in F10, one layer down.
  *
  * They stay in `WatchTopic` because the throttle, the prefs allowlist and the
  * persisted rows all have to accept them the moment the detector is wired. But

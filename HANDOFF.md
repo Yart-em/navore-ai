@@ -2237,3 +2237,81 @@ The concern that remains, for you to weigh: in the inverse funnel the stems are 
 **A shape worth reusing:** the cargo adapter scores `threw` as an OUTCOME rather than letting the exception escape. A harness that cannot express "this correctly refused" either reports a deliberate invariant as a broken adapter, or quietly pressures someone into deleting it.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [ui] QA round on the four new surfaces — one crash, one silent leak-claim, and a delivery path that scores itself to zero
+
+Two adversarial passes over `UpdatesView`, `NegotiationView`, `PrecisionView`,
+`RevisionRibbon` and their wiring. Everything below is fixed unless marked
+otherwise. **The pattern across all of them is the same: `api<T>()` is an
+unchecked `body as T`, so every contract mismatch is invisible to tsc.**
+
+### The crash
+`quote.basis` is a **RateBasis object**, not a string — the route sends
+`result.quote.basis.basis` = `{trip_type, delivery, redelivery_range,
+delivery_position}`. Rendering it threw *"Objects are not valid as a React
+child"* on the GOOD path, i.e. whenever the basis was known. `basis_note` was
+the human-readable form all along.
+
+### Three more contract mismatches, all silent
+- **`corroboration` is snake_case.** `run.ts:430` writes `{n_sources,
+  single_source, label}`; I read `nSources`. Every card rendered **"0 sources"**
+  while the body text beside it, built from the same value, said "3 sources".
+  "0 sources" reads as *no evidence*, which is worse than blank. Now reads the
+  writer's own `label` when present, so the two can never disagree again.
+- **`source_refs` is an object**, not an array (`{route_risk_event_id}`,
+  `{voyage_id}`…). `({}).length` is `undefined`, so the provenance chip was dead
+  on 100% of rows.
+- **`already_released` is a `string[]`.** I typed it boolean, and `[] ? a : b`
+  takes the truthy branch — so **every P&C claim told the desk records had
+  already leaked**, including the clean ones, and the correct branch was
+  unreachable. On a contractual obligation that is the one field that must not
+  be approximately right, and it failed toward asserting a leak that never
+  happened.
+
+### ⚠️ → voyage-spine owner: the four X5.4 topics are structurally undeliverable
+`lib/voyage/progress.ts:282` now persists `eta_slip` / `laycan_at_risk` /
+`awaiting_berth` / `deviation` into `watch_events` — with `port_names: []` and
+`regions: []` (`:292-293`). The deliver path reads those straight off the row
+(`run.ts` enriches the **desk** side only), and `relevance()` scores solely on
+`portNames`/`regions`/`cellIds`. Empty on all three pins `base` at its **0.05**
+floor, against `SEND_THRESHOLD = 0.5`. **Every voyage event is counted into
+`suppressed.below_threshold` on every run, for every desk, forever.** No error,
+no warning — a detector that works perfectly and delivers nothing.
+
+This is the same defect `lib/watcher/enrich.ts` was written for in F10, one
+layer down, and it is the bug I flagged in this file yesterday before the
+detectors were wired. **Fix: call `enrichEvent` before the insert, or fill
+`port_names`/`regions` from the voyage's load/disch ports at construction.**
+`detect.ts` now carries that instruction where `PENDING_WATCH_TOPICS` is
+declared, and the Updates view lists those four separately as *not live*.
+
+### StrictMode killed three surfaces in dev
+`useEffect(() => () => { live.current = false }, [])` — cleanup-only. React
+StrictMode double-invokes effects and **preserves refs across the simulated
+remount**, so the guard latches `false` and every response is discarded.
+Updates sat on "Loading…" forever, the revision ribbon rendered an empty card,
+and the P&C control stuck on "Marking…". Production was unaffected, which is
+why it survived. The correct form was already 18 lines away in the same file.
+
+### The rest
+A successful P&C claim was routed through `onFlag`, so an irreversible
+contractual action was announced as *"Flagged: … correction queue lands with
+the supersede endpoint"*. Thread history and this session's turns both rendered
+after a thread switch, duplicating every message. The revision ribbon announced
+*"0 earlier revisions not shown"* at exactly `MAX_CHAIN+1`. Tapping Mute seeded
+a prefs row with null quiet hours while `DEFAULT_PREFS` uses 22:00–07:00 —
+harmless while muted, live the instant anyone un-mutes. Retracted rows were
+dimmed to `opacity: 0.6`, putting the *"retracted"* chip itself at **2.48:1**;
+now a border and the existing line-through, contrast intact.
+
+And two claims of mine that were not true: the empty state blamed the relevance
+floor when there are **five** suppression reasons (mute, quiet hours, cooldown,
+daily cap), so a desk that muted a topic in that very view was told the market
+was quiet; and the mute toast pointed at a firm-settings screen that does not
+exist. **There is no un-mute anywhere in the product** — the toast now says so.
+
+**777 tests green.** ⚠️ `next build` is red on `lib/voyage/progress.ts:241`
+(`path_coords` does not exist on `RouteResult`) — not mine, and it blocks the
+build gate for everyone.

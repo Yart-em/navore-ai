@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
 import { WATCH_TOPICS } from "@/lib/watcher/detect";
+// ONE set of defaults. Seeding a new row with nulls here silently removed the
+// quiet hours score.ts applies when no row exists.
+import { DEFAULT_PREFS } from "@/lib/watcher/score";
 
 export const runtime = "nodejs";
 
@@ -57,7 +60,7 @@ export async function POST(req: NextRequest) {
   const { data: existing } = await auth.db
     .from("watch_prefs").select("muted, cooldown_hours, daily_cap, quiet_from, quiet_to, tz")
     .eq("desk_id", b.desk_id).eq("topic", b.topic).maybeSingle();
-  const base = existing ?? { muted: false, cooldown_hours: 6, daily_cap: 10, quiet_from: null, quiet_to: null, tz: "UTC" };
+  const base = existing ?? { muted: false, cooldown_hours: 6, daily_cap: 10, quiet_from: DEFAULT_PREFS.quietFrom, quiet_to: DEFAULT_PREFS.quietTo, tz: "UTC" };
 
   const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
   const row = {

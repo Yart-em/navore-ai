@@ -97,7 +97,10 @@ export function RevisionRibbon({ estimateId }: { estimateId: string | null }) {
   const [chain, setChain] = useState<ChainResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  /* True on mount, not only false on cleanup — StrictMode preserves refs
+     across its simulated remount, so a cleanup-only guard latches false and
+     every later response is silently discarded. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async (id: string) => {
     try {
@@ -141,7 +144,7 @@ export function RevisionList({ chain }: { chain: ChainResponse }) {
   return (
     <div style={{ marginTop: 12 }}>
       <div className="eyebrow" style={{ marginBottom: 8 }}>
-        What changed{chain.truncated ? ` · showing ${chain.count} of ${chain.total}` : ""}
+        What changed{chain.count < chain.total ? ` · showing ${chain.count} of ${chain.total}` : ""}
       </div>
 
       {chain.revisions.map((r, i) => {
@@ -155,7 +158,12 @@ export function RevisionList({ chain }: { chain: ChainResponse }) {
               className="msg-row"
               style={{
                 display: "block", padding: "8px 10px", borderRadius: 8, marginBottom: 6,
-                opacity: retracted ? 0.6 : 1,
+                /* NOT `opacity`. Dimming the row to 0.6 composited the edit
+                   lines to 2.98:1 and the "retracted" chip itself to 2.48:1 —
+                   the label telling you the revision was withdrawn became the
+                   least legible thing in the ribbon. The line-through and the
+                   chip carry the state; contrast stays at AA. */
+                borderLeft: retracted ? "2px solid var(--ember)" : undefined,
               }}
             >
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -205,10 +213,13 @@ export function RevisionList({ chain }: { chain: ChainResponse }) {
               ) : null}
             </div>
 
-            {gapAfter && i < chain.revisions.length - 1 ? (
+            {/* `truncated` is computed before rev 0 is prepended and `count`
+                after, so at exactly MAX_CHAIN+1 revisions the two disagree and
+                the chain is contiguous. Gate on the actual hole size. */}
+            {gapAfter && chain.total - chain.count > 0 && i < chain.revisions.length - 1 ? (
               // Without this the original and the tail read as consecutive.
               <div className="note" style={{ margin: "2px 0 8px 10px", color: "var(--ink-meta)" }}>
-                <Icon name="chev" className="ic" /> {chain.total - chain.count} earlier revisions not shown
+                <Icon name="chev" /> {chain.total - chain.count} earlier revisions not shown
               </div>
             ) : null}
           </div>

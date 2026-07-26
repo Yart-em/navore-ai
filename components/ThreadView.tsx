@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { RevisionRibbon } from "./RevisionRibbon";
 import { Empty, ErrorBanner, Figure, WrongTap } from "./Primitives";
@@ -102,13 +102,16 @@ function PrivacyControl({
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  /* True on mount, not only false on cleanup — StrictMode preserves refs
+     across its simulated remount, so a cleanup-only guard latches false and
+     every later response is silently discarded. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const claim = useCallback(async () => {
     if (!threadId) return;
     setBusy(true);
     try {
-      const r = await api<{ cascaded_to?: unknown[]; already_released?: boolean }>(
+      const r = await api<{ cascaded_to?: unknown[]; already_released?: string[] }>(
         "/api/chat/threads",
         {
           method: "PATCH",
@@ -117,9 +120,10 @@ function PrivacyControl({
       );
       onPrivate?.(threadId);
       const n = Array.isArray(r.cascaded_to) ? r.cascaded_to.length : 0;
+      const leaked = Array.isArray(r.already_released) ? r.already_released.length : 0;
       onNote(
-        r.already_released
-          ? `Marked private — ${n} linked record${n === 1 ? "" : "s"} withheld from here on. Anything already released cannot be recalled.`
+        leaked > 0
+          ? `Marked private — ${n} linked record${n === 1 ? "" : "s"} withheld from here on. ${leaked} had already released and cannot be recalled.`
           : `Marked private — ${n} linked record${n === 1 ? "" : "s"} will not be released.`,
       );
       if (live.current) { setAsking(false); setReason(""); }
@@ -196,6 +200,18 @@ export function ThreadView({
   /** Persisted turns, distinct from `turns` (this session's, held above the
    *  remount). Kept separate so an in-flight send is never clobbered by a
    *  history refetch. */
+  /** Confirmations from the P&C control. Separate from `onFlag`, which is the
+   *  corrections queue and says so in its own toast. */
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Message ids this session persisted, so history does not re-render them. */
+  const sentThisSession = useMemo(() => {
+    const ids = new Set<string>();
+    for (const t of turns) {
+      const mid = (t as { result?: { message_id?: string } }).result?.message_id;
+      if (typeof mid === "string") ids.add(mid);
+    }
+    return ids;
+  }, [turns]);
   const [history, setHistory] = useState<{ id: string; role: string; content: string; created_at: string }[] | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   /** Alive only while THIS mount is on screen — see the guard in send(). */
@@ -291,12 +307,21 @@ export function ThreadView({
           threadId={threadId}
           isPrivate={isPrivate}
           onPrivate={onPrivate}
-          onNote={onFlag}
+          /* NOT onFlag: page.tsx renders that as "Flagged: … correction queue
+             lands with the supersede endpoint", so a confirmed irreversible
+             P&C claim was announced to the desk as an unrouted correction. */
+          onNote={setNotice}
         />
         <span className="chip">memory: artifacts, not transcript</span>
       </div>
 
       {err ? <ErrorBanner error={err} /> : null}
+      {notice ? (
+        <div className="banner" role="status" style={{ display: "block", borderRadius: 0 }}>
+          <span className="note">{notice}</span>{" "}
+          <button className="btn quiet" onClick={() => setNotice(null)}>Dismiss</button>
+        </div>
+      ) : null}
 
       <div className="scrollarea">
         <div className="stream">
@@ -307,8 +332,14 @@ export function ThreadView({
             </div>
           ) : null}
 
+          {/* Persisted turns that this session did NOT send.
+              `turnsByThread` is held above the per-thread remount on purpose,
+              and history now returns the same messages the turn route
+              persisted — so a thread switch and back rendered each one twice,
+              once plain and once with its provenance card. The local turn is
+              the richer of the two, so history yields to it. */}
           {history && history.length > 0 ? (
-            history.map((m) => (
+            history.filter((m) => !sentThisSession.has(m.id)).map((m) => (
               <div
                 key={m.id}
                 className={m.role === "user" ? "turn-user" : "turn-ai"}
@@ -329,8 +360,7 @@ export function ThreadView({
               Ask for an estimate, a candidate list, or a market read. Every number that comes
               back carries its source and a one-tap “this is wrong”.
               <div className="note" style={{ marginTop: 10 }}>
-                Earlier turns in this thread are persisted but not shown — the read endpoint for
-                nothing has been said in this thread yet.
+                Nothing has been said in this thread yet.
               </div>
             </Empty>
           ) : (

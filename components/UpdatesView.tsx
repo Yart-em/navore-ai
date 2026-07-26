@@ -35,10 +35,18 @@ interface UpdateRow {
   title: string;
   body: string;
   severity: number;
-  corroboration: { nSources?: number; singleSource?: boolean } | null;
+  /** Persisted by `lib/watcher/run.ts` in SNAKE_CASE, and the column is
+   *  `jsonb not null` (0011), so it is never null. Reading `nSources` here gave
+   *  every card "0 sources" while `body` — built from the same value — said
+   *  "3 sources" two lines below it. "0 sources" reads as no evidence at all,
+   *  which is worse than blank. */
+  corroboration: { n_sources?: number; single_source?: boolean; label?: string };
   relevance: number | null;
   impact: Impact | null;
-  source_refs: unknown[] | null;
+  /** An OBJECT keyed by source table, not an array — see every writer in
+   *  `lib/watcher/detect.ts`. Gating on `.length` made this chip dead on
+   *  every row without erroring. */
+  source_refs: Record<string, unknown> | null;
   created_at: string;
   read_at: string | null;
 }
@@ -54,6 +62,12 @@ const TOPIC_LABEL: Record<string, string> = {
   awaiting_berth: "Awaiting berth",
   deviation: "Deviation",
 };
+/** Non-null refs only: a writer that could not resolve one stores null. */
+function sourceRefCount(refs: Record<string, unknown> | null): number {
+  if (!refs || typeof refs !== "object") return 0;
+  return Object.values(refs).filter((v) => v != null).length;
+}
+
 const topicLabel = (t: string) => TOPIC_LABEL[t] ?? t.replace(/_/g, " ");
 
 /**
@@ -63,15 +77,15 @@ const topicLabel = (t: string) => TOPIC_LABEL[t] ?? t.replace(/_/g, " ");
  * no provenance is the thing that trains a desk to ignore the whole feed.
  */
 function SeverityChip({ severity, corr }: { severity: number; corr: UpdateRow["corroboration"] }) {
-  const single = corr?.singleSource === true;
-  const n = corr?.nSources ?? 0;
+  const single = corr?.single_source === true;
+  const n = corr?.n_sources ?? 0;
   return (
     <>
       <span className={severity >= 3 ? "chip warn" : severity === 2 ? "chip copper" : "chip"}>
         {severity >= 3 ? "Urgent" : severity === 2 ? "Notable" : "FYI"}
       </span>
       <span className="chip" title={single ? "One source — severity is capped at Notable until corroborated" : undefined}>
-        {single ? "single source" : `${n} sources`}
+        {corr?.label ?? (single ? "single source" : `${n} source${n === 1 ? "" : "s"}`)}
       </span>
     </>
   );
@@ -133,9 +147,9 @@ export function UpdateCard({
 
       <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <span className="chip">{topicLabel(r.topic)}</span>
-        {r.source_refs && r.source_refs.length > 0 ? (
-          <span className="chip" title="Rows this alert was derived from">
-            {r.source_refs.length} source{r.source_refs.length === 1 ? "" : "s"}
+        {sourceRefCount(r.source_refs) > 0 ? (
+          <span className="chip" title={Object.keys(r.source_refs ?? {}).join(", ")}>
+            {sourceRefCount(r.source_refs)} row{sourceRefCount(r.source_refs) === 1 ? "" : "s"}
           </span>
         ) : null}
         {!r.read_at ? (
@@ -150,15 +164,30 @@ export function UpdateCard({
   );
 }
 
-export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
+export function UpdatesView({ onFlag, onCountChanged }: {
+  onFlag: (s: string) => void;
+  /** Marking read here changes the rail badge, and nothing else was telling it
+   *  — the count sat at 12 beside an empty "Nothing unread" list until you
+   *  navigated away and back. */
+  onCountChanged?: () => void;
+}) {
   const [rows, setRows] = useState<UpdateRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unreadOnly, setUnreadOnly] = useState(true);
+  /** The CURRENT filter, for reloads that resolve after the user has changed
+   *  it. Reloading with the value captured at click time let a stale intent
+   *  win over a newer one. */
+  const filterRef = useRef(true);
+  useEffect(() => { filterRef.current = unreadOnly; }, [unreadOnly]);
   const [busy, setBusy] = useState(false);
   const { toast, node: toastNode } = useToast();
   const live = useRef(true);
   const seq = useRef(0);
-  useEffect(() => () => { live.current = false; }, []);
+  /* Set true on mount as well. StrictMode double-invokes effects and PRESERVES
+     refs, so cleanup-only latches false and every response is discarded — the
+     view sat on "Loading…" forever in dev. Correct form already existed in
+     ThreadView, AdminView and PrecisionView. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async (unread: boolean) => {
     const mine = ++seq.current;
@@ -183,13 +212,14 @@ export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
     setBusy(true);
     try {
       await api("/api/data/updates", { method: "POST", body: JSON.stringify({ ids }) });
-      await load(unreadOnly);
+      await load(filterRef.current);
+      onCountChanged?.();
     } catch (e) {
       toast(e instanceof ApiError ? `Could not mark read: ${e.status} — ${e.message}` : String(e));
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [load, unreadOnly, toast]);
+  }, [load, toast, onCountChanged]);
 
   /** One-tap mute, per desk × topic. The prefs route preserves the row's other
    *  fields, so muting never silently resets a desk's cooldown or quiet hours. */
@@ -203,7 +233,10 @@ export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
         method: "POST",
         body: JSON.stringify({ desk_id: deskId, topic, muted: true }),
       });
-      toast(`Muted “${topicLabel(topic)}” for this desk. Change it back in firm settings.`);
+      // Said plainly: there is no un-mute anywhere in the product yet. Telling
+      // a desk to "change it back in firm settings" pointed at a screen that
+      // does not exist, which is worse than admitting the gap.
+      toast(`Muted “${topicLabel(topic)}” for this desk. There is no un-mute in the app yet — ask support to clear it.`);
     } catch (e) {
       toast(e instanceof ApiError ? `Could not mute: ${e.status} — ${e.message}` : String(e));
     }
@@ -227,8 +260,24 @@ export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
         {error ? <ErrorBanner error={error} /> : null}
 
         <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "14px 0", flexWrap: "wrap" }}>
-          <button className={unreadOnly ? "chip copper" : "chip"} onClick={() => setUnreadOnly(true)}>Unread</button>
-          <button className={!unreadOnly ? "chip copper" : "chip"} onClick={() => setUnreadOnly(false)}>All</button>
+          <span role="group" aria-label="Filter" style={{ display: "flex", gap: 8 }}>
+            <button
+              className={unreadOnly ? "chip copper" : "chip"}
+              aria-pressed={unreadOnly}
+              style={unreadOnly ? { fontWeight: 600 } : undefined}
+              onClick={() => setUnreadOnly(true)}
+            >
+              {unreadOnly ? "✓ " : ""}Unread
+            </button>
+            <button
+              className={!unreadOnly ? "chip copper" : "chip"}
+              aria-pressed={!unreadOnly}
+              style={!unreadOnly ? { fontWeight: 600 } : undefined}
+              onClick={() => setUnreadOnly(false)}
+            >
+              {!unreadOnly ? "✓ " : ""}All
+            </button>
+          </span>
           <span className="spacer" style={{ marginLeft: "auto" }} />
           {unreadIds.length > 0 ? (
             <button className="btn ghost" disabled={busy} onClick={() => void markRead(unreadIds)}>
@@ -240,9 +289,11 @@ export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
         {rows.length === 0 && !error ? (
           <Empty title={unreadOnly ? "Nothing unread" : "No updates yet"}>
             <span className="note">
-              The watcher runs on a schedule and only delivers what scores above the
-              relevance floor for your desk&apos;s lanes and ports. Silence here means
-              nothing crossed that floor — not that nothing happened in the market.
+              Silence here does not mean the market was quiet. An update is held back
+              when it scores below the relevance floor for your desk&apos;s lanes and
+              ports, and also when the topic is muted, inside your quiet hours, within
+              its cooldown, or over the daily cap — five separate reasons, and this
+              screen cannot tell you which applied.
             </span>
           </Empty>
         ) : null}

@@ -34,6 +34,8 @@ export default function App() {
   /** Unread watcher updates, for the rail badge. Cheap: the list endpoint is
    *  already RLS-scoped and capped, and the view refetches its own data. */
   const [updatesCount, setUpdatesCount] = useState(0);
+  /** Bumped to force a badge refetch after the Updates view marks rows read. */
+  const [countNonce, setCountNonce] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -104,7 +106,7 @@ export default function App() {
       } catch { /* a missing badge is not worth a toast — the view reports it */ }
     })();
     return () => { live = false; };
-  }, [signedIn, view]);
+  }, [signedIn, view, countNonce]);
 
   const onFlag = useCallback((subject: string) => {
     toast(`Flagged: ${subject} — correction queue lands with the supersede endpoint`);
@@ -183,7 +185,7 @@ export default function App() {
           /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
-        {view === "updates" ? <UpdatesView onFlag={onFlag} /> : null}
+        {view === "updates" ? <UpdatesView onFlag={onFlag} onCountChanged={() => setCountNonce((n) => n + 1)} /> : null}
         {view === "negotiation" ? <NegotiationView onFlag={onFlag} /> : null}
         {view === "precision" ? <PrecisionView /> : null}
       </Shell>
