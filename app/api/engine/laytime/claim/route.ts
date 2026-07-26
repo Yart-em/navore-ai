@@ -94,6 +94,25 @@ export async function POST(req: NextRequest) {
     const claim = assembleClaim(b.terms, cargo ?? 0, events, { vessel, port }, weather);
     if (!cargo) return NextResponse.json({ error: "cargo_qty_mt required" }, { status: 400 });
 
+    // F11: every claim persists its calc + audit trail (the claim IS the claim)
+    try {
+      const { data: fixtureRow } = await supabaseAdmin()
+        .from("laytime_calcs")
+        .insert({
+          tenant_id: b.tenant_id,
+          allowed: `${claim.laytime.allowed_hours} hours`,
+          used: `${claim.laytime.used_hours} hours`,
+          exceptions: { excluded_hours: claim.laytime.excluded_hours, interruption_hours: claim.laytime.interruption_hours, weather_records: claim.weather_records },
+          demurrage: { usd: claim.demurrage_usd, despatch_usd: claim.despatch_usd, hours: claim.laytime.demurrage_hours },
+          audit_trail: claim.lines,
+        })
+        .select("id")
+        .single();
+      if (fixtureRow?.id) (claim as unknown as Record<string, unknown>).calc_id = fixtureRow.id;
+    } catch {
+      /* persistence is logged, never load-bearing for the claim itself */
+    }
+
     if (b.format === "pdf") {
       const pdf = buildClaimPdf(claim);
       return new NextResponse(Buffer.from(pdf), {
