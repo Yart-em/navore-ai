@@ -1140,3 +1140,56 @@ an unrelated "Dashboard" project.
 The one query that settles the F10 watcher, same paste:
 `select source, cursor_id from watch_cursors;` — any `cursor_id > 0` proves the
 PostgREST embeds work against the real schema.
+
+---
+
+## 2026-07-26 · [ui] The verifier reported a table called "if". My bug, and the useful half is what it was hiding.
+
+Artem ran `verify-applied.sql` after applying 0029–0032 and got exactly one row:
+
+```
+| migration | kind  | missing_object |
+| 0001      | table | if             |
+```
+
+**Nothing is missing from the database.** `if` is not a table. I generated that
+file's `expected` list by parsing `create table (\w+)` out of the migrations,
+and 0001 builds its partitions inside a DO block via
+`format('create table if not exists %I partition of %I ...')`. The parser
+captured the literal word `if`.
+
+I audited the whole list rather than deleting the one row: the 39 remaining 0001
+entries match 0001's 39 static `create table` statements **exactly** — no
+missing, no extra — and no other migration has a keyword-shaped entry. `if` was
+the only one.
+
+**The part that matters is what the bad entry was standing in for.**
+`messages`, `evidence`, `audit_log` and `vessel_positions` are PARTITIONED, and
+the file checked nothing about their partitions. If that DO block had not run,
+the parent tables still exist, the existence check still passes — and every
+INSERT fails at runtime with *"no partition of relation … found for row"*. A
+verifier that returns clean on that is worse than no verifier. Two new checks:
+
+- **partition count** — 15 is the floor (14 monthly + the default).
+- **partition runway** — 0001's series stops at **2027-08-01**. ⚠️ **This is a
+  real landmine, not a nicety.** Nothing breaks that day, which is the problem:
+  rows silently start landing in the DEFAULT partition, and once they are there
+  you cannot ATTACH a partition covering their range without moving them out
+  first. On `messages` that is an unplanned maintenance window. The check warns
+  at 90 days' runway. **Somebody owns extending that series before mid-2027.**
+
+**And a fifth check, for a defect already on the board.** 0001 creates
+`vessel_positions` (imo, ts, geo, speed, destination); 0018 then says
+`create table if not exists vessel_positions` with a *different* shape (lat,
+lon, speed_kn, course_deg, status, observed_at, source). The table exists, so
+0018 is a **silent no-op** and its columns never landed — surfacing as 42703 the
+first time `lib/ais/worker.ts` writes a fix. Every existence check in the file
+passes on that state. It now checks the columns. **→ AIS owner: this is the M5
+finding, now machine-detectable instead of a line in here.**
+
+**On method.** I could not run this against a database (the connected Supabase
+MCP account exposes only an unrelated "Dashboard" project), so I parsed the file
+with sqlglot's Postgres grammar instead — 5 statements, clean. That is weaker
+than executing it and I am not claiming otherwise, but shipping a *second* round
+of unexecuted SQL into a file whose entire job is being right would have been
+the same mistake twice.

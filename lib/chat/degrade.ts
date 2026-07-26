@@ -21,7 +21,18 @@ import type { DegradeForm, StageOutcome, Unit } from "./types";
 
 /** Deterministic JSON: keys sorted, so the same payload always renders identically. */
 export function stableJson(value: unknown): string {
-  return JSON.stringify(sortKeys(value));
+  // A SPACE AFTER EVERY SEPARATOR, and it is load-bearing rather than cosmetic.
+  //
+  // `JSON.stringify` emits `{"legs":[14,500]}`, and to a reader — including the
+  // number checker — `14,500` is one figure. That manufactured a key nobody
+  // computed, so a fabricated day rate verified against a pair of leg distances.
+  // Rendering `[14, 500]` removes the ambiguity at the source, which is better
+  // than teaching the checker to guess whether a comma is a thousands mark: the
+  // guess is wrong in both directions, because `[14,500](link)` in markdown and
+  // `we can work,14,500 dop` in an email are indistinguishable from an array.
+  //
+  // `\s` is not valid inside a JSON string, so this cannot touch content.
+  return JSON.stringify(sortKeys(value), null, 1).replace(/\n\s*/g, "");
 }
 
 function sortKeys(value: unknown): unknown {
