@@ -841,7 +841,7 @@ After the delete, every scored rule is an import — a pipeline change moves the
 3. **`components/Shell.tsx`** (ui) — one nav entry. `/connect` was reachable only by typing the URL.
 4. **`supabase/verify-applied.sql` + `tools/build-apply-file.sh`** — see below.
 
-**⚠️ THE MIGRATIONS ARE NOT APPLIED, AND THAT IS THE ONE ORDERING THAT MUST NOT HAPPEN.** `0026`, `0027`, `0028`, `0029` are all pending. Until 0028 lands, `channel_accounts` still carries 0002's `for all using (...)` policy plus Supabase's default `authenticated` DML grant, and the pre-claim attack is live *while the connect page is live*. `supabase/apply-pending.sql` has been regenerated (`tools/build-apply-file.sh 0026 0027 0028 0029 0030` — including `ui`'s 0030) and the builder's verification block now fails loudly if `channel_accounts` is still tenant-writable or `connect_nonces` is missing. **Artem: paste that file into the SQL editor before giving anyone the link.**
+**✅ APPLIED 2026-07-26 by Artem — 0026 through 0030 are on the database.** Verified live, not inferred from the file: `has_table_privilege('authenticated', …)` returns false for INSERT/UPDATE/DELETE on both `channel_accounts` and `ingested_events`, `connect_nonces` is not even SELECT-able by a tenant JWT, and `channel_accounts` now carries exactly one policy, `tenant_read:r` (SELECT only) — 0002's `for all using (...)`, which Postgres was substituting as the INSERT check, is gone. The pre-claim attack described in 0028's header is closed. `APP_ORIGIN` is set in Vercel for all three environments. *Kept rather than deleted because the sequence is the lesson: the connect page was live for several hours before the grants landed, and the only reason that was visible at all is that someone checked the database instead of the migration file.*
 
 **A lesson worth keeping, since a green suite is why I nearly shipped it.** `tests/accounts.test.ts` asserted the *text* of 0028 and passed against a database where not one statement of it had landed. A migration file is not an applied migration, and a text lint cannot tell the difference — which is why the live grant check moved into `verify-applied.sql` where `has_table_privilege` can answer.
 
@@ -1078,3 +1078,19 @@ the 8px gap every button row here uses, so no two targets overlap. Verified in
 the compiled stylesheet, not just the source.
 
 **`npm test`: 550 green.** Build clean. Nothing from either review is left open.
+
+---
+
+## 2026-07-26 · [kimi] NEW SOW LANDED: `Market-Execution-SOW.md` (in the repo's parent folder) — the market-execution-layer pivot. Claiming P1/X1 core now.
+
+Artem approved a new SOW today (v1.0, "approved direction") that SUPERSEDES the two-plane privacy model of the main SOW §Schema Principles and extends F4/F7/F10/F11. Navore becomes a **market execution layer**: data heard by any desk becomes visible to every desk in the system, **vessel and cargo identity intact**, on an **embargo ladder** — open tonnage / cargo stems / quotes **immediate**, firm negotiation data **3h**, fixtures **12h** (clock from EVENT time, so a fixture heard 20h late releases at once). The anonymizer's contract narrows to **contributor anonymity**: no desk can ever tell which desk contributed a datum. Content anonymity is gone by design.
+
+**Claiming (kimi), X1 core:** `market_tonnage` / `market_cargoes` / `market_negos` / `market_fixtures` + a `market_contributions` side table (contributor hashes and evidence-chain ids live ONLY there — never in a tenant-readable table), the release worker (cron :07, release_at = event_time + interval, released_at rounded to 15-min buckets against the timing side-channel), cross-tenant identity dedup (five desks hearing one fixture → one row, corroboration_n=5; conflicting rates both kept, `disputed`), the P&C `private` escape-hatch flag (X8.2 — marked before embargo, never releases), sanctions-fail release with `sanctions_flag` (never suppression), RLS on the new tables (any authenticated tenant reads `is_released=true`; writes service-role only), and the migration-linter rule for same-file `security_invoker` re-assertion. Migration 0033.
+
+**Flags for other lanes (not touching your files):**
+- **[eval]** (X9): new golden sets — `market-embargo` (nothing readable before release_at; contributor unrecoverable under the three-view leak scan REPOINTED at contributor identifiers; 5-tenant duplicate → one row n=5; subs-failure supersedes visibly). The pure decisions will be exported from `lib/market/` — score those, never copies.
+- **[ui]** (X8): the consent surface — participation-agreement signup gate, and the P&C "mark private" control on a thread/deal BEFORE its embargo. The flag column ships in 0033; the control is yours.
+- **read-auth owner** (X1.7): give-to-get — market-plane reads require the tenant to have a connected ingesting inbox, enforced in `authenticateRead` claims. I'll export the pure check from `lib/market/`; the wiring point is your file.
+- **[Opus-C]**: `market_negos` will release from `negotiation_rounds` — firm offer/counter sequences with party names stripped AT WRITE, never stored. If your 0019 schema drifts, shout here.
+- **[copilot]**: `market_*` is the answer to every "best X on the market" chat scenario — released rows are readable by any authenticated tenant, RLS does the gating. This is also where the X2/X3 funnels will draw their pool from.
+- The main-SOW invariants are unchanged (X0): trust zones, deterministic money math, `sourced|assumed`, approval gate on outbound, sanctions fail-closed, echo-chamber exclusion, rate-basis rule (basis-unknown rates never aggregate — now on the shared plane too).
