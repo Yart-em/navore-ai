@@ -210,6 +210,22 @@ async function unipileFetch(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
+
+/**
+ * The API key, or a refusal.
+ *
+ * Trimmed, because a value pasted into a dashboard field carries a trailing
+ * newline more often than not — and Unipile answers a whitespace-padded key
+ * with `missing_credentials`, which reads as "you sent no key" rather than
+ * "your key has a newline on it". A whitespace-only value is treated as absent,
+ * not sent: `!apiKey` is false for " " and that difference cost a live debug.
+ */
+function unipileKey(): string {
+  const key = (process.env.UNIPILE_API_KEY ?? "").trim();
+  if (!key) throw new UnipileNotConfigured();
+  return key;
+}
+
 export interface HostedAuthLink {
   url: string;
   expiresAt: string;
@@ -231,8 +247,7 @@ export async function createHostedAuthLink(opts: {
   failureRedirect: string;
   now?: Date;
 }): Promise<HostedAuthLink> {
-  const apiKey = process.env.UNIPILE_API_KEY;
-  if (!apiKey) throw new UnipileNotConfigured();
+  const apiKey = unipileKey();
 
   const expiresOn = new Date((opts.now?.getTime() ?? Date.now()) + LINK_TTL_MS).toISOString();
   const res = await unipileFetch(`${unipileBase()}/hosted/accounts/link`, {
@@ -252,8 +267,18 @@ export async function createHostedAuthLink(opts: {
   if (!res.ok) {
     // The status and body matter: 401 is the key, 404 is usually a DSN missing
     // its /api/v1 suffix. Both are the operator's to fix and neither is secret.
+    const body = (await res.text()).slice(0, 200);
+    // 401 from a reachable host is always one of two things, and neither is
+    // guessable from Unipile's own wording ("missing_credentials" reads as
+    // "you sent nothing" even when a key was sent).
+    const hint =
+      res.status === 401
+        ? " — UNIPILE_API_KEY is empty, malformed, or belongs to a different Unipile account than this DSN"
+        : res.status === 404
+          ? " — the DSN is probably missing its /api/v1 suffix"
+          : "";
     throw new UnipileMisconfigured(
-      `Unipile hosted-auth returned ${res.status} from ${unipileBase()}: ${(await res.text()).slice(0, 200)}`,
+      `Unipile hosted-auth returned ${res.status} from ${unipileBase()}: ${body}${hint}`,
     );
   }
   const payload = (await res.json()) as { url?: string };
@@ -301,8 +326,7 @@ export function parseNotify(body: unknown, urlState: string | null): NotifyPaylo
 export async function fetchUnipileAccount(
   accountId: string,
 ): Promise<{ id: string; type: string | null } | null> {
-  const apiKey = process.env.UNIPILE_API_KEY;
-  if (!apiKey) throw new UnipileNotConfigured();
+  const apiKey = unipileKey();
   const res = await unipileFetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
     signal: AbortSignal.timeout(15_000),
     headers: { "x-api-key": apiKey, accept: "application/json" },
@@ -428,8 +452,12 @@ export async function revokeAccount(
  * vendor API is down — so the caller reports the outcome rather than throwing.
  */
 export async function deleteUnipileAccount(accountId: string): Promise<boolean> {
-  const apiKey = process.env.UNIPILE_API_KEY;
-  if (!apiKey) return false;
+  let apiKey: string;
+  try {
+    apiKey = unipileKey(); // same trim, same refusal, as every other call site
+  } catch {
+    return false;
+  }
   try {
     const res = await unipileFetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
       method: "DELETE",

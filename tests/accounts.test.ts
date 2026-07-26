@@ -604,3 +604,53 @@ test("the connect page states the market deal in the same words tenants sign", (
   assert.doesNotMatch(view, /three separate desks/i);
   assert.doesNotMatch(view, /anonymised first/i);
 });
+
+test("a whitespace-padded API key is trimmed, and a blank one is 'not configured'", async () => {
+  // Unipile answers a padded key with `missing_credentials`, which reads as
+  // "you sent no key" rather than "your key has a newline on it" — a value
+  // pasted into a dashboard field carries one more often than not. And `!apiKey`
+  // is false for " ", so a whitespace-only value used to be SENT rather than
+  // refused. Both cost real time on the first live connection.
+  const prevKey = process.env.UNIPILE_API_KEY;
+  const prevDsn = process.env.UNIPILE_DSN;
+  try {
+    process.env.UNIPILE_DSN = "https://localhost:1/api/v1";
+    for (const blank of ["", "   ", "\n"]) {
+      process.env.UNIPILE_API_KEY = blank;
+      await assert.rejects(
+        () =>
+          createHostedAuthLink({
+            provider: "gmail",
+            state: "n".repeat(43),
+            notifyUrl: "https://example.test/cb",
+            successRedirect: "https://example.test/connect",
+            failureRedirect: "https://example.test/connect",
+          }),
+        (e: Error) => {
+          assert.equal(e.name, "UnipileNotConfigured", `blank ${JSON.stringify(blank)} must not be sent`);
+          return true;
+        },
+      );
+    }
+
+    // A padded but real key gets past the guard — trimmed — and then fails on
+    // the connection, not on the credential.
+    process.env.UNIPILE_API_KEY = "  a-real-looking-key\n";
+    await assert.rejects(
+      () =>
+        createHostedAuthLink({
+          provider: "gmail",
+          state: "n".repeat(43),
+          notifyUrl: "https://example.test/cb",
+          successRedirect: "https://example.test/connect",
+          failureRedirect: "https://example.test/connect",
+        }),
+      /could not reach Unipile/,
+    );
+  } finally {
+    if (prevKey === undefined) delete process.env.UNIPILE_API_KEY;
+    else process.env.UNIPILE_API_KEY = prevKey;
+    if (prevDsn === undefined) delete process.env.UNIPILE_DSN;
+    else process.env.UNIPILE_DSN = prevDsn;
+  }
+});
