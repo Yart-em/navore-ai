@@ -11,7 +11,7 @@ import { isConfigured, currentSession, supabaseBrowser } from "@/lib/ui/client";
  * artifact cards.
  */
 
-export type ViewKey = "threads" | "inbox" | "tonnage" | "updates";
+export type ViewKey = "threads" | "inbox" | "tonnage" | "updates" | "negotiation";
 
 export interface ThreadSummary {
   id: string;
@@ -95,6 +95,9 @@ export function Shell({
               <Icon name="spark" /> Updates
               {updatesCount ? <span className="count">{updatesCount}</span> : null}
             </button>
+            <button className={`nav-item${view === "negotiation" ? " on" : ""}`} aria-current={view === "negotiation" ? "page" : undefined} onClick={() => onView("negotiation")}>
+              <Icon name="scale" /> Read a counter
+            </button>
             {/* A real link, not an onView tab: /connect is its own route so it
                 can be sent in an onboarding email and reached before there is
                 any desk data to show. Without an entry here the page is only
@@ -122,6 +125,7 @@ export function Shell({
           <button className={`chip${view === "threads" ? " copper" : ""}`} aria-current={view === "threads" ? "page" : undefined} onClick={() => onView("threads")}>Threads</button>
           <button className={`chip${view === "inbox" ? " copper" : ""}`} aria-current={view === "inbox" ? "page" : undefined} onClick={() => onView("inbox")}>Inbox</button>
           <button className={`chip${view === "tonnage" ? " copper" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>Tonnage</button>
+          <button className={`chip${view === "negotiation" ? " copper" : ""}`} aria-current={view === "negotiation" ? "page" : undefined} onClick={() => onView("negotiation")}>Counter</button>
           <button className={`chip${view === "updates" ? " copper" : ""}`} aria-current={view === "updates" ? "page" : undefined} onClick={() => onView("updates")}>Updates{updatesCount ? ` ${updatesCount}` : ""}</button>
           <button className="chip" onClick={onNewThread}>+ New</button>
         </nav>
