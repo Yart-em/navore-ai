@@ -168,13 +168,38 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
     const seat = toActingFor(parsed);
 
     if (!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) {
-      const reason =
-        `seat not established (got "${parsed.acting_for}" at ${parsed.confidence.toFixed(2)}, ` +
-        `floor ${SEAT_MIN_CONFIDENCE})`;
+      // NAME THE ACTUAL CAUSE. The reason blamed the confidence floor even when
+      // the model had cleared it by a wide margin — a broker read at 0.95 with
+      // no side named reported "got broker at 0.95, floor 0.70", which sends
+      // anyone debugging it to the wrong place entirely.
+      const lowConfidence = parsed.confidence < SEAT_MIN_CONFIDENCE;
+      const reason = lowConfidence
+        ? `seat not established (got "${parsed.acting_for}" at ${parsed.confidence.toFixed(2)}, ` +
+          `floor ${SEAT_MIN_CONFIDENCE})`
+        : `seat not usable: read "${parsed.acting_for}" at ${parsed.confidence.toFixed(2)}` +
+          (parsed.acting_for === "broker" && !parsed.broker_for
+            ? " but no side was named — a broker's seat is whose side they are covering"
+            : " which does not resolve to a seat");
 
-      // Brokers get a declared inference and a correction tap, never a question.
+      // A BROKER DESK STILL GETS A CORRECTION TAP, never silence.
+      //
+      // This returned `ask: null` alongside a null seat, which this module's own
+      // docstring calls "the worse failure" — the desk gets no seat and no sign
+      // that anything is missing, and every verdict downstream is seatless. The
+      // spec's rule is DECLARE rather than interrogate, and a declaration with a
+      // correction tap is exactly that: it is not a question the desk must
+      // answer before continuing, it is a statement they can contradict.
       if (parsed.desk_is_broker) {
-        return { acting_for: null, provenance: null, reason: `${reason}; desk reads as broker — not asking`, ask: null };
+        return {
+          acting_for: null,
+          provenance: null,
+          reason: `${reason}; desk reads as broker — declaring rather than asking`,
+          ask:
+            `I'm reading this as you broking rather than trading your own book, but I ` +
+            `don't have whose side you're covering. Tell me if you're on the owners' or ` +
+            `the charterers' side — every verdict and breakeven flips with it, and until ` +
+            `then I'll hold off on direction.`,
+        };
       }
 
       const ask =

@@ -4,6 +4,9 @@ import {
   appendRevision, countChain, loadChain, loadRevisionNo, RevisionConflictError,
 } from "@/lib/estimates/revisions";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { surfaceEstimateError } from "@/lib/estimates/errors";
+import { teachableEdits, type ClassifiedEdit } from "@/lib/estimates/classify";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const runtime = "nodejs";
 
@@ -16,6 +19,9 @@ const MAX_BLOB_DEPTH = 12;
 
 /** Most recent revisions returned by GET. */
 const MAX_CHAIN = 200;
+
+/** A retraction reason is a note, not a document. */
+const MAX_REASON_CHARS = 2_000;
 
 const isPlainBlob = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -87,7 +93,11 @@ export async function GET(req: NextRequest) {
       revisions: chain,
     });
   } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    const surfaced = surfaceEstimateError(e);
+    return NextResponse.json(
+      { error: surfaced.error, ...(surfaced.retryable ? { retryable: true } : {}) },
+      { status: surfaced.status },
+    );
   }
 }
 
@@ -218,19 +228,30 @@ export async function POST(req: NextRequest) {
           "a value change, not terminology — it would teach the desk that \"charterer\" " +
           "means \"owner\". Source scoring and assumption bias are not wired. " +
           "`scenario` and low-confidence edits are excluded from the record entirely."
-        : "Unconfirmed: classifications are proposals for the card. Nothing downstream " +
-          "consumes them until the desk confirms — and `scenario` edits never do.",
+        : "Unconfirmed: classifications are proposals for the card. Confirm with " +
+          "PATCH {revision_id, action:\"confirm\"} — `scenario` and low-confidence edits " +
+          "never teach, whatever the desk confirms.",
     }, { status: 201 });
   } catch (e) {
     if (e instanceof RevisionConflictError) {
       return NextResponse.json({ error: e.message, retryable: true }, { status: 409 });
     }
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    const surfaced = surfaceEstimateError(e);
+    return NextResponse.json(
+      { error: surfaced.error, ...(surfaced.retryable ? { retryable: true } : {}) },
+      { status: surfaced.status },
+    );
   }
 }
 
 /**
- * PATCH /api/estimates/revisions — retract a misclassification.
+ * PATCH /api/estimates/revisions — confirm or retract a revision.
+ *
+ *   {revision_id, action: "confirm"}                      → the desk asserts it
+ *   {revision_id, retraction_reason: "…"}                 → the desk disagrees
+ *
+ * Two opposite acts on the same row, and both are one-directional: the chain
+ * stays append-only, so neither can rewrite an input or a class.
  *
  * The chain is append-only, so a wrong `market_correction` cannot be edited
  * away. Without a retraction it could not be CONTRADICTED either, which made an
@@ -244,15 +265,23 @@ export async function PATCH(req: NextRequest) {
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   const revisionId = typeof body?.revision_id === "string" ? body.revision_id : null;
-  const reason = typeof body?.retraction_reason === "string" ? body.retraction_reason.trim() : "";
-  if (!revisionId || !UUID_RE.test(revisionId) || reason.length === 0) {
+  const action = body?.action === "confirm" ? "confirm" : "retract";
+  const reason = typeof body?.retraction_reason === "string"
+    ? body.retraction_reason.trim().slice(0, MAX_REASON_CHARS)
+    : "";
+  if (!revisionId || !UUID_RE.test(revisionId)) {
+    return NextResponse.json({ error: "revision_id (uuid) is required" }, { status: 400 });
+  }
+  if (action === "retract" && reason.length === 0) {
     return NextResponse.json(
-      { error: "revision_id (uuid) and a non-empty retraction_reason are required" },
+      { error: "a non-empty retraction_reason is required to retract" },
       { status: 400 },
     );
   }
 
   try {
+    if (action === "confirm") return await confirmRevision(auth, revisionId);
+
     // Ownership proved on the caller's own RLS-scoped client before the
     // service-role write, exactly as the append path does.
     const { data: owned, error: ownErr } = await auth.db
@@ -302,6 +331,88 @@ export async function PATCH(req: NextRequest) {
         : {}),
     });
   } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    const surfaced = surfaceEstimateError(e);
+    return NextResponse.json(
+      { error: surfaced.error, ...(surfaced.retryable ? { retryable: true } : {}) },
+      { status: surfaced.status },
+    );
   }
+}
+
+/**
+ * Confirm a revision — the act `classify.ts` promises and nothing implemented.
+ *
+ * The classifier proposes; the desk confirms on the card; only then does an edit
+ * teach anything. But `confirmed` could only ever be asserted in the SAME
+ * request that wrote the revision, which is precisely the unreviewed assertion
+ * the split exists to prevent — and after that the row was frozen. So the
+ * separation was real in the comments and absent in the code.
+ *
+ * Idempotent, and it will not confirm a retracted revision: retraction is the
+ * desk saying the classification was wrong, and confirming it afterwards would
+ * be two contradictory assertions with no ordering between them.
+ */
+async function confirmRevision(
+  auth: { db: SupabaseClient; tenantId: string },
+  revisionId: string,
+): Promise<NextResponse> {
+  const { data: owned, error: ownErr } = await auth.db
+    .from("estimate_revisions")
+    .select("id, confirmed, retracted_at, edited_fields")
+    .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
+  if (ownErr) return NextResponse.json({ error: ownErr.message }, { status: 500 });
+  if (!owned) {
+    return NextResponse.json({ error: "revision not found for this tenant" }, { status: 404 });
+  }
+  if (owned.retracted_at) {
+    return NextResponse.json(
+      { error: "a retracted revision cannot be confirmed — retraction says the classification was wrong" },
+      { status: 409 },
+    );
+  }
+
+  const classified = (Array.isArray(owned.edited_fields) ? owned.edited_fields : []) as ClassifiedEdit[];
+  const teachable = teachableEdits(classified, true);
+
+  if (!owned.confirmed) {
+    const { error } = await supabaseAdmin()
+      .from("estimate_revisions")
+      .update({ confirmed: true, confirmed_at: new Date().toISOString() })
+      .eq("id", revisionId).eq("tenant_id", auth.tenantId)
+      .eq("confirmed", false).is("retracted_at", null);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  // The teachable record is written HERE, on confirmation, because that is when
+  // the desk asserts it. Keyed by revision so a re-confirm cannot double-write
+  // and a retraction can withdraw exactly this set.
+  const warnings: string[] = [];
+  if (teachable.length > 0) {
+    const target = `estimate_revision:${revisionId}`;
+    const { count, error: readErr } = await supabaseAdmin()
+      .from("corrections")
+      .select("id", { count: "exact", head: true })
+      .eq("tenant_id", auth.tenantId).eq("target_ref", target);
+    if (readErr) warnings.push(`could not check existing corrections: ${readErr.message}`);
+    else if ((count ?? 0) === 0) {
+      const { error: insErr } = await supabaseAdmin().from("corrections").insert(
+        teachable.map((e) => ({
+          tenant_id: auth.tenantId,
+          target_ref: target,
+          field: e.field,
+          old_value: e.from ?? null,
+          new_value: e.to ?? null,
+          source: `estimate_${e.edit_class}`,
+        })),
+      );
+      if (insErr) warnings.push(`teachable edits not logged to corrections: ${insErr.message}`);
+    }
+  }
+
+  return NextResponse.json({
+    status: owned.confirmed ? "already confirmed" : "confirmed",
+    revision_id: revisionId,
+    teachable,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  });
 }

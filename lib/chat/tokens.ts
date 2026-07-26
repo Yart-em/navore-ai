@@ -35,16 +35,27 @@ const UNIT_OVERHEAD_TOKENS = 4;
  * is meant to prevent. Non-ASCII code points are therefore charged at ~1 token
  * each, which is roughly right for CJK and conservative for Greek/Cyrillic; the
  * `·`, `—` and `→` separators the renderers emit get charged honestly too.
+ *
+ * ASTRAL-PLANE code points are charged more again. Iterating by code point
+ * counted an emoji or a rare CJK extension character as ONE token, but each is
+ * four UTF-8 bytes and a real tokenizer charges two to four — so the same
+ * inversion the paragraph above describes was still live for anything outside
+ * the BMP, in a module whose entire argument is "when unsure, over-count".
  */
+const ASTRAL_TOKENS = 4;
+
 export function estimateTokens(text: string): number {
   if (!text) return 0;
   let ascii = 0;
   let wide = 0;
+  let astral = 0;
   for (const ch of text) {
-    if (ch.codePointAt(0)! < 128) ascii++;
+    const cp = ch.codePointAt(0)!;
+    if (cp < 128) ascii++;
+    else if (cp >= 0x10000) astral++;
     else wide++;
   }
-  return Math.ceil(ascii / CHARS_PER_TOKEN) + wide;
+  return Math.ceil(ascii / CHARS_PER_TOKEN) + wide + astral * ASTRAL_TOKENS;
 }
 
 /** Estimated tokens for a unit rendered into a layer, including its framing. */

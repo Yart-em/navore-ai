@@ -124,7 +124,7 @@ const SOURCE_FIELDS = new Set([
   "v.sf",
   "c.qty", "c.basis", "c.addcom", "c.brokerage", "c.ftax",
   "addcom", "brokerage", "ftax", "qty", "basis",
-  "canal", "warAp", "crewWar", "guards", "otherSec",
+  "canal", "crewWar", "guards", "otherSec",
 ]);
 
 /**
@@ -152,21 +152,43 @@ export interface ClassifyOptions {
  * not individually listed would still be classified by the section it sits in
  * rather than defaulting to a guess.
  */
-function candidateNames(field: string): string[] {
+interface Candidates {
+  names: string[];
+  /** The bare section root, when the path has one. A match on it is a GUESS. */
+  root: string | null;
+}
+
+function candidateNames(field: string): Candidates {
   const generic = field.replace(/\[\d+\]/g, "");
   const parts = generic.split(".");
   const leaf = parts[parts.length - 1] ?? generic;
   const root = parts[0] ?? generic;
   const twoDeep = parts.slice(0, 2).join(".");
-  // ROOT BEFORE LEAF. A leaf is only meaningful inside its own section: the
-  // leaf of `flags.b` is `b`, which is the bunker section, so a desk marking
-  // the bunker family's PROVENANCE would have taught the market cell a new
-  // price. The section a path sits in is the better guess when the exact path
-  // is unknown.
-  return [...new Set([field, generic, twoDeep, root, leaf])].filter(Boolean);
+
+  // A SECTION-LETTER LEAF IS NOT A LEAF. The v2 sections are single letters, so
+  // the leaf of `flags.b` is `b` — the bunker section — and matching on it made
+  // a desk marking that family's PROVENANCE teach the market cell a new price.
+  // Dropping one-character leaves is what lets the real leaves (`dwt`, `canal`,
+  // `balKnF`) be matched ahead of the section root, which is the only reason
+  // the thirty leaf entries below are not dead.
+  const usableLeaf = parts.length === 1 || leaf.length > 1 ? leaf : null;
+
+  return {
+    names: [...new Set([field, generic, twoDeep, usableLeaf, root])]
+      .filter((n): n is string => Boolean(n)),
+    root: parts.length > 1 ? root : null,
+  };
 }
 
-/** The sets, in blast-radius order: the narrowest wins a tie. */
+/**
+ * The sets, in blast-radius order.
+ *
+ * A name must appear in exactly ONE of them — `tests/estimate-revisions.test.ts`
+ * asserts it. The comment used to say "the narrowest wins a tie" while the order
+ * gives MARKET priority over SOURCE, so the WIDEST won: `warAp` sat in both and
+ * its SOURCE entry was simply dead. An overlap is never a tie to be resolved by
+ * ordering, it is two answers to one question.
+ */
 const CLASS_SETS: [Set<string>, EditClass, (n: string) => string][] = [
   [VESSEL_FIELDS, "vessel_correction",
     (n) => `${n} describes the ship, so changing it means we had the wrong vessel or spec`],
@@ -178,8 +200,19 @@ const CLASS_SETS: [Set<string>, EditClass, (n: string) => string][] = [
     (n) => `${n} came from what we read, so changing it says we misread the source`],
 ];
 
+/** Every name, with the classes claiming it. Used to assert the sets are disjoint. */
+export function overlappingFieldNames(): Record<string, EditClass[]> {
+  const seen = new Map<string, EditClass[]>();
+  for (const [set, cls] of CLASS_SETS) {
+    for (const name of set) seen.set(name, [...(seen.get(name) ?? []), cls]);
+  }
+  const out: Record<string, EditClass[]> = {};
+  for (const [name, classes] of seen) if (classes.length > 1) out[name] = classes;
+  return out;
+}
+
 export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): ClassifiedEdit {
-  const names = candidateNames(edit.field);
+  const { names, root } = candidateNames(edit.field);
 
   // Matched against the SAME candidate names the classes use. Declaring
   // `b.pFo` a what-if while the diff emitted `b` meant the declaration silently
@@ -216,9 +249,27 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
   // ordering, so the most specific name that matches anything decides.
   for (const name of names) {
     for (const [set, cls, reason] of CLASS_SETS) {
-      if (set.has(name)) {
-        return { ...edit, edit_class: cls, reason: reason(name), confident: true };
-      }
+      if (!set.has(name)) continue;
+
+      // A MATCH ON THE BARE SECTION ROOT IS A GUESS, and is marked as one.
+      //
+      // Every v2 root is in a set, and the root is always a candidate, so every
+      // real v2 path matched something — which made `confident: false`
+      // unreachable and the "confirm on the card" safety net dead code, exactly
+      // where it was needed most: an unlisted field like `t.opexOwner` was
+      // classified with full confidence off nothing but the section it sits in.
+      // Knowing the SECTION is a useful default for what to show; it is not
+      // grounds to teach calibration.
+      const guessedFromSection = root !== null && name === root;
+      return {
+        ...edit,
+        edit_class: cls,
+        reason: guessedFromSection
+          ? `"${edit.field}" is not a field we recognise; classified from its section ` +
+            `"${name}" — ${reason(name)}. Confirm on the card before this teaches anything.`
+          : reason(name),
+        confident: !guessedFromSection,
+      };
     }
   }
 

@@ -120,6 +120,20 @@ const PLEASANTRY_RE =
 
 /** IMO numbers, UN/LOCODEs, and vessel names in the shorthand desks use. */
 const IMO_RE = /\bIMO\s*(\d{7})\b|\b(9\d{6})\b/g;
+/**
+ * A five-letter UN/LOCODE — minus the chartering abbreviations that share its
+ * shape.
+ *
+ * `SHINC`, `FIOST`, `CHOPT`, `BENDS` and `MOLOO` are terms, not places, and they
+ * were being filed as permanent port entities — which then served as
+ * conservation evidence, so a turn was judged accounted for because it mentioned
+ * a laytime term the extractor had mistaken for a port.
+ */
+const NOT_A_PORT = new Set([
+  "SHINC", "SHEXC", "SHEX", "FIOST", "FILO", "LIFO", "FIOS", "CHOPT", "BENDS",
+  "MOLOO", "MOLCO", "WWWW", "ALPHA", "BRAVO", "TOTAL", "OWNRS", "CHRTS",
+]);
+
 const LOCODE_RE = /\b([A-Z]{2}[A-Z]{3})\b/g;
 const VESSEL_RE = /\b(?:MV|M\/V|MT|M\/T)\s+([A-Z][A-Za-z0-9'’\-]*(?:\s+[A-Z][A-Za-z0-9'’\-]*){0,3})/g;
 
@@ -249,7 +263,9 @@ function extractEntities(threadId: string, msg: ChatMessage): Entity[] {
     const imo = m[1] ?? m[2];
     if (imo) add("vessel", `IMO ${imo}`, imo);
   }
-  for (const m of maskVesselNames(msg.content).matchAll(LOCODE_RE)) add("port", m[1], m[1]);
+  for (const m of maskVesselNames(msg.content).matchAll(LOCODE_RE)) {
+    if (!NOT_A_PORT.has(m[1])) add("port", m[1], m[1]);
+  }
   return [...found.values()];
 }
 
@@ -373,6 +389,9 @@ export function salientTokens(msg: ChatMessage, threadId: string = msg.thread_id
       if (imo) tokens.push({ kind: "entity", text: imo, sentence, keys: [imo] });
     }
     for (const m of maskVesselNames(sentence).matchAll(LOCODE_RE)) {
+      // Same exclusion as the extractor: a term the extractor will not file as a
+      // port must not be demanded as evidence that one was filed.
+      if (NOT_A_PORT.has(m[1])) continue;
       const code = normalize(m[1]);
       tokens.push({ kind: "entity", text: code, sentence, keys: [code] });
     }
@@ -553,15 +572,24 @@ function fullyPreserved(sentence: string, set: Set<string>): boolean {
 
 /** Contiguity check for multi-word phrases, against the joined haystack. */
 const phraseCache = new WeakMap<Set<string>, string>();
-function phraseIn(set: Set<string>, phrase: string): boolean {
-  let joined = phraseCache.get(set);
-  if (joined === undefined) {
-    joined = ` ${[...set].join(" ")} `;
-    phraseCache.set(set, joined);
+export function phraseIn(set: Set<string>, phrase: string): boolean {
+  // A MULTI-WORD PHRASE MUST BE PRESENT AS ONE ITEM.
+  //
+  // Joining the set with spaces made the SEPARATOR look like adjacency, so two
+  // unrelated members fabricated a phrase that neither contained: a set holding
+  // "MORNING STAR" and "OCEAN BREEZE" joined to "… MORNING STAR OCEAN BREEZE …",
+  // which "contains" OCEAN STAR — the comment's own counter-example, and the
+  // vessel name is exactly the kind of thing that then counts as conservation
+  // evidence for a turn about a different ship.
+  //
+  // The set is unordered, so contiguity genuinely cannot be proven across
+  // members; the only honest proof is a single member that holds the phrase.
+  if (set.has(phrase)) return true;
+  if (!phrase.includes(" ")) return false;
+  for (const item of set) {
+    if (item.includes(" ") && ` ${item} `.includes(` ${phrase} `)) return true;
   }
-  // The set is unordered, so contiguity cannot be proven from it alone; require
-  // every word AND treat a single-token match of the whole phrase as proof.
-  return set.has(phrase) || joined.includes(` ${phrase} `);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -575,9 +603,14 @@ function phraseIn(set: Set<string>, phrase: string): boolean {
  * saying the same thing again produces the same id — and a desk that retracts
  * "max age 15" and then states it again plainly means it now.
  */
-function appendOnlyMerge<T extends { id: string; retracted_at?: string | null }>(
-  existing: T[], incoming: T[],
-): T[] {
+function appendOnlyMerge<
+  T extends {
+    id: string;
+    retracted_at?: string | null;
+    answered_at?: string | null;
+    message_id?: string | null;
+  },
+>(existing: T[], incoming: T[]): T[] {
   const byId = new Map(existing.map((x) => [x.id, x]));
   const out = [...existing];
   for (const item of incoming) {
@@ -587,8 +620,32 @@ function appendOnlyMerge<T extends { id: string; retracted_at?: string | null }>
       out.push(item);
       continue;
     }
+
+    let revived = prior;
     if (prior.retracted_at) {
-      const revived = { ...prior, retracted_at: null, retracted_by: null, retraction_reason: null };
+      revived = { ...revived, retracted_at: null, retracted_by: null, retraction_reason: null };
+    }
+    // ASKING AGAIN RE-OPENS THE QUESTION.
+    //
+    // Ids are content-addressed, so a desk asking the same thing twice produces
+    // the same id — and with only the retraction branch here, the second ask hit
+    // an answered item and was DISCARDED: the turn folded, the question stayed
+    // closed, and `/api/chat/history` reported zero open questions while the
+    // desk was visibly waiting for an answer. `raiseSeatQuestion` handles
+    // exactly this case a few hundred lines below; the pattern was understood in
+    // one place and missing in the other.
+    //
+    // `message_id` moves to the re-ask, because the turn worth retrieving is the
+    // one the desk is waiting on, not the first time it came up.
+    if (prior.answered_at) {
+      revived = {
+        ...revived,
+        answered_at: null,
+        answered_by_message_id: null,
+        message_id: item.message_id ?? prior.message_id ?? null,
+      } as T;
+    }
+    if (revived !== prior) {
       out[out.indexOf(prior)] = revived;
       byId.set(item.id, revived);
     }

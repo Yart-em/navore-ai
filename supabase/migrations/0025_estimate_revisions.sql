@@ -92,6 +92,18 @@ alter table estimate_revisions add column if not exists confirmed         boolea
 alter table estimate_revisions add column if not exists retracted_at      timestamptz;
 alter table estimate_revisions add column if not exists retracted_by      uuid references users(id);
 alter table estimate_revisions add column if not exists retraction_reason text;
+/**
+ * When the desk confirmed, and who.
+ *
+ * `confirmed` existed with no way to SET it after the row was written: UPDATE is
+ * revoked, the immutability trigger permitted only retraction, and PATCH wrote
+ * only retraction fields. So "it proposes; the desk confirms on the card" had no
+ * implementation — the only way to confirm was to assert it in the same request
+ * that created the revision, which is exactly the unreviewed assertion the split
+ * exists to prevent.
+ */
+alter table estimate_revisions add column if not exists confirmed_at timestamptz;
+alter table estimate_revisions add column if not exists confirmed_by uuid references users(id);
 
 do $$
 begin
@@ -150,8 +162,10 @@ end $$;
 
 create index if not exists estimate_revisions_estimate_idx
   on estimate_revisions (tenant_id, estimate_id, revision_no);
-create index if not exists estimate_revisions_parent_idx
-  on estimate_revisions (parent_revision_id);
+-- No index on parent_revision_id here: `estimate_revisions_parent_uniq` above is
+-- a UNIQUE constraint, and Postgres backs every unique constraint with an index
+-- already. A second one costs writes and disk for nothing — the exact mistake
+-- the note on the guarded block warns about, made two dozen lines later.
 
 alter table estimate_revisions enable row level security;
 drop policy if exists tenant_isolation on estimate_revisions;
@@ -223,9 +237,34 @@ begin
     return new;
   end if;
 
+  -- CONFIRMATION is the second permitted update, also one-directional. The row
+  -- is otherwise byte-identical, so confirming cannot smuggle in a rewrite of
+  -- the inputs or the classes — which is the whole reason confirmation is a
+  -- separate act from writing.
+  if old.confirmed = false and new.confirmed = true
+     and old.retracted_at is null and new.retracted_at is null
+     and new.id                 is not distinct from old.id
+     and new.tenant_id          is not distinct from old.tenant_id
+     and new.estimate_id        is not distinct from old.estimate_id
+     and new.parent_revision_id is not distinct from old.parent_revision_id
+     and new.revision_no        is not distinct from old.revision_no
+     and new.inputs             is not distinct from old.inputs
+     and new.outputs            is not distinct from old.outputs
+     and new.edited_fields      is not distinct from old.edited_fields
+     and new.edit_classes       is not distinct from old.edit_classes
+     and new.engine_version     is not distinct from old.engine_version
+     and new.graph_version      is not distinct from old.graph_version
+     and new.created_by         is not distinct from old.created_by
+     and new.source             is not distinct from old.source
+     and new.retraction_reason  is not distinct from old.retraction_reason
+     and new.created_at         is not distinct from old.created_at
+  then
+    return new;
+  end if;
+
   raise exception
     'estimate_revisions is append-only: revision % of estimate % cannot be modified '
-    '(a misclassification is retracted, never rewritten)',
+    '(a misclassification is retracted, never rewritten; confirmation is a separate act)',
     old.revision_no, old.estimate_id
     using errcode = 'check_violation';
 end;

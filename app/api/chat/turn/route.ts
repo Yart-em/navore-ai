@@ -11,6 +11,17 @@ export const maxDuration = 60;
 const MAX_RETRIEVED = 50;
 
 /**
+ * Longest single retrieval unit.
+ *
+ * `message` is capped and refused rather than truncated, but `retrieved[].text`
+ * was unbounded across fifty units — so the same request could carry orders of
+ * magnitude more text through a field with no limit at all. Refused, not
+ * trimmed, for the same reason the message is: a half-cut source is worse than
+ * a missing one.
+ */
+const MAX_RETRIEVED_CHARS = 200_000;
+
+/**
  * A floor for obviously-bad input only. THE REAL FLOOR IS DATA-DEPENDENT.
  *
  * Two constants were tried (1200, then 1600) and each was measured against one
@@ -24,6 +35,7 @@ const MIN_BUDGET_TOKENS = 256;
 
 function parseRetrieved(
   raw: unknown,
+  oversized: string[],
 ): { id: string; kind: string; text: string; weight?: number }[] {
   if (!Array.isArray(raw)) return [];
   const out: { id: string; kind: string; text: string; weight?: number }[] = [];
@@ -31,6 +43,10 @@ function parseRetrieved(
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
     if (typeof r.id !== "string" || typeof r.kind !== "string" || typeof r.text !== "string") continue;
+    if (r.text.length > MAX_RETRIEVED_CHARS) {
+      oversized.push(`${r.id} (${r.text.length} chars)`);
+      continue;
+    }
     const weight = typeof r.weight === "number" && Number.isFinite(r.weight) ? r.weight : undefined;
     out.push({ id: r.id, kind: r.kind, text: r.text, weight });
   }
@@ -89,6 +105,9 @@ export async function POST(req: NextRequest) {
     }, { status: 413 });
   }
 
+  // Nothing is silently dropped: an oversized unit is named in the response.
+  const oversizedRetrieval: string[] = [];
+
   try {
     const result = await runTurn(auth.db, {
       tenant_id: auth.tenantId,
@@ -98,7 +117,7 @@ export async function POST(req: NextRequest) {
       // render as "[object Object]" and a non-numeric `weight` become NaN,
       // which makes the admission sort — and therefore the whole prompt —
       // non-deterministic.
-      retrieved: parseRetrieved(body?.retrieved),
+      retrieved: parseRetrieved(body?.retrieved, oversizedRetrieval),
       // Floored at MIN_BUDGET_TOKENS. Any positive number was accepted, and the
       // assembler refuses (correctly) to build a window too small for the fixed
       // layers plus its elision markers — which surfaced as a 500 for what is
@@ -170,7 +189,13 @@ export async function POST(req: NextRequest) {
         scope: "user turns",
         unaccounted_tokens: result.conservation.verdicts.flatMap((v) => v.unaccounted).length,
       },
-      warnings: result.warnings,
+      warnings: [
+        ...result.warnings,
+        ...(oversizedRetrieval.length > 0
+          ? [`retrieval unit(s) over ${MAX_RETRIEVED_CHARS} chars were not admitted: ` +
+             `${oversizedRetrieval.join(", ")} — split them at a semantic boundary`]
+          : []),
+      ],
     });
   } catch (e) {
     // Refused before any write, and it says so.

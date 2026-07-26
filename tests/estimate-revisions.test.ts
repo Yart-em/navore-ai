@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { classifyEdit, diffInputs, teachableEdits } from "../lib/estimates/classify";
+import {
+  classifyEdit, diffInputs, overlappingFieldNames, teachableEdits,
+} from "../lib/estimates/classify";
 import { verifyNumbers } from "../lib/chat/reply";
 
 // ---------------------------------------------------------------------------
@@ -308,4 +310,41 @@ test("a what-if declared MORE specifically than the diff emits is still a scenar
   // And an unrelated declaration must NOT swallow a real correction.
   assert.equal(classifyEdit(edits[0], { scenarioFields: ["c.freight"] }).edit_class,
     "market_correction");
+});
+
+test("a field name belongs to exactly one class", () => {
+  // The ordering comment claimed "the narrowest wins a tie" while MARKET is
+  // checked before SOURCE, so the WIDEST won: `warAp` sat in both and its SOURCE
+  // entry was dead. An overlap is not a tie to be resolved by ordering, it is
+  // two answers to one question.
+  assert.deepEqual(overlappingFieldNames(), {});
+});
+
+test("a field known only by its SECTION is classified but not trusted", () => {
+  // Every v2 root is in a set and the root is always a candidate, so every real
+  // path matched something — which made `confident: false` unreachable and the
+  // "confirm on the card" safety net dead code, exactly where it was needed
+  // most: an unlisted field was classified with full confidence off nothing but
+  // the section it sits in.
+  for (const field of ["t.opexOwner", "t.acHire", "e.uplift", "flags.b"]) {
+    const c = classifyEdit({ field, from: 1, to: 2 });
+    assert.equal(c.confident, false, `${field} was trusted on a section guess`);
+    assert.match(c.reason, /Confirm on the card/);
+    assert.deepEqual(teachableEdits([c], true), [], `${field} must not teach`);
+  }
+});
+
+test("a recognised leaf still beats its section, so the leaf lists are not dead", () => {
+  // Thirty leaf entries existed only to be shadowed by the section root. They
+  // are live because a one-character leaf (a section letter) is not treated as
+  // a leaf, which is also what keeps `flags.b` out of the market.
+  for (const [field, want] of [
+    ["m.balKnF", "vessel_correction"], ["v.dwt", "vessel_correction"],
+    ["x.canal", "source_correction"], ["x.warAp", "market_correction"],
+    ["v.sf", "source_correction"],
+  ] as const) {
+    const c = classifyEdit({ field, from: 1, to: 2 });
+    assert.equal(c.edit_class, want, field);
+    assert.equal(c.confident, true, `${field} should be confident`);
+  }
 });
