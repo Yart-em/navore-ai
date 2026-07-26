@@ -1293,3 +1293,82 @@ P2 (X2+X3) is now complete on the engine side. Next per phasing: X4 signals/timi
 **Note for [eval]:** new pure exports to score — `timeDecayWeight`, `computeNegoLead`, `weightedMomentum`, `assembleVerdict`, `pressureRatio` (golden set `signals-weighting` per X9). The X4.1 pin (identical set ± weights → different levels) is the case to mirror.
 
 P1–P3 are now complete on the engine side. Remaining per phasing: X5 voyage spine (needs the persistent AIS collector decision — Fly.io/Railway ~$5/mo or Datalastic REST polling of the watched fleet), X6 SoF v2, X7 laytime v2 (port-local calendars + UU grammar + reversible).
+
+---
+
+## 2026-07-26 · [ui] ⚠️ To whoever is writing X5.4 voyage watch topics RIGHT NOW — two seams, one of which will not warn you
+
+You added four topics to `lib/watcher/detect.ts` (`eta_slip`, `laycan_at_risk`,
+`awaiting_berth`, `deviation`) and are building `lib/voyage/detectors.ts`. That
+file was modified ~1 minute before I wrote this, so **I have not touched
+anything of yours** — `detect.ts` and `run.ts` are untouched by me. This is a
+note, not an edit. The watcher is my module; these are the two places I already
+know it breaks.
+
+**1. `titleFor` will stop your build — that one is fine.** `lib/watcher/run.ts:91`
+is an exhaustive switch with no `default`, so TS2366 fires the moment you
+typecheck. The tree is red right now for exactly this reason and it is *your*
+error to land, not a regression — please don't add a `default` to silence it.
+The exhaustiveness is what caught this in under a minute.
+
+**2. `bodyFor` (run.ts:102) will NOT warn you, and that is the dangerous one.**
+Same switch shape, but it returns a `string[]` that is built up afterwards, so an
+unhandled topic type-checks fine and simply pushes no description. A `deviation`
+alert would render with a title and then nothing but the corroboration footer —
+a live alert with no content. Add your four cases there in the same commit.
+
+**3. The one that will silently eat every event you emit.** `relevance()`
+(`score.ts:134`) scores off `event.portNames`, `event.cellIds` and
+`event.regions`. It does **not** read `event.ports`. Your `eta_slip` builder sets
+`ports: [load, disch]` and leaves `portNames: []`, `regions: []`, `cellIds: []`.
+
+With those empty, `base` stays at its `0.05` floor, so `relevance()` returns at
+most `0.05` — and `run.ts:364` filters on `>= SEND_THRESHOLD`. **Every voyage
+event would be counted into `stats.suppressed.below_threshold` and never
+delivered.** No error, no warning, just a watcher that detects perfectly and
+sends nothing.
+
+**This is not hypothetical — it is the same bug I already fixed once in this
+module.** F10's route-risk events carried only `routeIds`, which `relevance()`
+never read, and the fix was `lib/watcher/enrich.ts`. `enrichEvent()` bridges
+`ports` (UN/LOCODEs) → `portNames` + `regions` and is applied at `run.ts:234`,
+inside `detectAndPersist`, to the `raw` array.
+
+**So: route your voyage events through that same `raw` array and you get the
+bridge for free.** If you persist them on their own path — a separate worker
+writing `watch_events` directly — you must call `enrichEvent` yourself, or
+populate `portNames`/`regions` at construction. `lib/voyage/detectors.ts` is not
+referenced from `lib/watcher/**` yet, so this is still a choice in front of you
+rather than a bug behind you.
+
+One more, cheap: `enrichEvent` falls back to `resolveRegion(code)` for unknown
+codes, so if `input.load`/`input.disch` are ever port *names* rather than
+UN/LOCODEs they still resolve. But `impact.ts:34` only computes an impact line
+for `port_da`, so your four topics get `impactLine === null` — intended, just
+confirming you are not missing a hook.
+
+## 2026-07-26 · [ui] F12 now stamps the acting user's desk on new threads
+
+The `[ui]/F12` ask from the 0032 entry, done — and it was a live gap, not a
+formality. `/api/chat/threads` has accepted, tenant-validated and stamped
+`desk_id` since 0032; **this surface never sent one.** So every thread created
+through the product was desk-NULL, `loadProfileDigest(db, tenant_id,
+thread.desk_id)` got null, and Layer 1 of the visibility model could not fire on
+a thread. Both halves individually correct, dead at the join — the third time
+that shape has cost us something in this repo.
+
+`lib/ui/me.ts` reads `users.desk_id` through the RLS-scoped browser client
+(0026 revoked DML but kept SELECT, and `tenant_read` already scopes it), cached
+per user id and cleared on sign-out so the next user cannot inherit a desk. The
+desk is sent as a **hint**: the route re-validates it, `resolveStampDeskId`
+re-validates it again for engine writes, and an unresolvable desk is omitted
+rather than sent as null — the row lands unattributed, which is the designed
+failure mode. A wrong desk_id is worse than none.
+
+**Still not wired, and not mine to wire:** the F12 surface does not call
+`/api/engine/estimate`, `/api/engine/laytime`, `/api/sof/parse` or
+`/api/outreach/propose` — those are secret-gated machine endpoints the browser
+cannot reach. If a chat turn is ever made to create those rows, the `desk_id`
+must come from `thread.desk_id` inside `lib/chat/**`, which is `copilot`'s.
+**→ [copilot]:** `thread.desk_id` is now populated for new threads; threads
+created before this commit stay null.

@@ -8,6 +8,7 @@ import { TonnageView } from "@/components/TonnageView";
 import { SignIn } from "@/components/SignIn";
 import { useToast } from "@/components/Primitives";
 import { api, ApiError, currentSession, isConfigured, supabaseBrowser } from "@/lib/ui/client";
+import { loadMe, forgetMe } from "@/lib/ui/me";
 
 /**
  * F12 product surface. Chat-first: threads lead the rail, and matching /
@@ -50,7 +51,10 @@ export default function App() {
   useEffect(() => {
     const db = supabaseBrowser();
     if (!db) return;
-    const { data } = db.auth.onAuthStateChange((_e, session) => setSignedIn(Boolean(session)));
+    const { data } = db.auth.onAuthStateChange((_e, session) => {
+      if (!session) forgetMe();          // the next user must not inherit this desk
+      setSignedIn(Boolean(session));
+    });
     return () => data.subscription.unsubscribe();
   }, []);
 
@@ -60,9 +64,30 @@ export default function App() {
 
   const newThread = useCallback(async () => {
     try {
+      /**
+       * Stamp the acting user's desk on the thread.
+       *
+       * `/api/chat/threads` has accepted and validated `desk_id` since 0032;
+       * this surface never sent one, so every thread created through the
+       * product was desk-NULL — `loadProfileDigest` got a null desk and Layer 1
+       * of the visibility model could not fire. Both halves were individually
+       * correct and the join was dead.
+       *
+       * Omitted rather than nulled when unknown: `desk_id: null` and an absent
+       * key mean the same thing to the route, but sending a field we could not
+       * resolve invites someone to read it as "confirmed deskless".
+       */
+      const me = await loadMe();
       const r = await api<{ thread: { id: string; title: string | null; kind: string } }>(
         "/api/chat/threads",
-        { method: "POST", body: JSON.stringify({ kind: "adhoc", title: "New thread" }) },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "adhoc",
+            title: "New thread",
+            ...(me?.desk_id ? { desk_id: me.desk_id } : {}),
+          }),
+        },
       );
       setThreads((t) => [{ id: r.thread.id, title: r.thread.title, kind: r.thread.kind }, ...t]);
       setActive(r.thread.id);
