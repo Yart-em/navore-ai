@@ -19,7 +19,7 @@ import { SCORERS } from "./scorers";
 import {
   LIVE_ADAPTERS,
   anonymizerAdapter, corroborationAdapter, factMergeAdapter, replayAdapter,
-  marketEmbargoAdapter, resolutionAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter,
+  cargoFunnelAdapter, funnelAdapter, laytimeTzAdapter, marketEmbargoAdapter, resolutionAdapter, sofReconcileAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter,
 } from "./adapters";
 import { persistRun } from "./store";
 import { mcnemar } from "./metrics";
@@ -41,6 +41,10 @@ const REFERENCE_ADAPTERS = {
   fact_merge: factMergeAdapter,
   signals_weighting: signalsWeightingAdapter,
   market_embargo: marketEmbargoAdapter,
+  laytime_tz: laytimeTzAdapter,
+  sof_reconcile: sofReconcileAdapter,
+  funnel_v2: funnelAdapter,
+  cargo_funnel: cargoFunnelAdapter,
 } satisfies Partial<Record<Task, Adapter>>;
 
 export const REFERENCE_TASKS = Object.keys(REFERENCE_ADAPTERS) as Task[];

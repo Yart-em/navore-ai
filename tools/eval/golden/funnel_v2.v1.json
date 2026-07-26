@@ -1,0 +1,411 @@
+{
+ "task": "funnel_v2",
+ "version": 1,
+ "description": "SOW X2/X9 `funnel-v2`. NOT 'did it pick the best ship' \u2014 that is a judgement with no ground truth. What is scored is the funnel's actual contract: nothing is ever silently dropped, every drop carries the stage that caused it, and MISSING DATA IS NEVER A DISQUALIFICATION (unverified dwt, unstated gear, unroutable position, unparseable date are all kept and flagged). PROVENANCE: derived from the X2 rules cited in lib/engine/matching/funnel.ts, each case naming the one it encodes. `now` is pinned in every case \u2014 a funnel scored against the wall clock stops being a golden set tomorrow. LIMIT: ranking ORDER and be_freight_usd_mt are not scored here; they need a priced discharge leg and belong with the TCE unit.",
+ "min_cases": 3,
+ "schema_version": "matching.v2",
+ "frozen": false,
+ "cases": [
+  {
+   "id": "fn-rnd-01-a-fitting-ship-survives",
+   "task": "funnel_v2",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"GOOD\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [
+     "GOOD"
+    ],
+    "dropped": [],
+    "every_drop_has_a_reason": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the baseline: right size, right place, opens before the laycan. If this ever drops, nothing else in the funnel means anything."
+  },
+  {
+   "id": "fn-rnd-02-undersized-is-dropped-with-a-reason",
+   "task": "funnel_v2",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"SMALL\",\"dwt\":40000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [],
+    "dropped": [
+     "SMALL|spec"
+    ],
+    "every_drop_has_a_reason": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped",
+     "every_drop_has_a_reason"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "40,000 dwt cannot lift a 45,000 mt stem. Dropped at SPEC, and the funnel's whole contract is that it says so rather than the ship simply not appearing."
+  },
+  {
+   "id": "fn-adv-01-unknown-dwt-is-never-spec-dropped",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"UNVERIFIED\",\"dwt\":null,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [
+     "UNVERIFIED"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X2.1 \u2014 an unknown dwt is UNVERIFIED, not zero. Coercing null to 0 would drop it as 'dwt 0 below minimum 50000', which reads like a fact about the ship and is actually a fact about our data."
+  },
+  {
+   "id": "fn-adv-02-early-arrival-is-priced-not-dropped",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"EARLY\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-01\"}]}",
+   "expected": {
+    "survivors": [
+     "EARLY"
+    ],
+    "dropped": [],
+    "idle_days": [
+     30
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "idle_days"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X2.3 \u2014 a ship free 30 days early is not infeasible, it is idle time someone pays for. Dropping it removes a real option; pricing it lets the desk decide."
+  },
+  {
+   "id": "fn-rnd-03-too-late-is-dropped-at-laycan",
+   "task": "funnel_v2",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"LATE\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-09-01\"}]}",
+   "expected": {
+    "survivors": [],
+    "dropped": [
+     "LATE|laycan"
+    ],
+    "every_drop_has_a_reason": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "opening three weeks after the cancelling date is genuinely infeasible \u2014 and it is dropped at LAYCAN, not spec, because the stage names WHY it failed."
+  },
+  {
+   "id": "fn-adv-03-cancelling-date-is-end-of-day",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"ONTIME\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-09\"}]}",
+   "expected": {
+    "survivors": [
+     "ONTIME"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "funnel.ts:139 \u2014 a date-only cancelling date is END of that day. Read as 00:00, a ship arriving on the cancelling date itself is dropped, which is a day of optionality thrown away by a parsing choice."
+  },
+  {
+   "id": "fn-adv-04-ungeared-when-gear-required",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000,\"needs_geared\":true},\"candidates\":[{\"name\":\"UNGEARED\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"geared\":false}]}",
+   "expected": {
+    "survivors": [],
+    "dropped": [
+     "UNGEARED|spec"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a stated false is a fact and drops. Contrast with the case below, where the same field is merely absent."
+  },
+  {
+   "id": "fn-tn-01-unknown-gear-is-not-a-no",
+   "task": "funnel_v2",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000,\"needs_geared\":true},\"candidates\":[{\"name\":\"UNSTATED\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [
+     "UNSTATED"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "gear not stated is not gear absent. Treating missing data as disqualifying quietly shrinks the pool to only the ships we happen to know most about."
+  },
+  {
+   "id": "fn-adv-05-unroutable-position-is-kept-and-flagged",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"NOWHERE\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"ZZZZZ\",\"open_date\":\"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [
+     "NOWHERE"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a position our router cannot resolve makes the laycan UNVERIFIABLE, not impossible. Dropping it would silently delete a real ship because of a gap in our port table."
+  },
+  {
+   "id": "fn-tn-02-no-position-at-all",
+   "task": "funnel_v2",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"POSITIONLESS\",\"dwt\":56000,\"confidence\":0.9,\"open_date\":\"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [
+     "POSITIONLESS"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "same principle at the limit: no open position at all is kept with a flag. The desk sees an unverifiable candidate; it does not see nothing."
+  },
+  {
+   "id": "fn-rnd-04-mixed-batch-stages-add-up",
+   "task": "funnel_v2",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"GOOD\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"},{\"name\":\"SMALL\",\"dwt\":40000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"},{\"name\":\"LATE\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-09-01\"}]}",
+   "expected": {
+    "survivors": [
+     "GOOD"
+    ],
+    "dropped": [
+     "SMALL|spec",
+     "LATE|laycan"
+    ],
+    "every_drop_has_a_reason": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped",
+     "every_drop_has_a_reason"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "three ships, three outcomes, in one pass \u2014 and every loss accounted for at the stage that caused it. A funnel whose counts do not reconcile is a funnel that lost something."
+  },
+  {
+   "id": "fn-adv-06-one-bad-date-does-not-sink-the-batch",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"GOOD\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\"},{\"name\":\"CORRUPT\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"not-a-date\"}]}",
+   "expected": {
+    "survivors": [
+     "GOOD",
+     "CORRUPT"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "one unparseable open date must not take the whole batch down (bounty finding). The corrupt row is kept and flagged; the healthy one is unaffected."
+  },
+  {
+   "id": "fn-tn-03-unknown-draft-is-not-too-deep",
+   "task": "funnel_v2",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"now\": \"2026-07-01T00:00:00Z\", \"req\": {\"load_port\": \"BRSSZ\", \"disch_port\": \"ITRAN\", \"qty_mt\": 45000, \"laycan_from\": \"2026-08-01\", \"laycan_to\": \"2026-08-10\", \"min_dwt\": 50000, \"needs_geared\": false, \"max_draft_m\": 12.5}, \"candidates\": [{\"name\": \"NODRAFT\", \"dwt\": 56000, \"confidence\": 0.9, \"open_port\": \"BRSSZ\", \"open_date\": \"2026-07-25\"}]}",
+   "expected": {
+    "survivors": [
+     "NODRAFT"
+    ],
+    "dropped": []
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a draft restriction with no draft data on the ship. The limit is real and our knowledge is missing \u2014 those are different things. Kept and flagged 'max_draft_m not enforceable', so the desk knows to ask rather than never seeing the ship."
+  }
+ ]
+}

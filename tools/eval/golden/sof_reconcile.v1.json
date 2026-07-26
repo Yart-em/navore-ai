@@ -1,0 +1,398 @@
+{
+ "task": "sof_reconcile",
+ "version": 1,
+ "description": "SOW X6/X9 `sof-reconcile-v2`. Two OCR passes over one Statement of Facts, and the decision of which to believe. The output of this function is when the vessel berthed, which is when laytime starts, which is demurrage money — so the dangerous failure is not a crash but a confident `confirmed` built from two events that were never the same event. PROVENANCE: every expectation is derived from the matching rules in lib/pipeline/sof.ts (same-type beats nearer-other; one B event consumed once; berth_seq clash blocks; out-of-window same-type is a time_mismatch, not missing) — not recorded from a run. The tolerance boundary is pinned from BOTH sides, because a one-sided boundary case passes whichever way the comparison is written. LIMIT: reconciliation only; the OCR read itself is a model task and is not scored here.",
+ "min_cases": 3,
+ "schema_version": "sof.v2",
+ "frozen": false,
+ "cases": [
+  {
+   "id": "sr-rnd-01-agreeing-reads-confirm",
+   "task": "sof_reconcile",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:20:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 0,
+    "confirmed": [
+     "berthed@2026-05-01T08:00:00Z"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n",
+     "confirmed"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "two OCR passes 20 minutes apart on the same berthing: inside the 1h tolerance, same type, so it confirms — and the A read is the one kept. Provenance is A's; B is corroboration, not a replacement."
+  },
+  {
+   "id": "sr-adv-01-different-type-never-confirms",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:10:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts_n": 1,
+    "conflicts": [
+     "type_mismatch:berthed/nor_tendered"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n",
+     "conflicts"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "ten minutes apart and NOT the same event. NOR tendered and berthed are hours of laytime apart in meaning; a proximity-only match would confirm one as the other and start the clock in the wrong place."
+  },
+  {
+   "id": "sr-adv-02-same-type-wins-over-nearer-other",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:05:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-05-01T08:40:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 1,
+    "confirmed": [
+     "berthed@2026-05-01T08:00:00Z"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "confirmed"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the nearest candidate is 5 minutes away and the WRONG TYPE; the right type is 40 minutes away. Type wins. Nearest-neighbour matching would have paired berthed with nor_tendered and left the real berthing orphaned."
+  },
+  {
+   "id": "sr-adv-03-same-type-far-apart-is-not-missing",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T14:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts_n": 1,
+    "conflicts": [
+     "time_mismatch:berthed/berthed"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "six hours apart: both reads SAW the berthing and disagree about when. That is a time_mismatch a human can adjudicate, not a missing_in_b — and the difference matters because six hours of demurrage is the thing in dispute."
+  },
+  {
+   "id": "sr-adv-04-berth-mismatch-blocks-confirmation",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":1}],\"b\":[{\"at\":\"2026-05-01T08:10:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":2}]}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts_n": 1,
+    "conflicts": [
+     "berth_mismatch:berthed/berthed"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "same type, well inside tolerance, and STILL not the same event: berth 1 and berth 2 are two different berthings in a multi-berth call. Confirming them as one collapses a shifting sequence and loses the time between berths."
+  },
+  {
+   "id": "sr-tn-01-unmatched-in-b",
+   "task": "sof_reconcile",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[]}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts_n": 1,
+    "conflicts": [
+     "missing_in_b:berthed/-"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "conflicts_n",
+     "conflicts"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "an event only one pass saw is surfaced, never dropped. Silent dropping is the failure the whole reconcile lane exists to prevent."
+  },
+  {
+   "id": "sr-tn-02-unmatched-in-a",
+   "task": "sof_reconcile",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"a\":[],\"b\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts_n": 1,
+    "conflicts": [
+     "missing_in_a:-/berthed"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "conflicts_n",
+     "conflicts"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "and symmetrically — with the B read in ITS slot, not inverted into A's. Which pass saw it is the provenance a human needs to adjudicate."
+  },
+  {
+   "id": "sr-adv-05-one-b-event-cannot-match-twice",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-05-01T08:30:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:10:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 1
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "one B reading is within tolerance of BOTH A events. It may be consumed once: the second A event must fall through to a conflict rather than sharing a partner. Double-matching would manufacture corroboration that does not exist."
+  },
+  {
+   "id": "sr-rnd-02-region-backfilled-from-b",
+   "task": "sof_reconcile",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:10:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":[1,2,3,4],\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "A has no page region and B does: the confirmed row takes B's, so the claim can still cite where on the page it was read. A confirmation that loses the citation is worth less than the read it came from."
+  },
+  {
+   "id": "sr-adv-06-tolerance-boundary",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T09:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"tolerance_ms\":3600000}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "exactly at the tolerance is INSIDE it — the comparison is `> tolerance` to exclude. A boundary that drifted by one millisecond would move a real reconciliation into the human queue for no reason."
+  },
+  {
+   "id": "sr-adv-07-just-outside-tolerance",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T09:00:00.001Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"tolerance_ms\":3600000}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts": [
+     "time_mismatch:berthed/berthed"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "one millisecond past it is a time_mismatch. The pair with the case above pins the boundary from both sides; a single-sided case passes whichever way the comparison is written."
+  },
+  {
+   "id": "sr-rnd-03-multi-event-sequence",
+   "task": "sof_reconcile",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T06:00:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-05-03T18:00:00Z\",\"type\":\"completed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T06:05:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-05-01T08:15:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-05-03T18:10:00Z\",\"type\":\"completed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 3,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the ordinary happy path a real SoF produces: three events, two passes, all agreeing within minutes. If this ever needs a human, the tolerance is wrong and every claim goes to the queue."
+  },
+  {
+   "id": "sr-tn-03-two-empty-reads",
+   "task": "sof_reconcile",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"a\":[],\"b\":[]}",
+   "expected": {
+    "confirmed_n": 0,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "nothing in, nothing out — and specifically NOT a confirmation. An empty reconciliation must not read as agreement between two passes that saw nothing."
+  }
+ ]
+}

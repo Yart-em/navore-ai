@@ -59,6 +59,11 @@ import {
 import { accountClass, assertNoContributorFields } from "../../lib/market/contributor";
 import { fixtureKey, reduceRateClaims, vesselKey } from "../../lib/market/identity";
 import { nextSubsStatus } from "../../lib/market/release";
+import { computeLaytime, computeReversibleLaytime } from "../../lib/engine/laytime/engine";
+import { isHolidayDate } from "../../lib/engine/laytime/holidays";
+import { localizeSofEvents, reconcileReads } from "../../lib/pipeline/sof";
+import { runMatchingFunnel } from "../../lib/engine/matching/funnel";
+import { runCargoFunnel } from "../../lib/engine/matching/cargo-funnel";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -521,4 +526,170 @@ export const marketEmbargoAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   }
 
   return { output, json_valid: true, model_id: model };
+};
+
+/* ──────────────── laytime v2 + SoF v2 (SOW X6/X7, X9) ──────────────── */
+
+/**
+ * Laytime is the one place in this product where a rounding difference is
+ * literally an invoice. `balance_hours` × the demurrage rate is money moving
+ * between two companies, so these cases are byte-exact and the threshold is
+ * every case.
+ *
+ * All imported. Re-deriving laytime arithmetic in an adapter would be the
+ * fiction defect with a dollar sign on it.
+ */
+export const laytimeTzAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as { fn: string; [k: string]: unknown };
+  const model = "laytime-reference";
+  let output: unknown;
+
+  switch (p.fn) {
+    case "isHolidayDate":
+      output = {
+        holiday: isHolidayDate(p.date as string, p.country as string | undefined, p.custom as string[] | undefined),
+      };
+      break;
+    case "computeLaytime": {
+      const r = computeLaytime(p.input as Parameters<typeof computeLaytime>[0]);
+      output = {
+        allowed_hours: r.allowed_hours,
+        used_hours: r.used_hours,
+        balance_hours: r.balance_hours,
+        excluded_hours: r.excluded_hours,
+      };
+      break;
+    }
+    case "computeReversibleLaytime": {
+      const r = computeReversibleLaytime(
+        p.load as Parameters<typeof computeReversibleLaytime>[0],
+        p.disch as Parameters<typeof computeReversibleLaytime>[1],
+      );
+      output = {
+        allowed_hours: r.allowed_hours,
+        used_hours: r.used_hours,
+        balance_hours: r.balance_hours,
+      };
+      break;
+    }
+    case "computeLaytimeThrows": {
+      // An unsupported clause must REFUSE, not answer. Computing the EIU
+      // answer for a UU charter is a wrong invoice delivered confidently.
+      let threw = false;
+      let mentions = false;
+      try {
+        computeLaytime(p.input as Parameters<typeof computeLaytime>[0]);
+      } catch (e) {
+        threw = true;
+        mentions = new RegExp(p.expect_mentions as string, "i").test((e as Error).message);
+      }
+      output = { threw, mentions };
+      break;
+    }
+    case "localizeSofEvents":
+      output = {
+        at: localizeSofEvents(
+          p.events as Parameters<typeof localizeSofEvents>[0],
+          p.tz as string | null,
+        ).map((e) => e.at),
+      };
+      break;
+    default:
+      return { output: null, json_valid: false, model_id: model, raw: `unknown fn ${p.fn}` };
+  }
+  return { output, json_valid: true, model_id: model };
+};
+
+/**
+ * SoF reconciliation: two OCR passes over the same document, and the decision
+ * of which one to believe about when the vessel berthed. That timestamp is the
+ * start of laytime, so a wrong match here is a wrong demurrage claim — and the
+ * dangerous failure is not a crash, it is a confident `confirmed` built from
+ * two events that were never the same event.
+ */
+export const sofReconcileAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as {
+    a: Parameters<typeof reconcileReads>[0];
+    b: Parameters<typeof reconcileReads>[1];
+    tolerance_ms?: number;
+  };
+  const r = reconcileReads(p.a, p.b, p.tolerance_ms);
+  return {
+    output: {
+      confirmed: r.confirmed.map((e) => `${e.type}@${e.at}`),
+      conflicts: r.conflicts.map((k) => `${k.kind}:${k.a?.type ?? "-"}/${k.b?.type ?? "-"}`),
+      confirmed_n: r.confirmed.length,
+      conflicts_n: r.conflicts.length,
+    },
+    json_valid: true,
+    model_id: "sof-reference",
+  };
+};
+
+/* ──────────────── matching funnel v2 + inverse funnel (X2/X3, X9) ──────────────── */
+
+/**
+ * The funnel's contract is not "did it pick the best ship" — that is a judgement
+ * with no ground truth. It is **nothing is ever silently dropped**: every
+ * candidate that leaves the funnel leaves with a stage and a reason, and the
+ * cases below are about the candidates that must NOT be dropped (unverified
+ * dwt, early arrival, an unroutable position) as much as the ones that must.
+ *
+ * `now` comes from the case, never the clock: a funnel scored against today's
+ * date stops being a golden set tomorrow.
+ */
+export const funnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as {
+    req: Parameters<typeof runMatchingFunnel>[0];
+    candidates: Parameters<typeof runMatchingFunnel>[1];
+    now: string;
+    acting_for?: "charterer" | "owner" | "broker";
+  };
+  const r = runMatchingFunnel(p.req, p.candidates, { now: new Date(p.now), acting_for: p.acting_for });
+  return {
+    output: {
+      survivors: r.survivors.map((s) => s.name),
+      dropped: r.dropped.map((d) => `${d.candidate.name}|${d.stage}`),
+      // The reason TEXT is deliberately not scored — it is prose and would make
+      // these cases a spelling test. That every drop HAS one is the contract.
+      every_drop_has_a_reason: r.dropped.every((d) => typeof d.reason === "string" && d.reason.length > 0),
+      idle_days: r.survivors.map((s) => s.idle_days ?? null),
+      flags_n: r.survivors.map((s) => s.flags.length),
+    },
+    json_valid: true,
+    model_id: "funnel-reference",
+  };
+};
+
+/** X3: the same discipline, pointed the other way — an owner's ship to cargo. */
+export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as {
+    vessel: Parameters<typeof runCargoFunnel>[0];
+    cargoes: Parameters<typeof runCargoFunnel>[1];
+    now: string;
+  };
+  /*
+   * A REFUSAL is an outcome, not a crash — so it is scored rather than allowed
+   * to escape. The funnel deliberately throws on an unparseable stem laycan
+   * ("fail loudly at the door, never silently feasible"), and a golden set that
+   * cannot express that would either report the invariant as a broken adapter
+   * or quietly pressure someone into removing it.
+   */
+  let threw = false;
+  let rows: { survivors?: unknown[]; dropped?: { stage: string; reason: string }[] } = {};
+  try {
+    rows = runCargoFunnel(p.vessel, p.cargoes, { now: new Date(p.now) }) as unknown as typeof rows;
+  } catch {
+    threw = true;
+  }
+  return {
+    output: {
+      threw,
+      survivors_n: rows.survivors?.length ?? 0,
+      dropped_n: rows.dropped?.length ?? 0,
+      every_drop_has_a_reason: (rows.dropped ?? []).every((d) => typeof d.reason === "string" && d.reason.length > 0),
+    },
+    json_valid: true,
+    model_id: "cargo-funnel-reference",
+  };
 };

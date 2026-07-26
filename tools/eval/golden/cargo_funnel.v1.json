@@ -1,0 +1,312 @@
+{
+ "task": "cargo_funnel",
+ "version": 1,
+ "description": "SOW X3/X9 `cargo-funnel`. The inverse funnel: one owner's ship against the cargo pool. Same contract as X2 and deliberately the same cases where they mirror \u2014 missing data is never a disqualification, every drop names its stage, and the counts reconcile \u2014 because the two directions must not disagree about the same vessel/stem pair. PROVENANCE: derived from the funnel's stated rules, with `now` pinned per case. LIMIT: TCE ranking and the best-price ordering are not scored; this is the feasibility funnel, not the pricing.",
+ "min_cases": 3,
+ "schema_version": "matching.v2",
+ "frozen": false,
+ "cases": [
+  {
+   "id": "cf-rnd-01-a-liftable-stem-survives",
+   "task": "cargo_funnel",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"ok\"}]}",
+   "expected": {
+    "survivors_n": 1,
+    "dropped_n": 0,
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X3 baseline pointed the other way: one ship, one stem it can lift, arriving in time. The inverse funnel is the thin-inbox persona's whole case \u2014 an owner with one ship and no cargo book."
+  },
+  {
+   "id": "cf-rnd-02-oversized-stem-dropped-at-spec",
+   "task": "cargo_funnel",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":90000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"big\"}]}",
+   "expected": {
+    "survivors_n": 0,
+    "dropped_n": 1,
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "every_drop_has_a_reason",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "90,000 mt into a 56,000 dwt ship. Dropped at SPEC with the intake it was measured against, not with a bare 'no fit' \u2014 the owner can see the number that excluded them."
+  },
+  {
+   "id": "cf-rnd-03-expired-laycan-dropped-at-laycan",
+   "task": "cargo_funnel",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-05-01\",\"laycan_to\":\"2026-05-10\",\"stem_key\":\"past\"}]}",
+   "expected": {
+    "survivors_n": 0,
+    "dropped_n": 1,
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a stem whose cancelling date passed two months before the ship opens. Dropped at LAYCAN, so the stage still names the cause \u2014 spec was never the problem."
+  },
+  {
+   "id": "cf-tn-01-unstated-gear-does-not-exclude",
+   "task": "cargo_funnel",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"gear\",\"needs_geared\":true}]}",
+   "expected": {
+    "survivors_n": 1,
+    "dropped_n": 0,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the stem wants gear and the vessel record does not say. Missing data is not a no \u2014 the same rule as the forward funnel, and it has to hold in both directions or the two views disagree about the same pair."
+  },
+  {
+   "id": "cf-tn-02-empty-pool-is-not-a-rejection",
+   "task": "cargo_funnel",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[]}",
+   "expected": {
+    "survivors_n": 0,
+    "dropped_n": 0,
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "no cargoes in the pool yields no survivors AND no drops. 'Nothing matched' and 'nothing was there' are different answers, and an owner deserves to know which."
+  },
+  {
+   "id": "cf-tn-03-nothing-invented-from-one-stem",
+   "task": "cargo_funnel",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"solo\"}]}",
+   "expected": {
+    "survivors_n": 1,
+    "dropped_n": 0,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "one stem in, at most one out. A funnel that returned more rows than it was given would be fabricating options for an owner to call on."
+  },
+  {
+   "id": "cf-adv-01-every-drop-carries-a-reason",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":90000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"big\"},{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-05-01\",\"laycan_to\":\"2026-05-10\",\"stem_key\":\"past\"},{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"ok\"}]}",
+   "expected": {
+    "survivors_n": 1,
+    "dropped_n": 2,
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors_n",
+     "dropped_n",
+     "every_drop_has_a_reason",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "three stems, two rejected for different reasons, and the counts reconcile. The contract is not the ranking, it is that nothing vanished between the pool and the answer."
+  },
+  {
+   "id": "cf-adv-02-unknown-vessel-dwt-does-not-clear-the-board",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":null,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-25\",\"vessel_class\":\"supramax\"},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"ok\"},{\"commodity\":\"grain\",\"qty_mt\":90000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"stem_key\":\"big\"}]}",
+   "expected": {
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "every_drop_has_a_reason",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the OWNER's ship has no verified dwt. Whatever the intake check then does, it must not drop stems citing an intake computed from null \u2014 a number derived from missing data is not evidence about the cargo."
+  },
+  {
+   "id": "cf-adv-03-unroutable-load-port-is-kept",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\": \"2026-07-01T00:00:00Z\", \"vessel\": {\"name\": \"MV OWNER\", \"dwt\": 56000, \"open_port\": \"BRSSZ\", \"open_date\": \"2026-07-25\", \"vessel_class\": \"supramax\"}, \"cargoes\": [{\"commodity\": \"grain\", \"qty_mt\": 45000, \"load_port\": \"ZZZZZ\", \"disch_port\": \"ITRAN\", \"laycan_from\": \"2026-08-01\", \"laycan_to\": \"2026-08-10\", \"stem_key\": \"nowhere\"}]}",
+   "expected": {
+    "every_drop_has_a_reason": true,
+    "threw": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "every_drop_has_a_reason",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a load port our router does not know. Whatever the funnel decides, it must decide it out loud \u2014 a stem removed because of a gap in OUR port table, with no reason attached, is an option the owner never learns existed."
+  },
+  {
+   "id": "cf-adv-04-corrupt-stem-laycan-throws-by-design",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\": \"2026-07-01T00:00:00Z\", \"vessel\": {\"name\": \"MV OWNER\", \"dwt\": 56000, \"open_port\": \"BRSSZ\", \"open_date\": \"2026-07-25\", \"vessel_class\": \"supramax\"}, \"cargoes\": [{\"commodity\": \"grain\", \"qty_mt\": 45000, \"load_port\": \"BRSSZ\", \"disch_port\": \"ITRAN\", \"laycan_from\": \"2026-08-01\", \"laycan_to\": \"2026-08-10\", \"stem_key\": \"good\"}, {\"commodity\": \"grain\", \"qty_mt\": 45000, \"load_port\": \"BRSSZ\", \"disch_port\": \"ITRAN\", \"laycan_from\": \"not-a-date\", \"laycan_to\": \"2026-08-10\", \"stem_key\": \"corrupt\"}]}",
+   "expected": {
+    "threw": true,
+    "survivors_n": 0,
+    "dropped_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "survivors_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "PINS A DELIBERATE INVARIANT, and I initially got this wrong. An unparseable stem laycan THROWS, so one malformed row returns the owner nothing. I first 'fixed' that as the batch-kill the forward funnel had already patched \u2014 then found kimi's explicit test (\"garbage stem dates fail loudly at the door, never silently feasible\") and the consistent rule underneath it: across BOTH funnels the cargo's laycan is load-bearing and throws, while the vessel's open date is soft and is kept with a flag. It is not request-vs-pool, it is cargo-date-vs-vessel-date, and it is theirs to decide. Reverted. The operational concern \u2014 one bad extracted stem 500s /api/matching/cargoes for the whole desk \u2014 is raised in HANDOFF rather than settled by me."
+  }
+ ]
+}

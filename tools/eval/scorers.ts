@@ -429,6 +429,12 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   // The embargo ladder and contributor anonymity. Exact: "released a bit
   // early" and "the desk is only slightly identifiable" are not degrees.
   market_embargo: exactOutputScorer("market_embargo"),
+  // Laytime and SoF are money math: hours become demurrage dollars, and a
+  // reconciliation that picks the wrong berthing time bills the wrong party.
+  laytime_tz: exactOutputScorer("laytime_tz"),
+  sof_reconcile: exactOutputScorer("sof_reconcile"),
+  funnel_v2: exactOutputScorer("funnel_v2"),
+  cargo_funnel: exactOutputScorer("cargo_funnel"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

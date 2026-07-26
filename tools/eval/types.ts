@@ -30,6 +30,10 @@ export const TASKS = [
   "anonymizer",
   "signals_weighting",
   "market_embargo",
+  "laytime_tz",
+  "sof_reconcile",
+  "funnel_v2",
+  "cargo_funnel",
 ] as const;
 export type Task = (typeof TASKS)[number];
 

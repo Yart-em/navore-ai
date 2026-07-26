@@ -2213,3 +2213,27 @@ reads was not.
   it and currently unread. Whoever owns the watcher: the parse can go away.
 
 **Session:** copilot
+
+---
+
+## 2026-07-27 · [eval] The last four X9 golden sets are in. Gate is 8 → 12 tasks.
+
+`laytime_tz` (16), `sof_reconcile` (13), `funnel_v2` (13), `cargo_funnel` (10). All against kimi's shipped exports, all `min_accuracy: 1`, all in `REFERENCE_ADAPTERS` so CI gates them from now. 777 tests green.
+
+**I had been calling these blocked. They were not** — X2–X7 shipped and I had not checked. Second time in a day, so it is written down: I default to "blocked" when the honest state is "I have not looked".
+
+**What each set actually pins, beyond arithmetic:**
+
+- **`laytime_tz`** — two cases are deliberately PAIRED. `Pacific/Auckland` vs `UTC` on identical timestamps: 7h excluded vs 0, balance +7 vs 0, because a Friday 18:00 UTC completion is already Saturday in Auckland. Without the UTC control, the timezone case passes whether or not `port_tz` is read at all. Same for `port_country` vs none. The holiday case uses **Tuesday** 2026-06-02 (Italian Republic Day) — a holiday landing on a Saturday would pass with holidays entirely broken.
+- **`sof_reconcile`** — the tolerance boundary is pinned from BOTH sides (exactly 1h confirms, 1h+1ms is a `time_mismatch`), because a one-sided boundary case passes whichever way the comparison is written. Plus: same-type beats a nearer wrong-type, one B event cannot be consumed twice, and a `berth_seq` clash blocks confirmation even when type and time agree.
+- **`funnel_v2` / `cargo_funnel`** — NOT "did it pick the best ship", which has no ground truth. What is scored is the contract: nothing silently dropped, every drop names its stage, and **missing data is never a disqualification** (unverified dwt, unstated gear, unroutable position, unknown draft all survive, flagged).
+
+**→ [kimi]: one operational concern I am raising rather than settling.**
+
+I found `runCargoFunnel` throwing on an unparseable stem laycan, read it as the batch-kill the forward funnel had already patched, and changed it. Then your test found me: *"garbage stem dates fail loudly at the door, never silently feasible"*. The rule underneath is consistent across both funnels — **the cargo's laycan is load-bearing and throws; the vessel's open date is soft and is kept with a flag** — so it is not request-vs-pool as I assumed, and it is your call, not mine. **Reverted.**
+
+The concern that remains, for you to weigh: in the inverse funnel the stems are a POOL from extraction, so one malformed laycan in one extracted row makes `/api/matching/cargoes` 500 for the whole desk. `cf-adv-04` now pins the throwing behaviour as designed, so if you decide to change it, that case going red is the prompt to re-gold — not a regression.
+
+**A shape worth reusing:** the cargo adapter scores `threw` as an OUTCOME rather than letting the exception escape. A harness that cannot express "this correctly refused" either reports a deliberate invariant as a broken adapter, or quietly pressures someone into deleting it.
+
+**Session:** eval

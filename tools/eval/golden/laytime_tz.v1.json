@@ -1,0 +1,468 @@
+{
+ "task": "laytime_tz",
+ "version": 1,
+ "description": "SOW X7/X9 `laytime-tz`. Port-local calendars, the curated holiday table, and the UU/EIU axis — the arithmetic that turns an SoF into a demurrage invoice. PROVENANCE: allowed_hours is qty/rate*24 by definition; every used_hours is the wall-clock span minus the excluded days named in the case. Two cases are deliberately PAIRED (UTC vs Pacific/Auckland, port_country vs none) so a green run proves the variable is used rather than that a number came out — an unpaired timezone case passes whether or not port_tz is read at all. LIMIT: single-port only; reversible laytime across load and discharge is not covered here.",
+ "min_cases": 3,
+ "schema_version": "laytime.v2",
+ "frozen": false,
+ "cases": [
+  {
+   "id": "lt-rnd-01-allowed-is-qty-over-rate",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":6,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"nor_tendered_at\":\"2026-03-10T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-10T06:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-12T06:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "allowed_hours": 48,
+    "used_hours": 48,
+    "balance_hours": 0,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "allowed_hours",
+     "used_hours",
+     "balance_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the arithmetic spine: 24,000mt at 12,000mt/day is 2 days = 48h allowed. NOR 00:00 + 6h turn starts laytime at 06:00; completion exactly 48h later is a zero balance. Everything else is a deduction from this."
+  },
+  {
+   "id": "lt-rnd-02-demurrage-side",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":6,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-13T06:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-17T06:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "allowed_hours": 48,
+    "used_hours": 96,
+    "balance_hours": -48,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "balance_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "shinc counts the weekend: Fri 06:00 to Tue 06:00 is 96h, so 48h on demurrage. A negative balance is money owed and the sign must never flip."
+  },
+  {
+   "id": "lt-rnd-03-shex-excludes-the-weekend",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":6,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-13T06:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-17T06:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "allowed_hours": 48,
+    "used_hours": 48,
+    "balance_hours": 0,
+    "excluded_hours": 48
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "balance_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the SAME voyage as lt-rnd-02 under shex: Sat+Sun (48h) come out and the balance goes from -48h to zero. One word in the CP, two days of demurrage."
+  },
+  {
+   "id": "lt-adv-01-shex-refuses-without-a-zone",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytimeThrows\",\"expect_mentions\":\"port_tz\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":6,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-13T06:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-17T06:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "threw": true,
+    "mentions": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "mentions"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X7.1 — a calendar rule needs a calendar. Without port_tz the engine REFUSES rather than silently assuming UTC; guessing the zone at a Turkish port is a wrong invoice delivered confidently."
+  },
+  {
+   "id": "lt-adv-02-the-zone-changes-the-money",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"port_tz\":\"Pacific/Auckland\",\"nor_tendered_at\":\"2026-03-12T00:00:00Z\"},\"cargo_qty_mt\":21000,\"events\":[{\"at\":\"2026-03-12T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-12T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-13T18:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "allowed_hours": 42,
+    "used_hours": 35,
+    "balance_hours": 7,
+    "excluded_hours": 7
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "balance_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the case that proves port_tz is USED and not decoration. Identical timestamps under UTC exclude nothing (Thu-Fri); in Auckland (UTC+13) the Friday 18:00 completion is already Saturday locally, so 7h come out and the balance flips from 0 to +7. Same document, different port, different invoice."
+  },
+  {
+   "id": "lt-rnd-04-utc-baseline-for-the-pair",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-12T00:00:00Z\"},\"cargo_qty_mt\":21000,\"events\":[{\"at\":\"2026-03-12T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-12T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-13T18:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "allowed_hours": 42,
+    "used_hours": 42,
+    "balance_hours": 0,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the control for lt-adv-02: same events, UTC, nothing excluded. Without this pair the Auckland case proves only that a number came out."
+  },
+  {
+   "id": "lt-rnd-05-weekday-national-holiday",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"port_tz\":\"UTC\",\"port_country\":\"IT\",\"nor_tendered_at\":\"2026-06-01T00:00:00Z\"},\"cargo_qty_mt\":36000,\"events\":[{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-06-04T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "allowed_hours": 72,
+    "used_hours": 48,
+    "balance_hours": 24,
+    "excluded_hours": 24
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "2026-06-02 is a TUESDAY and Italy's Republic Day — deliberately a weekday, so the holiday is isolated from any weekend. A holiday case landing on a Saturday would pass whether or not holidays work at all."
+  },
+  {
+   "id": "lt-tn-01-no-country-no-holiday",
+   "task": "laytime_tz",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-06-01T00:00:00Z\"},\"cargo_qty_mt\":36000,\"events\":[{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-06-04T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 72,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the control for the case above: no port_country, so that Tuesday is an ordinary working day. Holidays are never inferred from the port name."
+  },
+  {
+   "id": "lt-rnd-06-custom-movable-feast",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"port_tz\":\"UTC\",\"custom_holidays\":[\"2026-06-02\"],\"nor_tendered_at\":\"2026-06-01T00:00:00Z\"},\"cargo_qty_mt\":36000,\"events\":[{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-06-04T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 48,
+    "excluded_hours": 24
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "Easter, Ramadan and Chinese New Year move; the table never approximates them, the desk enters them. A custom date deducts exactly as a curated one does."
+  },
+  {
+   "id": "lt-tn-02-shinc-ignores-holidays",
+   "task": "laytime_tz",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"port_country\":\"IT\",\"nor_tendered_at\":\"2026-06-01T00:00:00Z\"},\"cargo_qty_mt\":36000,\"events\":[{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-06-01T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-06-04T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 72,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "SHINC means every hour counts. A port_country on a SHINC fixture must not quietly start deducting — the basis decides, not the metadata."
+  },
+  {
+   "id": "lt-adv-03-uu-refuses-without-evidence",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytimeThrows\",\"expect_mentions\":\"work evidence\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex_uu\",\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-17T06:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "threw": true,
+    "mentions": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "mentions"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X7.2 — 'unless used' asks whether work happened, and a SoF with no work events cannot answer. Falling back to the SHEX answer would silently bill the EIU number on a UU charter."
+  },
+  {
+   "id": "lt-rnd-07-uu-counts-the-day-worked",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":6,\"demurrage_per_day\":24000,\"basis\":\"shex_uu\",\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-13T06:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-14T12:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-17T06:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 72,
+    "balance_hours": -24,
+    "excluded_hours": 24
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours",
+     "balance_hours",
+     "excluded_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the UU rule itself: work on Saturday makes Saturday count. 24h excluded instead of 48, and the charterer goes 24h onto demurrage for having used the day they were excused."
+  },
+  {
+   "id": "lt-rnd-08-holiday-table-lookup",
+   "task": "laytime_tz",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isHolidayDate\",\"date\":\"2026-12-26\",\"country\":\"GB\"}",
+   "expected": {
+    "holiday": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "holiday"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "Boxing Day is in the GB table."
+  },
+  {
+   "id": "lt-tn-03-not-a-holiday-there",
+   "task": "laytime_tz",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isHolidayDate\",\"date\":\"2026-12-26\",\"country\":\"US\"}",
+   "expected": {
+    "holiday": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "holiday"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the same date is an ordinary working day in the US. A shared holiday list across countries would deduct days nobody took off."
+  },
+  {
+   "id": "lt-adv-04-country-case-insensitive",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isHolidayDate\",\"date\":\"2026-07-04\",\"country\":\"us\"}",
+   "expected": {
+    "holiday": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "holiday"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a lowercase country code from an SoF must not silently mean 'no holidays'."
+  },
+  {
+   "id": "lt-tn-04-no-country-no-match",
+   "task": "laytime_tz",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isHolidayDate\",\"date\":\"2026-01-01\"}",
+   "expected": {
+    "holiday": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "holiday"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "New Year is a holiday almost everywhere and still must not deduct without a stated country. The table is per-country by design."
+  }
+ ]
+}

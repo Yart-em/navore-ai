@@ -167,6 +167,12 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   // released early, or one contributor recoverable, is a breach of the only
   // secrecy the pivot retained — not a percentage.
   market_embargo: { min_accuracy: 1 },
+  // Deterministic money math (SOW X0): "close" is a different number on an
+  // invoice, so the floor is every case.
+  laytime_tz: { min_accuracy: 1 },
+  sof_reconcile: { min_accuracy: 1 },
+  funnel_v2: { min_accuracy: 1 },
+  cargo_funnel: { min_accuracy: 1 },
 };
 
 export interface GateOptions {
