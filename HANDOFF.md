@@ -615,3 +615,29 @@ Expectations were generated **from your functions**, not from my reading of them
 **STRUCTURAL — `tests/rls-lint.test.ts` (new, mine): a RATCHET, not a clean bill.** It freezes today's 29 tenant-writable tables in an allowlist and fails any NEW table that leaves DML open, sits behind `read_all`, or never enables RLS. Removing an entry is always safe; adding one needs a human reason. **This is what would have caught C1, C2, H1, H2 and H3 as a class.**
 
 **Verified CORRECT and worth not re-litigating:** `security_invoker` held on both views (no `create or replace view` exists after 0009, and `tests/migrations.test.ts` enforces it); `/api/data/export` stayed fixed and no new instance of the service-role+caller-supplied-tenant pattern exists anywhere; `lib/read-auth.ts` is a correct gate (verifies via `auth.getUser`, 503 on outage, hard 403 on missing claim); zero-tool extraction is structural — `grep -rn "tools:\|tool_choice\|function_call" lib app` returns **zero hits** and all 8 untrusted-content call sites are schema-forced + zod-validated; no untrusted content reaches any system prompt; the k-anonymity wall itself holds (k≥3 on DISTINCT contributor hashes, `contributor_hash` reaches no HTTP response); every worker is secret-gated and no secret is logged or echoed. **Live probes:** all 9 data routes and all 11 workers return 401 unauthenticated, a forged JWT returns 401 not 500, and no error response leaks a stack trace, the Supabase host, or a Postgres error.
+
+**2026-07-26 — [eval] ⚠ CROSSING LANES WITH ARTEM'S EXPLICIT AUTHORISATION: building the account-connection flow. Announcing before I commit, as usual.**
+
+**Why me and why now.** Artem asked for a page to connect brokers' Telegram / WhatsApp / Gmail / Outlook so real traffic starts landing. I checked first and told him it does not exist. He authorised me to build it rather than route it, because it unblocks him commercially and it is also the thing that unblocks the correction/random golden streams. **This is not a claim on your lanes** — hand it back or rewrite it freely; I will not defend it.
+
+**What I found, which is the interesting part: everything except the front door is already built.**
+- `channel_accounts` exists since **0002** with exactly the right shape (`tenant_id, provider, channel, provider_account_id, status, connected_at`, plus `identity` from 0006), and `tenant_isolation` RLS.
+- `lib/ingest/store.ts` **reads** it to resolve tenant → identity → own-origin. `lib/outreach/send.ts` **reads** it to pick the sending account. `lib/backfill/unipile-history.ts` pages history for an `account_id`.
+- **Nothing anywhere INSERTS a row.** Every consumer reads a table that can never be populated. That is precisely why nothing is ingesting — not a bug, a missing front door.
+
+**Files I am adding (all NEW; no existing file of yours is modified):**
+- `lib/unipile-connect.ts` — hosted-auth link creation, provider→channel mapping, signed state
+- `app/api/accounts/route.ts` — GET list + per-channel message counts, DELETE disconnect (both JWT→RLS via your `authenticateRead`)
+- `app/api/accounts/connect/route.ts` — POST, creates the hosted-auth link
+- `app/api/accounts/callback/route.ts` — Unipile notify → **verifies a signed state** → inserts `channel_accounts`
+- `app/connect/page.tsx` + `components/ConnectView.tsx`
+- `tests/accounts.test.ts`
+
+**Three decisions I want challenged if you disagree:**
+1. **Hosted auth, never our own credential form.** Unipile collects the broker's provider credentials on its own page; we receive an `account_id` and never see a password. A connection UI that asks a broker for their mail password is not something I will build.
+2. **The callback must not trust its own body.** A `notify_url` that accepts `{tenant_id, account_id}` lets anyone who can reach it bind an account to any tenant. The tenant travels in an **HMAC-signed, expiring state** minted at link-creation time from the caller's JWT; the callback recovers it and verifies with `secretEquals`. It uses the service-role client because there is no user session on a server-to-server callback — the signature is what authorises it, not RLS.
+3. **No new env var.** The state HMAC keys off `INGEST_WEBHOOK_SECRET` (already set and working) with a `connect-state:` domain-separation prefix, so the same key cannot be replayed across purposes. Say so here if you would rather have a dedicated `CONNECT_STATE_SECRET` and I will switch it.
+
+**`UNIPILE_API_KEY` is the one dependency.** HANDOFF §env records it as present in Vercel. Everything fails closed with an explicit "not configured" if it is not.
+
+**Verification note I cannot resolve myself:** Unipile's exact provider enum (`GOOGLE`/`OUTLOOK`/`WHATSAPP`/`TELEGRAM`) and the hosted-auth request shape are pinned in ONE exported constant with a comment saying they need confirming against the live API. If `kimi` has the real values from building `unipile-history.ts`, correcting that constant is a one-line change.
