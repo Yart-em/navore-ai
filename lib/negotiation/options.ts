@@ -224,7 +224,19 @@ export function priceOptions(input: StrategyInputs): StrategyOptions {
     // traceability chip asserting the market read zero, which no cell produced.
     haveMarket && v.market.as_of
       ? `cell:${round2(marketLevel!)} as of ${v.market.as_of.slice(0, 10)} (n=${v.market.n_observations})`
-      : `cell:not used (${v.market.unavailable ?? "basis not comparable to this rate"})`,
+      // NAME THE REASON THAT APPLIES, or say it is unknown. The fallback string
+      // asserted "basis not comparable to this rate" for every case the cell was
+      // not used — including a cell whose basis matched exactly and simply had
+      // no level yet. A traceability chip that states a false cause is worse
+      // than one that states none: the desk goes and fixes the wrong thing.
+      : `cell:not used (${
+          v.market.unavailable ??
+          (v.market.level === null
+            ? "cell has no level yet — nothing has aggregated into it"
+            : v.market.level === 0
+              ? "cell aggregates to 0, which is an empty cell rather than a free market"
+              : "basis not comparable to this rate")
+        })`,
     `leverage:${leverage.score === null ? "unmeasured" : leverage.score.toFixed(2)}`,
     `basis:${v.basis_note}`,
   ];

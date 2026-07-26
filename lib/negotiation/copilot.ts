@@ -111,7 +111,7 @@ export async function runCopilotTurn(db: SupabaseClient, input: CopilotInput): P
 
   // --- 4. behavioural read, from OUR OWN ladders ---------------------------
   const behaviour = input.counterparty_id
-    ? await loadCounterpartyBehaviour(db, input.tenant_id, input.counterparty_id)
+    ? await loadCounterpartyBehaviour(db, input.tenant_id, input.counterparty_id, input.acting_for)
     : { concession_rate: null, reply_median_hours: null, thin: true };
   if (input.counterparty_id && behaviour.thin) {
     gaps.push(
@@ -195,16 +195,29 @@ export async function runCopilotTurn(db: SupabaseClient, input: CopilotInput): P
   };
 }
 
+/**
+ * @param actingFor The chair we are in. Notes are stored per seat (0041) because
+ * "conceded" has no direction without one: the same ladder read from the
+ * charterer's chair and the owner's says opposite things about who gave ground.
+ * Reading without the seat was a `maybeSingle()` over what is now two rows —
+ * which is a PostgREST error, not a row, so the copilot would have quietly
+ * dropped ALL behavioural history for exactly the counterparties it knows best.
+ */
 async function loadCounterpartyBehaviour(
   db: SupabaseClient,
   tenantId: string,
   counterpartyId: string,
+  actingFor: string | null,
 ): Promise<{ concession_rate: number | null; reply_median_hours: number | null; thin: boolean }> {
   const { data, error } = await db
     .from("relationship_notes")
     .select("derivation, thin")
     .eq("tenant_id", tenantId)
     .eq("counterparty_id", counterpartyId)
+    // No cross-seat fallback. A note read from the other chair is not a weaker
+    // signal about this negotiation, it is a wrong one — its opening premium
+    // and concession rate are signed by the seat that produced them.
+    .eq("acting_for", actingFor ?? "seat_unknown")
     .maybeSingle();
   if (error || !data) return { concession_rate: null, reply_median_hours: null, thin: true };
 

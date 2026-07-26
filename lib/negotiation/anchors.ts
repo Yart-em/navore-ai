@@ -191,13 +191,26 @@ async function loadEngineAnchor(
   // built on a defaulted bunker price is an assumption wearing a number's
   // clothes, and it is about to be quoted at a counterparty.
   const anyAssumed = Object.values(flags).some((f) => f?.source === "assumed");
+  // NO FLAGS IS NOT CLEAN FLAGS. `Object.values({}).some(...)` is false, so an
+  // engine run carrying no `input_flags` at all — an older run, a route that
+  // never wrote them — was labelled `sourced`: the strongest provenance claim
+  // this system makes, awarded for an absence of evidence. The SOW rule is that
+  // every number is flagged sourced|assumed, and "we did not record it" is
+  // assumed. Failing the other way quotes an unprovenanced figure at a
+  // counterparty as if it were audited.
+  const noProvenance = Object.keys(flags).length === 0;
 
   return {
     anchor: {
       breakeven: {
         value: breakeven.value,
-        source: anyAssumed ? "assumed" : "sourced",
-        note: anyAssumed ? "one or more engine inputs were assumed, not sourced" : undefined,
+        source: anyAssumed || noProvenance ? "assumed" : "sourced",
+        note: anyAssumed
+          ? "one or more engine inputs were assumed, not sourced"
+          : noProvenance
+            ? `engine run ${data.id} recorded no input provenance, so its breakeven cannot ` +
+              `be called sourced — treated as assumed until the run carries input_flags`
+            : undefined,
       },
       implied_tce: null,
       // The unit is the ENGINE'S, never the quote's.

@@ -627,3 +627,48 @@ test("null and undefined at the same array index is not an edit", () => {
     [{ field: "rows[1].port", from: null, to: "USNYC" }],
   );
 });
+
+test("a what-if declared INSIDE a section silences it, but not confidently", () => {
+  // `diffInputs` emits a bare section name whenever the section was previously
+  // null, absent, or an array of a different length. So a desk that declares one
+  // leaf exploratory can find the diff reporting the whole section around it.
+  //
+  // It still classifies as a scenario, and that direction is deliberate:
+  // recording a declared what-if as truth is the one mistake this file calls
+  // unrecoverable, while over-silencing merely under-teaches. What was wrong is
+  // that it did so CONFIDENTLY — silently muting a real correction that may be
+  // sitting in the same section, with nothing for the card to ask about.
+  const partial = (declared: string, field: string) =>
+    classifyEdit({ field, from: 1, to: 2 }, { scenarioFields: [declared] });
+
+  for (const [declared, field] of [
+    ["v.sf", "v"], ["b.pFo", "b"], ["rows[0].port", "rows"],
+  ] as const) {
+    const r = partial(declared, field);
+    assert.equal(r.edit_class, "scenario", `${declared} vs ${field}`);
+    assert.equal(r.confident, false, `${declared} vs ${field}: the card must ask`);
+    assert.match(r.reason, /declared a what-if inside/);
+  }
+
+  // A declaration that IS the field, or CONTAINS it, is confident — nothing
+  // beside it is being silenced.
+  for (const [declared, field] of [
+    ["v.sf", "v.sf"], ["v", "v.sf"], ["pFo", "b.pFo"], ["rows[0].port", "rows[0].port"],
+  ] as const) {
+    const r = partial(declared, field);
+    assert.equal(r.edit_class, "scenario", `${declared} vs ${field}`);
+    assert.equal(r.confident, true, `${declared} vs ${field}: the desk said exactly this`);
+  }
+
+  // And a sibling is still untouched — the over-match this replaced.
+  assert.equal(partial("b.pFo", "b.pMgo").edit_class, "market_correction");
+  assert.equal(partial("t.recvPct", "t.hire").edit_class, "market_correction");
+  assert.equal(partial("rows[0].port", "rows[1].port").edit_class, "source_correction");
+
+  // Whole-revision scenarios stay confident: the desk said the entire branch is
+  // a what-if, so there is nothing partial about it.
+  const whole = classifyEdit({ field: "v", from: 1, to: 2 }, {
+    scenarioFields: ["v.sf"], wholeRevisionIsScenario: true,
+  });
+  assert.equal(whole.confident, true);
+});

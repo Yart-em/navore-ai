@@ -174,6 +174,21 @@ export function verifyQuote(
         `cell is quoted on ${market.basis_key} and this rate is ${basisKey(quote.basis)} — ` +
         `converting between bases is an engine operation, not a comparison`,
       );
+    } else if (market.level === null || market.level === 0) {
+      // THE MISSING BRANCH. `marketUsable` drops a null-or-zero level with a
+      // comment explaining why — an empty aggregate would make any quote look
+      // infinitely strong — but pushed no gap, so the market half simply
+      // vanished with nothing said. `options.ts` then printed
+      // "cell:not used (basis not comparable to this rate)", which is a stated
+      // reason that is FALSE: the basis matched exactly. A wrong explanation is
+      // worse than a missing one, because the desk acts on it.
+      gaps.push(
+        market.level === null
+          ? "market cell has no level yet — nothing has aggregated into it, so there is " +
+            "no market read to compare this rate against"
+          : "market cell aggregates to a level of 0, which is an empty cell rather than a " +
+            "free market — comparing against it would make any quote look infinitely strong",
+      );
     }
   }
 

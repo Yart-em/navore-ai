@@ -358,6 +358,13 @@ export async function runRelationshipNotes(): Promise<RelationshipStats> {
       {
         tenant_id: g.tenant_id,
         counterparty_id: g.counterparty_id,
+        // PART OF THE KEY, not an attribute. The grouping above already keys on
+        // the seat and explains why; the upsert then conflicted on
+        // (tenant_id, counterparty_id) alone, so the two seat groups overwrote
+        // each other and the last iteration won — reinstating the arrival-order
+        // dependence the comment twenty lines up says it fixed. 0041 adds the
+        // column and the three-column unique index.
+        acting_for: g.acting_for ?? "seat_unknown",
         opening_premium: notes.opening_premium,
         settle_pattern: notes.settle_pattern,
         reliability: notes.reliability,
@@ -376,7 +383,7 @@ export async function runRelationshipNotes(): Promise<RelationshipStats> {
         },
         recomputed_at: new Date().toISOString(),
       },
-      { onConflict: "tenant_id,counterparty_id" },
+      { onConflict: "tenant_id,counterparty_id,acting_for" },
     );
     if (upErr) { stats.errors.push(`${g.counterparty_id}: ${upErr.message}`); continue; }
 

@@ -276,32 +276,68 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
   // would make one leg's what-if silence the others.
   const fieldRaw = edit.field;
   const fieldGeneric = fieldRaw.replace(/\[\d+\]/g, "");
-  const covers = (d: string, f: string) =>
-    d === f || d.startsWith(`${f}.`) || f.startsWith(`${d}.`);
+
+  /**
+   * How well a declaration covers this edit.
+   *
+   *   "exact"   — the declaration IS the field, or CONTAINS it. The desk said
+   *               this, and nothing else is being silenced.
+   *   "partial" — the declaration sits INSIDE the field. The desk named one
+   *               leaf as exploratory and the diff could only report the whole
+   *               section around it, because the section was previously null,
+   *               absent, or an array of a different length.
+   *
+   * Partial coverage still counts as a scenario, and that direction is
+   * deliberate: recording a declared what-if as a correction is the one failure
+   * this file says is unrecoverable, while over-silencing merely under-teaches.
+   * But it is NOT confident — the section may hold a real correction beside the
+   * what-if — so the card asks instead of assuming.
+   */
+  const relation = (d: string, f: string): "exact" | "partial" | null =>
+    d === f || f.startsWith(`${d}.`) ? "exact"
+      : d.startsWith(`${f}.`) ? "partial"
+        : null;
   const hasIndex = (p: string) => /\[\d+\]/.test(p);
-  const declaredScenario = declared.some((raw) => {
-    if (covers(raw, fieldRaw)) return true;
+
+  const coverageOf = (raw: string): "exact" | "partial" | null => {
+    const direct = relation(raw, fieldRaw);
+    if (direct) return direct;
     const d = raw.replace(/\[\d+\]/g, "");
     // A BARE LEAF is a legitimate shorthand — a desk writes `pFo`, not
     // `b.pFo`. Safe because a leaf names one field: `pFo` cannot reach `pMgo`,
     // which is the whole failure being fixed here.
     const fieldLeaf = fieldGeneric.split(".").pop();
-    if (!raw.includes(".") && raw === fieldLeaf) return true;
+    if (!raw.includes(".") && raw === fieldLeaf) return "exact";
     // An index-free declaration speaks about that leaf on every element.
-    if (!hasIndex(raw)) return covers(d, fieldGeneric);
+    if (!hasIndex(raw)) return relation(d, fieldGeneric);
     // An INDEXED declaration against a CONTAINER field: the diff emitted the
     // whole array (a length change) and the desk named a leg inside it. Still
     // that desk's what-if, so it counts — but only against the container, never
     // against a sibling leg, which is what comparing generics both ways would
-    // have done.
-    return !hasIndex(fieldRaw) && d.startsWith(`${fieldRaw}.`);
-  });
-  if (opts.wholeRevisionIsScenario || declaredScenario) {
+    // have done. And it is partial by construction: one leg was declared, the
+    // whole itinerary is what changed.
+    return !hasIndex(fieldRaw) && d.startsWith(`${fieldRaw}.`) ? "partial" : null;
+  };
+
+  let coverage: "exact" | "partial" | null = null;
+  for (const raw of declared) {
+    const c = coverageOf(raw);
+    if (c === "exact") { coverage = "exact"; break; }
+    if (c === "partial") coverage = "partial";
+  }
+
+  if (opts.wholeRevisionIsScenario || coverage !== null) {
+    const partial = !opts.wholeRevisionIsScenario && coverage === "partial";
     return {
       ...edit,
       edit_class: "scenario",
-      reason: "declared by the desk as a what-if — teaches nothing, by design",
-      confident: true,
+      reason: partial
+        ? `the desk declared a what-if inside \`${edit.field}\`, and the diff could only ` +
+          `report the whole of it — treated as exploratory, because recording a declared ` +
+          `what-if as truth is the one mistake that cannot be undone, but the rest of this ` +
+          `section may be a real correction`
+        : "declared by the desk as a what-if — teaches nothing, by design",
+      confident: !partial,
     };
   }
 

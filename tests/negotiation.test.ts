@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { loadAnchors } from "../lib/negotiation/anchors";
 import { basisKey, describeBasis, parseRateBasis, sameBasis } from "../lib/negotiation/basis";
 import { readLeverage } from "../lib/negotiation/leverage";
 import { resolveSide } from "../lib/negotiation/seat";
@@ -10,6 +11,7 @@ import {
   MARKET_MIN_CONTRIBUTORS, MARKET_STALE_HOURS, marketAnchorFrom,
   unavailableMarket, verifyQuote, type EngineAnchor, type MarketAnchor,
 } from "../lib/negotiation/verify";
+import { fakeSupabase } from "./fake-supabase";
 
 // ---------------------------------------------------------------------------
 // Rate basis — §2.6a. An unknown-basis rate in the index is poison.
@@ -724,4 +726,116 @@ test("a counterparty with no usable numbers yields nulls, not zeroes", () => {
   const n = computeNotes("cp1", [round("n1", 1, "counterparty", null)], [], "charterer");
   assert.equal(n.opening_premium, null);
   assert.equal(n.concession_rate, null);
+});
+
+test("scarcity is leverage for whoever benefits from it, in both chairs", () => {
+  // Zero was hard-coded to "counterparty" for BOTH seats. That is right from
+  // the charterer's chair — no ships to choose from — and exactly inverted from
+  // the owner's, for whom no competing ship is the strongest possible hand. An
+  // owner facing zero alternatives scored -0.80, WORSE than facing one, and the
+  // biased read then set the counter and the settle in options.ts.
+  const dir = (r: ReturnType<typeof readLeverage>, id: string) =>
+    r.factors.find((f) => f.id === id)!.direction;
+  const mag = (r: ReturnType<typeof readLeverage>, id: string) =>
+    r.factors.find((f) => f.id === id)!.magnitude;
+
+  const ownerNoShips = readLeverage({ ...noLeverage, acting_for: "owner", alternatives_count: 0 });
+  const chNoShips = readLeverage({ ...noLeverage, acting_for: "charterer", alternatives_count: 0 });
+  assert.equal(dir(ownerNoShips, "alternatives"), "us", "nobody else can lift this cargo");
+  assert.equal(dir(chNoShips, "alternatives"), "counterparty", "and the charterer has no choice");
+
+  // Facing one ship must not be BETTER for the owner than facing none.
+  const ownerOneShip = readLeverage({ ...noLeverage, acting_for: "owner", alternatives_count: 1 });
+  assert.ok(
+    (ownerNoShips.score ?? 0) > (ownerOneShip.score ?? 0),
+    `scarcity must help the owner: ${ownerNoShips.score} vs ${ownerOneShip.score}`,
+  );
+
+  // The mirror, which was inverted the same way — and scored 0.0 where its
+  // twin scored 0.8, so the same market fact counted for one chair only.
+  const chNoCargoes = readLeverage({ ...noLeverage, acting_for: "charterer", competing_cargoes: 0 });
+  const ownNoCargoes = readLeverage({ ...noLeverage, acting_for: "owner", competing_cargoes: 0 });
+  assert.equal(dir(chNoCargoes, "competing_cargoes"), "us", "nothing else wants this ship");
+  assert.equal(dir(ownNoCargoes, "competing_cargoes"), "counterparty");
+  assert.equal(
+    mag(chNoCargoes, "competing_cargoes"), mag(ownerNoShips, "alternatives"),
+    "a mirror is only a mirror if it is the same size",
+  );
+
+  // And a broker resolves to the side they cover, as everywhere else here.
+  const brokerOwner = readLeverage({
+    ...noLeverage, acting_for: "broker_for_owner", alternatives_count: 0,
+  });
+  assert.equal(dir(brokerOwner, "alternatives"), "us");
+});
+
+test("an empty market cell says so, instead of blaming the basis", () => {
+  // `marketUsable` drops a null-or-zero level with a comment explaining why —
+  // an empty aggregate would make any quote look infinitely strong — but pushed
+  // no gap, so the market half vanished with nothing said. `options.ts` then
+  // printed "cell:not used (basis not comparable to this rate)", a stated
+  // reason that is FALSE when the basis matched exactly. A wrong explanation is
+  // worse than a missing one, because the desk goes and fixes the wrong thing.
+  const zero = verifyQuote(quoted(15000), engine(14000), cell(0), "owner");
+  assert.equal(zero.vs_market, null, "an empty cell is still not a comparison");
+  assert.ok(
+    zero.gaps.some((g) => /aggregates to a level of 0/.test(g)),
+    `the reason must be stated: ${JSON.stringify(zero.gaps)}`,
+  );
+  assert.equal(
+    zero.gaps.some((g) => /basis/.test(g) && /not comparable|converting between bases/.test(g)),
+    false,
+    "and it must not blame the basis, which matched exactly",
+  );
+
+  const none = verifyQuote(
+    quoted(15000), engine(14000), { ...cell(1), level: null }, "owner",
+  );
+  assert.ok(none.gaps.some((g) => /no level yet/.test(g)));
+
+  // A usable cell still produces the comparison and no such gap.
+  const ok = verifyQuote(quoted(15000), engine(14000), cell(14500), "owner");
+  assert.equal(ok.vs_market, 500);
+  assert.equal(ok.gaps.some((g) => /no level yet|aggregates to a level of 0/.test(g)), false);
+});
+
+test("an engine run with no recorded provenance is 'assumed', not 'sourced'", async () => {
+  // `Object.values({}).some(...)` is false, so a run carrying no `input_flags`
+  // at all — an older run, a route that never wrote them — was labelled
+  // `sourced`: the strongest provenance claim this system makes, awarded for an
+  // absence of evidence. The SOW rule is that every number is flagged
+  // sourced|assumed, and "we did not record it" is assumed. The breakeven is
+  // about to be quoted at a counterparty.
+  const run = (outputs: Record<string, unknown>) => fakeSupabase({
+    estimates: [{
+      id: "e1", engine_version: "voyage-v2", inputs: {}, outputs,
+      cargo_order_id: null, created_at: "2026-07-26T00:00:00.000Z",
+    }],
+  }).db;
+  const lookup = {
+    tenant_id: "11111111-1111-4111-8111-111111111111",
+    negotiation_id: null, market_cell_id: null, estimate_id: "e1",
+    unit: "usd_per_day" as const, basis_key: "round_voyage|aps",
+  };
+
+  const noFlags = await loadAnchors(run({ breakeven: 14_000, breakeven_unit: "usd_per_day" }), lookup);
+  assert.equal(noFlags.engine?.breakeven.source, "assumed", "no flags is not clean flags");
+  assert.match(noFlags.engine!.breakeven.note!, /recorded no input provenance/);
+
+  const allSourced = await loadAnchors(
+    run({ breakeven: 14_000, breakeven_unit: "usd_per_day", input_flags: { bunker_price: { source: "sourced" } } }),
+    lookup,
+  );
+  assert.equal(allSourced.engine?.breakeven.source, "sourced");
+  assert.equal(allSourced.engine?.breakeven.note, undefined);
+
+  const oneAssumed = await loadAnchors(
+    run({
+      breakeven: 14_000, breakeven_unit: "usd_per_day",
+      input_flags: { bunker_price: { source: "assumed" }, hire: { source: "sourced" } },
+    }),
+    lookup,
+  );
+  assert.equal(oneAssumed.engine?.breakeven.source, "assumed");
+  assert.match(oneAssumed.engine!.breakeven.note!, /assumed, not sourced/);
 });

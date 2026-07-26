@@ -85,10 +85,20 @@ export function readLeverage(input: LeverageInputs): LeverageRead {
     factors.push({
       id: "alternatives",
       label: "alternative ships",
-      // Options are leverage for the side that is buying transport.
+      // Options are leverage for the side that is buying transport — and SO IS
+      // THEIR ABSENCE, for the other chair.
+      //
+      // Zero was hard-coded to "counterparty" for both seats, which is right
+      // from the charterer's chair (no ships to choose from) and exactly
+      // inverted from the owner's (no ships competing for this cargo is the
+      // owner's strongest possible hand). An owner facing zero alternatives
+      // scored -0.80 — worse than facing one — and that biased read then set
+      // the counter and the settle in options.ts.
       direction: directionless
         ? "neutral"
-        : input.alternatives_count === 0 ? "counterparty" : chartererSide ? "us" : "counterparty",
+        : input.alternatives_count === 0
+          ? (ownerSide ? "us" : "counterparty")
+          : (chartererSide ? "us" : "counterparty"),
       magnitude: input.alternatives_count === 0 ? 0.8 : m,
       known: true,
       evidence: `${input.alternatives_count} candidate ship(s) in the funnel`,
@@ -102,10 +112,20 @@ export function readLeverage(input: LeverageInputs): LeverageRead {
     factors.push({
       id: "competing_cargoes",
       label: "competing cargoes",
+      // The exact mirror, and it was inverted at zero the same way: no cargo
+      // competing for this ship is the CHARTERER's strongest hand, not the
+      // owner's. It was also asymmetric in size — zero alternatives scored 0.8
+      // while zero competing cargoes scored 0.0 — so the same market fact
+      // counted for one chair and not the other. A mirror that is only a mirror
+      // in one direction is not one.
       direction: directionless
         ? "neutral"
-        : input.competing_cargoes === 0 ? "counterparty" : ownerSide ? "us" : "counterparty",
-      magnitude: clamp01(input.competing_cargoes / ALTERNATIVES_SATURATION),
+        : input.competing_cargoes === 0
+          ? (chartererSide ? "us" : "counterparty")
+          : (ownerSide ? "us" : "counterparty"),
+      magnitude: input.competing_cargoes === 0
+        ? 0.8
+        : clamp01(input.competing_cargoes / ALTERNATIVES_SATURATION),
       known: true,
       evidence: `${input.competing_cargoes} cargo(es) competing for this ship`,
     });
