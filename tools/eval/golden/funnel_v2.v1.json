@@ -1,7 +1,7 @@
 {
  "task": "funnel_v2",
  "version": 1,
- "description": "SOW X2/X9 `funnel-v2`. NOT 'did it pick the best ship' \u2014 that is a judgement with no ground truth. What is scored is the funnel's actual contract: nothing is ever silently dropped, every drop carries the stage that caused it, and MISSING DATA IS NEVER A DISQUALIFICATION (unverified dwt, unstated gear, unroutable position, unparseable date are all kept and flagged). PROVENANCE: derived from the X2 rules cited in lib/engine/matching/funnel.ts, each case naming the one it encodes. `now` is pinned in every case \u2014 a funnel scored against the wall clock stops being a golden set tomorrow. LIMIT: ranking ORDER and be_freight_usd_mt are not scored here; they need a priced discharge leg and belong with the TCE unit.",
+ "description": "SOW X2/X9 `funnel-v2`. NOT 'did it pick the best ship' — that is a judgement with no ground truth. What is scored is the funnel's actual contract: nothing is ever silently dropped, every drop carries the stage that caused it, and MISSING DATA IS NEVER A DISQUALIFICATION (unverified dwt, unstated gear, unroutable position, unparseable date are all kept and flagged). PROVENANCE: derived from the X2 rules cited in lib/engine/matching/funnel.ts, each case naming the one it encodes. `now` is pinned in every case — a funnel scored against the wall clock stops being a golden set tomorrow. LIMIT: ranking ORDER and be_freight_usd_mt are not scored here; they need a priced discharge leg and belong with the TCE unit.",
  "min_cases": 3,
  "schema_version": "matching.v2",
  "frozen": false,
@@ -97,7 +97,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X2.1 \u2014 an unknown dwt is UNVERIFIED, not zero. Coercing null to 0 would drop it as 'dwt 0 below minimum 50000', which reads like a fact about the ship and is actually a fact about our data."
+   "note": "X2.1 — an unknown dwt is UNVERIFIED, not zero. Coercing null to 0 would drop it as 'dwt 0 below minimum 50000', which reads like a fact about the ship and is actually a fact about our data."
   },
   {
    "id": "fn-adv-02-early-arrival-is-priced-not-dropped",
@@ -130,7 +130,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X2.3 \u2014 a ship free 30 days early is not infeasible, it is idle time someone pays for. Dropping it removes a real option; pricing it lets the desk decide."
+   "note": "X2.3 — a ship free 30 days early is not infeasible, it is idle time someone pays for. Dropping it removes a real option; pricing it lets the desk decide."
   },
   {
    "id": "fn-rnd-03-too-late-is-dropped-at-laycan",
@@ -161,14 +161,14 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "opening three weeks after the cancelling date is genuinely infeasible \u2014 and it is dropped at LAYCAN, not spec, because the stage names WHY it failed."
+   "note": "opening three weeks after the cancelling date is genuinely infeasible — and it is dropped at LAYCAN, not spec, because the stage names WHY it failed."
   },
   {
    "id": "fn-adv-03-cancelling-date-is-end-of-day",
    "task": "funnel_v2",
    "stream": "adversarial",
    "input_ref": null,
-   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"ONTIME\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-09\"}]}",
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"ONTIME\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-10\"}]}",
    "expected": {
     "survivors": [
      "ONTIME"
@@ -190,7 +190,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "funnel.ts:139 \u2014 a date-only cancelling date is END of that day. Read as 00:00, a ship arriving on the cancelling date itself is dropped, which is a day of optionality thrown away by a parsing choice."
+   "note": "funnel.ts:139 — a date-only cancelling date is END of that day. Opening on the 10th with a 1 d buffer puts ETA at 2026-08-11T00:00 … which is past it. Opening on the 9th puts ETA at exactly 2026-08-10T00:00, where `>` is false either way — the fixture this case SHIPPED with, which two independent bounties proved could not detect the rule's removal. The ETA now lands strictly inside the cancelling day."
   },
   {
    "id": "fn-adv-04-ungeared-when-gear-required",
@@ -345,7 +345,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "three ships, three outcomes, in one pass \u2014 and every loss accounted for at the stage that caused it. A funnel whose counts do not reconcile is a funnel that lost something."
+   "note": "three ships, three outcomes, in one pass — and every loss accounted for at the stage that caused it. A funnel whose counts do not reconcile is a funnel that lost something."
   },
   {
    "id": "fn-adv-06-one-bad-date-does-not-sink-the-batch",
@@ -405,7 +405,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "a draft restriction with no draft data on the ship. The limit is real and our knowledge is missing \u2014 those are different things. Kept and flagged 'max_draft_m not enforceable', so the desk knows to ask rather than never seeing the ship."
+   "note": "a draft restriction with no draft data on the ship. The limit is real and our knowledge is missing — those are different things. Kept and flagged 'max_draft_m not enforceable', so the desk knows to ask rather than never seeing the ship."
   }
  ]
 }

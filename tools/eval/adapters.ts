@@ -378,7 +378,10 @@ export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
  */
 export const signalsWeightingAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   const p = JSON.parse(c.input_text) as { fn: string; now?: string; [k: string]: unknown };
-  const now = new Date(p.now ?? "2026-07-26T12:00:00.000Z");
+  // No silent default: a case that forgets `now` would otherwise be pinned to a
+  // date nobody chose, and would drift the day someone edited that literal.
+  if (!p.now) throw new Error("signals_weighting case must pin `now`");
+  const now = new Date(p.now);
   let output: unknown;
 
   switch (p.fn) {
@@ -616,7 +619,9 @@ export const sofReconcileAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   const r = reconcileReads(p.a, p.b, p.tolerance_ms);
   return {
     output: {
-      confirmed: r.confirmed.map((e) => `${e.type}@${e.at}`),
+      // region is emitted because a case pins the backfill; without it that
+      // case was behaviourally identical to the plain-confirm one.
+      confirmed: r.confirmed.map((e) => `${e.type}@${e.at}#${JSON.stringify(e.region ?? null)}`),
       conflicts: r.conflicts.map((k) => `${k.kind}:${k.a?.type ?? "-"}/${k.b?.type ?? "-"}`),
       confirmed_n: r.confirmed.length,
       conflicts_n: r.conflicts.length,
@@ -645,6 +650,7 @@ export const funnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
     now: string;
     acting_for?: "charterer" | "owner" | "broker";
   };
+  if (!p.now) throw new Error("funnel case must pin `now` — new Date(undefined) is Invalid Date");
   const r = runMatchingFunnel(p.req, p.candidates, { now: new Date(p.now), acting_for: p.acting_for });
   return {
     output: {
@@ -677,6 +683,7 @@ export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
    */
   let threw = false;
   let rows: { survivors?: unknown[]; dropped?: { stage: string; reason: string }[] } = {};
+  if (!p.now) throw new Error("cargo_funnel case must pin `now`");
   try {
     rows = runCargoFunnel(p.vessel, p.cargoes, { now: new Date(p.now) }) as unknown as typeof rows;
   } catch {
@@ -687,6 +694,10 @@ export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
       threw,
       survivors_n: rows.survivors?.length ?? 0,
       dropped_n: rows.dropped?.length ?? 0,
+      // The stage, not just the count. The set description promises "every drop
+      // names its stage" and two cases said so in prose only, so forcing every
+      // stem to drop at `spec` left them green.
+      stages: (rows.dropped ?? []).map((d) => d.stage).sort(),
       every_drop_has_a_reason: (rows.dropped ?? []).every((d) => typeof d.reason === "string" && d.reason.length > 0),
     },
     json_valid: true,

@@ -1,7 +1,7 @@
 {
  "task": "signals_weighting",
  "version": 1,
- "description": "SOW X4/X9 `signals-weighting`. The five pure cores behind the timing verdict: timeDecayWeight (X4.1), weightedMomentum, computeNegoLead (X4.2), pressureRatio (X4.3), assembleVerdict (X4.4). PROVENANCE: every expected value here is derived from the rule — a half-life halves, 2*ln(2) is 1.386, a strictly-greater threshold is flat at the boundary — not recorded from a run. The one arithmetic case (sw-rnd-08) uses an enormous half-life so the weighting collapses to OLS and the answer is hand-checkable. That is deliberate: a set recorded from the implementation cannot tell you the implementation is wrong. LIMIT: no `correction` stream — no production traffic has been adjudicated yet, so this measures the rules as specified, not the rules as the market disagrees with them.",
+ "description": "SOW X4/X9 `signals-weighting`. The five pure cores behind the timing verdict: timeDecayWeight (X4.1), weightedMomentum, computeNegoLead (X4.2), pressureRatio (X4.3), assembleVerdict (X4.4). PROVENANCE: every expected value here is derived from the rule \u2014 a half-life halves, 2*ln(2) is 1.386, a strictly-greater threshold is flat at the boundary \u2014 not recorded from a run. The one arithmetic case (sw-rnd-08) uses an enormous half-life so the weighting collapses to OLS and the answer is hand-checkable. That is deliberate: a set recorded from the implementation cannot tell you the implementation is wrong. LIMIT: no `correction` stream \u2014 no production traffic has been adjudicated yet, so this measures the rules as specified, not the rules as the market disagrees with them.",
  "min_cases": 3,
  "schema_version": "signals.v1",
  "frozen": false,
@@ -56,7 +56,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "two half-lives → a quarter. Pins the exponent, not just the shape."
+   "note": "two half-lives \u2192 a quarter. Pins the exponent, not just the shape."
   },
   {
    "id": "sw-rnd-03-fresh",
@@ -82,7 +82,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "age 0 → full weight."
+   "note": "age 0 \u2192 full weight."
   },
   {
    "id": "sw-adv-01-future-dated",
@@ -108,7 +108,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "model.ts:37 — a future-dated fixture must clamp to 1, never exceed it. A clock-skewed source could otherwise outweigh every real datum."
+   "note": "model.ts:37 \u2014 a future-dated fixture must clamp to 1, never exceed it. A clock-skewed source could otherwise outweigh every real datum."
   },
   {
    "id": "sw-adv-02-zero-half-life",
@@ -134,7 +134,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "model.ts:38 — τ=0 would divide by zero; the guard returns full weight rather than NaN poisoning the pool."
+   "note": "model.ts:38 \u2014 \u03c4=0 would divide by zero; the guard returns full weight rather than NaN poisoning the pool."
   },
   {
    "id": "sw-adv-03-unparsable-date",
@@ -160,7 +160,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "model.ts:37 — NaN age must not become a NaN weight."
+   "note": "model.ts:37 \u2014 NaN age must not become a NaN weight."
   },
   {
    "id": "sw-rnd-04-pressure-simple",
@@ -238,7 +238,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "market-plane-feeds.ts:17 — no supply side is NULL, never Infinity. Nine cargoes and no ships is not infinite pressure, it is no reading."
+   "note": "market-plane-feeds.ts:17 \u2014 no supply side is NULL, never Infinity. Nine cargoes and no ships is not infinite pressure, it is no reading."
   },
   {
    "id": "sw-adv-04-negative-supply",
@@ -359,7 +359,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "nego-lead.ts:35 sorts by time. Fed newest-first, 'last counter' must still be the latest by CLOCK, not by array position — the order rows arrive from the DB is not a guarantee."
+   "note": "nego-lead.ts:35 sorts by time. Fed newest-first, 'last counter' must still be the latest by CLOCK, not by array position \u2014 the order rows arrive from the DB is not a guarantee."
   },
   {
    "id": "sw-tn-02-no-counters",
@@ -426,7 +426,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "no released fixture on the route → no spread. Direction still reads, because it needs only the counters."
+   "note": "no released fixture on the route \u2192 no spread. Direction still reads, because it needs only the counters."
   },
   {
    "id": "sw-adv-07-zero-first",
@@ -453,7 +453,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "nego-lead.ts:43 — a zero first level would divide by zero; direction stays 'none' rather than reporting an infinite move."
+   "note": "nego-lead.ts:43 \u2014 a zero first level would divide by zero; direction stays 'none' rather than reporting an infinite move."
   },
   {
    "id": "sw-tn-04-below-three-points",
@@ -483,7 +483,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:38 — fewer than 3 points is nulls, never a fabricated trend from two dots."
+   "note": "verdict.ts:38 \u2014 fewer than 3 points is nulls, never a fabricated trend from two dots."
   },
   {
    "id": "sw-rnd-07-flat-series",
@@ -543,7 +543,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "hand-derived: with τ enormous every weight is ~1, so this reduces to OLS. t=-2,-1,0 days, y=90,95,100 → 5/day → 5*7/95*100 = 36.84 %/week, residuals zero. Verifiable without running the code, which is the point."
+   "note": "hand-derived: with \u03c4 enormous every weight is ~1, so this reduces to OLS. t=-2,-1,0 days, y=90,95,100 \u2192 5/day \u2192 5*7/95*100 = 36.84 %/week, residuals zero. Verifiable without running the code, which is the point."
   },
   {
    "id": "sw-adv-08-identical-timestamps",
@@ -572,7 +572,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:49 — zero time variance would divide by ~0 and emit an astronomical slope. Three prices at one instant is a spread, not a trend."
+   "note": "verdict.ts:49 \u2014 zero time variance would divide by ~0 and emit an astronomical slope. Three prices at one instant is a spread, not a trend."
   },
   {
    "id": "sw-adv-09-zero-mean",
@@ -601,7 +601,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:49 — a zero weighted mean makes the %-normalisation meaningless; nulls beat dividing by it."
+   "note": "verdict.ts:49 \u2014 a zero weighted mean makes the %-normalisation meaningless; nulls beat dividing by it."
   },
   {
    "id": "sw-tn-05-no-inputs",
@@ -611,7 +611,7 @@
    "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":null,\"sigma\":null,\"basis\":\"none\",\"note\":\"\"},\"momentum\":null,\"nego_lead\":null,\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
    "expected": {
     "direction": "flat",
-    "stance": "no timing edge — below the evidence floor, direction only",
+    "stance": "no timing edge \u2014 below the evidence floor, direction only",
     "flip_threshold_pct": null,
     "forward": null,
     "hit_rate_quoted": false
@@ -635,7 +635,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:114 terms===0 — with nothing to say it says so, rather than defaulting to 'flat' as if it had measured flatness."
+   "note": "verdict.ts:114 terms===0 \u2014 with nothing to say it says so, rather than defaulting to 'flat' as if it had measured flatness."
   },
   {
    "id": "sw-rnd-09-rising-charterer",
@@ -645,7 +645,7 @@
    "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":{\"slope_pct_week\":4,\"band_pct\":0.5},\"nego_lead\":null,\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
    "expected": {
     "direction": "rising",
-    "stance": "fix sooner — level momentum, counters and/or pressure point up",
+    "stance": "fix sooner \u2014 level momentum, counters and/or pressure point up",
     "flip_threshold_pct": 3,
     "forward": null,
     "hit_rate_quoted": false
@@ -667,7 +667,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "4 > DIRECTION_THRESHOLD_PCT (1.5) → rising; a charterer is told to fix sooner. Flip floor: 2*0.5=1 is below FLIP_MIN_THRESHOLD_PCT, so 3 wins (verdict.ts:143)."
+   "note": "4 > DIRECTION_THRESHOLD_PCT (1.5) \u2192 rising; a charterer is told to fix sooner. Flip floor: 2*0.5=1 is below FLIP_MIN_THRESHOLD_PCT, so 3 wins (verdict.ts:143)."
   },
   {
    "id": "sw-adv-10-direction-boundary",
@@ -696,7 +696,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:115 uses strictly greater. Exactly at the threshold is flat — the boundary a >= would silently move, turning noise into a call to fix."
+   "note": "verdict.ts:115 uses strictly greater. Exactly at the threshold is flat \u2014 the boundary a >= would silently move, turning noise into a call to fix."
   },
   {
    "id": "sw-rnd-10-owner-seat",
@@ -706,7 +706,7 @@
    "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"seat\":\"owner\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":{\"slope_pct_week\":4,\"band_pct\":0.5},\"nego_lead\":null,\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
    "expected": {
     "direction": "rising",
-    "stance": "hold — the board is firming"
+    "stance": "hold \u2014 the board is firming"
    },
    "expected_meta": {
     "strict_fields": [
@@ -750,7 +750,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:113 — pressure enters as 2*ln(ratio), so a doubling contributes 1.386, under the 1.5 threshold. A linear reading would have called this rising off one thin lane."
+   "note": "verdict.ts:113 \u2014 pressure enters as 2*ln(ratio), so a doubling contributes 1.386, under the 1.5 threshold. A linear reading would have called this rising off one thin lane."
   },
   {
    "id": "sw-rnd-11-flip-widens-with-band",
@@ -803,7 +803,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "verdict.ts:136 — 2/2 is a perfect record and still not quotable at n<3. A track record from two calls is an anecdote."
+   "note": "verdict.ts:136 \u2014 2/2 is a perfect record and still not quotable at n<3. A track record from two calls is an anecdote."
   },
   {
    "id": "sw-rnd-12-hit-rate-quoted",
@@ -830,6 +830,166 @@
    },
    "tenant_id": null,
    "note": "at n=3 the record is quoted, including when it is unflattering."
+  },
+  {
+   "id": "sw-adv-20-direction-just-above",
+   "task": "signals_weighting",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":{\"slope_pct_week\":1.6,\"band_pct\":0},\"nego_lead\":null,\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
+   "expected": {
+    "direction": "rising"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "1.6 is just ABOVE DIRECTION_THRESHOLD_PCT (1.5) and must read rising. Every other rising case used 4, so the threshold could be raised to 2.5 \u2014 a market moving 2%/week reading 'no timing edge' \u2014 with the gate green. Paired with sw-adv-10 at exactly 1.5, the boundary is now pinned from both sides."
+  },
+  {
+   "id": "sw-rnd-20-falling-charterer",
+   "task": "signals_weighting",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":{\"slope_pct_week\":-4,\"band_pct\":0.5},\"nego_lead\":null,\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
+   "expected": {
+    "direction": "falling",
+    "stance": "patient \u2014 the board is softening"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction",
+     "stance"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the entire falling branch was unexercised, so a charterer could have been handed the owner's advice and nothing would have noticed. Softening board, charterer waits."
+  },
+  {
+   "id": "sw-rnd-21-falling-owner",
+   "task": "signals_weighting",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"seat\":\"owner\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":{\"slope_pct_week\":-4,\"band_pct\":0.5},\"nego_lead\":null,\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
+   "expected": {
+    "direction": "falling",
+    "stance": "fix sooner \u2014 levels are slipping"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction",
+     "stance"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the same falling market from the other seat: the OWNER is the one who should hurry. With only the rising pair pinned, an inverted stance table was invisible in half the states."
+  },
+  {
+   "id": "sw-adv-21-zero-pressure-is-clamped-not-infinite",
+   "task": "signals_weighting",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\": \"2026-07-26T12:00:00.000Z\", \"fn\": \"assembleVerdict\", \"input\": {\"cell_id\": \"c1\", \"level\": {\"value\": 30, \"sigma\": 1, \"basis\": \"cell\", \"note\": \"\"}, \"momentum\": {\"slope_pct_week\": 5, \"band_pct\": 0}, \"nego_lead\": null, \"pressure\": {\"ratio\": 0, \"cargoes\": 0, \"tonnage\": 5, \"note\": \"\"}, \"event_risk\": null, \"hit_rate\": null}}",
+   "expected": {
+    "direction": "rising"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "verdict.ts:131 clamps the pressure term at 0.25, so zero cargoes contributes 2*ln(0.25) = -2.77 rather than -Infinity: zero cargoes IS evidence, clamped rather than dropped. Paired with momentum +5 the score is +2.23 and the verdict is RISING. Without the clamp it would be -Infinity and FALLING, so this case distinguishes the two \u2014 direction alone could not, because a clamped and an unclamped zero both read 'falling' on their own. That is why the first version of this case, which asserted falling, proved nothing."
+  },
+  {
+   "id": "sw-adv-22-score-is-a-sum-not-first-wins",
+   "task": "signals_weighting",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":{\"slope_pct_week\":1,\"band_pct\":0},\"nego_lead\":{\"last_done\":100,\"last_counter\":101,\"spread\":1,\"spread_pct\":1,\"direction\":\"up\",\"n_counters\":2,\"note\":\"\"},\"pressure\":null,\"event_risk\":null,\"hit_rate\":null}}",
+   "expected": {
+    "direction": "rising"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "two terms of 1.0 each. No case ever supplied more than ONE term, so replacing the sum with first-non-null-wins passed \u2014 and nego_lead never reached the verdict at all. Either term alone is below the 1.5 threshold and reads flat; together they sum to 2.0 and read RISING, which is the only shape that pins addition rather than selection."
+  },
+  {
+   "id": "sw-adv-23-nego-direction-just-above",
+   "task": "signals_weighting",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"computeNegoLead\",\"levels\":[{\"value\":100,\"at\":\"2026-07-26T06:00:00Z\"},{\"value\":101.5,\"at\":\"2026-07-26T11:00:00Z\"}],\"last_done\":null}",
+   "expected": {
+    "direction": "up"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "1.5% is just above NEGO_DIRECTION_THRESHOLD (1%). The existing pair sat at exactly 1% and 8%, so the threshold could be widened to 5% unnoticed \u2014 every counter sequence under 5% reading flat."
   }
  ]
 }

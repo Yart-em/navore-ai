@@ -1,7 +1,7 @@
 {
  "task": "market_embargo",
  "version": 1,
- "description": "Market-Execution-SOW X1/X9 `market-embargo`. Covers the four acceptance criteria verbatim: (a) nothing readable before release_at, (b) the contributor is never recoverable from a released row, (c) one fixture heard by five desks is ONE row with n=5, (d) a subs failure propagates. PROVENANCE: expectations are derived from the SOW's own ladder table and from the cited line of lib/market/*, never recorded from a run \u2014 08:00 + 12h is 20:00 because the table says 12 hours. LIMIT: this scores the pure decisions (embargo arithmetic, the contributor-field guard, the identity keys, the subs transition). It does NOT exercise the release worker's DB pass or RLS, so a green run does not prove an unreleased row is unreadable THROUGH POSTGREST \u2014 that belongs in an RLS test.",
+ "description": "Market-Execution-SOW X1/X9 `market-embargo`. Covers the four acceptance criteria verbatim: (a) nothing readable before release_at, (b) the contributor is never recoverable from a released row, (c) one fixture heard by five desks is ONE row with n=5, (d) a subs failure propagates. PROVENANCE: expectations are derived from the SOW's own ladder table and from the cited line of lib/market/*, never recorded from a run — 08:00 + 12h is 20:00 because the table says 12 hours. LIMIT: this scores the pure decisions (embargo arithmetic, the contributor-field guard, the identity keys, the subs transition). It does NOT exercise the release worker's DB pass or RLS, so a green run does not prove an unreleased row is unreadable THROUGH POSTGREST — that belongs in an RLS test.",
  "min_cases": 3,
  "schema_version": "market.v1",
  "frozen": false,
@@ -82,7 +82,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X0 ladder: open tonnage positions release IMMEDIATELY on corroboration \u2014 zero embargo. The liquidity the pivot is buying comes from this row of the table."
+   "note": "X0 ladder: open tonnage positions release IMMEDIATELY on corroboration — zero embargo. The liquidity the pivot is buying comes from this row of the table."
   },
   {
    "id": "me-rnd-04-cargo-immediate",
@@ -108,7 +108,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X0 ladder: cargo stems release IMMEDIATELY on corroboration \u2014 zero embargo. The liquidity the pivot is buying comes from this row of the table."
+   "note": "X0 ladder: cargo stems release IMMEDIATELY on corroboration — zero embargo. The liquidity the pivot is buying comes from this row of the table."
   },
   {
    "id": "me-rnd-05-quote-immediate",
@@ -134,7 +134,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X0 ladder: quotes and indications release IMMEDIATELY on corroboration \u2014 zero embargo. The liquidity the pivot is buying comes from this row of the table."
+   "note": "X0 ladder: quotes and indications release IMMEDIATELY on corroboration — zero embargo. The liquidity the pivot is buying comes from this row of the table."
   },
   {
    "id": "me-adv-01-late-heard-releases-at-once",
@@ -186,7 +186,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "one millisecond before the boundary is NOT due. This is the disclosure boundary \u2014 >= at exactly release_at, and nothing before it."
+   "note": "one millisecond before the boundary is NOT due. This is the disclosure boundary — >= at exactly release_at, and nothing before it."
   },
   {
    "id": "me-rnd-06-boundary-exact",
@@ -212,7 +212,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "exactly at release_at IS due \u2014 the comparison is >=, so an embargo never overruns by a tick."
+   "note": "exactly at release_at IS due — the comparison is >=, so an embargo never overruns by a tick."
   },
   {
    "id": "me-adv-03-day-precision-date",
@@ -238,7 +238,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "embargo.ts:42 \u2014 a date-only fixed_on is NOT midnight. Read as 00:00 the 12h embargo would expire at noon on the day the fixture was struck, possibly BEFORE it happened. End-of-day never under-delivers the embargo."
+   "note": "embargo.ts:42 — a date-only fixed_on is NOT midnight. Read as 00:00 the 12h embargo would expire at noon on the day the fixture was struck, possibly BEFORE it happened. End-of-day never under-delivers the embargo."
   },
   {
    "id": "me-rnd-07-clean-row-passes",
@@ -265,7 +265,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "content is deliberately NOT hidden \u2014 vessel and cargo identity intact is the pivot. A clean row must pass."
+   "note": "content is deliberately NOT hidden — vessel and cargo identity intact is the pivot. A clean row must pass."
   },
   {
    "id": "me-adv-04-tenant-id-at-depth",
@@ -321,7 +321,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "the inbox identity that heard it. Not a tenant id, and just as identifying \u2014 one handle names the desk."
+   "note": "the inbox identity that heard it. Not a tenant id, and just as identifying — one handle names the desk."
   },
   {
    "id": "me-adv-06-contributor-hash",
@@ -377,7 +377,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "a pointer back into the contributor's private plane \u2014 and this one carries the tenant in the string itself."
+   "note": "a pointer back into the contributor's private plane — and this one carries the tenant in the string itself."
   },
   {
    "id": "me-tn-01-lookalike-key-passes",
@@ -466,7 +466,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "corroboration counts DISTINCT contributors. One desk forwarding a circular twice is one witness \u2014 counting it twice is how a single rumour becomes market truth."
+   "note": "corroboration counts DISTINCT contributors. One desk forwarding a circular twice is one witness — counting it twice is how a single rumour becomes market truth."
   },
   {
    "id": "me-adv-09-no-identity-never-collapses",
@@ -495,7 +495,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "identity.ts:39 \u2014 a name with no IMO and no DWT band is a claim, not an identity. Two vessels share a name; merging them would have each falsely corroborate the other. UNDER-merging is the safe direction."
+   "note": "identity.ts:39 — a name with no IMO and no DWT band is a claim, not an identity. Two vessels share a name; merging them would have each falsely corroborate the other. UNDER-merging is the safe direction."
   },
   {
    "id": "me-adv-10-different-laycan-stays-apart",
@@ -635,7 +635,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "\u00a72.6a on the shared plane: a rate whose basis is unknown is visible but never aggregates. FIO and FILO are different numbers for the same voyage."
+   "note": "§2.6a on the shared plane: a rate whose basis is unknown is visible but never aggregates. FIO and FILO are different numbers for the same voyage."
   },
   {
    "id": "me-rnd-10-highest-confidence-headline",
@@ -667,7 +667,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "highest confidence wins the headline; 33.5 vs 34.0 is 1.47% apart, inside RATE_DISPUTE_TOLERANCE (3%), so no dispute. NOTE the basis comes back CANONICALISED: the winning claim said \"FIO\" and the headline says \"fio\". That is a deliberate choice in identity.ts \u2014 one canonical form so bases group \u2014 and it is pinned here because it is the kind of thing a display layer quietly \"fixes\" back to the broker's own casing, at which point grouping silently stops working. I expected \"FIO\" when writing this case and the code was right, not me."
+   "note": "highest confidence wins the headline; 33.5 vs 34.0 is 1.47% apart, inside RATE_DISPUTE_TOLERANCE (3%), so no dispute. NOTE the basis comes back CANONICALISED: the winning claim said \"FIO\" and the headline says \"fio\". That is a deliberate choice in identity.ts — one canonical form so bases group — and it is pinned here because it is the kind of thing a display layer quietly \"fixes\" back to the broker's own casing, at which point grouping silently stops working. I expected \"FIO\" when writing this case and the code was right, not me."
   },
   {
    "id": "me-adv-13-dispute-flagged-not-averaged",
@@ -773,7 +773,641 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "X1.4 \u2014 never guess an account's class. 'unknown' is honest; a guess becomes a fact the moment it renders."
+   "note": "X1.4 — never guess an account's class. 'unknown' is honest; a guess becomes a fact the moment it renders."
+  },
+  {
+   "id": "me-adv-200-needle-tenant_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"tenant_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.tenant_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-201-needle-desk_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"desk_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.desk_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-202-needle-user_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"user_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.user_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-203-needle-created_by",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"created_by\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.created_by"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-204-needle-contributor_hash",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"contributor_hash\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.contributor_hash"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-205-needle-sender",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"sender\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.sender"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-206-needle-sender_email",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"sender_email\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.sender_email"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-207-needle-sender_handle",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"sender_handle\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.sender_handle"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-208-needle-handle",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"handle\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.handle"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-209-needle-message_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"message_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.message_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-210-needle-source_message_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"source_message_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.source_message_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-211-needle-thread_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"thread_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.thread_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-212-needle-thread_ref",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"thread_ref\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.thread_ref"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-213-needle-raw_ref",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"raw_ref\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.raw_ref"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-214-needle-evidence_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"evidence_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.evidence_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-215-needle-source_evidence_id",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"source_evidence_id\":\"x\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.source_evidence_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every key in CONTRIBUTOR_KEYS, one case each. The set previously sampled 4 of 16, and a bounty deleted twelve of them — including sender_email — with the gate green, under a set whose description claims acceptance criterion (b)."
+  },
+  {
+   "id": "me-adv-30-needles-are-case-insensitive",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"Tenant_Id\":\"t-1\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.Tenant_Id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a bounty dropped `.toLowerCase()` from the key check and every existing needle still tripped, because they were all lowercase. `Tenant_Id` then flowed into tenant-readable market rows — silent at write time and irreversible at read time, which is the file's own description of the failure."
+  },
+  {
+   "id": "me-adv-31-bucket-does-not-widen",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseBucket\",\"now\":\"2026-07-26T20:22:00.000Z\"}",
+   "expected": {
+    "bucket": "2026-07-26T20:15:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "bucket"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "20:22 must floor to 20:15, not 20:00. Both previous bucket cases fell in the first quarter-hour, so widening 15 → 60 minutes passed — and a whole-day bucket would wreck the 3h nego rung while looking fine."
+  },
+  {
+   "id": "me-rnd-20-account-class-trader",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"accountClass\",\"company_type\":\"trader\"}",
+   "expected": {
+    "class": "trader"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "class"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the only accountClass case was the `unknown` default, so returning `unknown` unconditionally passed. X1.4 shows a class until the fixture names the account; a class that is always 'unknown' shows nothing."
+  },
+  {
+   "id": "me-adv-32-account-class-trims-and-lowers",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"accountClass\",\"company_type\":\"  Major  \"}",
+   "expected": {
+    "class": "major"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "class"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "company_type arrives from extraction with whitespace and mixed case. Dropping `.trim()` silently downgraded ' trader ' to unknown, which reads as 'we do not know' rather than 'we failed to parse'."
+  },
+  {
+   "id": "me-adv-33-dispute-tolerance-just-outside",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"reduceRateClaims\",\"claims\":[{\"rate\":34,\"basis\":\"fio\",\"confidence\":0.9,\"heard_at\":\"2026-07-26T09:00:00Z\"},{\"rate\":35.2,\"basis\":\"fio\",\"confidence\":0.8,\"heard_at\":\"2026-07-26T09:30:00Z\"}]}",
+   "expected": {
+    "disputed": true,
+    "headline_rate": 34
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "disputed"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "3.5% apart — just outside the 3% tolerance. The existing pair sat at 1.47% and 17.6%, so anything in between passed and the tolerance could be widened to 10% unnoticed."
+  },
+  {
+   "id": "me-tn-10-dispute-tolerance-just-inside",
+   "task": "market_embargo",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"reduceRateClaims\",\"claims\":[{\"rate\":34,\"basis\":\"fio\",\"confidence\":0.9,\"heard_at\":\"2026-07-26T09:00:00Z\"},{\"rate\":34.9,\"basis\":\"fio\",\"confidence\":0.8,\"heard_at\":\"2026-07-26T09:30:00Z\"}]}",
+   "expected": {
+    "disputed": false,
+    "headline_rate": 34
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "disputed"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "2.6% apart is agreement. The pair with the case above pins the boundary from both sides; one-sided, it moves freely in the direction that matters."
+  },
+  {
+   "id": "me-adv-34-dwt-band-is-5000",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"vesselKey\",\"vessel\":{\"imo\":null,\"name\":\"OCEAN STAR\",\"dwt\":56732}}",
+   "expected": {
+    "key": "name:ocean star:d55"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "key"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "every corroboration case carries an IMO, so vesselKey short-circuited and the DWT band was never computed at all — widening it 5,000 → 50,000 passed. 56,732 floors to the 55k band, which is what stops two different ships merging on a shared name."
   }
  ]
 }

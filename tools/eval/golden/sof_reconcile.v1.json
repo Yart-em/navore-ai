@@ -1,7 +1,7 @@
 {
  "task": "sof_reconcile",
  "version": 1,
- "description": "SOW X6/X9 `sof-reconcile-v2`. Two OCR passes over one Statement of Facts, and the decision of which to believe. The output of this function is when the vessel berthed, which is when laytime starts, which is demurrage money — so the dangerous failure is not a crash but a confident `confirmed` built from two events that were never the same event. PROVENANCE: every expectation is derived from the matching rules in lib/pipeline/sof.ts (same-type beats nearer-other; one B event consumed once; berth_seq clash blocks; out-of-window same-type is a time_mismatch, not missing) — not recorded from a run. The tolerance boundary is pinned from BOTH sides, because a one-sided boundary case passes whichever way the comparison is written. LIMIT: reconciliation only; the OCR read itself is a model task and is not scored here.",
+ "description": "SOW X6/X9 `sof-reconcile-v2`. Two OCR passes over one Statement of Facts, and the decision of which to believe. The output of this function is when the vessel berthed, which is when laytime starts, which is demurrage money \u2014 so the dangerous failure is not a crash but a confident `confirmed` built from two events that were never the same event. PROVENANCE: every expectation is derived from the matching rules in lib/pipeline/sof.ts (same-type beats nearer-other; one B event consumed once; berth_seq clash blocks; out-of-window same-type is a time_mismatch, not missing) \u2014 not recorded from a run. The tolerance boundary is pinned from BOTH sides, because a one-sided boundary case passes whichever way the comparison is written. LIMIT: reconciliation only; the OCR read itself is a model task and is not scored here.",
  "min_cases": 3,
  "schema_version": "sof.v2",
  "frozen": false,
@@ -16,7 +16,7 @@
     "confirmed_n": 1,
     "conflicts_n": 0,
     "confirmed": [
-     "berthed@2026-05-01T08:00:00Z"
+     "berthed@2026-05-01T08:00:00Z#null"
     ]
    },
    "expected_meta": {
@@ -36,7 +36,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "two OCR passes 20 minutes apart on the same berthing: inside the 1h tolerance, same type, so it confirms — and the A read is the one kept. Provenance is A's; B is corroboration, not a replacement."
+   "note": "two OCR passes 20 minutes apart on the same berthing: inside the 1h tolerance, same type, so it confirms \u2014 and the A read is the one kept. Provenance is A's; B is corroboration, not a replacement."
   },
   {
    "id": "sr-adv-01-different-type-never-confirms",
@@ -80,7 +80,7 @@
     "confirmed_n": 1,
     "conflicts_n": 1,
     "confirmed": [
-     "berthed@2026-05-01T08:00:00Z"
+     "berthed@2026-05-01T08:00:00Z#null"
     ]
    },
    "expected_meta": {
@@ -130,7 +130,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "six hours apart: both reads SAW the berthing and disagree about when. That is a time_mismatch a human can adjudicate, not a missing_in_b — and the difference matters because six hours of demurrage is the thing in dispute."
+   "note": "six hours apart: both reads SAW the berthing and disagree about when. That is a time_mismatch a human can adjudicate, not a missing_in_b \u2014 and the difference matters because six hours of demurrage is the thing in dispute."
   },
   {
    "id": "sr-adv-04-berth-mismatch-blocks-confirmation",
@@ -223,7 +223,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "and symmetrically — with the B read in ITS slot, not inverted into A's. Which pass saw it is the provenance a human needs to adjudicate."
+   "note": "and symmetrically \u2014 with the B read in ITS slot, not inverted into A's. Which pass saw it is the provenance a human needs to adjudicate."
   },
   {
    "id": "sr-adv-05-one-b-event-cannot-match-twice",
@@ -260,11 +260,15 @@
    "input_ref": null,
    "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:10:00Z\",\"type\":\"berthed\",\"note\":null,\"region\":[1,2,3,4],\"berth_seq\":null}]}",
    "expected": {
+    "confirmed": [
+     "berthed@2026-05-01T08:00:00Z#[1,2,3,4]"
+    ],
     "confirmed_n": 1,
     "conflicts_n": 0
    },
    "expected_meta": {
     "strict_fields": [
+     "confirmed",
      "confirmed_n",
      "conflicts_n"
     ],
@@ -279,7 +283,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "A has no page region and B does: the confirmed row takes B's, so the claim can still cite where on the page it was read. A confirmation that loses the citation is worth less than the read it came from."
+   "note": "A has no page region and B does, so the confirmed row takes B's \u2014 a confirmation that loses the citation is worth less than the read it came from. NOTE: the adapter had to be changed to EMIT region before this case could see anything; as written it was behaviourally identical to sr-rnd-01 and a bounty proved `region: ea.region` left the whole set green."
   },
   {
    "id": "sr-adv-06-tolerance-boundary",
@@ -306,7 +310,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "exactly at the tolerance is INSIDE it — the comparison is `> tolerance` to exclude. A boundary that drifted by one millisecond would move a real reconciliation into the human queue for no reason."
+   "note": "exactly at the tolerance is INSIDE it \u2014 the comparison is `> tolerance` to exclude. A boundary that drifted by one millisecond would move a real reconciliation into the human queue for no reason."
   },
   {
    "id": "sr-adv-07-just-outside-tolerance",
@@ -392,7 +396,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "nothing in, nothing out — and specifically NOT a confirmation. An empty reconciliation must not read as agreement between two passes that saw nothing."
+   "note": "nothing in, nothing out \u2014 and specifically NOT a confirmation. An empty reconciliation must not read as agreement between two passes that saw nothing."
   }
  ]
 }
