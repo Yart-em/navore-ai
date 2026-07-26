@@ -410,6 +410,13 @@ function walk(
         const ai = (av as unknown[])[i];
         const bi = (bv as unknown[])[i];
         if (stable(ai) === stable(bi)) continue;
+        // The same null-pair guard the top level has. It was written there with
+        // a comment explaining why — an absent value and an explicit null both
+        // mean "no value", and reporting the transition emits a confident,
+        // teachable edit whose `from` and `to` are BOTH null — and then this
+        // branch was added without it. A rule that holds at one level and not
+        // the level below is the shape this loop keeps finding.
+        if (isNullish(ai) && isNullish(bi)) continue;
         if (isPlainObject(ai) && isPlainObject(bi)) {
           walk(ai as Record<string, unknown>, bi as Record<string, unknown>,
             `${path}[${i}]`, depth + 1, out);
@@ -449,6 +456,20 @@ const isPlainObject = (v: unknown): boolean =>
  *
  * The depth cap is a crash guard: this recurses, and a 5,000-deep blob from an
  * unvalidated request body overflowed the stack into an opaque 500.
+ *
+ * BUT THE CAP MUST NOT MAKE TWO DIFFERENT VALUES EQUAL. It returned a constant
+ * ` deep`, so every subtree past the cap compared identical to every other
+ * one and `walk` skipped it: a change nested twelve deep produced ZERO edits,
+ * not an unconfident one. That converts a crash guard into a silent total miss,
+ * which is the outcome this whole module exists to rule out — a desk's
+ * correction vanishing without anything saying so.
+ *
+ * Past the cap it hands off to `JSON.stringify`, which is native and does not
+ * consume this recursion's stack frames, and falls back to the constant only if
+ * even that gives up. Key order stops being normalised down there, so a
+ * reordered deep object can read as an edit — but a field twelve levels down is
+ * not in any field set, so it classifies `confident: false` and cannot teach.
+ * An unteachable false edit is visible and arguable; a silent miss is neither.
  */
 function stable(v: unknown, depth = 0): string {
   if (v === undefined) return "\u0000undefined";
@@ -460,7 +481,16 @@ function stable(v: unknown, depth = 0): string {
     return String(v);
   }
   if (typeof v !== "object") return JSON.stringify(v);
-  if (depth >= MAX_DEPTH) return "\u0000deep";
+  if (depth >= MAX_DEPTH) {
+    try {
+      return `\u0000deep(${JSON.stringify(v)})`;
+    } catch {
+      // Circular, or deep enough that even the native serialiser gives up. Two
+      // distinct values collapse together again here — the old behaviour — but
+      // only in the case where nothing else is available.
+      return "\u0000deep(unrenderable)";
+    }
+  }
   if (v instanceof Date) return `\u0000Date(${v.getTime()})`;
   const withJson = v as { toJSON?: () => unknown };
   if (typeof withJson.toJSON === "function") {

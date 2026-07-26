@@ -585,3 +585,45 @@ test("the seed reads only columns `estimates` has", async () => {
   assert.equal(seed.graph_version, null, "the estimate row does not record one");
   assert.deepEqual(seed.inputs, { t: { hire: 12_000 } }, "the AI's original, not the desk's edit");
 });
+
+test("a change nested past the depth cap is an edit, not silence", () => {
+  // The cap is a crash guard — a 5,000-deep blob overflowed the stack into an
+  // opaque 500 — but it returned a CONSTANT, so every subtree past it compared
+  // equal to every other one and `walk` skipped it. A desk's correction twelve
+  // levels down produced zero edits: not an unconfident guess, nothing at all,
+  // which is the silent loss the module exists to rule out.
+  const nest = (depth: number, leaf: unknown): unknown => {
+    let v: unknown = leaf;
+    for (let i = 0; i < depth; i++) v = { k: v };
+    return v;
+  };
+  for (const depth of [6, 11, 12, 13, 20]) {
+    const edits = diffInputs({ rows: nest(depth, 620) }, { rows: nest(depth, 700) });
+    assert.equal(edits.length, 1, `depth ${depth}: the change is reported`);
+  }
+  // Identical deep blobs are still not an edit — the fallback must be a
+  // rendering, not a nonce.
+  assert.deepEqual(diffInputs({ rows: nest(20, 620) }, { rows: nest(20, 620) }), []);
+
+  // And the crash guard still guards. A circular blob cannot be stringified;
+  // the fallback swallows it rather than throwing a 500 at the desk.
+  const circ: Record<string, unknown> = {};
+  circ.self = circ;
+  assert.doesNotThrow(() => diffInputs({ rows: nest(14, circ) }, { rows: nest(14, { o: 1 }) }));
+});
+
+test("null and undefined at the same array index is not an edit", () => {
+  // The top level has this guard and says why: both mean "no value", and
+  // reporting the transition emits a confident, teachable edit whose `from` and
+  // `to` are BOTH null, written into `corrections`. The positional-array branch
+  // was added afterwards without it.
+  const before = { rows: [{ port: "EGALY" }, { port: undefined }] };
+  const after = { rows: [{ port: "EGALY" }, { port: null }] };
+  assert.deepEqual(diffInputs(before, after), []);
+
+  // A real change at the same index is still reported.
+  assert.deepEqual(
+    diffInputs(before, { rows: [{ port: "EGALY" }, { port: "USNYC" }] }),
+    [{ field: "rows[1].port", from: null, to: "USNYC" }],
+  );
+});

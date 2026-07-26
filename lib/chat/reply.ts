@@ -362,7 +362,13 @@ const dimensionsOf = (unit: string): Set<string> =>
  * became `18` and was then waved through as a counting word.
  */
 function numKeys(raw: string): string[] {
-  const plain = raw.replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc ]/g, "");
+  const stripped = raw.replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc ]/g, "");
+  // A BARE LEADING POINT IS A ZERO. `.50` and `0.50` are the same address
+  // commission written two ways, and the leading-zero canon below could not
+  // join them: `^0+(?=\d)` needs a digit after the zeros, so `0.50` kept its
+  // zero while `.50` never had one. A desk writing "add comm .50 pct" in the
+  // brief had every correctly-quoted `0.50%` in the reply reported as invented.
+  const plain = stripped.startsWith(".") ? `0${stripped}` : stripped;
   const trimmed = plain.includes(".")
     ? plain.replace(/0+$/, "").replace(/\.$/, "")
     : plain;
@@ -379,7 +385,22 @@ interface Figure {
   marked: boolean;
 }
 
-function figures(text: string): Figure[] {
+/**
+ * @param keepDates Scan the CONTEXT, where a date is evidence rather than a
+ * claim. The date rule used to run on both sides of the comparison, and that
+ * symmetry was the defect: skipping `2011` in "built 2011" removed it from the
+ * corroborating set, so a reply saying "a 2011-built 58,000 dwt unit" — where
+ * the cue is trailing, so the reply's copy was NOT skipped — was reported as
+ * fabricated against a context that stated it plainly. Whether a correct figure
+ * verified came down to which side of the number the word "built" sat on.
+ *
+ * The two sides want opposite things. In the REPLY a date is not a quantity and
+ * must not be flagged, because "revert by 2026" is ordinary phrasing and a
+ * warning that fires on the right answer is worse than no warning. In the
+ * CONTEXT it costs nothing to keep and is sometimes the only source for a year
+ * the reply legitimately repeats.
+ */
+function figures(text: string, keepDates = false): Figure[] {
   const clean = maskIds(normaliseDigits(text));
   const out: Figure[] = [];
   for (const m of clean.matchAll(NUM_RE)) {
@@ -413,17 +434,45 @@ function figures(text: string): Figure[] {
     // `of` and `from` are NOT cues — "a rate of 2050" and "from 1975 upwards"
     // are figures, and treating them as dates would hand back the very miss this
     // rule was tightened to close.
-    const yearCue = /\b(?:in|by|since|built|until|during|year)\s+$/i;
-    if (!unit && scale === 1 && /^\d{4}$/.test(plain) &&
+    const yearCue = /\b(?:in|by|since|built|blt|until|during|year|delivery|dely)\s+$/i;
+    // A cue on EITHER side. "2011-built", "2011 blt" and "1998 built" are how a
+    // recap writes a vessel's age, and reading only what precedes the digits
+    // meant the commonest spelling in this trade was never recognised as a date.
+    const yearCueAfter = /^[-‐-―\s]?(?:built|blt|bld|delivery|dely|dlv)\b/i;
+    if (!keepDates && !unit && scale === 1 && /^\d{4}$/.test(plain) &&
         Number(plain) >= 1900 && Number(plain) <= 2100 &&
-        yearCue.test(clean.slice(Math.max(0, start - 12), start))) {
+        (yearCue.test(clean.slice(Math.max(0, start - 12), start)) ||
+         yearCueAfter.test(clean.slice(end, end + 12)))) {
       continue;
     }
 
     const written = m[0] + (suffix ? suffix[1] : "");
+    const keys = scale === 1 ? numKeys(plain) : numKeys(String(Number(plain) * scale));
+
+    // AN ASCII SPACE BETWEEN DIGITS IS GENUINELY AMBIGUOUS, so both readings are
+    // offered rather than one being picked.
+    //
+    // The separator class includes a plain space because "56 800 dwt" is how a
+    // good part of the world writes a thousands group. But it is also the
+    // ordinary word separator, so "top 3 480 mt cargoes" merged into `3 480` — a
+    // figure neither side ever stated — and a correct reply was reported as
+    // fabricated. Picking either reading is wrong about half the time; the
+    // non-breaking and thin spaces in the class are unambiguous because someone
+    // chose them to hold a group together, and they are left alone.
+    //
+    // A figure verifies if ANY of its keys is present, so adding the components
+    // makes both readings acceptable. It loosens the check exactly where the
+    // text is ambiguous: a fabricated "12 500" now passes if the context happens
+    // to hold both a 12 and a 500 separately. That is the direction to fail in.
+    if (/\d \d/.test(m[0])) {
+      for (const part of m[0].split(" ")) {
+        if (/^\d/.test(part)) keys.push(...numKeys(part));
+      }
+    }
+
     out.push({
       raw: written,
-      keys: scale === 1 ? numKeys(plain) : numKeys(String(Number(plain) * scale)),
+      keys: [...new Set(keys)],
       unit,
       marked: unit !== null || scale !== 1 || /[.,]/.test(m[0]),
     });
@@ -507,7 +556,8 @@ export function checkNumbers(
 
   const present = new Set<string>();
   const unitsFor = new Map<string, Set<string>>();
-  for (const f of figures(corroborated)) {
+  // `keepDates`: in the context a year is evidence, not a claim — see `figures`.
+  for (const f of figures(corroborated, true)) {
     for (const k of f.keys) {
       present.add(k);
       if (f.unit) {

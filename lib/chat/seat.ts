@@ -139,6 +139,53 @@ function toActingFor(r: z.infer<typeof SeatResult>): ActingFor | null {
   }
 }
 
+/** The transcript this inference sees, at most. */
+const SEAT_TRANSCRIPT_CHARS = 6_000;
+/**
+ * And at most this much from any ONE turn. A pasted circular is a single
+ * message of arbitrary length, and without a per-turn cap it eats the whole
+ * budget on its own — so the deciding sentence after it is dropped for a
+ * document that names no seat at all.
+ */
+const SEAT_TURN_CHARS = 1_500;
+
+/**
+ * The last few turns, rendered for the seat prompt — NEWEST FIRST, THEN
+ * REVERSED.
+ *
+ * This was `.slice(-12).join("\n").slice(0, 6000)`: the newest twelve turns,
+ * then the OLDEST 6000 characters of them. Turns arrive oldest-first, so a
+ * 7,000-character pasted circular followed by "we're covering owners" produced
+ * a transcript that ended inside the circular and never reached the sentence
+ * that decides the seat. This module's own preamble says a wrong seat "does not
+ * degrade the answer — it INVERTS it", and its prompt says the ask-grammar in
+ * the latest turn is the strongest signal. Truncating from the front threw away
+ * precisely that.
+ *
+ * Filling from the newest end guarantees the latest turn is always present and
+ * that what falls off is the oldest context. Nothing is dropped silently: an
+ * over-long turn says how much of it was elided, in the transcript the model
+ * reads.
+ */
+export function seatTranscript(turns: ChatMessage[]): string {
+  const lines: string[] = [];
+  let used = 0;
+  for (const t of turns.slice(-12).reverse()) {
+    const speaker = t.role === "user" ? "DESK" : "ASSISTANT";
+    const elided = t.content.length - SEAT_TURN_CHARS;
+    const body = elided > 0
+      ? `${t.content.slice(0, SEAT_TURN_CHARS)} …[${elided} chars elided]`
+      : t.content;
+    const line = `${speaker}: ${body}`;
+    // `lines.length > 0` so the newest turn survives whatever its size — an
+    // empty transcript is strictly worse than a truncated one.
+    if (lines.length > 0 && used + line.length + 1 > SEAT_TRANSCRIPT_CHARS) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return lines.reverse().join("\n");
+}
+
 /**
  * Infer the seat once per thread.
  *
@@ -151,11 +198,7 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
     return { acting_for: null, provenance: null, reason: `fewer than ${SEAT_MIN_TURNS} turns` };
   }
 
-  const transcript = turns
-    .slice(-12)
-    .map((t) => `${t.role === "user" ? "DESK" : "ASSISTANT"}: ${t.content}`)
-    .join("\n")
-    .slice(0, 6000);
+  const transcript = seatTranscript(turns);
 
   try {
     const raw = await chatJson<unknown>({
