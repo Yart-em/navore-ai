@@ -39,6 +39,62 @@ export async function POST(req: NextRequest) {
     const ccy = parsed.data.fx_ccy ?? "USD";
     const fx = ccy !== "USD" ? await fetchFxRate(ccy, "USD") : undefined;
     const result = estimate(parsed.data, { insurance, fx });
+    // F6 calibration loop: every run logs full inputs/outputs/version — the
+    // realized-vs-estimate bias is computed from these rows.
+    const tenantId = (body as { tenant_id?: string } | null)?.tenant_id;
+    const db = (await import("@/lib/supabase-admin")).supabaseAdmin();
+    if (tenantId) {
+      try {
+        await db.from("estimates").insert({
+          tenant_id: tenantId,
+          engine_version: `${result.engine_version}+${result.graph_version ?? "nograph"}`,
+          inputs: parsed.data,
+          outputs: result,
+        });
+      } catch {
+        /* persistence is logged, never load-bearing for the estimate itself */
+      }
+    }
+    // F6 rolling bias: applied automatically AND disclosed — the lane's own
+    // history scales the headlines, originals intact alongside.
+    try {
+      const rows = result.input.rows;
+      const loadCode = rows.find((r) => r.purpose === "load")?.unlocode;
+      const dischCode = rows.find((r) => r.purpose === "disch")?.unlocode;
+      if (loadCode && dischCode) {
+        const { resolveRegion } = await import("@/lib/market-cells");
+        const lr = resolveRegion(loadCode);
+        const dr = resolveRegion(dischCode);
+        if (lr && dr) {
+          const lane = `${lr}→${dr}`;
+          const { data: bias } = await db
+            .from("calibration_bias")
+            .select("bias_pct, n, computed_at")
+            .eq("trade_type", lane)
+            .eq("window_days", 90)
+            .maybeSingle();
+          if (bias) {
+            const k = 1 + (bias.bias_pct as number) / 100;
+            const best = result.modes[result.modes.best];
+            (result as Record<string, unknown>).calibration = {
+              lane,
+              bias_pct: bias.bias_pct,
+              n: bias.n,
+              applied: true,
+              computed_at: bias.computed_at,
+              note: `realized fixtures on ${lane} run ${(bias.bias_pct as number) > 0 ? "+" : ""}${bias.bias_pct}% vs engine breakeven (n=${bias.n}) — the calibrated headlines are scaled accordingly, originals alongside`,
+              calibrated: {
+                tce: Math.round(best.tce * k),
+                result: Math.round(best.result * k),
+                beFreight: best.beFreight != null ? Math.round(best.beFreight * k * 100) / 100 : null,
+              },
+            };
+          }
+        }
+      }
+    } catch {
+      /* bias is additive — absence never blocks an estimate */
+    }
     return NextResponse.json(result);
   } catch (e) {
     if (e instanceof VoyageRouteError || e instanceof RoutingError || e instanceof FxError) {

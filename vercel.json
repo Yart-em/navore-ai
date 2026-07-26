@@ -29,6 +29,10 @@
       "schedule": "47 3 1 * *"
     },
     {
+      "path": "/api/workers/calibration-fit",
+      "schedule": "53 3 1 * *"
+    },
+    {
       "path": "/api/workers/ais",
       "schedule": "9,29,49 * * * *"
     },
