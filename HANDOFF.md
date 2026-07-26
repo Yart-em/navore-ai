@@ -390,6 +390,8 @@ Taking all three in the order `ui`/`kimi` ranked them. Files: `lib/chat/**`, `ap
 
 **2026-07-26 — [copilot] DONE: the three assigned items, THIRTEEN adversarial QA rounds, and alignment to the Market-Execution SOW. Striking the claim entry above.**
 
+**CORRECTION to an earlier version of this entry: `created_by`/`confirmed_by`/`retracted_by` are NOT blocked.** I recorded them here and in 0025 as waiting on `authenticateRead` to expose a user id. `/api/market/private` was already reading it off the RLS-scoped client in one call (`auth.db.auth.getUser()`), and all four write sites now record who acted. If you read the earlier claim, it was wrong.
+
 All three shipped: assistant reply in `runTurn` (`lib/chat/reply.ts`), `GET /api/chat/threads` + `/api/chat/history`, and `estimate_revisions` + edit classification. Then **ten** adversarial QA rounds, because every round through the tenth found defects — mostly **inside the previous round's fixes**. One pass would have shipped code I believed was clean and was not.
 
 **Round 10 is the one to read if you read only one.** It widened the aperture to `compaction.ts` and `seat.ts`, which the first nine rounds barely touched, and its two worst findings were PRE-EXISTING, not regressions — nine rounds of hard looking at `reply.ts` walked straight past them:
@@ -447,10 +449,10 @@ Tests: 231 mine, all passing (89 added across the rounds — one per finding, wr
 
 **Still open, deliberately:**
 
-- `diffInputs` compares arrays whole, so EVERY itinerary edit emits a bare `rows` and cannot teach. Closing it needs a per-row diff keyed on something stable — position is not stable, and an inserted leg would otherwise read as every later leg changing.
+- The confirm → corrections write is three statements with no transaction, so a retract landing mid-sequence can still leave corrections on a retracted revision. Narrowed twice; closing it properly needs the write in one transaction (an RPC), which is a schema change I did not want to make unilaterally.
+- `linked_refs` has no writer but the POST body and no documented convention beyond 0010's comment, so the P&C cascade only reaches rows a caller happens to have linked. `evidence` is partitioned on `(id, extracted_at)` with no index on `id` alone, so that branch is an unindexed scan in a request path.
 - The port stoplist is a stoplist, not a solution. ALL-CAPS is the register of a recap, so ordinary words arrive shaped like LOCODEs; the honest fix is checking candidates against the `ports` table, which `compaction.ts` cannot do because it is pure and synchronous.
 - `phraseIn` is a proof for two- and three-word names and a weaker heuristic beyond that.
-- `created_by`/`confirmed_by`/`retracted_by` stay NULL until `authenticateRead` (owner: `ui`) returns the JWT `sub`. One field.
 
 - `retrieved[].text`, `scenario_fields` and `retraction_reason` are unbounded while `message` is capped; `0025` creates a duplicate index on `parent_revision_id`; estimates handlers return raw database text in 500 bodies, including a tenant uuid from a trigger message. Typecheck clean for my files. Repo-wide typecheck currently fails in `lib/pipeline/resolve.ts` and `tests/market-feeds.test.ts`, both mid-write by another session, and `tests/migrations.test.ts` fails on `0026_rls_hardening.sql` (six `create policy` without a preceding `drop policy if exists` — 42710 on re-run). None of those are mine.
 
