@@ -178,11 +178,26 @@ export async function runTurn(
   // to throw only after the user message was persisted and the compaction cursor
   // had advanced: the caller got a "bad request" and no message id, while the
   // transcript had grown. Repeat the call and the thread fills with turns that
-  // failed. The floor is a pure function of the two contractual layers, so it
-  // costs one profile read to know the answer up front.
+  // failed. Both reads below are reads, so the answer costs nothing but latency.
   const profile = await loadProfileDigest(db, input.tenant_id, thread.desk_id);
+  const state = await loadState(db, input.tenant_id, input.thread_id);
   if (input.budget_tokens !== undefined) {
-    const floor = minimumBudgetTokens(SYSTEM_LAYER, renderProfileDigest(profile));
+    // THE `neverDrop` LAYERS ARE PART OF THE FLOOR, not just the fixed two.
+    // `state` and `current` overrun their caps rather than drop an obligation,
+    // so a floor that ignored them was answerable-in-principle and wrong in
+    // practice: a caller passing exactly this number still blew the budget, and
+    // the refusal that exists to precede the write did not happen.
+    //
+    // A placeholder message id of a real uuid's LENGTH, because the excerpt form
+    // prints it and the id does not exist yet — a shorter stand-in would make
+    // the floor smaller than what the assembler goes on to spend, which is the
+    // same defect one size down.
+    const floor = minimumBudgetTokens(SYSTEM_LAYER, renderProfileDigest(profile), {
+      state: renderStateUnits(state),
+      current: renderCurrentUnits(
+        input.user_message, input.retrieved, "00000000-0000-4000-8000-000000000000",
+      ),
+    });
     if (input.budget_tokens < floor) {
       throw new BudgetTooSmallError(input.budget_tokens, floor);
     }
@@ -194,8 +209,6 @@ export async function runTurn(
     role: "user",
     content: input.user_message,
   });
-
-  const state = await loadState(db, input.tenant_id, input.thread_id);
 
   // Everything the cursor has not yet absorbed. The cursor stores a message id;
   // resolve it to a timestamp so the range read is index-friendly.

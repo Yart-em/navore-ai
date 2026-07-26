@@ -219,22 +219,48 @@ export async function POST(req: NextRequest) {
     // actually reads. Without this the response advertised that the edits "feed
     // sources, golden sets and per-desk assumption bias" while nothing anywhere
     // consumed estimate_revisions at all.
+    //
+    // THROUGH THE SAME RPC THE CONFIRM PATH USES (0040), not a bare insert.
+    //
+    // The insert here was a second statement with no lock and no retraction
+    // re-check — the exact race 0040's header describes and closes for PATCH,
+    // left open on the path that creates the row. It is a narrow window (a
+    // retraction has to name a revision id the caller has not been told yet),
+    // but the reason to route it through the RPC is not the width of the
+    // window: it is that two code paths were writing one revision's teachable
+    // set with different guarantees, and the weaker one silently decided which
+    // guarantee applied. The RPC locks the row, refuses a retracted one, and
+    // replaces the set rather than appending — so a re-POST cannot double-write.
     const warnings: string[] = [];
     if (result.teachable.length > 0) {
-      const { error: corrErr } = await supabaseAdmin().from("corrections").insert(
-        result.teachable.map((e) => ({
-          tenant_id: auth.tenantId,
-          target_ref: `estimate_revision:${result.revision.id}`,
-          field: e.field,
+      const { data: written, error: corrErr } = await supabaseAdmin().rpc(
+        "confirm_estimate_revision",
+        {
+          p_tenant: auth.tenantId,
+          p_revision: result.revision.id,
+          p_actor: actorId,
           // `corrections.old_value` / `new_value` are JSONB. Stringifying first
           // would store "620" where 620 belongs, and a consumer comparing
           // numerically would read every correction as a type change.
-          old_value: e.from ?? null,
-          new_value: e.to ?? null,
-          source: `estimate_${e.edit_class}`,
-        })),
+          p_corrections: result.teachable.map((e) => ({
+            field: e.field,
+            old_value: e.from ?? null,
+            new_value: e.to ?? null,
+            source: `estimate_${e.edit_class}`,
+          })),
+        },
       );
-      if (corrErr) warnings.push("teachable edits were not logged to corrections");
+      const status = (written as { status?: string } | null)?.status ?? null;
+      if (corrErr) {
+        warnings.push("teachable edits were not logged to corrections");
+      } else if (status === "retracted") {
+        // Retracted between the insert and here. Saying so is the point: the
+        // revision exists, it teaches nothing, and reporting the edits as
+        // recorded would be the one claim this must never fake.
+        warnings.push(
+          "this revision was retracted before its teachable edits were recorded — nothing was logged",
+        );
+      }
     }
 
     return NextResponse.json({

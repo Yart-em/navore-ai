@@ -60,8 +60,33 @@ export interface LayerSpec {
  * request" that had already mutated the thread. It is a pure function of the
  * two fixed layers, so the check costs nothing.
  */
-export function minimumBudgetTokens(system: string, profile: string): number {
-  return estimateTokens(system) + estimateTokens(profile) + 4 * MARKER_RESERVE;
+export function minimumBudgetTokens(
+  system: string,
+  profile: string,
+  neverDrop: { state?: Unit[]; current?: Unit[] } = {},
+): number {
+  // THE `neverDrop` LAYERS COUNT TOO. The floor covered only the two `fixed`
+  // layers, but `state` and `current` are declared "may exceed their cap rather
+  // than drop content" — F14 compresses volume, never obligations — so they are
+  // just as unskippable and just as much part of the minimum. A caller that
+  // passed this exact number got `used = 3381` against `budget = 750` and the
+  // refusal it exists to make came after the thread had already been mutated.
+  //
+  // Measured by RUNNING THE SAME ADMISSION the assembler runs, not by guessing
+  // at the smallest form each unit offers. A neverDrop layer is capped by its
+  // own `cap` and NOT by the budget still free — that is what "may exceed its
+  // cap rather than drop content" means in practice — so what it spends does not
+  // depend on the budget at all, and is therefore exactly computable here. A
+  // smallest-form estimate was strictly lower than what assembly goes on to
+  // spend whenever a wider form fits under the layer cap, which is the ordinary
+  // case, so the floor would still have been a number the caller could pass and
+  // still blow.
+  const layerCost = (spec: LayerSpec, units: Unit[] = []) =>
+    units.length === 0 ? 0 : renderLayer(spec, units, spec.cap).used_tokens;
+
+  return estimateTokens(system) + estimateTokens(profile) + 4 * MARKER_RESERVE +
+    layerCost(LAYERS.state, neverDrop.state) +
+    layerCost(LAYERS.current, neverDrop.current);
 }
 
 export const LAYERS: Record<string, LayerSpec> = {
