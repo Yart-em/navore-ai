@@ -45,6 +45,7 @@ export interface ProgressStats {
   voyages_active: number;
   progressed: number;
   no_fix: number;
+  stale_fixes: number;
   events_written: number;
   projections: number;
   status_changes: number;
@@ -60,12 +61,13 @@ const portCoords = (code: string): { lat: number; lon: number } | null => {
 export async function runVoyageProgress(): Promise<ProgressStats> {
   const db = supabaseAdmin();
   const now = new Date();
-  const stats: ProgressStats = { voyages_active: 0, progressed: 0, no_fix: 0, events_written: 0, projections: 0, status_changes: 0, warnings: [], errors: [] };
+  const stats: ProgressStats = { voyages_active: 0, progressed: 0, no_fix: 0, stale_fixes: 0, events_written: 0, projections: 0, status_changes: 0, warnings: [], errors: [] };
 
   const { data: voyages, error } = await db
     .from("voyages")
     .select("id, tenant_id, fixture_id, vessel_imo, vessel_name, cp_terms, legs, status")
     .neq("status", "complete")
+    .order("updated_at", { ascending: true }) // deterministic processing order
     .limit(200);
   if (error) throw new Error(`voyages fetch: ${error.message}`);
   stats.voyages_active = voyages?.length ?? 0;
@@ -88,6 +90,13 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
         stats.no_fix++;
         continue;
       }
+      // X5.6 staleness guard: a weeks-old fix drives no ETA and no event —
+      // every number from here on must be fresh or loudly absent.
+      const fixAgeH = (now.getTime() - Date.parse(fix.observed_at as string)) / 3_600_000;
+      if (!Number.isFinite(fixAgeH) || fixAgeH > 48) {
+        stats.stale_fixes++;
+        continue;
+      }
 
       const cp = (v.cp_terms ?? {}) as Record<string, unknown>;
       const speedKn = typeof cp.speed_kn === "number" && cp.speed_kn > 0 ? cp.speed_kn : CP_DEFAULT_SPEED_KN;
@@ -106,13 +115,25 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
       const callAtLoad = (openCalls ?? []).find((c) => c.port === loadCode) ?? null;
       const callAtDisch = (openCalls ?? []).find((c) => c.port === dischCode) ?? null;
 
-      // status machine (X5.1's living field)
+      // status machine (X5.1's living field) — from port-call STATE, not
+      // distance-to-load: distance cannot distinguish "hasn't reached load"
+      // from "already left it" (bug-bounty HIGH — a laden vessel 2,500 nm out
+      // got false ballast ETAs and a magnitude-1 false laycan_at_risk). A
+      // CLOSED call at the load port means laden; open at load means loading;
+      // open at disch means discharging; otherwise ballast.
       let status: string = v.status as string;
       if (callAtDisch) status = "discharging";
       else if (callAtLoad) status = "loading";
-      else if (loadCode && dischCode) {
-        const dLoad = safeDistance(fix, loadCode);
-        status = dLoad != null && dLoad > 300 ? "ballast" : "laden";
+      else if (loadCode) {
+        const { data: closedLoad } = await db
+          .from("port_calls")
+          .select("id")
+          .eq("imo", v.vessel_imo)
+          .eq("port", loadCode)
+          .not("departed_at", "is", null)
+          .order("departed_at", { ascending: false })
+          .limit(1);
+        status = (closedLoad ?? []).length > 0 ? "laden" : "ballast";
       }
 
       // ETA at the next unfinished port
@@ -185,6 +206,10 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
             ev.facts.projected_demurrage_hours = projection.projected_demurrage_hours;
             ev.facts.projected_demurrage_usd = projection.projected_demurrage_usd;
             ev.facts.projection_basis = projection.basis.join("; ");
+          } else {
+            // X5.5 says hours-only honestly — a skipped projection is LOUD,
+            // never an invisible null (qty/rate enrichment is tracked upstream)
+            stats.warnings.push(`voyage ${v.id}: awaiting_berth projection skipped (no qty/handling rate in cp_terms or unsupported terms)`);
           }
           events.push(ev);
         }
@@ -198,7 +223,7 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
         .order("id", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (chk?.verdict === "contradicts") {
+      if (chk?.verdict === "contradicts" && chk.distance_nm != null) {
         events.push(deviationEvent({
           voyageId: v.id as string,
           vesselName: (v.vessel_name as string) ?? "unknown",
@@ -226,7 +251,11 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
         }
       }
 
-      // persist: durable watch_events (dedupe on event_key — F10 delivers from here)
+      // persist: durable watch_events. Voyage topics carry TIME-DERIVED facts
+      // under stable keys (idle_hours, projections) — they must UPDATE on
+      // conflict, not freeze at first write. Desks dedupe on
+      // proactive_updates(desk_id, event_key), so updating facts re-notifies
+      // nobody; `ignoreDuplicates` was the freeze bug (bug-bounty MEDIUM).
       if (events.length) {
         const rows = events.map((e) => ({
           event_key: e.eventKey,
@@ -242,9 +271,12 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
           source_refs: e.sourceRefs,
           expires_at: new Date(now.getTime() + 7 * 86_400_000).toISOString(),
         }));
-        const { error: evErr } = await db.from("watch_events").upsert(rows, { onConflict: "event_key", ignoreDuplicates: true });
+        const { data: written, error: evErr } = await db
+          .from("watch_events")
+          .upsert(rows, { onConflict: "event_key" })
+          .select("event_key");
         if (evErr) stats.errors.push(`watch_events voyage ${v.id}: ${evErr.message}`);
-        else stats.events_written += rows.length;
+        else stats.events_written += (written ?? []).length; // count REAL writes, not attempts
       }
 
       // persist: the voyage board itself

@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { routeBetween } from "@/lib/engine/routing";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -84,7 +85,7 @@ export async function POST(req: NextRequest) {
       .from("voyages")
       .insert({
         tenant_id,
-        desk_id: desk_id ?? null,
+        desk_id: await resolveStampDeskId(db, tenant_id, desk_id), // 0032: tenant-validated, never guessed — the comment now tells the truth
         fixture_id,
         vessel_imo: fx.imo ?? null,
         vessel_name: (fx.detected_vessel as { name?: string } | null)?.name ?? null,

@@ -80,16 +80,17 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
       latestClaim.set(imo, { port: matchPortCode((r.payload as { load_port?: string })?.load_port) ?? null, at: r.observed_at as string });
     }
   }
-  const imos = [...latestClaim.keys()];
-  // X5.2: the watched fleet grows — active voyages + funnel survivors join
-  // the open-tonnage claimants. Polling stays cheap because the set stays small.
+  const imos: number[] = [];
+  // X5.2 watched-fleet PRIORITY: active voyages first (contractual ETAs),
+  // then funnel survivors, then open-tonnage claimants — the cap slices the
+  // tail, never the voyages (bug-bounty MEDIUM).
   const { data: activeVoyages } = await db
     .from("voyages")
     .select("vessel_imo")
     .neq("status", "complete")
     .not("vessel_imo", "is", null)
     .limit(500);
-  for (const v of activeVoyages ?? []) if (!latestClaim.has(v.vessel_imo as number)) imos.push(v.vessel_imo as number);
+  for (const v of activeVoyages ?? []) imos.push(v.vessel_imo as number);
   const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
   const { data: survivors } = await db
     .from("matching_candidates")
@@ -101,13 +102,18 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
     const imo = s.imo as number;
     if (!imos.includes(imo)) imos.push(imo);
   }
+  for (const imo of latestClaim.keys()) {
+    if (!imos.includes(imo)) imos.push(imo);
+  }
   const tracked = imos.slice(0, limitImos);
   stats.imos_tracked = tracked.length;
   if (!tracked.length) return stats;
 
   let fixes: PositionFix[] = [];
   try {
-    fixes = await provider.latestPositions(tracked);
+    const batch = await provider.latestPositions(tracked);
+    fixes = batch.fixes;
+    stats.errors.push(...batch.errors); // per-vessel failures are loud, never swallowed
   } catch (e) {
     if (e instanceof AisNotConfigured) {
       stats.not_configured = true;
@@ -145,7 +151,10 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
       }
     }
     const ageDays = claim ? (now - Date.parse(claim.at)) / 86400_000 : 999;
-    const verdict = distance != null || !claim?.port ? verdictFor(distance ?? Infinity, ageDays) : "stale";
+    // No resolvable distance → UNVERIFIABLE ("stale"), never "contradicts":
+    // an unreadable position is not a lie, and a false contradicts fires a
+    // false deviation event on every cron tick downstream (bug-bounty HIGH).
+    const verdict = distance != null ? verdictFor(distance, ageDays) : "stale";
     stats[verdict === "consistent" ? "consistent" : verdict === "stale" ? "stale" : "contradicts"]++;
     const { error: chkErr } = await db.from("position_checks").insert({
       imo: fix.imo,

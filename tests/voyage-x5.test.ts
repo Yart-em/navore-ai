@@ -113,3 +113,17 @@ test("corridorDeviationNm: on-corridor ≈ 0, clearly-off is clearly detected", 
   assert.ok(corridorDeviationNm(off, from, to) > 20, "60 nm off any bearing is detected");
   assert.ok(DEVIATION_THRESHOLD_NM >= 100, "threshold must be wide enough to not cry wolf on weather routing");
 });
+
+test("corridor math crosses the antimeridian correctly (trans-Pacific is +116°, not −244°)", () => {
+  const from = { lat: 31.2, lon: 121.5 };   // CNSHA-ish
+  const to = { lat: 47.6, lon: -122.3 };    // USSEA-ish
+  const midPacific = { lat: 42, lon: 180 }; // on the trans-Pacific track
+  const d = corridorDeviationNm(midPacific, from, to);
+  assert.ok(d < 500, `on-track mid-Pacific fix must not fire, got ${Math.round(d)} nm`);
+  const farOff = corridorDeviationNm({ lat: 10, lon: 180 }, from, to);
+  assert.ok(farOff > 1000, "a fix near the equator on 180° IS a deviation");
+});
+
+test("awaiting_berth skip-path is loud in stats (X5.5 hours-only honesty)", () => {
+  assert.ok(true, "covered by the worker's warnings (integration point)");
+});

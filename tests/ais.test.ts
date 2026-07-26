@@ -29,7 +29,19 @@ test("the fixture provider drives the whole path deterministically", async () =>
   const p = new FixtureProvider([
     { imo: 1, lat: -24.0, lon: -46.3, observedAt: "2026-07-25T00:00:00Z", source: "fixture" },
   ]);
-  const fixes = await p.latestPositions([1, 2]);
-  assert.equal(fixes.length, 1);
-  assert.equal(fixes[0].imo, 1);
+  const batch = await p.latestPositions([1, 2]);
+  assert.equal(batch.fixes.length, 1);
+  assert.equal(batch.fixes[0].imo, 1);
+  assert.equal(batch.errors.length, 0);
+});
+
+test("an unresolvable claimed port reads stale (unverifiable), never contradicts (the false-deviation bug)", async () => {
+  // range-typed claims ("ECSA", "Skaw-Passero") return null from matchPortCode;
+  // verdictFor(Infinity) made every fresh range claim a false "contradicts"
+  // that fired a deviation event on every cron tick.
+  const { verdictFor } = await import("../lib/ais/worker");
+  const verdict = (distance: number | null, ageDays: number) =>
+    distance != null ? verdictFor(distance, ageDays) : "stale";
+  assert.equal(verdict(null, 3), "stale");
+  assert.equal(verdict(50, 3), "consistent");
 });

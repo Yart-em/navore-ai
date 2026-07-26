@@ -156,9 +156,13 @@ export function corridorDeviationNm(
   const latRad = (((from.lat + to.lat) / 2) * Math.PI) / 180;
   const kx = 60 * Math.cos(latRad);
   const ky = 60;
-  const ax = (fix.lon - from.lon) * kx;
+  // longitude deltas wrap at the antimeridian — a Shanghai→Seattle chord is
+  // +116°, not −244° (raw deltas sent the corridor the long way round the
+  // planet and fired false deviations on trans-Pacific voyages)
+  const wrap = (d: number): number => ((d + 540) % 360) - 180;
+  const ax = wrap(fix.lon - from.lon) * kx;
   const ay = (fix.lat - from.lat) * ky;
-  const bx = (to.lon - from.lon) * kx;
+  const bx = wrap(to.lon - from.lon) * kx;
   const by = (to.lat - from.lat) * ky;
   const b2 = bx * bx + by * by;
   if (b2 < 1e-9) return Math.hypot(ax, ay);

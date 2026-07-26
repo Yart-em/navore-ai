@@ -58,7 +58,10 @@ export function projectDemurrage(input: {
     const result = computeLaytime({
       terms: {
         form: input.terms.form ?? "gencon",
-        basis: input.terms.basis ?? "shex",
+        // an unheard basis defaults to SHINC: it needs no port timezone (the
+        // X7.1 rejection) and it is the conservative reading for a projection
+        // (more counted time ⇒ a louder warning, never a quieter one)
+        basis: input.terms.basis ?? "shinc",
         rate_mt_day: rate,
         turn_time_hours: turn,
         nor_tendered_at: input.waitingSince.toISOString(),
