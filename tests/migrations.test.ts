@@ -86,6 +86,30 @@ test("every create policy is preceded by drop policy if exists (42710 class)", (
   assert.deepEqual(problems, []);
 });
 
+test("view-touching migrations (≥0007) re-assert security_invoker in the SAME file (X1.6/X9)", () => {
+  // The class above only checks that SOME migration hardens each view. The
+  // market-plane rule is stricter: the migration that create-or-replaces a
+  // view must re-assert security_invoker in the same file, or the replace
+  // silently runs as owner until someone remembers (the 0004→0009 incident).
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    const num = Number(file.slice(0, 4));
+    if (num < 7) continue;
+    const views = new Set<string>();
+    for (const m of sql.matchAll(/create\s+or\s+replace\s+view\s+(\w+)/gi)) views.add(m[1]);
+    for (const view of views) {
+      const hardened = new RegExp(
+        `alter\\s+view\\s+${view}\\s+set\\s*\\(\\s*security_invoker\\s*=\\s*true\\s*\\)`,
+        "i",
+      ).test(sql);
+      if (!hardened) {
+        problems.push(`${file}: create-or-replace view ${view} without same-file security_invoker re-assertion`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("no ON CONFLICT without an explicit column target (42P10 class)", () => {
   const problems: string[] = [];
   for (const { file, sql } of contents) {

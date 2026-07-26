@@ -44,6 +44,7 @@ test("the detection contract validates a well-formed pass and rejects drift", ()
         laycan_from: "2026-08-01",
         laycan_to: "2026-08-05",
         fixed_on: "2026-07-24",
+        subs: "clean",
         terms_text: "subs lifted subject stem",
         confidence: 0.9,
         null_reason: null,
@@ -53,6 +54,7 @@ test("the detection contract validates a well-formed pass and rejects drift", ()
   const parsed = FixtureDetection.parse(good);
   assert.equal(parsed.fixtures.length, 1);
   assert.equal(parsed.fixtures[0].rate_unit, "usd_per_mt");
+  assert.equal(parsed.fixtures[0].subs, "clean");
 
   // a poisoned/drifting output must fail validation before the ledger
   assert.throws(() =>

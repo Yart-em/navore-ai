@@ -43,6 +43,10 @@
     {
       "path": "/api/workers/outreach-send",
       "schedule": "7 * * * *"
+    },
+    {
+      "path": "/api/workers/release",
+      "schedule": "13 * * * *"
     }
   ]
 }
