@@ -457,18 +457,25 @@ function figures(text: string): Figure[] {
     //
     // A cue word is what makes it a date. "built 1998" and "in 2026" are dates;
     // "counter at 2050" is a rate.
-    const yearCue = /\b(?:in|by|since|built|from|until|during|of|year)\s+$/i;
+    // `of` and `from` are NOT cues — "a rate of 2050" and "from 1975 upwards"
+    // are figures, and treating them as dates would hand back the very miss this
+    // rule was tightened to close.
+    const yearCue = /\b(?:in|by|since|built|until|during|year)\s+$/i;
     if (!unit && scale === 1 && /^\d{4}$/.test(plain) &&
         Number(plain) >= 1900 && Number(plain) <= 2100 &&
         yearCue.test(clean.slice(Math.max(0, start - 12), start))) {
       continue;
     }
 
-    // A leading minus, or the accountant's parenthesis: (21,000) is a loss.
-    const signed =
-      /(?:^|[\s(])-$/.test(clean.slice(Math.max(0, start - 2), start)) ||
-      (/\($/.test(clean.slice(Math.max(0, start - 1), start)) &&
-       /^[\d,.\u00a0'\u2009]*\)/.test(clean.slice(start, end + 1)));
+    // An explicit minus only.
+    //
+    // The accountant's parenthesis was also read as a negative, and in prose a
+    // parenthesis is overwhelmingly a parenthetical: "the rate (14,500) is
+    // workable" was reported as a sign mismatch against a context holding
+    // exactly 14,500. Artifacts render negatives as `-21000`, so the notation
+    // this covered barely occurs here while the false-positive class it created
+    // is ordinary English.
+    const signed = /(?:^|[\s(])-$/.test(clean.slice(Math.max(0, start - 2), start));
     const written = m[0] + (suffix ? suffix[1] : "");
     out.push({
       raw: (signed ? "-" : "") + written,
