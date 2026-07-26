@@ -43,6 +43,17 @@ function prune(task: string) {
 }
 
 export async function persistRun(run: EvalRun, loaded: LoadedSet): Promise<PersistResult> {
+  try {
+    return await writeRun(run, loaded);
+  } catch (e) {
+    // Housekeeping must never abort the run loop: an unwritable artifact
+    // directory used to throw out of main() and silently skip every remaining
+    // task, presenting as an eval failure.
+    return { artifact: "(not written)", db: "failed", detail: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+async function writeRun(run: EvalRun, loaded: LoadedSet): Promise<PersistResult> {
   mkdirSync(RUNS_DIR, { recursive: true });
   const stamp = run.ran_at.replace(/[:.]/g, "-");
   const artifact = join(RUNS_DIR, `${slug(run.task)}.${slug(run.model_id)}.${stamp}.jsonl`);
@@ -107,6 +118,16 @@ export async function persistRun(run: EvalRun, loaded: LoadedSet): Promise<Persi
 
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return { artifact, db: "skipped_no_credentials" };
+  }
+  // Opt-in, not opt-out. The nightly workflow is exactly the place someone will
+  // add Supabase secrets to get trend data — and at that moment a run salted
+  // with the CI dummy would write contributor hashes that match no real
+  // contributor into the production tables, corrupting k-anonymity counting.
+  if (process.env.EVAL_PERSIST_DB !== "1") {
+    return { artifact, db: "skipped_no_credentials", detail: "set EVAL_PERSIST_DB=1 to write to the ledger" };
+  }
+  if ((process.env.ANON_SALT ?? "").includes("dummy")) {
+    return { artifact, db: "failed", detail: "refusing to persist: ANON_SALT is a CI dummy, hashes would be meaningless" };
   }
 
   try {

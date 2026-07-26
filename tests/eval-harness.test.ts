@@ -24,7 +24,7 @@ import {
 import { dedupeKey, fingerprintSet, gatingCases, loadSet, validateSet } from "../tools/eval/loader";
 import { SCORERS } from "../tools/eval/scorers";
 import { aggregate, canaryTokenLeak, gate, PRODUCTION_MIN_CASES } from "../tools/eval/aggregate";
-import { anonymizerAdapter, brokenAdapter, corroborationAdapter, replayAdapter, resolutionAdapter } from "../tools/eval/adapters";
+import { anonymizerAdapter, brokenAdapter, corroborationAdapter, pipelineConstantsInSync, replayAdapter, resolutionAdapter } from "../tools/eval/adapters";
 import { runTask } from "../tools/eval/run";
 import type { AdapterOutput, GoldenCase, GoldenSet } from "../tools/eval/types";
 
@@ -837,7 +837,7 @@ test("the CLI's exit code is the CI gate contract", () => {
   const run = (args: string[], env: Record<string, string> = {}) =>
     spawnSync("npx", ["tsx", "tools/eval/run.ts", ...args], {
       cwd: process.cwd(),
-      env: { ...process.env, ANON_SALT: "test", ...env },
+      env: { ...process.env, ANON_SALT: "ci-dummy-salt-not-a-secret", ...env },
       encoding: "utf8",
     }).status;
 
@@ -871,4 +871,21 @@ test("a tenant-scoped case never carries its content into a CI artifact", async 
   assert.equal(typeof target.passed, "boolean", "pass/fail is still recorded — flips stay answerable");
   assert.ok(lines.some((l) => l.kind === "redaction_notice"), "redaction is disclosed, not silent");
   rmSync(res.artifact, { force: true });
+});
+
+test("the constants this harness duplicates still match the pipeline", () => {
+  // The alias-merge and publication decisions live inside unexported async DB
+  // functions, so the adapters mirror them and duplicate their constants. A
+  // bug bounty demonstrated the consequence: K_MIN=1 and a 9.9 DWT tolerance
+  // in the PIPELINE left this harness green. Until the pipeline exports the
+  // pure decisions, this source-text assertion is what closes that hole.
+  const drift = pipelineConstantsInSync();
+  assert.equal(drift.length, 4);
+  for (const d of drift) {
+    assert.ok(
+      d.agrees,
+      `${d.name} drifted: harness has ${d.harness}, ${d.file} has ${d.pipeline ?? "(not found)"}. ` +
+        `Either the pipeline rule changed and the harness is now scoring a fiction, or the constant was renamed.`,
+    );
+  }
 });

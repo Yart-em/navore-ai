@@ -1,0 +1,68 @@
+# Nightly full eval (Eval-Suite-Design.md §9.4 "Nightly").
+#
+# Today this can only run the deterministic half — the three LLM tasks report
+# SKIPPED because no live adapter exists (blocked on a DB-free
+# `extractFactsFromText` from `kimi`). That is deliberate and visible: the run
+# prints the skipped tasks every night so the debt stays on the board instead
+# of disappearing into a green check.
+#
+# NOT a drift canary. Replaying or skipping cannot detect that a provider
+# rerouted a model — see "Replay is not a canary" in tools/eval/README.md. The
+# canary is a separate, live, blocking job and lands with the adapter.
+name: Eval (nightly)
+
+on:
+  schedule:
+    # 03:00 UTC — after the pipeline crons (ingest/extract/resolve/anonymize)
+    # have had the night to run, so any artifacts reflect a settled tree.
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A manual dispatch during the cron window otherwise runs two full suites at
+# once, both writing the same artifact names.
+concurrency:
+  group: eval-nightly
+  cancel-in-progress: false
+
+jobs:
+  full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      # --allow-skip accepts the three LLM tasks being unrunnable. It does NOT
+      # accept a failure: a deterministic task that regresses still fails this
+      # job. Drop the flag the day the live adapter lands and the skips become
+      # real failures again.
+      # NOTE: GitHub silently disables scheduled workflows after 60 days of repo
+      # inactivity, and a scheduled job's only output is a check nobody opens —
+      # "went red" and "stopped running" look identical from outside. A
+      # failure notification wants a webhook secret this session does not have;
+      # flagged in HANDOFF rather than faked.
+      - name: Full eval suite
+        env:
+          ANON_SALT: ci-dummy-salt-not-a-secret
+        run: npx tsx tools/eval/run.ts --allow-skip
+
+      - name: Upload eval artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-nightly-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tools/eval/runs/
+          if-no-files-found: warn
+          # Longer than CI's: these are the baseline a regression gets compared
+          # against with `run.ts --compare a.jsonl b.jsonl`.
+          retention-days: 90

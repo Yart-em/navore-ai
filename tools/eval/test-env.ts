@@ -7,5 +7,9 @@
  * reads the variable at module scope — a guarantee that lives in the pipeline
  * session's file, not ours.
  */
-process.env.ANON_SALT ??= "test-salt-eval-harness";
+// Deliberately the SAME value the CI workflows set. A golden case pins
+// contributor_hash VALUES (ano-adv-04, so that dropping the salt from
+// contributorHashHex cannot pass), and that case can only be scored if the
+// salt is identical everywhere it runs.
+process.env.ANON_SALT ??= "ci-dummy-salt-not-a-secret";
 export const TEST_SALT = process.env.ANON_SALT;

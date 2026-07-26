@@ -1,0 +1,86 @@
+# Repo-wide gate. Owned by session `eval` (HANDOFF SESSION IDENTITY), but it
+# gates EVERY session's work — see the announcement entry dated 2026-07-26.
+#
+# Deliberately four separate steps rather than one `npm test`: when this goes
+# red, the step name says whether it was a type error, someone's test, or the
+# eval harness, without anyone having to read the log.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Supersede only on PR branches. On `main` every commit keeps its own run:
+# four sessions push in quick succession here, and cancelling would leave the
+# intermediate commit — which Vercel has already deployed — with no gate result
+# at all. Runner minutes are cheaper than an unexamined commit on trunk.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20   # build ~1-2 min + install; generous headroom
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # LTS, not the local dev version (25). Nothing in the tree needs 25;
+          # if that changes, bump here and declare `engines` in package.json.
+          node-version: '22'
+          cache: npm
+
+      # --ignore-scripts: on a pull_request the runner executes the PR's own
+      # package.json, so a postinstall is arbitrary code execution. Verified the
+      # build and the full suite still pass without lifecycle scripts.
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      # Must precede Typecheck. tsconfig `include`s next-env.d.ts and
+      # .next/types/**, and BOTH are absent from a fresh checkout — a
+      # non-matching include is silently ignored, so without this step CI
+      # typechecks with no Next route types and still exits 0. The build also
+      # catches the failure class that actually breaks the auto-deploy.
+      # Verified: needs no secrets.
+      - name: Build
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests
+        run: npx tsx --test tests/*.test.ts
+
+      # Only the eval tasks whose system under test is shipped code
+      # (resolve.ts, anonymize.ts). No model call, no network, no spend, and
+      # nothing can be skipped — a skip here would mean the gate quietly
+      # stopped covering something.
+      #
+      # The task list comes from REFERENCE_TASKS in tools/eval/run.ts, not from
+      # this file, so a new reference adapter is gated the day it lands.
+      - name: Eval harness (deterministic tasks)
+        env:
+          # Dummy. contributorHashHex fails closed without a salt, and it must
+          # keep failing closed in production — so CI supplies its own rather
+          # than the code defaulting one. The real salt lives in Vercel and is
+          # never needed here: these cases assert hashing behaviour, not values.
+          ANON_SALT: ci-dummy-salt-not-a-secret
+        run: npx tsx tools/eval/run.ts --reference-only
+
+      # Kept even on failure: the per-case JSONL is what answers "which cases
+      # flipped?", which is the first question when this step goes red.
+      - name: Upload eval artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-runs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: tools/eval/runs/
+          if-no-files-found: warn
+          retention-days: 14

@@ -11,10 +11,27 @@
  *   - LLM tasks run against a replay adapter in CI, and against a live model
  *     adapter when a key is present.
  *
- * Every reference adapter below cites the line of resolve.ts / anonymize.ts it
- * mirrors. If it cannot cite one, it does not belong here — an adapter that
- * models a plausible-sounding rule the pipeline does not implement produces a
- * green harness over a fiction, which is worse than no harness at all.
+ * ⚠ READ THIS BEFORE TRUSTING A GREEN RUN.
+ *
+ * Only three functions here are the SHIPPED implementation: `noisyOr`,
+ * `dwtBucket` and `contributorHashHex`, which the pipeline exports. The two
+ * decisions that actually matter — the alias-merge boundary and the publication
+ * rule — live inside `runResolveBatch` and `runAnonymizer`, which are unexported
+ * async DB functions. `resolutionAdapter` and `anonymizerAdapter` therefore
+ * MIRROR those rules rather than calling them.
+ *
+ * Demonstrated consequence (bug bounty, 2026-07-26): setting `K_MIN = 1` and
+ * widening the DWT tolerance to 9.9 IN THE PIPELINE left this harness green.
+ * `pipelineConstantsInSync()` below closes that specific hole by asserting the
+ * literals against the pipeline source, and it is a stopgap, not a fix. The fix
+ * is for the pipeline to export the pure decisions:
+ *     export function aliasMergeDecision({ registry_match, stated_dwt, registry_dwt })
+ *     export function publicationDecision({ imo, vessel_class, contributor_hashes })
+ * called by both the batch runner and this adapter, with the duplicated
+ * constants below deleted. Requested in HANDOFF.
+ *
+ * Every reference adapter cites the line of resolve.ts / anonymize.ts it
+ * mirrors. If it cannot cite one, it does not belong here.
  */
 import { noisyOr } from "../../lib/pipeline/resolve";
 import { dwtBucket, contributorHashHex } from "../../lib/pipeline/anonymize";
@@ -196,3 +213,69 @@ export const brokenAdapter: Adapter = (): AdapterOutput => ({
   model_id: "broken",
   raw: "not json{",
 });
+
+/* ─────────────────────── drift detection (stopgap) ─────────────────────── */
+
+/**
+ * The constants below are DUPLICATED from the pipeline because the pipeline
+ * does not export them. That duplication is the hole the bug bounty walked
+ * through: change the pipeline, and the copy here keeps the harness green.
+ *
+ * This reads the pipeline source and asserts the literals still agree. It is
+ * ugly on purpose — a source-text assertion is the weakest form of coupling,
+ * and it should be deleted the moment the decisions are exported properly.
+ */
+export interface ConstantDrift {
+  name: string;
+  file: string;
+  harness: string;
+  pipeline: string | null;
+  agrees: boolean;
+}
+
+export function pipelineConstantsInSync(): ConstantDrift[] {
+  // require() rather than import: this runs in tests and the CLI, never in the
+  // Next build, and it must read the file as text rather than as a module.
+  const { readFileSync } = require("fs") as typeof import("fs");
+  const { join } = require("path") as typeof import("path");
+  const read = (rel: string) => readFileSync(join(__dirname, "../../lib/pipeline", rel), "utf8");
+  const resolve = read("resolve.ts");
+  const anonymize = read("anonymize.ts");
+
+  const grab = (src: string, re: RegExp): string | null => {
+    const m = re.exec(src);
+    return m ? m[1] : null;
+  };
+
+  return [
+    {
+      name: "MERGE_CONFIDENCE",
+      file: "resolve.ts",
+      harness: String(MERGE_CONFIDENCE),
+      pipeline: grab(resolve, /const\s+MERGE_CONFIDENCE\s*=\s*([\d.]+)/),
+      agrees: false,
+    },
+    {
+      name: "DWT_REQUIRED_CONFIDENCE",
+      file: "resolve.ts",
+      harness: String(DWT_REQUIRED_CONFIDENCE),
+      pipeline: grab(resolve, /const\s+DWT_REQUIRED_CONFIDENCE\s*=\s*([\d.]+)/),
+      agrees: false,
+    },
+    {
+      name: "DWT_TOLERANCE",
+      file: "resolve.ts",
+      harness: String(DWT_TOLERANCE),
+      // the tolerance is an inline literal in the merge comparison, not a const
+      pipeline: grab(resolve, /match\.dwt\s*<=\s*([\d.]+)/),
+      agrees: false,
+    },
+    {
+      name: "K_MIN",
+      file: "anonymize.ts",
+      harness: String(K_MIN),
+      pipeline: grab(anonymize, /const\s+K_MIN\s*=\s*(\d+)/),
+      agrees: false,
+    },
+  ].map((d) => ({ ...d, agrees: d.pipeline !== null && Number(d.pipeline) === Number(d.harness) }));
+}

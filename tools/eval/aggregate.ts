@@ -185,7 +185,10 @@ export function gate(opts: GateOptions): GateReport {
     detail: m.overall.n > 0 ? `${m.overall.n} case(s) scored` : "no cases scored — nothing was tested",
   });
 
-  const floor = t.min_stratum_cases ?? opts.set.min_cases;
+  // Clamped in CODE, not taken from the data file: a set declaring
+  // `min_cases: 0` otherwise turned every untested stratum into an `ok`
+  // finding whose own text said it was not tested.
+  const floor = Math.max(1, t.min_stratum_cases ?? opts.set.min_cases);
   if (mode === "full") {
     // Iterate the strata the SET declares, not the strata that happen to appear
     // in the results. Otherwise a run that lost every adversarial case emits no
@@ -196,7 +199,7 @@ export function gate(opts: GateOptions): GateReport {
       const n = m.by_stream[stream]?.n ?? 0;
       f.push({
         gate: `min_cases:${stream}`,
-        ok: n >= floor,
+        ok: n > 0 && n >= floor,
         detail:
           n === 0
             ? `'${stream}' stratum is declared by the set but scored 0 cases — it was not tested`
@@ -218,6 +221,15 @@ export function gate(opts: GateOptions): GateReport {
     // defensive: a case missing label_quality must not crash the gate
     (c) => c.label_quality?.double_labeled && c.label_quality?.iaa_adjudicated === false,
   );
+  // Quarantining is correct per §2.3, but quarantining the bulk of a set is a
+  // route to deleting cases from the gate via the data file alone.
+  if (opts.set.cases.length && quarantined.length > opts.set.cases.length / 2) {
+    f.push({
+      gate: "quarantine_share",
+      ok: false,
+      detail: `${quarantined.length} of ${opts.set.cases.length} cases are quarantined from gating — the set is mostly untested`,
+    });
+  }
   f.push({
     gate: "labels_adjudicated",
     // Informational, never a failure. §2.3: an unadjudicated disagreement is

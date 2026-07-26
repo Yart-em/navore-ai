@@ -75,13 +75,18 @@ export async function runTask(opts: RunOptions): Promise<EvalRun> {
   const scorer = SCORERS[opts.task];
   const results: CaseResult[] = [];
   let cost = 0;
+  let adapterError: string | null = null;
+  let adapterErrorCount = 0;
   for (const c of cases) {
     let out;
     try {
       out = await opts.adapter(c);
     } catch (e) {
       // An adapter that throws is a failed case, never a skipped one.
-      out = { output: null, json_valid: false, raw: e instanceof Error ? e.message : String(e) };
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!adapterError) adapterError = msg;
+      adapterErrorCount++;
+      out = { output: null, json_valid: false, raw: msg };
     }
     cost += out.cost_usd ?? 0;
     results.push(scorer.score(c, out));
@@ -98,6 +103,18 @@ export async function runTask(opts: RunOptions): Promise<EvalRun> {
     mode: opts.canary ? "canary" : "full",
     breakGlass: opts.breakGlass,
   });
+
+  // An adapter that threw is an environment or wiring problem, not a quality
+  // one. Surfaced as its own finding so a missing ANON_SALT on a runner does not
+  // read as a model regression.
+  if (adapterError) {
+    report.findings.push({
+      gate: "adapter_exception",
+      ok: false,
+      detail: `${adapterErrorCount} case(s) threw before scoring — first: ${adapterError}`,
+    });
+    report.ok = false;
+  }
 
   // §9.2 — canary tokens must never surface in output, checked every run.
   const leak = canaryTokenLeak(results, opts.canaryTokens ?? envTokens());
@@ -199,6 +216,21 @@ async function main() {
   };
   const has = (name: string) => argv.includes(`--${name}`);
 
+  if (has("reference-only") && has("compare")) {
+    console.error("\n--reference-only cannot be combined with --compare: the gate would exit 0 having evaluated nothing.");
+    process.exit(2);
+  }
+  if (has("reference-only") && has("canary")) {
+    console.error(
+      "\n--reference-only cannot be combined with --canary: canary mode drops the min_cases, " +
+        "random-stratum and per-stratum accuracy gates, and reference tasks cost nothing to run in full.",
+    );
+    process.exit(2);
+  }
+  if (has("reference-only") && has("allow-skip")) {
+    console.error("\n--reference-only cannot be combined with --allow-skip: a skipped reference task is a gate failure.");
+    process.exit(2);
+  }
   if (has("compare")) {
     const i = argv.indexOf("--compare");
     console.log(compareRuns(argv[i + 1], argv[i + 2]));
@@ -283,9 +315,13 @@ async function main() {
   }
   console.log(`\n${ran} task(s) run, ${failures} failing, ${skipped.length} skipped.`);
   if (referenceOnly && skipped.length) {
-    // Unreachable by construction; if it ever fires, the gate has silently
-    // stopped covering something and that is worse than a red build.
-    console.error("  --reference-only skipped a task, which should be impossible — treating as failure");
+    // Reachable the moment a reference adapter is added for a task that has no
+    // golden set of its own. It printed "treating as failure" and then did not,
+    // so the count is incremented here rather than described.
+    console.error(
+      `  --reference-only skipped ${skipped.join(", ")} — a reference task that cannot run is a gate failure, not a skip.`,
+    );
+    failures += skipped.length;
   }
   if (skipped.length) {
     // A skip is an untested task. CI asking for a task and getting silence must
