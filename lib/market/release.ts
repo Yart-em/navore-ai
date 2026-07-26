@@ -4,6 +4,7 @@ import { contributorHashHex } from "@/lib/pipeline/anonymize";
 import {
   releaseAt,
   releaseBucket,
+  endOfDayUtc,
   type MarketDataClass,
 } from "@/lib/market/embargo";
 import {
@@ -25,21 +26,30 @@ import { runSignalsFit } from "@/lib/pipeline/signals-fit";
  *
  * Moves private-plane rows past their embargo into the market plane:
  *   sources:  evidence (open_tonnage, cargo_order) · fixtures · negotiation_rounds
- *   rules:    release_at = EVENT time + class embargo (never ingestion time);
+ *   rules:    release_at = EVENT time + class embargo (never ingestion time;
+ *             a day-precision fixed_on is END-OF-DAY, never midnight-collapse);
  *             released_at floored to 15-minute buckets (timing side-channel);
  *             a contribution flagged private (P&C, X8.2) before its embargo
- *             never releases and never counts;
+ *             never releases, never counts, and never ships its claims —
+ *             the re-check at flip time FAILS CLOSED on any query error;
  *             contributor identity lives ONLY in market_contributions;
  *             sanctions-failed vessels release WITH sanctions_flag — never
  *             suppressed (suppression would be silent dropping).
  *
+ * Consumption cursors (0039, the anonymizer's fix #9 applied for real): each
+ * source row's `released_at` advances for every terminal outcome, so a run
+ * never re-scans a finished backlog. Evidence/fixtures: terminal = contributed
+ * OR unmappable (payload immutable). Rounds: no-key skips stay candidates
+ * (cargo_orders may arrive later); private-flagged rows stay candidates
+ * (unflagging is possible before the embargo).
+ *
  * Every write's error lands in stats.errors — a worker that reports success
- * while writing nothing is the worst failure mode in the pipeline (the
- * anonymizer's lesson, applied here on day one).
+ * while writing nothing is the worst failure mode in the pipeline.
  */
 
 const EVIDENCE_BATCH = 500;
 const EVIDENCE_WINDOW_DAYS = 35; // > max embargo + late-hearing slack
+const IN_CHUNK = 200;            // PostgREST URL-length bound for .in() filters
 const MARKET_TABLES = ["market_tonnage", "market_cargoes", "market_negos", "market_fixtures"] as const;
 type MarketTable = (typeof MARKET_TABLES)[number];
 
@@ -54,6 +64,7 @@ export interface ReleaseStats {
   accounts_revealed: number;
   skipped_no_key: number;
   skipped_private: number;
+  cursor_advanced: number;
   warnings: string[];
   errors: string[];
 }
@@ -62,6 +73,11 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const up = (v: string | null): string | null => (v ? v.toUpperCase() : null);
 const dayOnly = (v: string | null): string | null => (v ? v.slice(0, 10) : null);
+const chunksOf = <T,>(arr: T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+};
 
 /* ─────────────────── pure source → market-row mapping ─────────────────── */
 
@@ -123,13 +139,28 @@ export function cargoFromEvidence(e: EvidenceLike): {
 }
 
 interface FixtureLike {
+  id?: string;
   imo: number | null;
   detected_vessel: { name?: string; dwt?: number } | null;
-  rate: { value?: number; unit?: string; currency?: string } | null;
-  terms: { text?: string; load_port?: string; disch_port?: string; laycan_from?: string; laycan_to?: string } | null;
+  rate?: { value?: number; unit?: string; currency?: string } | null;
+  terms?: { text?: string; load_port?: string; disch_port?: string; laycan_from?: string; laycan_to?: string } | null;
   fixed_on: string | null;
-  detection_confidence: number | null;
+  detection_confidence?: number | null;
   subs_status?: string | null;
+}
+
+/** The event time for a fixtures row: fixed_on is day-precision → END-OF-DAY
+ *  (the embargo is never under-delivered); garbage or absent → heard_at. */
+export function fixtureEventTime(f: { fixed_on: string | null; heard_at?: string | null }): Date {
+  if (f.fixed_on) {
+    try {
+      return endOfDayUtc(f.fixed_on);
+    } catch {
+      // LLM-printed garbage date — fall through to the heard timestamp
+    }
+  }
+  if (f.heard_at) return new Date(f.heard_at);
+  return new Date(); // heard_at is NOT NULL on 0033+ rows; defensive only
 }
 
 /** fixtures row → market_fixtures identity + fields (rate_basis stays null: §2.6a, basis-unknown never aggregates). */
@@ -153,7 +184,8 @@ export function fixtureToMarketRow(f: FixtureLike): {
           rate: f.rate.value,
           basis: null, // extraction does not capture fio/fiost yet — stored, shown, never aggregated
           confidence: f.detection_confidence ?? 0.5,
-          heard_at: f.fixed_on ?? new Date(0).toISOString(),
+          heard_at: fixtureEventTime({ fixed_on: f.fixed_on, heard_at: null }).toISOString(),
+          src: f.id, // P&C attribution: stripped with its contribution at flip time
         }
       : null;
   return {
@@ -196,7 +228,7 @@ export function nextSubsStatus(current: string | null, incoming: string | null):
 export async function runReleaseWorker(): Promise<ReleaseStats> {
   const db = supabaseAdmin();
   const now = new Date();
-  /** X4.1: released fixtures per lane this run — the event trigger for refits. */
+  /** X4.1: fixtures newly released per lane this run — the event trigger for refits. */
   const laneReleased = new Map<string, number>();
   const countLane = (vesselClass: unknown, load: unknown, disch: unknown) => {
     const cls = typeof vesselClass === "string" && vesselClass ? vesselClass.toLowerCase() : null;
@@ -210,7 +242,17 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     evidence_scanned: 0, fixtures_scanned: 0, rounds_scanned: 0,
     rows_written: { market_tonnage: 0, market_cargoes: 0, market_negos: 0, market_fixtures: 0 },
     contributions_added: 0, released: 0, subs_updated: 0, accounts_revealed: 0,
-    skipped_no_key: 0, skipped_private: 0, warnings: [], errors: [],
+    skipped_no_key: 0, skipped_private: 0, cursor_advanced: 0, warnings: [], errors: [],
+  };
+
+  /** Advance the consumption cursor for a batch of terminal source ids. */
+  const advanceCursor = async (table: "evidence" | "fixtures" | "negotiation_rounds", ids: string[]) => {
+    for (const chunk of chunksOf(ids.filter(Boolean), IN_CHUNK)) {
+      if (!chunk.length) continue;
+      const { error } = await db.from(table).update({ released_at: now.toISOString() }).in("id", chunk);
+      if (error) stats.errors.push(`cursor ${table}: ${error.message}`);
+      else stats.cursor_advanced += chunk.length;
+    }
   };
 
   /** Upsert a market row + record the contribution. The contributor hash is the
@@ -222,7 +264,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     fields: Record<string, unknown>,
     source: { table: string; id: string; tenantId: string; eventTime: Date; extractorVersion?: string | null; modelId?: string | null },
     extra?: { claim?: RateClaim | null; sanctionsFlag?: boolean },
-  ): Promise<string | null> => {
+  ): Promise<{ id: string; releasedNow: boolean } | null> => {
     const contribReleaseAt = releaseAt(dataClass, source.eventTime);
     const due = now.getTime() >= contribReleaseAt.getTime();
     let hash: string;
@@ -233,7 +275,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
       throw e; // without attribution the market plane cannot run — fail closed, fail loud
     }
 
-    const rowPayload = {
+    const rowPayload: Record<string, unknown> = {
       ...fields,
       ...(extra?.sanctionsFlag !== undefined ? { sanctions_flag: extra.sanctionsFlag } : {}),
       extractor_version: source.extractorVersion ?? null,
@@ -241,10 +283,21 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     };
     assertNoContributorFields(rowPayload); // throws before the DB ever sees a leak
 
-    const { data: existing } = await db.from(table).select("id, rate_claims").eq("identity_key", key).maybeSingle();
+    // literal select strings (supabase types parse them); fixtures needs the claims + subs
+    const existing = (
+      table === "market_fixtures"
+        ? (await db.from(table).select("id, rate_claims, subs_status, is_released").eq("identity_key", key).maybeSingle())
+        : (await db.from(table).select("id, is_released").eq("identity_key", key).maybeSingle())
+    ) as { data: { id: string; rate_claims?: RateClaim[]; subs_status?: string | null; is_released?: boolean } | null; error: { message: string } | null };
+    if (existing.error) {
+      stats.errors.push(`${table} lookup ${key}: ${existing.error.message}`);
+      return null; // never fall through to a blind insert (bug-bounty HIGH-1)
+    }
+    const existingRow = existing.data;
 
     let rowId: string;
-    if (!existing) {
+    let releasedNow = false;
+    if (!existingRow) {
       const claims = extra?.claim ? [extra.claim] : [];
       const reduced = table === "market_fixtures" ? reduceRateClaims(claims) : null;
       const { data: inserted, error: insErr } = await db
@@ -269,18 +322,30 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
       }
       rowId = inserted.id;
       stats.rows_written[table]++;
-      if (due) stats.released++;
+      if (due) {
+        stats.released++;
+        releasedNow = true;
+      }
     } else {
-      rowId = existing.id as string;
+      rowId = existingRow.id;
       const patch: Record<string, unknown> = { ...rowPayload };
-      if (table === "market_fixtures" && extra?.claim) {
-        const claims = [...((existing.rate_claims as RateClaim[]) ?? []), extra.claim];
-        const reduced = reduceRateClaims(claims);
-        patch.rate_claims = claims;
-        patch.disputed = reduced.disputed;
-        patch.aggregable = reduced.aggregable;
-        patch.rate_value = reduced.headline_rate ?? patch.rate_value;
-        patch.rate_basis = reduced.headline_basis;
+      if (table === "market_fixtures") {
+        // X1.5: the living subs field follows the transition table in the UPDATE
+        // path too — a subs-less corroboration never downgrades a terminal state.
+        patch.subs_status = nextSubsStatus(existingRow.subs_status ?? null, (rowPayload.subs_status as string | null) ?? null);
+        if (extra?.claim) {
+          // Idempotent append: the same source never contributes its claim twice.
+          const prior = (existingRow.rate_claims as RateClaim[]) ?? [];
+          const claims = extra.claim.src && prior.some((c) => c.src === extra.claim!.src)
+            ? prior
+            : [...prior, extra.claim];
+          const reduced = reduceRateClaims(claims);
+          patch.rate_claims = claims;
+          patch.disputed = reduced.disputed;
+          patch.aggregable = reduced.aggregable;
+          patch.rate_value = reduced.headline_rate ?? patch.rate_value;
+          patch.rate_basis = reduced.headline_basis;
+        }
       }
       const { error: updErr } = await db.from(table).update(patch).eq("id", rowId);
       if (updErr) stats.errors.push(`${table} update ${key}: ${updErr.message}`);
@@ -304,13 +369,14 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
         .from("market_contributions")
         .select("id", { count: "exact", head: true })
         .eq("market_table", table)
-        .eq("market_row_id", rowId);
+        .eq("market_row_id", rowId)
+        .is("excluded_at", null);
       if (count != null) {
         const { error: nErr } = await db.from(table).update({ corroboration_n: count }).eq("id", rowId);
         if (nErr) stats.errors.push(`${table} corroboration_n ${key}: ${nErr.message}`);
       }
     }
-    return rowId;
+    return { id: rowId, releasedNow };
   };
 
   // ── Phase A1: evidence-sourced classes (tonnage, cargo) ──
@@ -322,6 +388,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     .eq("quarantined", false)
     .eq("is_own_origin", false) // echo-chamber guard travels to the market plane (X0)
     .eq("private", false)       // P&C hatch at write time (X8.2)
+    .is("released_at", null)    // 0039 consumption cursor: never re-scan a finished backlog
     .gte("observed_at", since)
     .order("observed_at", { ascending: true })
     .limit(EVIDENCE_BATCH);
@@ -329,45 +396,86 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     stats.errors.push(`evidence scan failed: ${evErr.message}`);
   } else {
     stats.evidence_scanned = evidenceRows?.length ?? 0;
-    // head-of-chain only: a superseded row's correction speaks for it (X1.5)
-    const ids = (evidenceRows ?? []).map((r) => r.id);
-    const { data: superseded } = ids.length
-      ? await db.from("evidence").select("supersedes_id").in("supersedes_id", ids)
-      : { data: [] };
-    const supersededIds = new Set((superseded ?? []).map((s) => s.supersedes_id as string));
+    const { count: privateCount } = await db
+      .from("evidence")
+      .select("id", { count: "exact", head: true })
+      .in("fact_type", ["open_tonnage", "cargo_order"])
+      .eq("quarantined", false)
+      .eq("is_own_origin", false)
+      .eq("private", true)
+      .is("released_at", null)
+      .gte("observed_at", since);
+    stats.skipped_private += privateCount ?? 0;
 
-    const imos = [...new Set((evidenceRows ?? []).map((r) => r.imo).filter(Boolean))] as number[];
-    const vesselByImo = new Map<number, { vessel_class: string | null; sanctions_status: string }>();
-    if (imos.length) {
-      const { data: vs } = await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", imos);
-      for (const v of vs ?? []) vesselByImo.set(v.imo, v);
+    const ids = (evidenceRows ?? []).map((r) => r.id);
+    // head-of-chain only: a superseded row's correction speaks for it (X1.5)
+    let supersededIds = new Set<string>();
+    let precheckFailed = false;
+    for (const chunk of chunksOf(ids, IN_CHUNK)) {
+      const { data: superseded, error: sErr } = chunk.length
+        ? await db.from("evidence").select("supersedes_id").in("supersedes_id", chunk)
+        : { data: [], error: null };
+      if (sErr) {
+        stats.errors.push(`supersedes pre-check failed: ${sErr.message} — phase A1 skipped (fail closed)`);
+        precheckFailed = true;
+        break;
+      }
+      for (const s of superseded ?? []) supersededIds.add(s.supersedes_id as string);
     }
 
-    const { data: already } = ids.length
-      ? await db.from("market_contributions").select("source_id").eq("source_table", "evidence").in("source_id", ids)
-      : { data: [] };
-    const contributed = new Set((already ?? []).map((c) => c.source_id as string));
-
-    for (const e of evidenceRows ?? []) {
-      if (supersededIds.has(e.id) || contributed.has(e.id)) continue;
-      const mapped =
-        e.fact_type === "open_tonnage" ? tonnageFromEvidence(e) : cargoFromEvidence(e);
-      if (!mapped) {
-        stats.skipped_no_key++;
-        continue;
+    let contributed = new Set<string>();
+    if (!precheckFailed) {
+      for (const chunk of chunksOf(ids, IN_CHUNK)) {
+        const { data: already, error: aErr } = chunk.length
+          ? await db.from("market_contributions").select("source_id").eq("source_table", "evidence").in("source_id", chunk)
+          : { data: [], error: null };
+        if (aErr) {
+          stats.errors.push(`contributions pre-check failed: ${aErr.message} — phase A1 skipped (fail closed)`);
+          precheckFailed = true;
+          break;
+        }
+        for (const c of already ?? []) contributed.add(c.source_id as string);
       }
-      const vessel = e.imo ? vesselByImo.get(e.imo) : null;
-      if (vessel?.vessel_class && e.fact_type === "open_tonnage") mapped.fields.vessel_class = vessel.vessel_class;
-      const table: MarketTable = e.fact_type === "open_tonnage" ? "market_tonnage" : "market_cargoes";
-      const dataClass: MarketDataClass = e.fact_type === "open_tonnage" ? "tonnage" : "cargo";
-      await contribute(table, dataClass, mapped.key, mapped.fields, {
-        table: "evidence",
-        id: e.id,
-        tenantId: e.tenant_id,
-        eventTime: new Date(e.observed_at),
-        extractorVersion: e.extractor_version,
-        modelId: e.model_id,
-      }, { sanctionsFlag: vessel?.sanctions_status === "flagged" });
+    }
+
+    if (!precheckFailed) {
+      const imos = [...new Set((evidenceRows ?? []).map((r) => r.imo).filter(Boolean))] as number[];
+      const vesselByImo = new Map<number, { vessel_class: string | null; sanctions_status: string }>();
+      if (imos.length) {
+        const { data: vs } = await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", imos);
+        for (const v of vs ?? []) vesselByImo.set(v.imo, v);
+      }
+
+      const terminal: string[] = [];
+      for (const e of evidenceRows ?? []) {
+        if (supersededIds.has(e.id)) {
+          terminal.push(e.id); // superseded: terminal — the correction carries it
+          continue;
+        }
+        if (contributed.has(e.id)) continue; // belt: cursor is primary, contributions dedup
+        const mapped =
+          e.fact_type === "open_tonnage" ? tonnageFromEvidence(e) : cargoFromEvidence(e);
+        if (!mapped) {
+          stats.skipped_no_key++;
+          terminal.push(e.id); // payload immutable — it can never gain a key
+          continue;
+        }
+        const vessel = e.imo ? vesselByImo.get(e.imo) : null;
+        if (vessel?.vessel_class && e.fact_type === "open_tonnage") mapped.fields.vessel_class = vessel.vessel_class;
+        const table: MarketTable = e.fact_type === "open_tonnage" ? "market_tonnage" : "market_cargoes";
+        const dataClass: MarketDataClass = e.fact_type === "open_tonnage" ? "tonnage" : "cargo";
+        const res = await contribute(table, dataClass, mapped.key, mapped.fields, {
+          table: "evidence",
+          id: e.id,
+          tenantId: e.tenant_id,
+          eventTime: new Date(e.observed_at),
+          extractorVersion: e.extractor_version,
+          modelId: e.model_id,
+        }, { sanctionsFlag: vessel?.sanctions_status === "flagged" });
+        if (res) terminal.push(e.id);
+        // a null result already logged its error and stays a candidate for retry
+      }
+      await advanceCursor("evidence", terminal);
     }
   }
 
@@ -375,58 +483,96 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
   const { data: fixtureRows, error: fxErr } = await db
     .from("fixtures")
     .select("id, tenant_id, imo, detected_vessel, rate, terms, fixed_on, heard_at, detection_confidence, subs_status, model_id, detector_version, private")
-    .eq("private", false);
+    .eq("private", false)
+    .is("released_at", null)
+    .order("heard_at", { ascending: true })
+    .limit(EVIDENCE_BATCH);
   if (fxErr) {
     stats.errors.push(`fixtures scan failed: ${fxErr.message}`);
   } else {
     stats.fixtures_scanned = fixtureRows?.length ?? 0;
-    const fids = (fixtureRows ?? []).map((f) => f.id);
-    const { data: alreadyF } = fids.length
-      ? await db.from("market_contributions").select("source_id").eq("source_table", "fixtures").in("source_id", fids)
-      : { data: [] };
-    const contributedF = new Set((alreadyF ?? []).map((c) => c.source_id as string));
+    const { count: privateFx } = await db
+      .from("fixtures")
+      .select("id", { count: "exact", head: true })
+      .eq("private", true)
+      .is("released_at", null);
+    stats.skipped_private += privateFx ?? 0;
 
-    const imos = [...new Set((fixtureRows ?? []).map((f) => f.imo).filter(Boolean))] as number[];
-    const vesselByImo = new Map<number, { vessel_class: string | null; sanctions_status: string }>();
-    if (imos.length) {
-      const { data: vs } = await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", imos);
-      for (const v of vs ?? []) vesselByImo.set(v.imo, v);
+    const fids = (fixtureRows ?? []).map((f) => f.id);
+    let contributedF = new Set<string>();
+    let precheckFailed = false;
+    for (const chunk of chunksOf(fids, IN_CHUNK)) {
+      const { data: alreadyF, error: afErr } = chunk.length
+        ? await db.from("market_contributions").select("source_id").eq("source_table", "fixtures").in("source_id", chunk)
+        : { data: [], error: null };
+      if (afErr) {
+        stats.errors.push(`fixture contributions pre-check failed: ${afErr.message} — phase A2 skipped (fail closed)`);
+        precheckFailed = true;
+        break;
+      }
+      for (const c of alreadyF ?? []) contributedF.add(c.source_id as string);
     }
 
-    for (const f of fixtureRows ?? []) {
-      const mapped = fixtureToMarketRow(f);
-      if (!mapped) {
-        if (!contributedF.has(f.id)) stats.skipped_no_key++;
-        continue;
+    if (!precheckFailed) {
+      const imos = [...new Set((fixtureRows ?? []).map((f) => f.imo).filter(Boolean))] as number[];
+      const vesselByImo = new Map<number, { vessel_class: string | null; sanctions_status: string }>();
+      if (imos.length) {
+        const { data: vs } = await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", imos);
+        for (const v of vs ?? []) vesselByImo.set(v.imo, v);
       }
-      const vessel = f.imo ? vesselByImo.get(f.imo) : null;
-      if (vessel?.vessel_class) mapped.fields.vessel_class = vessel.vessel_class;
-      // Event time = fixed_on, heard_at as the only honest fallback (0033).
-      const eventTime = f.fixed_on ? new Date(f.fixed_on) : new Date(f.heard_at);
-      if (contributedF.has(f.id)) {
-        // Living subs field (X1.5): propagate newer states onto the market row.
-        const { data: mrow } = await db.from("market_fixtures").select("id, subs_status").eq("identity_key", mapped.key).maybeSingle();
-        if (mrow) {
-          const next = nextSubsStatus(mrow.subs_status, f.subs_status ?? null);
-          if (next !== mrow.subs_status) {
-            const { error: sErr } = await db.from("market_fixtures").update({ subs_status: next }).eq("id", mrow.id);
-            if (sErr) stats.errors.push(`subs propagate ${mapped.key}: ${sErr.message}`);
-            else stats.subs_updated++;
-          }
+
+      const terminal: string[] = [];
+      for (const f of fixtureRows ?? []) {
+        const mapped = fixtureToMarketRow(f);
+        if (!mapped) {
+          if (!contributedF.has(f.id)) stats.skipped_no_key++;
+          terminal.push(f.id); // fields immutable — it can never gain a key
+          continue;
         }
-        continue;
+        if (contributedF.has(f.id)) continue; // subs propagation runs in its own pass below
+        const vessel = f.imo ? vesselByImo.get(f.imo) : null;
+        if (vessel?.vessel_class) mapped.fields.vessel_class = vessel.vessel_class;
+        const eventTime = fixtureEventTime(f);
+        const res = await contribute("market_fixtures", "fixture", mapped.key, mapped.fields, {
+          table: "fixtures",
+          id: f.id,
+          tenantId: f.tenant_id,
+          eventTime,
+          extractorVersion: f.detector_version,
+          modelId: f.model_id,
+        }, { claim: mapped.claim, sanctionsFlag: vessel?.sanctions_status === "flagged" });
+        if (res) {
+          terminal.push(f.id);
+          // X4.1: only a NEW release counts toward the lane's refit trigger —
+          // a corroboration of an already-released row is not new information.
+          if (res.releasedNow) countLane(mapped.fields.vessel_class, mapped.fields.load_port, mapped.fields.disch_port);
+        }
       }
-      const rowId = await contribute("market_fixtures", "fixture", mapped.key, mapped.fields, {
-        table: "fixtures",
-        id: f.id,
-        tenantId: f.tenant_id,
-        eventTime,
-        extractorVersion: f.detector_version,
-        modelId: f.model_id,
-      }, { claim: mapped.claim, sanctionsFlag: vessel?.sanctions_status === "flagged" });
-      // X4.1: a fixture released at write time counts toward the lane's refit trigger.
-      if (rowId && now.getTime() >= releaseAt("fixture", eventTime).getTime()) {
-        countLane(mapped.fields.vessel_class, mapped.fields.load_port, mapped.fields.disch_port);
+      await advanceCursor("fixtures", terminal);
+    }
+  }
+
+  // ── Phase A2b: living subs propagation (X1.5), independent of the cursor ──
+  const { data: subsRows, error: subsErr } = await db
+    .from("fixtures")
+    .select("id, imo, detected_vessel, terms, fixed_on, subs_status")
+    .not("subs_status", "is", null)
+    .order("heard_at", { ascending: false })
+    .limit(EVIDENCE_BATCH);
+  if (subsErr) {
+    stats.errors.push(`subs scan failed: ${subsErr.message}`);
+  } else {
+    for (const f of subsRows ?? []) {
+      const mapped = fixtureToMarketRow(f);
+      if (!mapped) continue;
+      const { data: mrow } = await db.from("market_fixtures").select("id, subs_status").eq("identity_key", mapped.key).maybeSingle();
+      if (mrow) {
+        const next = nextSubsStatus(mrow.subs_status, f.subs_status ?? null);
+        if (next !== mrow.subs_status) {
+          const { error: sErr } = await db.from("market_fixtures").update({ subs_status: next }).eq("id", mrow.id);
+          if (sErr) stats.errors.push(`subs propagate ${mapped.key}: ${sErr.message}`);
+          else stats.subs_updated++;
+        }
       }
     }
   }
@@ -435,6 +581,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
   const { data: rounds, error: rErr } = await db
     .from("negotiation_rounds")
     .select("id, tenant_id, negotiation_id, round_no, value, unit, currency, occurred_at")
+    .is("released_at", null)
     .order("occurred_at", { ascending: true })
     .limit(EVIDENCE_BATCH);
   if (rErr) {
@@ -458,58 +605,76 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     const classByImo = new Map((vs ?? []).map((v) => [v.imo, v.vessel_class]));
 
     const roundIds = (rounds ?? []).map((r) => r.id);
-    const { data: alreadyR } = roundIds.length
-      ? await db.from("market_contributions").select("source_id").eq("source_table", "negotiation_rounds").in("source_id", roundIds)
-      : { data: [] };
-    const contributedR = new Set((alreadyR ?? []).map((c) => c.source_id as string));
+    let contributedR = new Set<string>();
+    let precheckFailed = false;
+    for (const chunk of chunksOf(roundIds, IN_CHUNK)) {
+      const { data: alreadyR, error: arErr } = chunk.length
+        ? await db.from("market_contributions").select("source_id").eq("source_table", "negotiation_rounds").in("source_id", chunk)
+        : { data: [], error: null };
+      if (arErr) {
+        stats.errors.push(`round contributions pre-check failed: ${arErr.message} — phase A3 skipped (fail closed)`);
+        precheckFailed = true;
+        break;
+      }
+      for (const c of alreadyR ?? []) contributedR.add(c.source_id as string);
+    }
 
-    for (const round of rounds ?? []) {
-      if (contributedR.has(round.id)) continue;
-      const nego = negoById.get(round.negotiation_id);
-      if (!nego || nego.private) {
-        if (nego?.private) stats.skipped_private++;
-        continue;
+    if (!precheckFailed) {
+      const terminal: string[] = [];
+      for (const round of rounds ?? []) {
+        if (contributedR.has(round.id)) continue;
+        const nego = negoById.get(round.negotiation_id);
+        if (!nego || nego.private) {
+          if (nego?.private) stats.skipped_private++; // stays a candidate: unflagging is possible
+          continue;
+        }
+        const order = nego.cargo_order_id ? orderById.get(nego.cargo_order_id) : null;
+        const sizeClass = nego.imo ? classByImo.get(nego.imo) ?? null : null;
+        const key = negoKey({
+          load: order?.load_port ?? null,
+          disch: order?.disch_port ?? null,
+          size_class: sizeClass,
+          laycan_from: order?.laycan_from ?? null,
+        });
+        if (!key) {
+          stats.skipped_no_key++; // stays a candidate: cargo_orders may arrive later
+          continue;
+        }
+        const level = {
+          value: round.value ?? null,
+          unit: round.unit ?? null,
+          currency: round.currency ?? null,
+          occurred_at: round.occurred_at,
+          round_no: round.round_no,
+          src: round.id, // P&C attribution: stripped with its contribution at flip time
+        };
+        const { data: existingN, error: enErr } = await db.from("market_negos").select("id, levels").eq("identity_key", key).maybeSingle();
+        if (enErr) {
+          stats.errors.push(`negos lookup ${key}: ${enErr.message}`);
+          continue;
+        }
+        const priorLevels = (existingN?.levels as { src?: string }[]) ?? [];
+        const levels = priorLevels.some((l) => l.src === round.id) ? priorLevels : [...priorLevels, level];
+        const res = await contribute("market_negos", "nego", key, {
+          load_port: order?.load_port ? String(order.load_port).toUpperCase() : null,
+          disch_port: order?.disch_port ? String(order.disch_port).toUpperCase() : null,
+          size_class: sizeClass,
+          laycan_month: order?.laycan_from ? String(order.laycan_from).slice(0, 7) : null,
+          levels,
+          last_event_at: round.occurred_at,
+        }, {
+          table: "negotiation_rounds",
+          id: round.id,
+          tenantId: round.tenant_id,
+          eventTime: new Date(round.occurred_at),
+        });
+        if (res) terminal.push(round.id);
       }
-      const order = nego.cargo_order_id ? orderById.get(nego.cargo_order_id) : null;
-      const sizeClass = nego.imo ? classByImo.get(nego.imo) ?? null : null;
-      const key = negoKey({
-        load: order?.load_port ?? null,
-        disch: order?.disch_port ?? null,
-        size_class: sizeClass,
-        laycan_from: order?.laycan_from ?? null,
-      });
-      if (!key) {
-        stats.skipped_no_key++; // route unresolvable without a cargo order — loud, never guessed
-        continue;
-      }
-      const level = {
-        value: round.value ?? null,
-        unit: round.unit ?? null,
-        currency: round.currency ?? null,
-        occurred_at: round.occurred_at,
-        round_no: round.round_no,
-      };
-      // Levels append: read-modify-write inside contribute's update path is
-      // overkill for the sequence; append here via a dedicated merge.
-      const { data: existingN } = await db.from("market_negos").select("id, levels").eq("identity_key", key).maybeSingle();
-      const levels = [...((existingN?.levels as unknown[]) ?? []), level];
-      await contribute("market_negos", "nego", key, {
-        load_port: order?.load_port ? String(order.load_port).toUpperCase() : null,
-        disch_port: order?.disch_port ? String(order.disch_port).toUpperCase() : null,
-        size_class: sizeClass,
-        laycan_month: order?.laycan_from ? String(order.laycan_from).slice(0, 7) : null,
-        levels,
-        last_event_at: round.occurred_at,
-      }, {
-        table: "negotiation_rounds",
-        id: round.id,
-        tenantId: round.tenant_id,
-        eventTime: new Date(round.occurred_at),
-      });
+      await advanceCursor("negotiation_rounds", terminal);
     }
   }
 
-  // ── Phase B: flip due rows (P&C re-check at flip time, X8.2) ──
+  // ── Phase B: flip due rows (P&C re-check at flip time, X8.2, FAIL CLOSED) ──
   for (const table of MARKET_TABLES) {
     // literal select strings (supabase types parse them); lane fields only on fixtures
     const pendingRows = (
@@ -534,38 +699,108 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     const pendingIds = (pendingRows ?? []).map((r) => r.id);
     if (!pendingIds.length) continue;
 
-    const { data: contribs } = await db
-      .from("market_contributions")
-      .select("market_row_id, source_table, source_id")
-      .eq("market_table", table)
-      .in("market_row_id", pendingIds);
+    const contribs: { market_row_id: string; source_table: string; source_id: string }[] = [];
+    let contribsFailed = false;
+    for (const chunk of chunksOf(pendingIds, IN_CHUNK)) {
+      const { data, error: cErr } = await db
+        .from("market_contributions")
+        .select("market_row_id, source_table, source_id")
+        .eq("market_table", table)
+        .is("excluded_at", null)
+        .in("market_row_id", chunk);
+      if (cErr) {
+        stats.errors.push(`contributions read ${table}: ${cErr.message} — flips for this table skipped (fail closed)`);
+        contribsFailed = true;
+        break;
+      }
+      contribs.push(...((data ?? []) as typeof contribs));
+    }
+    if (contribsFailed) continue;
+
     // A contribution releases only if its SOURCE is not private right now.
-    const evIds = [...new Set((contribs ?? []).filter((c) => c.source_table === "evidence").map((c) => c.source_id as string))];
-    const fxIds = [...new Set((contribs ?? []).filter((c) => c.source_table === "fixtures").map((c) => c.source_id as string))];
-    const rdIds = [...new Set((contribs ?? []).filter((c) => c.source_table === "negotiation_rounds").map((c) => c.source_id as string))];
+    // Any privacy-lookup failure is treated as private (fail closed) — a
+    // contractual confidentiality control never fails open.
+    const evIds = [...new Set(contribs.filter((c) => c.source_table === "evidence").map((c) => c.source_id))];
+    const fxIds = [...new Set(contribs.filter((c) => c.source_table === "fixtures").map((c) => c.source_id))];
+    const rdIds = [...new Set(contribs.filter((c) => c.source_table === "negotiation_rounds").map((c) => c.source_id))];
     const privateSources = new Set<string>();
-    if (evIds.length) {
-      const { data } = await db.from("evidence").select("id").in("id", evIds).eq("private", true);
+    let privacyCheckFailed = false;
+    const markAllPrivate = (table2: string, ids: string[]) => ids.forEach((id) => privateSources.add(`${table2}:${id}`));
+
+    for (const chunk of chunksOf(evIds, IN_CHUNK)) {
+      const { data, error } = chunk.length ? await db.from("evidence").select("id").in("id", chunk).eq("private", true) : { data: [], error: null };
+      if (error) { stats.errors.push(`privacy check evidence: ${error.message} — treated as private (fail closed)`); markAllPrivate("evidence", evIds); privacyCheckFailed = true; break; }
       for (const r of data ?? []) privateSources.add(`evidence:${r.id}`);
     }
-    if (fxIds.length) {
-      const { data } = await db.from("fixtures").select("id").in("id", fxIds).eq("private", true);
-      for (const r of data ?? []) privateSources.add(`fixtures:${r.id}`);
+    if (!privacyCheckFailed) {
+      for (const chunk of chunksOf(fxIds, IN_CHUNK)) {
+        const { data, error } = chunk.length ? await db.from("fixtures").select("id").in("id", chunk).eq("private", true) : { data: [], error: null };
+        if (error) { stats.errors.push(`privacy check fixtures: ${error.message} — treated as private (fail closed)`); markAllPrivate("fixtures", fxIds); privacyCheckFailed = true; break; }
+        for (const r of data ?? []) privateSources.add(`fixtures:${r.id}`);
+      }
     }
-    if (rdIds.length) {
-      const { data } = await db.from("negotiation_rounds").select("id, negotiation_id, negotiations!inner(private)").in("id", rdIds);
-      for (const r of (data ?? []) as unknown as { id: string; negotiations: { private: boolean } }[]) {
-        if (r.negotiations?.private) privateSources.add(`negotiation_rounds:${r.id}`);
+    if (!privacyCheckFailed && rdIds.length) {
+      const { data, error } = await db.from("negotiation_rounds").select("id, negotiation_id, negotiations!inner(private)").in("id", rdIds);
+      if (error) { stats.errors.push(`privacy check rounds: ${error.message} — treated as private (fail closed)`); markAllPrivate("negotiation_rounds", rdIds); privacyCheckFailed = true; }
+      else {
+        for (const r of (data ?? []) as unknown as { id: string; negotiations: { private: boolean } }[]) {
+          if (r.negotiations?.private) privateSources.add(`negotiation_rounds:${r.id}`);
+        }
       }
     }
 
     for (const rowId of pendingIds) {
-      const rowContribs = (contribs ?? []).filter((c) => c.market_row_id === rowId);
+      const rowContribs = contribs.filter((c) => c.market_row_id === rowId);
+      const excluded = rowContribs.filter((c) => privateSources.has(`${c.source_table}:${c.source_id}`));
       const releasable = rowContribs.some((c) => !privateSources.has(`${c.source_table}:${c.source_id}`));
       if (!releasable) continue; // every contributor took the P&C hatch — stays dark
+
+      // X8.2 in full: excluded contributions never count and never ship.
+      if (excluded.length > 0) {
+        const { error: xErr } = await db
+          .from("market_contributions")
+          .update({ excluded_at: now.toISOString() })
+          .eq("market_table", table)
+          .eq("market_row_id", rowId)
+          .is("excluded_at", null)
+          .in("source_id", excluded.map((c) => c.source_id));
+        if (xErr) {
+          stats.errors.push(`exclude contributions ${table} ${rowId}: ${xErr.message} — flip skipped (fail closed)`);
+          continue;
+        }
+        // Strip excluded claims/levels by their src attribution; rows whose
+        // claims predate src tagging strip un-attributed claims too (fail closed).
+        if (table === "market_fixtures") {
+          const { data: fxRow } = await db.from(table).select("rate_claims").eq("id", rowId).single();
+          const excludedIds = new Set(excluded.map((c) => c.source_id));
+          const kept = ((fxRow?.rate_claims as RateClaim[]) ?? []).filter(
+            (c) => c.src != null && !excludedIds.has(c.src),
+          );
+          const reduced = reduceRateClaims(kept);
+          const { error: stripErr } = await db.from(table).update({
+            rate_claims: kept,
+            disputed: reduced.disputed,
+            aggregable: reduced.aggregable,
+            rate_value: reduced.headline_rate,
+            rate_basis: reduced.headline_basis,
+          }).eq("id", rowId);
+          if (stripErr) stats.errors.push(`strip claims ${rowId}: ${stripErr.message}`);
+        }
+        if (table === "market_negos") {
+          const { data: nRow } = await db.from(table).select("levels").eq("id", rowId).single();
+          const excludedIds = new Set(excluded.map((c) => c.source_id));
+          const kept = ((nRow?.levels as { src?: string }[]) ?? []).filter(
+            (l) => l.src != null && !excludedIds.has(l.src),
+          );
+          const { error: stripErr } = await db.from(table).update({ levels: kept }).eq("id", rowId);
+          if (stripErr) stats.errors.push(`strip levels ${rowId}: ${stripErr.message}`);
+        }
+      }
+
+      const cleanN = rowContribs.length - excluded.length;
       const { error: fErr } = await db
         .from(table)
-        .update({ is_released: true, released_at: releaseBucket(now).toISOString() })
+        .update({ is_released: true, released_at: releaseBucket(now).toISOString(), corroboration_n: cleanN })
         .eq("id", rowId);
       if (fErr) stats.errors.push(`flip ${table} ${rowId}: ${fErr.message}`);
       else {
@@ -584,6 +819,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     .select("id, load_port, disch_port, laycan_from")
     .eq("is_released", true)
     .not("load_port", "is", null)
+    .order("released_at", { ascending: false })
     .limit(200);
   for (const fx of freshFixtures ?? []) {
     const { data: matches } = await db
@@ -609,8 +845,8 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
 
   await appendAuditLog(db, "worker:release", { stats });
 
-  // X4.1 event-triggered refit: ≥3 released fixtures in a lane this run → the
-  // cell's model is stale NOW, not at the next scheduled fit.
+  // X4.1 event-triggered refit: ≥3 newly released fixtures in a lane this run →
+  // the cell's model is stale NOW, not at the next scheduled fit.
   const hotLanes = [...laneReleased.entries()].filter(([, n]) => n >= 3).map(([k]) => k);
   if (hotLanes.length > 0) {
     try {

@@ -11,6 +11,7 @@ import {
   releaseAt,
   isReleaseDue,
   releaseBucket,
+  endOfDayUtc,
   RELEASE_BUCKET_MINUTES,
 } from "../lib/market/embargo";
 
@@ -49,4 +50,14 @@ test("release stamps floor to 15-minute buckets (timing side-channel)", () => {
   const b = releaseBucket(new Date("2026-07-26T10:11:00Z"));
   assert.equal(a.getTime(), b.getTime());
   assert.equal(RELEASE_BUCKET_MINUTES, 15);
+});
+
+test("day-precision fixed_on is END-OF-DAY UTC — the embargo is never under-delivered", () => {
+  assert.equal(endOfDayUtc("2026-07-26").toISOString(), "2026-07-27T00:00:00.000Z");
+  // a fixture fixed at 14:00 and heard at 15:26 must NOT release immediately:
+  // its embargo runs to tomorrow noon, not "12h before it was heard"
+  const eventTime = endOfDayUtc("2026-07-26");
+  assert.ok(!isReleaseDue("fixture", eventTime, new Date("2026-07-26T15:26:00Z")));
+  assert.ok(isReleaseDue("fixture", eventTime, new Date("2026-07-27T12:00:00Z")));
+  assert.throws(() => endOfDayUtc("garbage"), /unparseable/);
 });

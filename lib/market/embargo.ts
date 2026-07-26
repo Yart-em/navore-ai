@@ -33,6 +33,19 @@ export const EMBARGO_HOURS: Record<MarketDataClass, number> = {
 export const RELEASE_BUCKET_MINUTES = 15;
 
 /**
+ * A day-precision event date ("2026-07-26", fixtures.fixed_on) is NOT midnight
+ * — treating it as 00:00 UTC collapses the embargo by up to a day (a fixture
+ * fixed at 14:00 would release "12h later" before it happened). The honest
+ * convention: end of day UTC (next midnight). The embargo is never
+ * under-delivered; the P&C window (flag BEFORE embargo) keeps its full length.
+ */
+export function endOfDayUtc(dateOnly: string): Date {
+  const d = new Date(`${dateOnly.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) throw new Error(`unparseable date-only value "${dateOnly}"`);
+  return new Date(d.getTime() + 86_400_000);
+}
+
+/**
  * When a datum becomes releasable: event time + its class's embargo.
  * `eventTime` is when the thing HAPPENED (fixture concluded, offer sent,
  * position heard), not when we ingested it.

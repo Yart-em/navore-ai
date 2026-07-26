@@ -31,14 +31,18 @@ export function dwtIdentityBand(dwt: number | null | undefined): string | null {
 /**
  * "imo:9123456" when the resolver linked one; otherwise name + dwt band —
  * never the raw name alone (two vessels share names; that is fix #15's whole
- * point and it applies cross-tenant too).
+ * point and it applies cross-tenant too). No IMO and no DWT band → NO
+ * identity: the row takes the loud skipped_no_key path instead of silently
+ * collapsing two different vessels into one market row and falsely
+ * corroborating each other. UNDER-merging is the safe direction.
  */
 export function vesselKey(v: VesselRef): string | null {
   if (v.imo != null) return `imo:${v.imo}`;
   const n = v.name ? normalizeName(v.name) : "";
   if (!n) return null;
   const band = dwtIdentityBand(v.dwt);
-  return `name:${n}${band ? `:d${band}` : ""}`;
+  if (!band) return null; // name alone is a claim, not an identity (fix #15)
+  return `name:${n}:d${band}`;
 }
 
 const leg = (load: string | null | undefined, disch: string | null | undefined): string | null => {
@@ -46,10 +50,12 @@ const leg = (load: string | null | undefined, disch: string | null | undefined):
   return `${load.toUpperCase().trim()}→${disch.toUpperCase().trim()}`;
 };
 
-const day = (iso: string | null | undefined): string =>
-  iso ? iso.slice(0, 10) : "?";
+const day = (iso: string | null | undefined): string | null =>
+  iso ? iso.slice(0, 10) : null;
 
-/** fixture: vessel × route × laycan-from (dates circulate verbatim in fixture reports). */
+/** fixture: vessel × route × laycan-from. Laycan unknown → NO key: two fixtures
+ *  of one vessel on one route must never collapse into one row (over-merge
+ *  corrupts the record). Dates circulate verbatim in fixture reports. */
 export function fixtureKey(input: {
   vessel: VesselRef;
   load: string | null;
@@ -58,11 +64,15 @@ export function fixtureKey(input: {
 }): string | null {
   const v = vesselKey(input.vessel);
   const r = leg(input.load, input.disch);
-  if (!v || !r) return null;
-  return `fx|${v}|${r}|${day(input.laycan_from)}`;
+  const laycan = day(input.laycan_from);
+  if (!v || !r || !laycan) return null;
+  return `fx|${v}|${r}|${laycan}`;
 }
 
-/** tonnage: vessel × open port/area × open date. */
+/** tonnage: vessel × open port/area × open date. An unknown open date keeps the
+ *  "?" segment DELIBERATELY: a position at a port is one claim, and merging
+ *  same-vessel same-port with the date unheard is the intended dedup — unlike
+ *  fixtures, there is no "second position" to confuse it with. */
 export function tonnageKey(input: {
   vessel: VesselRef;
   open_port: string | null;
@@ -70,10 +80,11 @@ export function tonnageKey(input: {
 }): string | null {
   const v = vesselKey(input.vessel);
   if (!v || !input.open_port) return null;
-  return `tn|${v}|${input.open_port.toUpperCase().trim()}|${day(input.open_date)}`;
+  return `tn|${v}|${input.open_port.toUpperCase().trim()}|${day(input.open_date) ?? "?"}`;
 }
 
-/** cargo: commodity × qty band × route × laycan-from. */
+/** cargo: commodity × qty band × route × laycan-from. Qty or laycan unknown →
+ *  NO key: different-size stems must never merge into one. */
 export function cargoKey(input: {
   commodity: string | null;
   qty_mt: number | null;
@@ -82,9 +93,11 @@ export function cargoKey(input: {
   laycan_from?: string | null;
 }): string | null {
   const r = leg(input.load, input.disch);
-  if (!input.commodity || !r) return null;
-  const qtyBand = input.qty_mt != null && input.qty_mt > 0 ? String(Math.floor(input.qty_mt / 5000) * 5) : "?";
-  return `cg|${normalizeName(input.commodity)}|q${qtyBand}|${r}|${day(input.laycan_from)}`;
+  const laycan = day(input.laycan_from);
+  if (!input.commodity || !r || !laycan) return null;
+  const qtyBand = input.qty_mt != null && input.qty_mt > 0 ? String(Math.floor(input.qty_mt / 5000) * 5) : null;
+  if (!qtyBand) return null;
+  return `cg|${normalizeName(input.commodity)}|q${qtyBand}|${r}|${laycan}`;
 }
 
 /** nego: route × size class × laycan month (X1: keyed to exactly these). */
@@ -108,6 +121,12 @@ export interface RateClaim {
   /** The resolver's confidence in the underlying evidence (0–1). */
   confidence: number;
   heard_at: string;
+  /**
+   * The source row this claim came from (fixtures/evidence id) — the P&C
+   * attribution: when a contribution is excluded at flip time, its claims are
+   * stripped by this tag. Claims without it (pre-0039) strip fail-closed.
+   */
+  src?: string;
 }
 
 export interface RateHeadline {
@@ -124,29 +143,42 @@ export const RATE_DISPUTE_TOLERANCE = 0.03;
 /**
  * Fold all rate claims into the row's headline. The headline is the
  * highest-confidence KNOWN-BASIS claim; basis-less claims are kept in the
- * array (visible, never aggregated). Disputed means the market genuinely
- * disagrees — both rates stay on the row, the flag does the talking.
+ * array (visible, never aggregated). A dispute is a property of a same-basis
+ * PAIR: any basis group whose claims spread beyond the tolerance flags the
+ * row, whether or not the headline's own basis is the disagreeing one. Bases
+ * compare case-normalized ("FIO" ≡ "fio") like every other key in this file.
  */
 export function reduceRateClaims(claims: readonly RateClaim[]): RateHeadline {
-  const withBasis = claims.filter((c) => c.rate != null && c.basis);
+  const normBasis = (b: string | null): string | null => (b ? b.trim().toLowerCase() : null);
+  const withBasis = claims.filter((c) => c.rate != null && normBasis(c.basis));
   const sorted = [...withBasis].sort((a, b) => b.confidence - a.confidence);
   const headline = sorted[0] ?? null;
 
   let disputed = false;
   if (headline) {
-    disputed = withBasis.some(
-      (c) =>
-        c.basis === headline.basis &&
-        c.rate != null &&
-        headline.rate != null &&
-        headline.rate !== 0 &&
-        Math.abs(c.rate - headline.rate) / Math.abs(headline.rate) > RATE_DISPUTE_TOLERANCE,
-    );
+    const byBasis = new Map<string, RateClaim[]>();
+    for (const c of withBasis) {
+      const k = normBasis(c.basis)!;
+      if (!byBasis.has(k)) byBasis.set(k, []);
+      byBasis.get(k)!.push(c);
+    }
+    for (const group of byBasis.values()) {
+      const anchor = group[0]; // highest-confidence in the group (sorted)
+      if (
+        anchor.rate != null && anchor.rate !== 0 &&
+        group.some(
+          (c) => c.rate != null && Math.abs(c.rate - anchor.rate!) / Math.abs(anchor.rate!) > RATE_DISPUTE_TOLERANCE,
+        )
+      ) {
+        disputed = true;
+        break;
+      }
+    }
   }
 
   return {
     headline_rate: headline?.rate ?? null,
-    headline_basis: headline?.basis ?? null,
+    headline_basis: headline ? normBasis(headline.basis) : null,
     disputed,
     aggregable: headline != null,
   };

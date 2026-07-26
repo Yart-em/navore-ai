@@ -62,15 +62,45 @@ test("fixture mapping: claim carries NO basis (§2.6a — shown, never aggregate
 
 test("fixture mapping: subs defaults to on_subs (a fresh fixture is on subjects until lifted)", () => {
   const m = fixtureToMarketRow({
+    id: "fx-row-1",
     imo: 1,
     detected_vessel: { name: "MV X" },
     rate: null,
-    terms: { load_port: "A", disch_port: "B" },
+    terms: { load_port: "BRSSZ", disch_port: "CNSHA", laycan_from: "2026-08-01" },
     fixed_on: null,
     detection_confidence: null,
   })!;
   assert.equal(m.fields.subs_status, "on_subs");
   assert.equal(m.claim, null);
+});
+
+test("fixture mapping: a laycan-less fixture produces NO row (over-merge corrupts)", () => {
+  assert.equal(
+    fixtureToMarketRow({
+      imo: 1,
+      detected_vessel: { name: "MV X" },
+      rate: { value: 31.5, unit: "usd_per_mt", currency: "USD" },
+      terms: { load_port: "BRSSZ", disch_port: "CNSHA" },
+      fixed_on: "2026-07-26",
+      detection_confidence: 0.9,
+    }),
+    null,
+  );
+});
+
+test("fixture mapping: claims carry src attribution and end-of-day heard_at (P&C stripping + embargo)", () => {
+  const m = fixtureToMarketRow({
+    id: "fx-row-9",
+    imo: 9123456,
+    detected_vessel: { name: "MV Shared", dwt: 56732 },
+    rate: { value: 31.5, unit: "usd_per_mt", currency: "USD" },
+    terms: { load_port: "brssz", disch_port: "cnsha", laycan_from: "2026-08-01" },
+    fixed_on: "2026-07-26",
+    detection_confidence: 0.9,
+    subs_status: "clean",
+  })!;
+  assert.equal(m.claim!.src, "fx-row-9");
+  assert.equal(m.claim!.heard_at, "2026-07-27T00:00:00.000Z", "day-precision fixed_on is END-OF-DAY, never midnight-collapse");
 });
 
 /* ───────────────────── the subs transition (X1.5) ───────────────────── */
