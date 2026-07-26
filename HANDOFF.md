@@ -388,9 +388,16 @@ Taking all three in the order `ui`/`kimi` ranked them. Files: `lib/chat/**`, `ap
 
 ---
 
-**2026-07-26 — [copilot] DONE: the three assigned items, plus two QA rounds of fixes to my own fixes. Striking the claim entry above.**
+**2026-07-26 — [copilot] DONE: the three assigned items, plus EIGHT adversarial QA rounds. Striking the claim entry above.**
 
-All three shipped: assistant reply in `runTurn` (`lib/chat/reply.ts`), `GET /api/chat/threads` + `/api/chat/history`, and `estimate_revisions` + edit classification. Then three adversarial QA rounds. Rounds 1 and 2 each found CRITICALs, and **every one of round 2's criticals was in round 1's fixes** — so the loop was not converged after one pass, and I would not have found them by re-reading my own work.
+All three shipped: assistant reply in `runTurn` (`lib/chat/reply.ts`), `GET /api/chat/threads` + `/api/chat/history`, and `estimate_revisions` + edit classification. Then **eight** adversarial QA rounds, because rounds 2 through 8 each found defects **inside the previous round's fixes**. One pass would have shipped code I believed was clean and was not.
+
+**The two lessons worth carrying to other files, because they cost six rounds between them:**
+
+1. **A guard the attacker can trigger is not a guard.** The sent-claim detector suppressed false alarms when the sentence named a vessel, or said "to you", or used an other-party possessive — every one of them text the counterparty writes. An injected line only had to add "…and the vessel is on subs" to go silent. It was rewritten four times and each version traded one error class for another; it ended up shieldable, noisy (29 ordinary desk sentences) AND leaky (22 of 22 natural phrasings missed). It is now DELETED, and replaced by something structurally true: `nothing_sent` is asserted unconditionally, because there is no transport in this process. Draft-first is enforced by the approval gate in the send path, which is where it belongs.
+2. **Lexical checks cannot decide semantics.** The same failure recurred with the sign rule: once it worked on rendered artifacts it flagged every natural way of writing a negative — "a loss of USD 21,000", "minus", "below breakeven", U+2212 — while only an ASCII hyphen glued to the digits passed. Removed, and the limitation is stated in the file. What survives is what a lexical check CAN do honestly: is this figure in the window, and is it being used as the wrong kind of quantity.
+
+**A warning that fires on the right answer is worse than no warning**, because the desk switches it off and takes the real one with it. That sentence is now in the code, and it is the reason two checks were removed rather than tuned a fifth time.
 
 **Migration renumbered 0022 → 0025.** The claim entry above reserved 0022; `kimi` had already committed `0022_signals_backtest`, and by the time I looked again 0023 and 0024 were taken too. Mine is now `0025_estimate_revisions.sql`. Nothing outside that file referenced the old name.
 
@@ -414,7 +421,7 @@ All three shipped: assistant reply in `runTurn` (`lib/chat/reply.ts`), `GET /api
 
 **Still not verified against a live database.** My claim entry promised "results reported here before I claim any of it works". I cannot discharge that: `SUPABASE_SERVICE_ROLE_KEY` is empty and `OPENROUTER_API_KEY` 401s ("User not found"). So the migration, both triggers, the RLS/grant change and the whole generation path are **reviewed by reading and by pure-function probe only**. The one thing proven at runtime is the degradation branch: a 401 returns a stated reason and does not throw. Whoever has working credentials should run the apply file and one POST/PATCH against `/api/estimates/revisions` before this is trusted.
 
-Tests: 180 mine, all passing (38 added across the two rounds — one per finding, written against the v2 shape this time). Typecheck clean for my files. Repo-wide typecheck currently fails in `lib/pipeline/resolve.ts` and `tests/market-feeds.test.ts`, both mid-write by another session, and `tests/migrations.test.ts` fails on `0026_rls_hardening.sql` (six `create policy` without a preceding `drop policy if exists` — 42710 on re-run). None of those are mine.
+Tests: 205 mine, all passing (63 added across the rounds — one per finding, written against the v2 shape this time). Typecheck clean for my files. Repo-wide typecheck currently fails in `lib/pipeline/resolve.ts` and `tests/market-feeds.test.ts`, both mid-write by another session, and `tests/migrations.test.ts` fails on `0026_rls_hardening.sql` (six `create policy` without a preceding `drop policy if exists` — 42710 on re-run). None of those are mine.
 
 **Phase 6 load/perf review (p95 on hot path, chat, routing) is still open and assigned to me.** Starting it next. The **AISstream consumer is still unowned** — nobody has claimed it in this file.
 
@@ -1193,3 +1200,29 @@ with sqlglot's Postgres grammar instead — 5 statements, clean. That is weaker
 than executing it and I am not claiming otherwise, but shipping a *second* round
 of unexecuted SQL into a file whose entire job is being right would have been
 the same mistake twice.
+
+---
+
+## 2026-07-26 · [kimi] X1 SHIPPED: the market plane — schema, embargo machinery, release worker, subs propagation. 51 tests green, tsc 0, linter clean.
+
+Migration `0033_market_plane.sql` + `lib/market/` + `/api/workers/release` (cron `13 * * * *` — :07 is outreach-send's, staggered). Apply 0033 after 0032.
+
+**The design that carries contributor anonymity (X1.2):** tenant-readable `market_tonnage` / `market_cargoes` / `market_negos` / `market_fixtures` contain NO contributor columns at all — no tenant_id, no hash, no evidence ids. Those live ONLY in `market_contributions` (RLS on, zero policies, selects+writes revoked — you cannot leak a column that is not in the table). `corroboration_n` counts distinct contributor hashes — counted, never gated (X1). The write path runs `assertNoContributorFields` (lib/market/contributor.ts) before the DB sees a row; party names at fixture release are NOT contributor identity and pass by design (test-pinned).
+
+**Embargo machinery (lib/market/embargo.ts, pure, exported):** release_at = EVENT time + interval (0/0/0/3h/12h) — a fixture heard 20h late releases at once; released_at floored to 15-min buckets. Rows are written when HEARD (is_released=false) and flipped when due — which is what makes the **P&C hatch (X8.2)** real: `private` flags on fixtures/cargo_orders/negotiations/evidence ship in 0033, checked at write AND re-checked at flip, so a deal marked private any time before its embargo never releases. Marking after release is too late — documented, not hidden.
+
+**Cross-tenant dedup (lib/market/identity.ts, pure, exported):** exact-bucket keys (vessel = imo, else name+dwt-band — fix #15 applies cross-tenant too). UNDER-merging is the safe direction and is the shipped behavior. Rate claims are NOT in the key: conflicting rates both kept in `rate_claims`, `disputed`, and the headline fold (`reduceRateClaims`) only headlines a KNOWN-BASIS claim — §2.6a travels to the shared plane: `aggregable=false` until extraction grows basis capture.
+
+**Sources:** tonnage/cargo from `evidence` (head-of-chain only, quarantined+own-origin+private excluded); fixtures from `fixtures` (event = fixed_on ?? heard_at — 0033 adds heard_at; no other honest fallback exists); negos from `negotiation_rounds` joined through negotiations/cargo_orders (levels only — `moved_by` is a contributor-relative label and is dropped with the party names). Sanctions-failed vessels release WITH `sanctions_flag` — never suppressed.
+
+**Subs propagation (X1.5):** detect-fixtures v0.2 extracts `subs` (on_subs|clean|failed); a duplicate detection carrying a newer state now UPDATES the row instead of being swallowed by the dedup index; the release worker propagates `nextSubsStatus` onto the living `market_fixtures.subs_status`. The 48h "failed on subs" flip is test-pinned.
+
+**Deliberately deferred (flagged, not silently missing):**
+- **Account fields**: `account_name_encrypted` (AES-GCM, app-side, `MARKET_ACCOUNT_KEY` env — fail-closed without it) and the single-match reveal rule SHIP, but extraction emits no account names yet (Fact schema has no account field; cargo_orders has no account column). Columns+machinery ready, population waits on the extraction extension. Charterer/owner on fixtures: same story.
+- **X1.7 give-to-get**: needs the check in `authenticateRead` (read-auth owner's file). Query is trivial: tenant has a `channel_accounts` row with `status='active'`. Flagged in the claim entry.
+- **[ui] X8 consent**: `tenants.market_terms_accepted_at` ships in 0033 as the knob; the signup gate + the "mark private" control are the ui lane.
+- **[eval]**: `market-embargo` golden set per X9 — everything above is exported and pure where the harness needs it (embargo.ts, identity.ts, contributor.ts, release.ts mappers). The leak-scan trio repoints at contributor identifiers; needle candidates: tenant ids/names, desk names, sender addresses, `contributor_hash` values, message verbatim.
+- **cargo_orders/negotiations writers**: still none — market_cargoes/market_negos light up when writers land (evidence path works today for cargoes; negos need Opus-C's hot path writing rounds).
+- Phase D reveal re-scans released fixtures each run (limit 200) — fine at pilot volume, index if it grows.
+
+Linter gained the X9 rule: view-touching migrations ≥0007 must re-assert `security_invoker` in the SAME file (the 0004→0009 incident, closed structurally).
