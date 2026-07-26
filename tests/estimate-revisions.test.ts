@@ -128,3 +128,136 @@ test("verification is exact, not substring", () => {
   // 145 must not be certified by 14500 sitting in the context.
   assert.deepEqual(verifyNumbers("Try 145 per mt.", "cell:14500"), ["145"]);
 });
+
+// ---------------------------------------------------------------------------
+// The taxonomy against the shape the card ACTUALLY sends (voyage-v2)
+//
+// Every test above this line used v1 field names. That is precisely why the
+// feature could ship dead: the Estimate Card writes `EstimateInput`, whose top
+// level is nine opaque keys (meta, v, m, rows, b, c, t, x, e), the diff emitted
+// only those, and so every real correction classified as an unrecognised field
+// — unconfident, therefore never teachable. Green tests, no learning loop.
+// ---------------------------------------------------------------------------
+
+/** A minimal but structurally real v2 blob. */
+const v2 = () => ({
+  meta: { name: "Santos RC", vessel: "MV ALPHA", seat: "owner", trip: "tct", dely: "dop",
+          delyPort: "BRSSZ", redelPort: "CNSHA" },
+  v: { dwt: 63000, draftDes: 13.3, tpc: 62, grain: 2800000, sf: 48, constants: 400, fw: 300, rob: 200 },
+  m: { balKn: 12.5, balFo: 22, ladKn: 12, ladFo: 26 },
+  rows: [{ port: "BRSSZ", fn: "load" }, { port: "CNSHA", fn: "disch" }],
+  b: { pFo: 620, pMgo: 890 },
+  c: { qty: 60000, basis: "per_mt", freight: 24.5, lumpsum: 0, addcom: 3.75, brokerage: 1.25, ftax: 0 },
+  t: { hire: 14500, bonus: 0, acHire: 5, cve: 1500, ilohc: 0, surveys: 0, insDay: 0, wxr: 0,
+       misc: 0, opexOwner: 0, altTce: 13000, bankDays: 0, recvPct: 100 },
+  x: { canal: 0, warAp: 0, crewWar: 0, guards: 0, otherSec: 0 },
+  e: { eua: 80, eurUsd: 1.08, uplift: 0, ghgi: 0, ghgTarget: 0, fuelEuPool: 0 },
+});
+
+const editV2 = (mutate: (b: ReturnType<typeof v2>) => void) => {
+  const before = v2();
+  const after = v2();
+  mutate(after);
+  return diffInputs(before, after);
+};
+
+test("a v2 vessel correction is recognised as one, and is teachable", () => {
+  const edits = editV2((b) => { b.v.dwt = 56000; });
+  assert.deepEqual(edits.map((e) => e.field), ["v.dwt"], "the diff must reach the LEAF, not stop at `v`");
+  const c = edits.map((e) => classifyEdit(e));
+  assert.equal(c[0].edit_class, "vessel_correction");
+  assert.equal(c[0].confident, true);
+  assert.equal(teachableEdits(c, true).length, 1, "a confirmed vessel correction must teach");
+});
+
+test("every v2 section classifies confidently — no section is a guess", () => {
+  const cases: [(b: ReturnType<typeof v2>) => void, string, string][] = [
+    [(b) => { b.b.pFo = 700; }, "b.pFo", "market_correction"],
+    [(b) => { b.t.hire = 16000; }, "t.hire", "market_correction"],
+    [(b) => { b.c.freight = 26; }, "c.freight", "market_correction"],
+    [(b) => { b.c.qty = 55000; }, "c.qty", "source_correction"],
+    [(b) => { b.c.addcom = 2.5; }, "c.addcom", "source_correction"],
+    [(b) => { b.meta.delyPort = "BRIGI"; }, "meta.delyPort", "source_correction"],
+    [(b) => { b.rows[0].port = "BRIGI"; }, "rows", "source_correction"],
+    [(b) => { b.m.ladKn = 13; }, "m.ladKn", "vessel_correction"],
+    [(b) => { b.x.canal = 90000; }, "x.canal", "source_correction"],
+  ];
+  for (const [mutate, field, want] of cases) {
+    const edits = editV2(mutate);
+    assert.deepEqual(edits.map((e) => e.field), [field]);
+    const c = classifyEdit(edits[0]);
+    assert.equal(c.edit_class, want, `${field} classified ${c.edit_class}`);
+    assert.equal(c.confident, true, `${field} must not be a low-confidence guess`);
+  }
+});
+
+test("a declared what-if on a NESTED path is still a scenario", () => {
+  // scenarioFields was matched against the full path while the diff emitted
+  // top-level keys, so declaring `b.pFo` exploratory silently missed and the
+  // desk's explicit what-if was recorded as an asserted, teachable correction.
+  const edits = editV2((b) => { b.b.pFo = 700; });
+  const c = classifyEdit(edits[0], { scenarioFields: ["b.pFo"] });
+  assert.equal(c.edit_class, "scenario");
+  assert.deepEqual(teachableEdits([c], true), []);
+});
+
+test("a scenario declared by its leaf name alone is honoured", () => {
+  const edits = editV2((b) => { b.b.pFo = 700; });
+  assert.equal(classifyEdit(edits[0], { scenarioFields: ["pFo"] }).edit_class, "scenario");
+});
+
+test("a desk's own target TCE teaches the PROFILE, never the market", () => {
+  // Raising your hurdle rate must not move a cell that prices other desks'
+  // deals — and the old split turned on a `_default` suffix, so the same
+  // concept taught two different planes.
+  assert.equal(classifyEdit({ field: "target_tce_usd_day", from: 12000, to: 15000 }).edit_class,
+    "preference");
+  assert.equal(classifyEdit({ field: "commission_pct", from: 3.75, to: 2.5 }).edit_class,
+    "source_correction", "commission is a term of the deal, read from the recap");
+});
+
+// ---------------------------------------------------------------------------
+// Diffing — the misses that made real edits invisible
+// ---------------------------------------------------------------------------
+
+test("a date change is an edit", () => {
+  // Object.keys(new Date()) is empty, so EVERY date serialised to {} and a
+  // laycan moving from August to December was zero edits.
+  const edits = diffInputs(
+    { laycan_from: new Date("2026-08-01") },
+    { laycan_from: new Date("2026-12-25") },
+  );
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].field, "laycan_from");
+});
+
+test("removing a field is an edit, and NaN/-0 are not equal to what they replace", () => {
+  assert.equal(diffInputs({ dwt: 56000 }, {}).length, 1, "a removed key is a change");
+  assert.equal(diffInputs({ p: null }, { p: NaN }).length, 1, "JSON.stringify(NaN) is 'null'");
+  assert.equal(diffInputs({ margin: 0 }, { margin: -0 }).length, 1);
+  assert.equal(diffInputs({ x: 1 }, { x: Infinity }).length, 1);
+});
+
+test("an undefined-valued key is not a phantom edit", () => {
+  // {shinc:true, cranes:undefined} vs {shinc:true} reported a change whose
+  // `from` and `to` rendered identically — "terms changed" from X to X.
+  assert.deepEqual(
+    diffInputs({ terms: { shinc: true, cranes: undefined } }, { terms: { shinc: true } }),
+    [],
+  );
+});
+
+test("a pathological blob is refused, not crashed on", () => {
+  // stable() recurses; 5,000 levels overflowed the stack into an opaque 500.
+  let deep: Record<string, unknown> = { v: 1 };
+  for (let i = 0; i < 5000; i++) deep = { n: deep };
+  assert.doesNotThrow(() => diffInputs({ a: deep }, { a: { n: 1 } }));
+});
+
+test("a field named __proto__ is classified and does not vanish", () => {
+  const c = classifyEdit({ field: "__proto__", from: 1, to: 2 });
+  assert.equal(c.edit_class, "source_correction");
+  const classes = Object.create(null) as Record<string, unknown>;
+  classes[c.field] = { class: c.edit_class, confident: c.confident };
+  assert.equal(Object.keys(classes).length, 1, "a normal object literal silently drops this key");
+});

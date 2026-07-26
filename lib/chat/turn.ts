@@ -55,6 +55,7 @@ export const VERBATIM_TAIL = VERBATIM_TAIL_EXCHANGES * 2;
  */
 export const STATE_PRESSURE_THRESHOLD = 120;
 
+
 /**
  * Pinned-turn count past which the thread needs human attention.
  *
@@ -376,22 +377,57 @@ export async function runTurn(
   // the caller the memory work above.
   let reply: AssistantReply | null = null;
   let assistant_message_id: string | null = null;
+  const outcomeIds = new Set(outcomes.map((o) => o.id));
 
   if (!input.skip_reply) {
-    const outcome = await generateReply(context.prompt);
+    // Verified against the window MINUS the assistant's own prior prose.
+    //
+    // A flagged figure was still shown and still persisted, so on the next turn
+    // it sat in the verbatim tail — inside the context — and certified itself:
+    //   turn N   "TCE would be 23,750/day"  -> flagged, fabricated
+    //   turn N+1 "as I said, TCE is 23,750" -> verified
+    // One invention became permanent truth on the second turn. The model's own
+    // output is not evidence for the model's own claims; only the desk's words
+    // and the deterministic artifacts are.
+    const selfAuthored = tail.filter((t) => t.role === "assistant").map((t) => t.content);
+    const outcome = await generateReply(context.prompt, { selfAuthored });
     warnings.push(...outcome.warnings);
     if (outcome.reply) {
       reply = outcome.reply;
       // Append-only: the assistant turn joins the transcript, so the next turn's
       // backlog compacts it like any other. Without this the thread would
       // remember only one side of its own conversation.
+      // Nothing is silently dropped — including a citation the model invented.
+      // The filter used to discard malformed ids in silence, and the route then
+      // returned the UNFILTERED list, so the response and the stored row
+      // disagreed about what the answer was based on.
+      const citable = outcome.reply.cited_ids.filter(isUuid);
+      const uncitable = outcome.reply.cited_ids.filter((id) => !isUuid(id));
+      if (uncitable.length > 0) {
+        warnings.push(
+          `assistant cited ${uncitable.length} id(s) that are not artifact ids ` +
+          `(${uncitable.join(", ")}) — dropped from the stored citation chain`,
+        );
+      }
+      const foreign = citable.filter((id) => !outcomeIds.has(id));
+      if (foreign.length > 0) {
+        // `outcome_ids` is a uuid[], so no FK can hold this line: a well-formed
+        // id for another tenant's artifact would store cleanly and read as
+        // provenance. Only what was actually in the window can be cited.
+        warnings.push(
+          `assistant cited ${foreign.join(", ")}, which were not in its window — forged ` +
+          `provenance, dropped`,
+        );
+      }
+      reply.cited_ids = citable.filter((id) => outcomeIds.has(id));
+
       try {
         const row = await appendMessage(db, {
           tenant_id: input.tenant_id,
           thread_id: input.thread_id,
           role: "assistant",
           content: outcome.reply.text,
-          outcome_ids: outcome.reply.cited_ids.filter(isUuid),
+          outcome_ids: reply.cited_ids,
         });
         assistant_message_id = row.id;
       } catch (e) {

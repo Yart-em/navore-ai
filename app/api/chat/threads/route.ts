@@ -19,18 +19,23 @@ export async function GET(req: NextRequest) {
 
   const p = req.nextUrl.searchParams;
   const limitRaw = Number(p.get("limit") ?? "50");
-  const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
+  const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 50, 1), 200);
 
   try {
-    const threads = await listThreads(auth.db, auth.tenantId, {
-      limit,
+    // Over-fetch by one to KNOW whether more exist. Comparing the returned
+    // count against the limit cannot distinguish "exactly a page" from "a page
+    // and more", so a tenant with exactly 3 threads asking for 3 was told its
+    // list was truncated — and there is no cursor to page with, so the rail
+    // reported missing threads that did not exist.
+    const rows = await listThreads(auth.db, auth.tenantId, {
+      limit: limit + 1,
       includeArchived: p.get("include_archived") === "true",
     });
+    const truncated = rows.length > limit;
+    const threads = truncated ? rows.slice(0, limit) : rows;
     return NextResponse.json({
       count: threads.length,
-      // Say when the page is full, so the rail does not present a capped list as
-      // the whole set.
-      truncated: threads.length >= Math.min(Math.max(limit, 1), 200),
+      truncated,
       threads,
     });
   } catch (e) {

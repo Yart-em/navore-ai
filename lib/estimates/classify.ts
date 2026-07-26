@@ -43,28 +43,77 @@ export interface ClassifiedEdit extends FieldEdit {
   confident: boolean;
 }
 
+/*
+ * THE FIELD SETS ARE MATCHED AGAINST LEAF PATHS, NOT TOP-LEVEL KEYS.
+ *
+ * They were written against the legacy v1 `VoyageInput` (`load_port`, `dwt`,
+ * `bunker_price_usd`…), but the Estimate Card sits on voyage-v2, whose blob has
+ * nine opaque top-level keys — `meta, v, m, rows, b, c, t, x, e`. The diff only
+ * ever emitted those, so `classifyEdit` never saw `v.dwt`, it saw `v`. Every
+ * real correction on every real estimate therefore landed as an unrecognised
+ * field: `source_correction`, `confident: false`, and `teachableEdits` filters
+ * on `confident` — so the entire learning loop was silently dead while the tests
+ * (written against v1 names) stayed green.
+ *
+ * Both vocabularies are kept: v2 is what the card sends, v1 is still the shape
+ * the older engine route writes.
+ */
+
 /** Fields that describe the SHIP. Changing one means we had the wrong vessel. */
 const VESSEL_FIELDS = new Set([
+  // v1
   "imo", "vessel", "vessel_name", "vessel_class", "dwt", "draft_m", "beam_m", "loa_m",
   "cons_sea_mt", "cons_port_mt", "speed_laden_kn", "speed_ballast_kn", "gear", "built",
+  // v2 — meta.vessel and the whole of `v` and `m` (speed/consumption matrix)
+  "meta.vessel", "v", "m",
+  "draftDes", "draftAllow", "tpc", "grain", "constants", "fw", "rob",
+  "waterDensity", "epl_kn_max", "cii_required_band",
+  "balKn", "balFo", "ladKn", "ladFo", "portFo", "portMgo", "idleFo",
 ]);
 
 /** Fields that describe THE MARKET, not our voyage. */
 const MARKET_FIELDS = new Set([
-  "freight_rate_usd_mt", "hire_usd_day", "market_level", "target_tce_usd_day",
-  "bunker_price_usd", "war_risk_ap_pct", "commission_pct",
+  // v1
+  "freight_rate_usd_mt", "hire_usd_day", "market_level",
+  "bunker_price_usd", "war_risk_ap_pct",
+  // v2 — bunker prices, the freight/hire levels, and the owner's alternative
+  "b", "b.pFo", "b.pMgo", "pFo", "pMgo",
+  "c.freight", "c.lumpsum", "t.hire", "t.altTce",
 ]);
 
-/** Fields that are how THIS DESK works rather than facts about the deal. */
+/**
+ * Fields that are how THIS DESK works rather than facts about the deal.
+ *
+ * `target_tce_usd_day` moved here from MARKET. A desk's target TCE is what THIS
+ * desk wants to earn — the engine documents it as the input to its own breakeven
+ * — not a read of what the market pays. Treated as a market correction, raising
+ * your own hurdle rate silently moved a cell that prices other desks' deals. The
+ * split was arbitrary too: `target_tce_usd_day_default` was already a preference,
+ * so the same concept taught the market or the profile depending on a suffix.
+ */
 const PREFERENCE_FIELDS = new Set([
-  "target_tce_usd_day_default", "bunkering", "margin_pct", "rounding",
-  "display_unit", "default_speed_mode",
+  "target_tce_usd_day", "target_tce_usd_day_default", "bunkering", "margin_pct",
+  "rounding", "display_unit", "default_speed_mode",
+  // v2
+  "meta.name", "fx_ccy", "t.recvPct", "t.bankDays",
 ]);
 
-/** Fields carrying what we READ from a message — wrong here means we misread. */
+/**
+ * Fields carrying what we READ from a message — wrong here means we misread.
+ *
+ * Commission belongs here, not in MARKET: address commission and brokerage are
+ * TERMS OF THE DEAL, read out of the recap, not an observation of the market.
+ */
 const SOURCE_FIELDS = new Set([
+  // v1
   "load_port", "disch_port", "cargo_qty_mt", "laycan_from", "laycan_to",
-  "stem_qty", "tolerance", "sf", "terms", "load_rate", "disch_rate",
+  "stem_qty", "tolerance", "sf", "terms", "load_rate", "disch_rate", "commission_pct",
+  // v2 — itinerary, commercial terms, hire terms, transit/security, emissions
+  "rows", "c", "t", "x", "e", "meta", "flags",
+  "meta.seat", "meta.trip", "meta.dely", "meta.delyPort", "meta.redelPort",
+  "c.qty", "c.basis", "c.addcom", "c.brokerage", "c.ftax",
+  "addcom", "brokerage", "ftax", "qty", "basis",
+  "canal", "warAp", "crewWar", "guards", "otherSec",
 ]);
 
 /**
@@ -83,10 +132,34 @@ export interface ClassifyOptions {
   wholeRevisionIsScenario?: boolean;
 }
 
-export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): ClassifiedEdit {
-  const base = edit.field.split(/[.[]/)[0];
+/**
+ * The names a path may be recognised by, most specific first.
+ *
+ * `rows[2].port` is tried as `rows[2].port`, `rows.port`, `port`, then `rows`.
+ * Without the array-index fold, every leg of an itinerary would be a distinct
+ * unrecognised field; without the container fallback, a v2 blob whose leaves are
+ * not individually listed would still be classified by the section it sits in
+ * rather than defaulting to a guess.
+ */
+function candidateNames(field: string): string[] {
+  const generic = field.replace(/\[\d+\]/g, "");
+  const leaf = generic.split(".").pop() ?? generic;
+  const root = generic.split(".")[0] ?? generic;
+  const twoDeep = generic.split(".").slice(0, 2).join(".");
+  return [...new Set([field, generic, twoDeep, leaf, root])].filter(Boolean);
+}
 
-  if (opts.wholeRevisionIsScenario || (opts.scenarioFields ?? []).includes(edit.field)) {
+export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): ClassifiedEdit {
+  const names = candidateNames(edit.field);
+  const base = names[1] ?? edit.field;
+
+  // Matched against the SAME candidate names the classes use. Declaring
+  // `b.pFo` a what-if while the diff emitted `b` meant the declaration silently
+  // missed and the desk's explicit "this is exploratory" was recorded as an
+  // asserted, teachable correction — the exact poisoning this class exists to
+  // prevent, reached by using the feature correctly.
+  const declared = new Set(opts.scenarioFields ?? []);
+  if (opts.wholeRevisionIsScenario || names.some((n) => declared.has(n))) {
     return {
       ...edit,
       edit_class: "scenario",
@@ -95,28 +168,28 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
     };
   }
 
-  if (VESSEL_FIELDS.has(base)) {
+  if (names.some((n) => VESSEL_FIELDS.has(n))) {
     return {
       ...edit, edit_class: "vessel_correction",
       reason: `${base} describes the ship, so changing it means we had the wrong vessel or spec`,
       confident: true,
     };
   }
-  if (MARKET_FIELDS.has(base)) {
+  if (names.some((n) => MARKET_FIELDS.has(n))) {
     return {
       ...edit, edit_class: "market_correction",
       reason: `${base} is a market number, so changing it corrects our read of the market`,
       confident: true,
     };
   }
-  if (PREFERENCE_FIELDS.has(base)) {
+  if (names.some((n) => PREFERENCE_FIELDS.has(n))) {
     return {
       ...edit, edit_class: "preference",
       reason: `${base} is how this desk works rather than a fact about the deal`,
       confident: true,
     };
   }
-  if (SOURCE_FIELDS.has(base)) {
+  if (names.some((n) => SOURCE_FIELDS.has(n))) {
     return {
       ...edit, edit_class: "source_correction",
       reason: `${base} came from what we read, so changing it says we misread the source`,
@@ -135,29 +208,92 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
   };
 }
 
-/** Diff two input blobs into typed field edits. Order-stable. */
+/** How deep a nested blob may be walked before it is treated as opaque. */
+const MAX_DEPTH = 12;
+
+/**
+ * Diff two input blobs into typed field edits, to the LEAF. Order-stable.
+ *
+ * Emitting only top-level keys made every v2 edit unclassifiable (see the note
+ * on the field sets). Leaves also make the record honest: `{"v":"…"}` says the
+ * vessel section changed, `{"v.dwt":"…"}` says the deadweight was corrected, and
+ * only the second is something calibration can learn from.
+ *
+ * Arrays are compared whole rather than per-index. In an itinerary, position IS
+ * meaning — inserting a leg shifts every later one — so a positional diff would
+ * report a dozen edits for one insertion.
+ */
 export function diffInputs(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
 ): FieldEdit[] {
-  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   const out: FieldEdit[] = [];
-  for (const k of keys) {
-    const a = before[k];
-    const b = after[k];
-    // Structural compare, so {a:1,b:2} and {b:2,a:1} are not a false edit.
-    if (stable(a) === stable(b)) continue;
-    out.push({ field: k, from: a ?? null, to: b ?? null });
-  }
+  walk(before, after, "", 0, out);
   return out;
 }
 
-function stable(v: unknown): string {
-  if (v === undefined) return "null";
-  if (v === null || typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
+function walk(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  prefix: string,
+  depth: number,
+  out: FieldEdit[],
+): void {
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+  for (const k of keys) {
+    const av = a[k];
+    const bv = b[k];
+    const path = prefix ? `${prefix}.${k}` : k;
+    // Structural compare, so {a:1,b:2} and {b:2,a:1} are not a false edit.
+    if (stable(av) === stable(bv)) continue;
+    const descend =
+      depth < MAX_DEPTH &&
+      isPlainObject(av) && isPlainObject(bv);
+    if (descend) {
+      walk(av as Record<string, unknown>, bv as Record<string, unknown>, path, depth + 1, out);
+    } else {
+      out.push({ field: path, from: av ?? null, to: bv ?? null });
+    }
+  }
+}
+
+const isPlainObject = (v: unknown): boolean =>
+  typeof v === "object" && v !== null && !Array.isArray(v) &&
+  Object.prototype.toString.call(v) === "[object Object]";
+
+/**
+ * A canonical, key-order-independent rendering of a value.
+ *
+ * Every branch here is a miss it used to have. `Object.keys(new Date())` is
+ * empty, so EVERY date serialised to `{}` and a laycan change from August to
+ * December was zero edits; anything with a `toJSON` (Decimal, moment) did the
+ * same. `JSON.stringify(NaN)` is `"null"`, so `null → NaN` and `NaN → Infinity`
+ * were invisible, as was `0 → -0`. And a removed key compared equal to an
+ * explicit `null`, so deleting a field was not an edit.
+ *
+ * The depth cap is a crash guard: this recurses, and a 5,000-deep blob from an
+ * unvalidated request body overflowed the stack into an opaque 500.
+ */
+function stable(v: unknown, depth = 0): string {
+  if (v === undefined) return "\u0000undefined";
+  if (v === null) return "null";
+  if (typeof v === "number") {
+    if (Number.isNaN(v)) return "\u0000NaN";
+    if (!Number.isFinite(v)) return v > 0 ? "\u0000Inf" : "\u0000-Inf";
+    if (Object.is(v, -0)) return "\u0000-0";
+    return String(v);
+  }
+  if (typeof v !== "object") return JSON.stringify(v);
+  if (depth >= MAX_DEPTH) return "\u0000deep";
+  if (v instanceof Date) return `\u0000Date(${v.getTime()})`;
+  const withJson = v as { toJSON?: () => unknown };
+  if (typeof withJson.toJSON === "function") {
+    return `\u0000json(${stable(withJson.toJSON(), depth + 1)})`;
+  }
+  if (Array.isArray(v)) return `[${v.map((x) => stable(x, depth + 1)).join(",")}]`;
   const o = v as Record<string, unknown>;
-  return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stable(o[k])}`).join(",")}}`;
+  return `{${Object.keys(o).sort()
+    .map((k) => `${JSON.stringify(k)}:${stable(o[k], depth + 1)}`).join(",")}}`;
 }
 
 /**

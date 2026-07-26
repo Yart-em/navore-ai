@@ -23,6 +23,11 @@ export async function GET(req: NextRequest) {
   const p = req.nextUrl.searchParams;
   const threadId = p.get("thread_id");
   if (!threadId) return NextResponse.json({ error: "thread_id is required" }, { status: 400 });
+  // A non-uuid reaches Postgres as a cast error and comes back as a 500 quoting
+  // the database. It is a malformed request, and it says so.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)) {
+    return NextResponse.json({ error: "thread_id must be a uuid" }, { status: 400 });
+  }
 
   const afterAt = p.get("after_at");
   const afterId = p.get("after_id");
@@ -35,7 +40,7 @@ export async function GET(req: NextRequest) {
   }
 
   const limitRaw = Number(p.get("limit") ?? "100");
-  const limit = Number.isFinite(limitRaw) ? limitRaw : 100;
+  const limit = Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 100;
 
   try {
     // Ownership before content. loadHistory is tenant-filtered, but an
@@ -44,6 +49,19 @@ export async function GET(req: NextRequest) {
     const thread = await getThread(auth.db, auth.tenantId, threadId);
     if (!thread) {
       return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
+    }
+
+    // Cursor shape is rejected as a 400 here rather than surfacing from the
+    // store as a 500 — it is the caller's input, not a server fault.
+    if (afterAt && afterId) {
+      const okId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(afterId);
+      const okAt = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?$/.test(afterAt);
+      if (!okId || !okAt) {
+        return NextResponse.json(
+          { error: "after_at must be an ISO timestamp and after_id a uuid" },
+          { status: 400 },
+        );
+      }
     }
 
     const [history, state] = await Promise.all([

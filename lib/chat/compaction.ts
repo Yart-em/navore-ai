@@ -160,6 +160,11 @@ function sourceFor(role: string): StateSource {
 }
 
 export function extractFromMessage(threadId: string, msg: ChatMessage): ExtractedItems {
+  // The single point of truth for the rule above: no role but the desk's can
+  // create an obligation, whoever calls this.
+  if (msg.role !== "user") {
+    return { constraints: [], decisions: [], commitments: [], entities: [], open_questions: [] };
+  }
   const out: ExtractedItems = {
     constraints: [], decisions: [], commitments: [], open_questions: [], entities: [],
   };
@@ -588,7 +593,25 @@ export function compactThread(
 ): CompactionResult {
   let next: ThreadState = { ...state };
 
-  for (const msg of turns) {
+  // ONLY the desk's turns become obligations.
+  //
+  // Extraction ran on every role, so the assistant's own prose was folded into
+  // append-only state: a summarising "we go with the Alpha at 14,500" became a
+  // permanent DECISION, a hedge became a permanent CONSTRAINT, and every
+  // question it asked became an open_question nothing ever closes — all tagged
+  // `extracted`, indistinguishable from the desk's own. A hallucination then
+  // outlived the turn that made it, in a neverDrop layer, removable only by
+  // hand. Obligations come from the people in the conversation; the assistant
+  // proposes, and its proposals live in the transcript, not in the record of
+  // what was agreed.
+  //
+  // Excluded from conservation for the same reason: conservation exists so the
+  // DESK's words are never silently dropped, and pinning assistant prose that
+  // by design folds into nothing would fill the pin store with the model's own
+  // output.
+  const foldable = turns.filter((t) => t.role === "user");
+
+  for (const msg of foldable) {
     const items = extractFromMessage(state.thread_id, msg);
     next = {
       ...next,
@@ -600,7 +623,7 @@ export function compactThread(
     };
   }
 
-  const report = conservationCheck(turns, next, artifacts, state.thread_id);
+  const report = conservationCheck(foldable, next, artifacts, state.thread_id);
 
   // The cursor advances over EVERY turn examined in this batch, and turns that
   // failed conservation are pinned instead of blocking it.

@@ -48,9 +48,42 @@ create table if not exists estimate_revisions (
   created_by          uuid references users(id),
   /** ui_card | api | worker — where the edit came from. */
   source              text not null default 'ui_card',
+
+  /**
+   * The desk asserts these edits are real, and only then may they teach.
+   *
+   * This was computed in the route, returned in the JSON response and never
+   * stored — so the response carried an array named `teachable` that read
+   * exactly like persisted state and was pure ephemera, and no consumer could
+   * ever tell a reviewed correction from an unreviewed guess.
+   */
+  confirmed           boolean not null default false,
+
+  /**
+   * A misclassification has to be retractable.
+   *
+   * The chain is append-only so a wrong `market_correction` cannot be edited
+   * away — and with no retraction column it could not be contradicted either,
+   * which made it permanent and uncontradictable ground truth. Retracting sets
+   * these two fields and nothing else (see the immutability trigger); the row
+   * itself, and the fact it was once asserted, stay in the history.
+   */
+  retracted_at        timestamptz,
+  retracted_by        uuid references users(id),
+  retraction_reason   text,
+
   created_at          timestamptz not null default now(),
 
-  unique (estimate_id, revision_no)
+  unique (estimate_id, revision_no),
+  /**
+   * No forks. One child per parent, enforced by the database rather than by the
+   * one client that currently happens to append correctly.
+   */
+  unique (parent_revision_id),
+  constraint estimate_revisions_source_ck
+    check (source in ('ui_card', 'api', 'worker')),
+  constraint estimate_revisions_retraction_ck
+    check ((retracted_at is null) = (retraction_reason is null))
 );
 
 create index if not exists estimate_revisions_estimate_idx
@@ -60,7 +93,28 @@ create index if not exists estimate_revisions_parent_idx
 
 alter table estimate_revisions enable row level security;
 drop policy if exists tenant_isolation on estimate_revisions;
-create policy tenant_isolation on estimate_revisions using (tenant_id = current_tenant_id());
+
+/**
+ * READ through RLS; WRITE only through the service role.
+ *
+ * A `for all` policy with only `using` is reused as `with check` on insert, so
+ * the sole condition on a write was `tenant_id = current_tenant_id()` — and
+ * without an explicit revoke, `authenticated` holds table-wide DML (the same
+ * trap 0011 documents). A desk could therefore POST straight to PostgREST with
+ * hand-written `edited_fields` and `edit_classes`: labelling a real market
+ * correction a `scenario`, or a what-if a `market_correction`, with arbitrary
+ * `revision_no`, `source`, `created_by` and `confirmed`. The classifier is
+ * advisory, so nothing else was holding this line, and the immutability trigger
+ * made every forged row permanent.
+ *
+ * Reads stay RLS-scoped; the append path runs server-side, where the
+ * classification is actually computed.
+ */
+create policy tenant_isolation on estimate_revisions
+  for select using (tenant_id = current_tenant_id());
+
+revoke insert, update, delete on estimate_revisions from anon, authenticated;
+grant select on estimate_revisions to anon, authenticated;
 
 /**
  * The chain is IMMUTABLE: revisions may be appended, never rewritten.
@@ -84,8 +138,31 @@ returns trigger
 language plpgsql
 as $$
 begin
+  -- Retraction is the ONE permitted update, and only in one direction. Every
+  -- other column must be byte-identical, so "retract" cannot be used as a
+  -- disguised rewrite of the inputs, the classes or the confirmation.
+  if old.retracted_at is null and new.retracted_at is not null
+     and new.tenant_id          is not distinct from old.tenant_id
+     and new.estimate_id        is not distinct from old.estimate_id
+     and new.parent_revision_id is not distinct from old.parent_revision_id
+     and new.revision_no        is not distinct from old.revision_no
+     and new.inputs             is not distinct from old.inputs
+     and new.outputs            is not distinct from old.outputs
+     and new.edited_fields      is not distinct from old.edited_fields
+     and new.edit_classes       is not distinct from old.edit_classes
+     and new.engine_version     is not distinct from old.engine_version
+     and new.graph_version      is not distinct from old.graph_version
+     and new.created_by         is not distinct from old.created_by
+     and new.source             is not distinct from old.source
+     and new.confirmed          is not distinct from old.confirmed
+     and new.created_at         is not distinct from old.created_at
+  then
+    return new;
+  end if;
+
   raise exception
-    'estimate_revisions is append-only: revision % of estimate % cannot be modified',
+    'estimate_revisions is append-only: revision % of estimate % cannot be modified '
+    '(a misclassification is retracted, never rewritten)',
     old.revision_no, old.estimate_id
     using errcode = 'check_violation';
 end;
@@ -111,6 +188,22 @@ as $$
 declare
   p record;
 begin
+  -- The estimate itself must belong to the inserting tenant.
+  --
+  -- The route checks this; the DATABASE did not, and FK validation bypasses
+  -- RLS, so tenant A could insert (estimate_id = B's estimate, tenant_id = A,
+  -- revision_no = 0). The row is invisible to B, but `unique (estimate_id,
+  -- revision_no)` is GLOBAL — so B could then never create revision 0 on their
+  -- own estimate and would get a permanent conflict against a chain that reads
+  -- as empty. It doubled as an existence oracle for estimate ids.
+  if not exists (
+    select 1 from estimates
+    where id = new.estimate_id and tenant_id = new.tenant_id
+  ) then
+    raise exception 'estimate % does not belong to tenant %', new.estimate_id, new.tenant_id
+      using errcode = 'check_violation';
+  end if;
+
   if new.parent_revision_id is null then
     if new.revision_no <> 0 then
       raise exception 'revision % has no parent; only revision 0 may be parentless', new.revision_no
@@ -131,9 +224,15 @@ begin
       'parent revision % belongs to a different estimate or tenant', new.parent_revision_id
       using errcode = 'check_violation';
   end if;
-  if new.revision_no <= p.revision_no then
+  -- The IMMEDIATE successor, not merely a later one. `>` allowed (rev 1, parent
+  -- rev 0) and (rev 2, parent rev 0) to both insert cleanly: `loadChain` orders
+  -- by revision_no and renders that as linear, so the ribbon showed rev 1 → rev
+  -- 2 as consecutive when rev 2 never saw rev 1 — exactly the fork this file
+  -- claims to prevent.
+  if new.revision_no <> p.revision_no + 1 then
     raise exception
-      'revision % must come after its parent %', new.revision_no, p.revision_no
+      'revision % must be the immediate successor of its parent %',
+      new.revision_no, p.revision_no
       using errcode = 'check_violation';
   end if;
   return new;

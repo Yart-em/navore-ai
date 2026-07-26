@@ -161,6 +161,18 @@ export function renderStateUnits(state: ThreadState): Unit[] {
  * overflow behaviour here is dropping oldest whole turns.
  */
 export function renderTurnUnits(turns: ChatMessage[], unconservedIds: Set<string> = new Set()): Unit[] {
+  // Recency is measured in EXCHANGES, not messages: a desk turn and the reply
+  // to it share a band, and inside a band the desk comes first. Ranking by
+  // message index instead made the assistant's turn strictly newer than the
+  // question it answered, every time — so under budget pressure the window kept
+  // the model's own prose and dropped the words it was responding to, and a
+  // long thread drifted toward being fed its own output.
+  let band = 0;
+  const bands = turns.map((t) => {
+    if (t.role === "user") band += 1;
+    return band;
+  });
+
   return turns.map((t, i) => {
     const speaker = t.role === "user" ? "USER" : "ASSISTANT";
     const full = `${speaker}: ${t.content}`;
@@ -175,7 +187,14 @@ export function renderTurnUnits(turns: ChatMessage[], unconservedIds: Set<string
     return {
       id: t.id,
       kind: unconserved ? "unconserved turn" : "turn",
-      weight: unconserved ? 1_000_000 + i : i, // later index = more recent
+      // Recency ranks turns, but at equal recency the DESK outranks the model.
+      //
+      // The transcript alternates and the newest message is always the
+      // assistant's, so a pure-recency order admitted a4 > u4 > a3 > u3: under
+      // pressure the window kept the model's own prose and dropped the words it
+      // was answering. A conversation fed mostly its own output drifts, and the
+      // half worth keeping is the half we did not write.
+      weight: (unconserved ? 1_000_000 : 0) + bands[i] * 2 + (t.role === "user" ? 1 : 0),
       seq: i,
       forms: {
         full,

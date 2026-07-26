@@ -27,8 +27,8 @@ export interface RevisionRow {
 }
 
 export class RevisionConflictError extends Error {
-  constructor(estimateId: string) {
-    super(`estimate ${estimateId} gained a revision since this one was based — reload and re-apply`);
+  constructor(estimateId: string, detail?: string) {
+    super(detail ?? `estimate ${estimateId} gained a revision since this one was based — reload and re-apply`);
     this.name = "RevisionConflictError";
   }
 }
@@ -58,8 +58,19 @@ export interface AppendInput {
   graph_version?: string | null;
   created_by?: string | null;
   source?: string;
-  /** The revision this edit was made against — the optimistic-concurrency key. */
+  /**
+   * The revision this edit was made against — the optimistic-concurrency key.
+   *
+   * REQUIRED for any append onto a non-empty chain. It was optional, and the
+   * route defaulted it to null, so the guard below short-circuited and the
+   * append silently re-parented onto whatever the head had become. See the note
+   * on `appendRevision`.
+   */
   based_on_revision_no?: number | null;
+  /**
+   * The desk asserts these edits are real. Only then do they reach calibration.
+   */
+  confirmed?: boolean;
   classify?: ClassifyOptions;
 }
 
@@ -70,21 +81,101 @@ export interface AppendInput {
  * must match it. Two desks editing the same card would otherwise each append off
  * the same parent and the "chain" would fork — after which the diff ribbon shows
  * one branch and the other desk's edit is invisible without ever having failed.
+ *
+ * THE CHECK IS NOW MANDATORY, not opt-in. While it was optional an omitted key
+ * did not merely skip the check, it FABRICATED EVIDENCE: desk A corrects bunkers
+ * 620 → 700, desk B (still looking at the pre-A card) fixes only a port and
+ * posts, and the diff runs against A's head. The result is a `market_correction`
+ * from 700 back to 620 that no human made — `confident: true`, therefore
+ * teachable the moment anyone confirms, and by design it moves a cell that
+ * prices other desks' deals. A's edit is reverted in the same breath.
  */
 export async function appendRevision(
   db: SupabaseClient,
   input: AppendInput,
 ): Promise<{ revision: RevisionRow; classified: ClassifiedEdit[]; teachable: ClassifiedEdit[] }> {
-  const chain = await loadChain(db, input.tenant_id, input.estimate_id);
+  let chain = await loadChain(db, input.tenant_id, input.estimate_id);
+  let justSeeded = false;
+
+  // SEED REVISION 0 FROM THE ESTIMATE ITSELF.
+  //
+  // Nothing else writes to this table, and neither engine route creates a
+  // revision — so the first POST from the card was creating revision 0 out of
+  // the desk's ALREADY-EDITED inputs, with `edited_fields: []`. The AI's
+  // original never entered the chain, which means the AI-vs-desk delta, the
+  // single most valuable correction signal the feature exists to capture, was
+  // discarded on every estimate at exactly the moment it was made.
+  if (chain.length === 0) {
+    const { data: original, error: origErr } = await db
+      .from("estimates")
+      // Exactly the columns `estimates` HAS (0001): there is no graph_version
+      // on that table, and naming one makes PostgREST reject the whole select —
+      // which would have thrown on the first POST for every estimate and killed
+      // the feature outright.
+      .select("inputs, outputs, engine_version")
+      .eq("id", input.estimate_id)
+      .eq("tenant_id", input.tenant_id)
+      .maybeSingle();
+    if (origErr) throw new Error(`appendRevision could not read the estimate: ${origErr.message}`);
+
+    if (original) {
+      const seeded = await insertRevision(db, {
+        tenant_id: input.tenant_id,
+        estimate_id: input.estimate_id,
+        parent_revision_id: null,
+        revision_no: 0,
+        inputs: (original.inputs as Record<string, unknown>) ?? {},
+        outputs: (original.outputs as Record<string, unknown>) ?? {},
+        edited_fields: [],
+        edit_classes: Object.create(null) as Record<string, unknown>,
+        engine_version: (original.engine_version as string | null) ?? null,
+        // The estimate row does not record one; the desk's own revision does.
+        graph_version: null,
+        created_by: null,
+        // Revision 0 is what the engine produced, not what a desk typed.
+        source: "api",
+        confirmed: false,
+      });
+      chain = [seeded];
+      justSeeded = true;
+    }
+  }
+
   const parent = chain.length > 0 ? chain[chain.length - 1] : null;
 
-  if (
+  // The basis check does not apply to the revision we just seeded: the caller
+  // could not have named a revision that did not exist when they loaded the
+  // card. Anything they DID name must still match.
+  // Tracked explicitly rather than inferred from the row: a real chain whose
+  // only revision happens to have come from the API would otherwise look
+  // identical to one seeded a microsecond ago, and would skip the check.
+  const skipBasisCheck = justSeeded &&
+    (input.based_on_revision_no === undefined || input.based_on_revision_no === null);
+
+  if (parent !== null && !skipBasisCheck) {
+    const basis = input.based_on_revision_no;
+    if (typeof basis !== "number" || !Number.isInteger(basis)) {
+      throw new RevisionConflictError(
+        input.estimate_id,
+        `this estimate is at revision ${parent.revision_no}; say which revision you edited ` +
+        `(based_on_revision_no) so an edit made against an older card cannot silently ` +
+        `overwrite a newer one`,
+      );
+    }
+    if (basis !== parent.revision_no) throw new RevisionConflictError(input.estimate_id);
+  } else if (
     input.based_on_revision_no !== undefined &&
     input.based_on_revision_no !== null &&
-    parent !== null &&
-    input.based_on_revision_no !== parent.revision_no
+    input.based_on_revision_no !== 0
   ) {
-    throw new RevisionConflictError(input.estimate_id);
+    // An empty chain and a caller who thinks they edited revision 7 disagree
+    // about which estimate this is. Ignoring that wrote revision 0 for a request
+    // that believed it was appending to a history.
+    throw new RevisionConflictError(
+      input.estimate_id,
+      `no revisions exist for this estimate, but the edit claims to be based on ` +
+      `revision ${input.based_on_revision_no}`,
+    );
   }
 
   // Revision 0 is the AI original and has nothing to diff against.
@@ -92,40 +183,58 @@ export async function appendRevision(
     ? diffInputs(parent.inputs ?? {}, input.inputs).map((e) => classifyEdit(e, input.classify ?? {}))
     : [];
 
-  const edit_classes: Record<string, string> = {};
-  for (const e of classified) edit_classes[e.field] = e.edit_class;
+  // Object.create(null): a field literally named `__proto__` hits
+  // Object.prototype's setter on a normal object literal, so it was classified
+  // into `edited_fields` and then vanished from `edit_classes` without a word.
+  //
+  // The value carries `confident` too. `edit_classes` is the column whose
+  // comment IS the taxonomy, so it is what a downstream consumer reads — and it
+  // recorded a low-confidence guess in exactly the same shape as an asserted
+  // correction, which is the difference `teachableEdits` turns on.
+  const edit_classes = Object.create(null) as Record<string, unknown>;
+  for (const e of classified) {
+    edit_classes[e.field] = { class: e.edit_class, confident: e.confident };
+  }
 
+  const revision = await insertRevision(db, {
+    tenant_id: input.tenant_id,
+    estimate_id: input.estimate_id,
+    parent_revision_id: parent?.id ?? null,
+    revision_no: parent ? parent.revision_no + 1 : 0,
+    inputs: input.inputs,
+    outputs: input.outputs,
+    edited_fields: classified,
+    edit_classes,
+    engine_version: input.engine_version ?? null,
+    graph_version: input.graph_version ?? null,
+    created_by: input.created_by ?? null,
+    source: input.source ?? "ui_card",
+    confirmed: input.confirmed === true,
+  });
+
+  return {
+    revision,
+    classified,
+    // `false` was hardcoded, so this was always `[]` — the route then recomputed
+    // it from the request body and returned it in JSON only. The confirmation
+    // now travels with the row it applies to, and the value returned is the
+    // value stored.
+    teachable: teachableEdits(classified, input.confirmed === true),
+  };
+}
+
+/** The one insert path, so revision 0 and every later revision agree on shape. */
+async function insertRevision(
+  db: SupabaseClient,
+  row: Record<string, unknown>,
+): Promise<RevisionRow> {
   const { data, error } = await db
-    .from("estimate_revisions")
-    .insert({
-      tenant_id: input.tenant_id,
-      estimate_id: input.estimate_id,
-      parent_revision_id: parent?.id ?? null,
-      revision_no: parent ? parent.revision_no + 1 : 0,
-      inputs: input.inputs,
-      outputs: input.outputs,
-      edited_fields: classified,
-      edit_classes,
-      engine_version: input.engine_version ?? null,
-      graph_version: input.graph_version ?? null,
-      created_by: input.created_by ?? null,
-      source: input.source ?? "ui_card",
-    })
-    .select("*")
-    .single();
-
+    .from("estimate_revisions").insert(row).select("*").single();
   if (error) {
     // The unique (estimate_id, revision_no) lost a race — someone appended
     // between our read and our write. Same conflict, different detector.
-    if (error.code === "23505") throw new RevisionConflictError(input.estimate_id);
+    if (error.code === "23505") throw new RevisionConflictError(row.estimate_id as string);
     throw new Error(`appendRevision failed: ${error.message}`);
   }
-
-  return {
-    revision: data as RevisionRow,
-    classified,
-    // Nothing is teachable until the desk confirms; the API exposes the
-    // confirmation separately so an unreviewed guess never reaches calibration.
-    teachable: teachableEdits(classified, false),
-  };
+  return data as RevisionRow;
 }

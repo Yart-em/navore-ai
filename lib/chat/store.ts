@@ -84,7 +84,10 @@ export async function listThreads(
   tenantId: string,
   opts: { limit?: number; includeArchived?: boolean } = {},
 ): Promise<ThreadRow[]> {
-  const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+  // 201, not 200: the caller over-fetches by one to detect truncation, and a
+  // hard 200 cap would swallow that probe at exactly the page size the rail
+  // asks for — reporting "no more threads" precisely when there are.
+  const limit = Math.min(Math.max(Math.floor(opts.limit ?? 50), 1), 201);
   let q = db
     .from("chat_threads")
     .select("*")
@@ -105,13 +108,24 @@ export async function listThreads(
  * message sharing a timestamp with another cannot be skipped by the pager the
  * way a naive `created_at >` cursor would skip it.
  */
+/** The only two shapes a keyset cursor may have. Anything else is an attack. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})?$/;
+
+function assertCursor(c: TurnCursor): void {
+  if (!UUID_RE.test(c.id)) throw new Error("cursor id must be a uuid");
+  if (!TIMESTAMP_RE.test(c.created_at)) throw new Error("cursor created_at must be an ISO timestamp");
+}
+
 export async function loadHistory(
   db: Db,
   tenantId: string,
   threadId: string,
   opts: { limit?: number; after?: TurnCursor | null } = {},
 ): Promise<{ messages: ChatMessage[]; next: TurnCursor | null; truncated: boolean }> {
-  const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
+  // Floored: PostgREST passes a fractional limit to Postgres, which rejects it,
+  // so `?limit=2.5` became a 500 with a raw database message.
+  const limit = Math.min(Math.max(Math.floor(opts.limit ?? 100), 1), 500);
   let q = db
     .from("chat_messages")
     .select("id, thread_id, role, content, outcome_ids, created_at")
@@ -121,6 +135,15 @@ export async function loadHistory(
     .order("id", { ascending: true })
     .limit(limit + 1);
   if (opts.after) {
+    // The cursor is INTERPOLATED into a PostgREST filter expression, so it is
+    // validated here rather than trusted. An `after_id` of
+    //   `<uuid>),or(created_at.not.is.null`
+    // closes the `and(` and appends an always-true disjunct — the wrapper
+    // supplies the final paren, so the expression stays balanced and the cursor
+    // is simply defeated, paging from row 1 forever. Tenant and thread are
+    // separate AND'ed params so this could not cross either, but a pager that
+    // silently restarts is an infinite scroll and a duplicated transcript.
+    assertCursor(opts.after);
     q = q.or(
       `created_at.gt.${opts.after.created_at},` +
       `and(created_at.eq.${opts.after.created_at},id.gt.${opts.after.id})`,
