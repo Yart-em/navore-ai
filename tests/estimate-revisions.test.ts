@@ -144,7 +144,8 @@ const v2 = () => ({
   meta: { name: "Santos RC", vessel: "MV ALPHA", seat: "owner", trip: "tct", dely: "dop",
           delyPort: "BRSSZ", redelPort: "CNSHA" },
   v: { dwt: 63000, draftDes: 13.3, tpc: 62, grain: 2800000, sf: 48, constants: 400, fw: 300, rob: 200 },
-  m: { balKn: 12.5, balFo: 22, ladKn: 12, ladFo: 26 },
+  flags: { v: { value: 63000, source: "sourced" } } as Record<string, unknown>,
+  m: { balKnF: 12.5, balFoF: 22, ladKnF: 12, ladFoF: 26, portWorkFo: 5, portIdleFo: 2 },
   rows: [{ port: "BRSSZ", fn: "load" }, { port: "CNSHA", fn: "disch" }],
   b: { pFo: 620, pMgo: 890 },
   c: { qty: 60000, basis: "per_mt", freight: 24.5, lumpsum: 0, addcom: 3.75, brokerage: 1.25, ftax: 0 },
@@ -179,7 +180,10 @@ test("every v2 section classifies confidently — no section is a guess", () => 
     [(b) => { b.c.addcom = 2.5; }, "c.addcom", "source_correction"],
     [(b) => { b.meta.delyPort = "BRIGI"; }, "meta.delyPort", "source_correction"],
     [(b) => { b.rows[0].port = "BRIGI"; }, "rows", "source_correction"],
-    [(b) => { b.m.ladKn = 13; }, "m.ladKn", "vessel_correction"],
+    [(b) => { b.m.ladKnF = 13; }, "m.ladKnF", "vessel_correction"],
+    [(b) => { b.v.sf = 45; }, "v.sf", "source_correction"],
+    [(b) => { b.e.eua = 95; }, "e.eua", "market_correction"],
+    [(b) => { b.x.warAp = 25000; }, "x.warAp", "market_correction"],
     [(b) => { b.x.canal = 90000; }, "x.canal", "source_correction"],
   ];
   for (const [mutate, field, want] of cases) {
@@ -260,4 +264,29 @@ test("a field named __proto__ is classified and does not vanish", () => {
   const classes = Object.create(null) as Record<string, unknown>;
   classes[c.field] = { class: c.edit_class, confident: c.confident };
   assert.equal(Object.keys(classes).length, 1, "a normal object literal silently drops this key");
+});
+
+test("a provenance flag is not a market or vessel correction", () => {
+  // `flags` is keyed by SECTION LETTER, so the leaf of `flags.b` is `b` — the
+  // bunker section. Matching leaves before parents made "the desk marked the
+  // bunker family user-supplied" a confident, teachable market_correction
+  // carrying a provenance object as its new value, into the class that moves a
+  // cell pricing other desks' deals.
+  for (const [path, want] of [
+    ["flags.b", "source_correction"],
+    ["flags.v", "source_correction"],
+    ["flags.m", "source_correction"],
+  ] as const) {
+    assert.equal(classifyEdit({ field: path, from: null, to: { source: "user" } }).edit_class, want,
+      `${path} must not be classified by its section letter`);
+  }
+});
+
+test("an explicit null and an absent key are not a change", () => {
+  // v2 carries optional fields as explicit nulls, so this emitted an edit whose
+  // `from` and `to` were BOTH null — confident, teachable, and written to
+  // corrections as an assertion that nothing changed.
+  assert.deepEqual(diffInputs({ b: { pMgo: null } }, { b: {} }), []);
+  assert.deepEqual(diffInputs({ b: {} }, { b: { pMgo: null } }), []);
+  assert.equal(diffInputs({ b: { pMgo: 890 } }, { b: {} }).length, 1, "a real value going away IS a change");
 });

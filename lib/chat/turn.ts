@@ -389,7 +389,14 @@ export async function runTurn(
     // One invention became permanent truth on the second turn. The model's own
     // output is not evidence for the model's own claims; only the desk's words
     // and the deterministic artifacts are.
-    const selfAuthored = tail.filter((t) => t.role === "assistant").map((t) => t.content);
+    // EVERY assistant turn in the window, not just the tail. A pinned or
+    // kept-verbatim reply from an older build is rendered into the context too,
+    // and subtracting only the tail left it able to certify its own figures.
+    // Prefixed exactly as the window renders it, so the subtraction removes the
+    // model's own line and cannot erase the identical words from a desk turn.
+    const selfAuthored = verbatim
+      .filter((t) => t.role === "assistant")
+      .map((t) => `ASSISTANT: ${t.content}`);
     const outcome = await generateReply(context.prompt, { selfAuthored });
     warnings.push(...outcome.warnings);
     if (outcome.reply) {
@@ -404,9 +411,13 @@ export async function runTurn(
       const citable = outcome.reply.cited_ids.filter(isUuid);
       const uncitable = outcome.reply.cited_ids.filter((id) => !isUuid(id));
       if (uncitable.length > 0) {
+        // Not alarming: state items and retrieved units are rendered into the
+        // window with their own id forms (`[c_a1b2…]`, `[kind id]`), so citing
+        // one is correct behaviour — it simply is not a stage outcome, and
+        // `outcome_ids` is a uuid[] that can only hold stage outcomes.
         warnings.push(
-          `assistant cited ${uncitable.length} id(s) that are not artifact ids ` +
-          `(${uncitable.join(", ")}) — dropped from the stored citation chain`,
+          `assistant cited ${uncitable.join(", ")}, which are not stage-outcome ids — kept in ` +
+          `the reply, not added to the stored citation chain`,
         );
       }
       const foreign = citable.filter((id) => !outcomeIds.has(id));

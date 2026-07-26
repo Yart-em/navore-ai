@@ -53,6 +53,11 @@ export async function POST(req: NextRequest) {
   if (!threadId || !message) {
     return NextResponse.json({ error: "thread_id and message are required" }, { status: 400 });
   }
+  // A malformed id reaches Postgres as a cast error and returns a 500 quoting
+  // the database; it is a bad request, and it says so.
+  if (threadId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)) {
+    return NextResponse.json({ error: "thread_id must be a uuid" }, { status: 400 });
+  }
   // Reject rather than truncate. Every downstream pass (sentence splitting,
   // extraction, the conservation scan) is at best linear in length, and
   // silently cutting the message is precisely the half-cut-data failure the

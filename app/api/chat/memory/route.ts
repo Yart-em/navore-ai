@@ -62,6 +62,9 @@ export async function GET(req: NextRequest) {
 
   const threadId = req.nextUrl.searchParams.get("thread_id");
   if (!threadId) return NextResponse.json({ error: "thread_id is required" }, { status: 400 });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)) {
+    return NextResponse.json({ error: "thread_id must be a uuid" }, { status: 400 });
+  }
 
   try {
     const thread = await getThread(auth.db, auth.tenantId, threadId);

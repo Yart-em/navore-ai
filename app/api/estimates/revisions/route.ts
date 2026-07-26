@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
-import { appendRevision, loadChain, RevisionConflictError } from "@/lib/estimates/revisions";
+import {
+  appendRevision, countChain, loadChain, loadRevisionNo, RevisionConflictError,
+} from "@/lib/estimates/revisions";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -56,19 +58,30 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "estimate not found for this tenant" }, { status: 404 });
     }
 
-    // Bounded, and it says when it truncated. A long-lived card's chain has no
-    // natural ceiling, and an unbounded read is a slow page that quietly gets
-    // slower.
-    const full = await loadChain(auth.db, auth.tenantId, estimateId);
-    const truncated = full.length > MAX_CHAIN;
-    // Keep the TAIL: the head is the card, and the ribbon reads backwards from
-    // it. Truncating the recent end would hide the edit the desk just made.
-    const chain = truncated ? full.slice(full.length - MAX_CHAIN) : full;
+    // Bounded in the QUERY, and it says when it truncated.
+    //
+    // Keeps the TAIL — the head is what the card renders and the ribbon reads
+    // backwards from it — but always carries revision 0 as well, because that
+    // is the AI original, and the AI-vs-desk delta is the whole reason the
+    // chain is seeded from the estimate in the first place. Dropping it to save
+    // rows would discard the most valuable revision in the chain.
+    const [total, tail] = await Promise.all([
+      countChain(auth.db, auth.tenantId, estimateId),
+      loadChain(auth.db, auth.tenantId, estimateId, { last: MAX_CHAIN }),
+    ]);
+    const truncated = total > tail.length;
+    const original = truncated && tail.every((r) => r.revision_no !== 0)
+      ? await loadRevisionNo(auth.db, auth.tenantId, estimateId, 0)
+      : null;
+    const chain = original ? [original, ...tail] : tail;
     return NextResponse.json({
       estimate_id: estimateId,
       count: chain.length,
-      total: full.length,
+      total,
       truncated,
+      // The ribbon is not contiguous when this is set: revision 0 is present,
+      // then a gap, then the tail.
+      ...(original ? { gap_after_revision_no: 0 } : {}),
       // The head is what the card renders; everything before it is the ribbon.
       head_revision_no: chain.length > 0 ? chain[chain.length - 1].revision_no : null,
       revisions: chain,
@@ -250,12 +263,25 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "revision is already retracted" }, { status: 409 });
     }
 
+    // `.is("retracted_at", null)` on the UPDATE, not only in the pre-check.
+    //
+    // Two concurrent retractions both passed the read above; the second reached
+    // the immutability trigger with `old.retracted_at` already set, fell out of
+    // the retraction branch, and raised "cannot be modified" — surfacing as a
+    // 500 rather than the 409 the pre-check exists to give. `maybeSingle` so
+    // losing the race is zero rows, not an error.
     const { data, error } = await supabaseAdmin()
       .from("estimate_revisions")
       .update({ retracted_at: new Date().toISOString(), retraction_reason: reason })
-      .eq("id", revisionId).eq("tenant_id", auth.tenantId)
-      .select("*").single();
+      .eq("id", revisionId).eq("tenant_id", auth.tenantId).is("retracted_at", null)
+      .select("*").maybeSingle();
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!data) {
+      return NextResponse.json(
+        { error: "revision was retracted by someone else first", retryable: false },
+        { status: 409 },
+      );
+    }
 
     // What was already taught is withdrawn too, or retraction would only change
     // what the ribbon shows while calibration kept consuming the same rows.

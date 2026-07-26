@@ -107,10 +107,19 @@ export function topN(counts: Map<string, number>, min: number, max: number): Lan
  * evidence than guessing from free text, and it is already typed and stored.
  */
 export function vocabularyFromCorrections(
-  corrections: { field: string | null; old_value: unknown; new_value: unknown }[],
+  corrections: { field: string | null; old_value: unknown; new_value: unknown; source?: string | null }[],
 ): Record<string, string> {
   const vocab: Record<string, string> = {};
   for (const c of corrections) {
+    // VOCABULARY COMES FROM WHAT THE DESK TYPED, not from every correction row.
+    //
+    // Estimate-card edits also land in `corrections`, and they are field VALUE
+    // changes, not terminology: a seat correction owner→charterer would teach
+    // this desk that "charterer" is its shorthand for "owner", and a delivery
+    // basis fix would teach that "dop" means "aps". Those then rewrite future
+    // extractions. A structured edit to a typed field is a data fix by
+    // construction, whatever its values look like.
+    if (typeof c.source === "string" && c.source.startsWith("estimate_")) continue;
     const from = typeof c.old_value === "string" ? c.old_value.trim() : null;
     const to = typeof c.new_value === "string" ? c.new_value.trim() : null;
     if (!from || !to || from.toLowerCase() === to.toLowerCase()) continue;
@@ -267,8 +276,15 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
 
     const { data: corrections, error: corrErr } = await db
       .from("corrections")
-      .select("field, old_value, new_value")
+      .select("field, old_value, new_value, source")
       .eq("tenant_id", tenantId)
+      // Estimate-card edits are excluded IN THE QUERY, not just in the reader.
+      // One confirmed revision writes a row per teachable field, so within a
+      // most-recent-500 window they would crowd out the desk's actual "this is
+      // wrong" taps — the profile would be derived mostly from structured field
+      // edits that carry no terminology at all. `source is null` keeps the
+      // pre-existing rows, which predate the column being set.
+      .or("source.is.null,source.not.like.estimate_*")
       .order("created_at", { ascending: false })
       .limit(MAX_CORRECTIONS);
     if (corrErr) stats.warnings.push(`corrections ${tenantId}: ${corrErr.message}`);

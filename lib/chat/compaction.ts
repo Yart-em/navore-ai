@@ -692,8 +692,21 @@ export function releasePins(
   artifacts: StageOutcome[] = [],
 ): { state: ThreadState; released: string[] } {
   if (pinnedTurns.length === 0) return { state, released: [] };
-  const report = conservationCheck(pinnedTurns, state, artifacts, state.thread_id);
-  const released = report.folded_message_ids;
+
+  // Assistant turns pinned by an EARLIER build are released unconditionally.
+  //
+  // They were pinned because conservation could not fold their phrasing; now
+  // that the model's prose deliberately produces no state items, they can never
+  // be conserved, so they were stuck forever — reloaded every turn, weighted
+  // above every desk turn as "unconserved", and (being outside the tail) not
+  // subtracted from the context, so a pinned invention could still certify
+  // itself. Nothing is lost by releasing them: they are not obligations, and
+  // the transcript still holds them.
+  const stale = pinnedTurns.filter((t) => t.role !== "user").map((t) => t.id);
+  const foldable = pinnedTurns.filter((t) => t.role === "user");
+
+  const report = conservationCheck(foldable, state, artifacts, state.thread_id);
+  const released = [...new Set([...stale, ...report.folded_message_ids])];
   if (released.length === 0) return { state, released };
   const releasedSet = new Set(released);
   return {

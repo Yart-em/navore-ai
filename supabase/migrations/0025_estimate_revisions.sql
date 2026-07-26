@@ -1,6 +1,6 @@
--- 0023: estimate revisions — the immutable edit chain behind the Estimate Card.
+-- 0025: estimate revisions — the immutable edit chain behind the Estimate Card.
 --
--- Was reserved as 0022, renumbered to 0023: `kimi` shipped 0022_signals_backtest first and theirs was already committed. Renaming an uncommitted file is cheaper than making a committed one move. Assigned here because the load-bearing
+-- Was reserved as 0022, renumbered to 0025 (0022 and 0023 were both taken by other sessions): `kimi` shipped 0022_signals_backtest first and theirs was already committed. Renaming an uncommitted file is cheaper than making a committed one move. Assigned here because the load-bearing
 -- half is a MEMORY AND CORRECTION concern, not an engine one: an edit to an
 -- estimate is a typed correction event that feeds knowledge blocks, golden sets
 -- and per-desk assumption-bias calibration (Voyage-Estimator-Spec §E2).
@@ -74,17 +74,44 @@ create table if not exists estimate_revisions (
 
   created_at          timestamptz not null default now(),
 
-  unique (estimate_id, revision_no),
-  /**
-   * No forks. One child per parent, enforced by the database rather than by the
-   * one client that currently happens to append correctly.
-   */
-  unique (parent_revision_id),
-  constraint estimate_revisions_source_ck
-    check (source in ('ui_card', 'api', 'worker')),
-  constraint estimate_revisions_retraction_ck
-    check ((retracted_at is null) = (retraction_reason is null))
+  unique (estimate_id, revision_no)
 );
+
+/*
+ * EVERYTHING BELOW IS RE-RUNNABLE ON AN EXISTING TABLE.
+ *
+ * `create table if not exists` is idempotent in the sense that it does not
+ * error — and completely inert on a database where an earlier draft of this
+ * file already landed. Every column and constraint added since would silently
+ * not exist, while the code above assumes them: the insert names `confirmed`
+ * (PGRST204), the immutability trigger reads `new.confirmed` (42703 on every
+ * update), and the retraction endpoint is dead. The repo convention is an
+ * explicit guarded alter per addition, and this is why.
+ */
+alter table estimate_revisions add column if not exists confirmed         boolean not null default false;
+alter table estimate_revisions add column if not exists retracted_at      timestamptz;
+alter table estimate_revisions add column if not exists retracted_by      uuid references users(id);
+alter table estimate_revisions add column if not exists retraction_reason text;
+
+do $$
+begin
+  -- No forks. One child per parent, enforced by the database rather than by the
+  -- one client that currently happens to append correctly. NULLS are distinct,
+  -- so every estimate keeps its own parentless revision 0.
+  if not exists (select 1 from pg_constraint where conname = 'estimate_revisions_parent_uniq') then
+    alter table estimate_revisions
+      add constraint estimate_revisions_parent_uniq unique (parent_revision_id);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'estimate_revisions_source_ck') then
+    alter table estimate_revisions
+      add constraint estimate_revisions_source_ck check (source in ('ui_card', 'api', 'worker'));
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'estimate_revisions_retraction_ck') then
+    alter table estimate_revisions
+      add constraint estimate_revisions_retraction_ck
+      check ((retracted_at is null) = (retraction_reason is null));
+  end if;
+end $$;
 
 create index if not exists estimate_revisions_estimate_idx
   on estimate_revisions (tenant_id, estimate_id, revision_no);
@@ -142,6 +169,7 @@ begin
   -- other column must be byte-identical, so "retract" cannot be used as a
   -- disguised rewrite of the inputs, the classes or the confirmation.
   if old.retracted_at is null and new.retracted_at is not null
+     and new.id                 is not distinct from old.id
      and new.tenant_id          is not distinct from old.tenant_id
      and new.estimate_id        is not distinct from old.estimate_id
      and new.parent_revision_id is not distinct from old.parent_revision_id

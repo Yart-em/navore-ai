@@ -68,7 +68,11 @@ const VESSEL_FIELDS = new Set([
   "meta.vessel", "v", "m",
   "draftDes", "draftAllow", "tpc", "grain", "constants", "fw", "rob",
   "waterDensity", "epl_kn_max", "cii_required_band",
-  "balKn", "balFo", "ladKn", "ladFo", "portFo", "portMgo", "idleFo",
+  // The real Matrix keys (voyage-v2 types.ts) — the earlier list was invented
+  // and every entry was dead, caught only because the section root `m` happened
+  // to cover them.
+  "balKnF", "balKnE", "balFoF", "balFoE", "ladKnF", "ladKnE", "ladFoF", "ladFoE",
+  "portWorkFo", "portIdleFo", "lsgoSea", "lsgoPort", "curveExp", "expAuto",
 ]);
 
 /** Fields that describe THE MARKET, not our voyage. */
@@ -79,6 +83,10 @@ const MARKET_FIELDS = new Set([
   // v2 — bunker prices, the freight/hire levels, and the owner's alternative
   "b", "b.pFo", "b.pMgo", "pFo", "pMgo",
   "c.freight", "c.lumpsum", "t.hire", "t.altTce",
+  // War-risk AP and the EUA price are traded numbers, and both were reaching
+  // SOURCE through their section root — the same "one concept, two planes"
+  // split the PREFERENCE comment condemns, reintroduced by the v2 rollout.
+  "x.warAp", "warAp", "e.eua", "eua", "e.eurUsd", "eurUsd",
 ]);
 
 /**
@@ -111,6 +119,9 @@ const SOURCE_FIELDS = new Set([
   // v2 — itinerary, commercial terms, hire terms, transit/security, emissions
   "rows", "c", "t", "x", "e", "meta", "flags",
   "meta.seat", "meta.trip", "meta.dely", "meta.delyPort", "meta.redelPort",
+  // Stowage factor is a property of the CARGO, read from the order — it sits
+  // under `v` in the v2 blob and was being classified as a vessel spec.
+  "v.sf",
   "c.qty", "c.basis", "c.addcom", "c.brokerage", "c.ftax",
   "addcom", "brokerage", "ftax", "qty", "basis",
   "canal", "warAp", "crewWar", "guards", "otherSec",
@@ -143,15 +154,32 @@ export interface ClassifyOptions {
  */
 function candidateNames(field: string): string[] {
   const generic = field.replace(/\[\d+\]/g, "");
-  const leaf = generic.split(".").pop() ?? generic;
-  const root = generic.split(".")[0] ?? generic;
-  const twoDeep = generic.split(".").slice(0, 2).join(".");
-  return [...new Set([field, generic, twoDeep, leaf, root])].filter(Boolean);
+  const parts = generic.split(".");
+  const leaf = parts[parts.length - 1] ?? generic;
+  const root = parts[0] ?? generic;
+  const twoDeep = parts.slice(0, 2).join(".");
+  // ROOT BEFORE LEAF. A leaf is only meaningful inside its own section: the
+  // leaf of `flags.b` is `b`, which is the bunker section, so a desk marking
+  // the bunker family's PROVENANCE would have taught the market cell a new
+  // price. The section a path sits in is the better guess when the exact path
+  // is unknown.
+  return [...new Set([field, generic, twoDeep, root, leaf])].filter(Boolean);
 }
+
+/** The sets, in blast-radius order: the narrowest wins a tie. */
+const CLASS_SETS: [Set<string>, EditClass, (n: string) => string][] = [
+  [VESSEL_FIELDS, "vessel_correction",
+    (n) => `${n} describes the ship, so changing it means we had the wrong vessel or spec`],
+  [MARKET_FIELDS, "market_correction",
+    (n) => `${n} is a market number, so changing it corrects our read of the market`],
+  [PREFERENCE_FIELDS, "preference",
+    (n) => `${n} is how this desk works rather than a fact about the deal`],
+  [SOURCE_FIELDS, "source_correction",
+    (n) => `${n} came from what we read, so changing it says we misread the source`],
+];
 
 export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): ClassifiedEdit {
   const names = candidateNames(edit.field);
-  const base = names[1] ?? edit.field;
 
   // Matched against the SAME candidate names the classes use. Declaring
   // `b.pFo` a what-if while the diff emitted `b` meant the declaration silently
@@ -168,33 +196,18 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
     };
   }
 
-  if (names.some((n) => VESSEL_FIELDS.has(n))) {
-    return {
-      ...edit, edit_class: "vessel_correction",
-      reason: `${base} describes the ship, so changing it means we had the wrong vessel or spec`,
-      confident: true,
-    };
-  }
-  if (names.some((n) => MARKET_FIELDS.has(n))) {
-    return {
-      ...edit, edit_class: "market_correction",
-      reason: `${base} is a market number, so changing it corrects our read of the market`,
-      confident: true,
-    };
-  }
-  if (names.some((n) => PREFERENCE_FIELDS.has(n))) {
-    return {
-      ...edit, edit_class: "preference",
-      reason: `${base} is how this desk works rather than a fact about the deal`,
-      confident: true,
-    };
-  }
-  if (names.some((n) => SOURCE_FIELDS.has(n))) {
-    return {
-      ...edit, edit_class: "source_correction",
-      reason: `${base} came from what we read, so changing it says we misread the source`,
-      confident: true,
-    };
+  // CANDIDATE-MAJOR, not set-major.
+  //
+  // Checking each set against every candidate let a LEAF match in an earlier
+  // set beat a ROOT match in a later one — `flags.b` matched MARKET on `b`
+  // before SOURCE could match on `flags`. Specificity has to win over class
+  // ordering, so the most specific name that matches anything decides.
+  for (const name of names) {
+    for (const [set, cls, reason] of CLASS_SETS) {
+      if (set.has(name)) {
+        return { ...edit, edit_class: cls, reason: reason(name), confident: true };
+      }
+    }
   }
 
   // Unknown field: the safe default is the class with the narrowest blast
@@ -246,6 +259,11 @@ function walk(
     const path = prefix ? `${prefix}.${k}` : k;
     // Structural compare, so {a:1,b:2} and {b:2,a:1} are not a false edit.
     if (stable(av) === stable(bv)) continue;
+    // An absent key and an explicit null both mean "no value", and v2 blobs
+    // carry optional fields as explicit nulls. Reporting the transition emitted
+    // an edit whose `from` and `to` were BOTH null — a confident, teachable
+    // `market_correction` that changed nothing, written into `corrections`.
+    if (isNullish(av) && isNullish(bv)) continue;
     const descend =
       depth < MAX_DEPTH &&
       isPlainObject(av) && isPlainObject(bv);
@@ -256,6 +274,8 @@ function walk(
     }
   }
 }
+
+const isNullish = (v: unknown): boolean => v === null || v === undefined;
 
 const isPlainObject = (v: unknown): boolean =>
   typeof v === "object" && v !== null && !Array.isArray(v) &&

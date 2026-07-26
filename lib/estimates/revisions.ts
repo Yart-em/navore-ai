@@ -38,15 +38,62 @@ export async function loadChain(
   db: SupabaseClient,
   tenantId: string,
   estimateId: string,
+  opts: { last?: number } = {},
 ): Promise<RevisionRow[]> {
+  // Bounded IN THE QUERY when asked. Slicing in JS after fetching everything
+  // left the read unbounded — the page got quietly slower as the chain grew,
+  // which is the thing the bound was introduced to prevent — and would have
+  // silently lied about the total if PostgREST's own row cap ever engaged.
+  const q = db
+    .from("estimate_revisions")
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .eq("estimate_id", estimateId);
+
+  if (opts.last !== undefined) {
+    const { data, error } = await q
+      .order("revision_no", { ascending: false })
+      .limit(Math.max(1, Math.floor(opts.last)));
+    if (error) throw new Error(`loadChain failed: ${error.message}`);
+    return ((data ?? []) as RevisionRow[]).slice().reverse();
+  }
+
+  const { data, error } = await q.order("revision_no", { ascending: true });
+  if (error) throw new Error(`loadChain failed: ${error.message}`);
+  return (data ?? []) as RevisionRow[];
+}
+
+/** One revision by number — used to keep revision 0 when the tail is truncated. */
+export async function loadRevisionNo(
+  db: SupabaseClient,
+  tenantId: string,
+  estimateId: string,
+  revisionNo: number,
+): Promise<RevisionRow | null> {
   const { data, error } = await db
     .from("estimate_revisions")
     .select("*")
     .eq("tenant_id", tenantId)
     .eq("estimate_id", estimateId)
-    .order("revision_no", { ascending: true });
-  if (error) throw new Error(`loadChain failed: ${error.message}`);
-  return (data ?? []) as RevisionRow[];
+    .eq("revision_no", revisionNo)
+    .maybeSingle();
+  if (error) throw new Error(`loadRevisionNo failed: ${error.message}`);
+  return (data as RevisionRow | null) ?? null;
+}
+
+/** How many revisions the chain count is measured over before it is estimated. */
+export async function countChain(
+  db: SupabaseClient,
+  tenantId: string,
+  estimateId: string,
+): Promise<number> {
+  const { count, error } = await db
+    .from("estimate_revisions")
+    .select("id", { count: "exact", head: true })
+    .eq("tenant_id", tenantId)
+    .eq("estimate_id", estimateId);
+  if (error) throw new Error(`countChain failed: ${error.message}`);
+  return count ?? 0;
 }
 
 export interface AppendInput {
@@ -94,7 +141,10 @@ export async function appendRevision(
   db: SupabaseClient,
   input: AppendInput,
 ): Promise<{ revision: RevisionRow; classified: ClassifiedEdit[]; teachable: ClassifiedEdit[] }> {
-  let chain = await loadChain(db, input.tenant_id, input.estimate_id);
+  // The append only needs the HEAD, so it reads one row rather than the whole
+  // history — an append to a 500-revision chain cost 500 rows of inputs and
+  // outputs to look at the last one.
+  let chain = await loadChain(db, input.tenant_id, input.estimate_id, { last: 1 });
   let justSeeded = false;
 
   // SEED REVISION 0 FROM THE ESTIMATE ITSELF.

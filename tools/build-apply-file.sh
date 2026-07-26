@@ -36,6 +36,18 @@ begin
   if (select count(*) from market_cells) < 26 then raise warning 'market_cells underseeded: %', (select count(*) from market_cells); end if;
   if not exists (select 1 from pg_trigger where tgname = 'audit_log_chain_trg') then raise warning 'MISSING trigger audit_log_chain_trg'; end if;
   if not exists (select 1 from pg_indexes where indexname = 'fixtures_llm_dedup_uidx') then raise warning 'MISSING index fixtures_llm_dedup_uidx'; end if;
+  if to_regclass('public.estimate_revisions') is null then raise warning 'MISSING table estimate_revisions'; end if;
+  -- Columns, not just the table: an earlier draft of 0025 created it WITHOUT
+  -- these, and the append path names confirmed while the immutability trigger
+  -- reads it, so a partially-migrated table fails at runtime, not at apply.
+  if to_regclass('public.estimate_revisions') is not null
+     and not exists (select 1 from information_schema.columns
+                     where table_name = 'estimate_revisions' and column_name = 'confirmed')
+  then raise warning 'estimate_revisions MISSING column confirmed (re-run 0025)'; end if;
+  if to_regclass('public.estimate_revisions') is not null
+     and not exists (select 1 from information_schema.columns
+                     where table_name = 'estimate_revisions' and column_name = 'retracted_at')
+  then raise warning 'estimate_revisions MISSING column retracted_at (re-run 0025)'; end if;
   raise notice 'migration apply verified: all pending migrations landed';
 end $$;
 commit;
