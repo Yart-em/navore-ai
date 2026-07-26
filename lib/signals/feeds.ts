@@ -9,7 +9,7 @@ import type { SignalDelta } from "@/lib/engine/signals/model";
  */
 
 export interface FeedResult {
-  feed: "cell_trend" | "insurance_trend" | "cargo_tonnage_ratio";
+  feed: "cell_trend" | "insurance_trend" | "cargo_tonnage_ratio" | "oil_brent" | "oil_wti" | "model_hit_rate";
   scope: string;
   payload: Record<string, unknown>;
   as_of: string;
