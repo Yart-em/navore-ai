@@ -426,6 +426,9 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   // Deterministic money-adjacent math: byte-exact, never tolerant. A
   // momentum slope that is "close" is a different number on a broker's screen.
   signals_weighting: exactOutputScorer("signals_weighting"),
+  // The embargo ladder and contributor anonymity. Exact: "released a bit
+  // early" and "the desk is only slightly identifiable" are not degrees.
+  market_embargo: exactOutputScorer("market_embargo"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

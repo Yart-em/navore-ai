@@ -49,6 +49,16 @@ import { timeDecayWeight } from "../../lib/engine/signals/model";
 import { assembleVerdict, weightedMomentum } from "../../lib/signals/verdict";
 import { computeNegoLead } from "../../lib/signals/nego-lead";
 import { pressureRatio } from "../../lib/signals/market-plane-feeds";
+import {
+  endOfDayUtc,
+  isReleaseDue,
+  releaseAt,
+  releaseBucket,
+  type MarketDataClass,
+} from "../../lib/market/embargo";
+import { accountClass, assertNoContributorFields } from "../../lib/market/contributor";
+import { fixtureKey, reduceRateClaims, vesselKey } from "../../lib/market/identity";
+import { nextSubsStatus } from "../../lib/market/release";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -413,4 +423,102 @@ export const signalsWeightingAdapter: Adapter = (c: GoldenCase): AdapterOutput =
   }
 
   return { output, json_valid: true, model_id: "signals-reference" };
+};
+
+/* ─────────────── market plane: embargo + contributor anonymity (X1/X9) ─────────────── */
+
+/**
+ * The four things X1's acceptance criteria name: nothing readable before
+ * `release_at`, a contributor never recoverable from a released row, five desks
+ * hearing one fixture collapsing to one row, and a subs failure propagating.
+ *
+ * All imported from `lib/market/*`. This is the plane where "scoring a copy"
+ * would be worst: the harness would be certifying a disclosure boundary it had
+ * re-implemented, and the failure is silent at write time and irreversible at
+ * read time.
+ */
+export const marketEmbargoAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as { fn: string; [k: string]: unknown };
+  const model = "market-embargo-reference";
+  let output: unknown;
+
+  switch (p.fn) {
+    case "releaseAt":
+      output = {
+        release_at: releaseAt(p.data_class as MarketDataClass, new Date(p.event_time as string)).toISOString(),
+      };
+      break;
+    case "isReleaseDue":
+      output = {
+        due: isReleaseDue(
+          p.data_class as MarketDataClass,
+          new Date(p.event_time as string),
+          new Date(p.now as string),
+        ),
+      };
+      break;
+    case "releaseBucket":
+      output = { bucket: releaseBucket(new Date(p.now as string)).toISOString() };
+      break;
+    case "endOfDayUtc":
+      output = { at: endOfDayUtc(p.date as string).toISOString() };
+      break;
+    case "assertNoContributorFields": {
+      // The write-side guard. `threw` is the whole answer: a market row that
+      // carries a contributor identifier must never be constructible.
+      let threw = false;
+      let field: string | null = null;
+      try {
+        assertNoContributorFields(p.payload);
+      } catch (e) {
+        threw = true;
+        // The path, not the message — the message is prose and would make this
+        // case a spelling test.
+        const m = /"([^"]+)"/.exec((e as Error).message);
+        field = m ? m[1] : null;
+      }
+      output = { threw, field };
+      break;
+    }
+    case "accountClass":
+      output = { class: accountClass(p.company_type as string | null) };
+      break;
+    case "vesselKey":
+      output = { key: vesselKey(p.vessel as Parameters<typeof vesselKey>[0]) };
+      break;
+    case "fixtureKey":
+      output = { key: fixtureKey(p.input as Parameters<typeof fixtureKey>[0]) };
+      break;
+    case "corroboration": {
+      // (c): the same fixture heard by N desks must become ONE row with n=N.
+      // Keyed exactly as the cross-tenant resolver keys it.
+      const heard = p.heard as { tenant: string; input: Parameters<typeof fixtureKey>[0] }[];
+      const byKey = new Map<string, Set<string>>();
+      let skipped = 0;
+      for (const h of heard) {
+        const k = fixtureKey(h.input);
+        if (!k) { skipped++; continue; } // no identity → never collapsed blindly
+        if (!byKey.has(k)) byKey.set(k, new Set());
+        byKey.get(k)!.add(h.tenant);
+      }
+      output = {
+        rows: byKey.size,
+        corroboration_n: [...byKey.values()].map((s) => s.size).sort((a, b) => b - a),
+        skipped_no_key: skipped,
+      };
+      break;
+    }
+    case "reduceRateClaims": {
+      const r = reduceRateClaims(p.claims as Parameters<typeof reduceRateClaims>[0]);
+      output = { headline_rate: r.headline_rate, headline_basis: r.headline_basis, disputed: r.disputed, aggregable: r.aggregable };
+      break;
+    }
+    case "nextSubsStatus":
+      output = { subs_status: nextSubsStatus(p.current as string | null, p.incoming as string | null) };
+      break;
+    default:
+      return { output: null, json_valid: false, model_id: model, raw: `unknown fn ${p.fn}` };
+  }
+
+  return { output, json_valid: true, model_id: model };
 };

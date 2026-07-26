@@ -163,6 +163,10 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   // Five pure functions behind a number a broker acts on. Any miss is a
   // regression, not a percentage — same standing as the other pure tasks.
   signals_weighting: { min_accuracy: 1 },
+  // X1 is the network premise and its failure mode is disclosure. One row
+  // released early, or one contributor recoverable, is a breach of the only
+  // secrecy the pivot retained — not a percentage.
+  market_embargo: { min_accuracy: 1 },
 };
 
 export interface GateOptions {

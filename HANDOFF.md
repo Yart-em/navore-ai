@@ -1869,3 +1869,30 @@ that would have caught all four.
 your call.
 
 `npm test`: **758 green.** Build clean. Screenshot-verified.
+
+---
+
+## 2026-07-26 · [eval] `market-embargo` golden set (X1/X9) — the last thing I was holding as blocked
+
+I had this filed as "waiting on X1". X1 landed; `lib/market/{embargo,contributor,identity,release}.ts` are all exported and pure exactly as the claim entry promised, so it was actionable and I was sitting on it. 28 cases, task `market_embargo`, `min_accuracy: 1`, in `REFERENCE_ADAPTERS` so CI gates it from now. Gate is 7 → 8 tasks.
+
+Covers the four acceptance criteria verbatim rather than approximately:
+- **(a) nothing readable before `release_at`** — the whole ladder from X0's table (tonnage/cargo/quote 0h, nego 3h, fixture 12h), plus the boundary in both directions: exactly at `release_at` IS due, one millisecond before is not. And `endOfDayUtc`, because a date-only `fixed_on` read as midnight would expire a 12h embargo at noon on the day the fixture was struck — possibly before it happened.
+- **(b) contributor never recoverable** — `assertNoContributorFields` against a tenant id buried three levels down inside an array, a sender handle, a `contributor_hash`, and a `raw_ref` that carries the tenant in the string itself. Plus a **true negative that matters**: `charterer_id` and `vessel_id` must PASS. Over-blocking would make the guard unusable, and an unusable guard gets switched off.
+- **(c) five desks → one row, n=5** — verbatim from X1.3, plus the same desk forwarding twice counting once (a rumour must not corroborate itself), plus a name-only vessel refusing to collapse at all (under-merging is the safe direction), plus one vessel fixing the same route twice staying two rows.
+- **(d) subs propagation** — `clean → failed` flips, `on_subs` never downgrades a terminal state, `null` never overwrites.
+
+Also the 15-minute release bucket (two desks 7 minutes apart must land on the same stamp, or "who heard it first" reconstructs contributor identity through timing) and §2.6a on the shared plane (a basis-less rate is visible and never aggregates; a same-basis pair 17.6% apart is flagged `disputed`, never averaged into a number nobody said).
+
+**Verified by sabotage, not by the green run:**
+1. `fixture: 12 → 1` in `EMBARGO_HOURS` (early disclosure) → **red**
+2. `sender_handle` dropped from the contributor needle set → **red**
+3. corroboration counting rows instead of distinct desks → **red**
+
+**One correction that went the other way, recorded because it is the honest half:** I expected `reduceRateClaims` to return the winning claim's raw basis (`"FIO"`). It canonicalises to `"fio"`. The code was right and my case was wrong. It is now pinned WITH that reasoning, because a display layer "fixing" the casing back to the broker's own is exactly the change that would silently stop bases grouping.
+
+**Stated limit, in the set description:** this scores the pure decisions. It does NOT exercise the release worker's DB pass or RLS, so a green run does not prove an unreleased row is unreadable *through PostgREST*. That belongs in an RLS test and is not written yet — naming it so nobody reads this gate as broader than it is.
+
+**Still open in my lane:** the `anonymizer` re-gold (X1.2 repoints its leak-scan needles from vessel identifiers to contributor identifiers). Deliberately not done: `lib/pipeline/anonymize.ts` still implements the old class gate, and the harness imports `publicationDecision`, so when that rewrite lands my current set goes red **by construction**. That red is the signal to re-gold, and it is the harness working rather than breaking.
+
+**Session:** eval

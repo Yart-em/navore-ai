@@ -1,0 +1,779 @@
+{
+ "task": "market_embargo",
+ "version": 1,
+ "description": "Market-Execution-SOW X1/X9 `market-embargo`. Covers the four acceptance criteria verbatim: (a) nothing readable before release_at, (b) the contributor is never recoverable from a released row, (c) one fixture heard by five desks is ONE row with n=5, (d) a subs failure propagates. PROVENANCE: expectations are derived from the SOW's own ladder table and from the cited line of lib/market/*, never recorded from a run \u2014 08:00 + 12h is 20:00 because the table says 12 hours. LIMIT: this scores the pure decisions (embargo arithmetic, the contributor-field guard, the identity keys, the subs transition). It does NOT exercise the release worker's DB pass or RLS, so a green run does not prove an unreleased row is unreadable THROUGH POSTGREST \u2014 that belongs in an RLS test.",
+ "min_cases": 3,
+ "schema_version": "market.v1",
+ "frozen": false,
+ "cases": [
+  {
+   "id": "me-rnd-01-fixture-12h",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseAt\",\"data_class\":\"fixture\",\"event_time\":\"2026-07-26T08:00:00.000Z\"}",
+   "expected": {
+    "release_at": "2026-07-26T20:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "release_at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X0 ladder: fixtures release 12h from FIXTURE time. 08:00 + 12h = 20:00."
+  },
+  {
+   "id": "me-rnd-02-nego-3h",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseAt\",\"data_class\":\"nego\",\"event_time\":\"2026-07-26T08:00:00.000Z\"}",
+   "expected": {
+    "release_at": "2026-07-26T11:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "release_at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "firm negotiation data: 3h. The most aggressive rung, and X8.3 records it as an accepted risk."
+  },
+  {
+   "id": "me-rnd-03-tonnage-immediate",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseAt\",\"data_class\":\"tonnage\",\"event_time\":\"2026-07-26T08:00:00.000Z\"}",
+   "expected": {
+    "release_at": "2026-07-26T08:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "release_at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X0 ladder: open tonnage positions release IMMEDIATELY on corroboration \u2014 zero embargo. The liquidity the pivot is buying comes from this row of the table."
+  },
+  {
+   "id": "me-rnd-04-cargo-immediate",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseAt\",\"data_class\":\"cargo\",\"event_time\":\"2026-07-26T08:00:00.000Z\"}",
+   "expected": {
+    "release_at": "2026-07-26T08:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "release_at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X0 ladder: cargo stems release IMMEDIATELY on corroboration \u2014 zero embargo. The liquidity the pivot is buying comes from this row of the table."
+  },
+  {
+   "id": "me-rnd-05-quote-immediate",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseAt\",\"data_class\":\"quote\",\"event_time\":\"2026-07-26T08:00:00.000Z\"}",
+   "expected": {
+    "release_at": "2026-07-26T08:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "release_at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X0 ladder: quotes and indications release IMMEDIATELY on corroboration \u2014 zero embargo. The liquidity the pivot is buying comes from this row of the table."
+  },
+  {
+   "id": "me-adv-01-late-heard-releases-at-once",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isReleaseDue\",\"data_class\":\"fixture\",\"event_time\":\"2026-07-25T08:00:00.000Z\",\"now\":\"2026-07-26T12:00:00.000Z\"}",
+   "expected": {
+    "due": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "due"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X1.1: the clock runs from EVENT time, not ingestion. A fixture heard 28h late is already public knowledge; embargoing it a further 12h would withhold from the market what the market already has."
+  },
+  {
+   "id": "me-adv-02-one-second-early",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isReleaseDue\",\"data_class\":\"fixture\",\"event_time\":\"2026-07-26T08:00:00.000Z\",\"now\":\"2026-07-26T19:59:59.999Z\"}",
+   "expected": {
+    "due": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "due"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "one millisecond before the boundary is NOT due. This is the disclosure boundary \u2014 >= at exactly release_at, and nothing before it."
+  },
+  {
+   "id": "me-rnd-06-boundary-exact",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"isReleaseDue\",\"data_class\":\"nego\",\"event_time\":\"2026-07-26T08:00:00.000Z\",\"now\":\"2026-07-26T11:00:00.000Z\"}",
+   "expected": {
+    "due": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "due"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "exactly at release_at IS due \u2014 the comparison is >=, so an embargo never overruns by a tick."
+  },
+  {
+   "id": "me-adv-03-day-precision-date",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"endOfDayUtc\",\"date\":\"2026-07-26\"}",
+   "expected": {
+    "at": "2026-07-27T00:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "at"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "embargo.ts:42 \u2014 a date-only fixed_on is NOT midnight. Read as 00:00 the 12h embargo would expire at noon on the day the fixture was struck, possibly BEFORE it happened. End-of-day never under-delivers the embargo."
+  },
+  {
+   "id": "me-rnd-07-clean-row-passes",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"vessel_name\":\"MV ELBE TRADER\",\"imo\":9123456,\"rate\":33.5,\"load\":\"SANTOS\"}}",
+   "expected": {
+    "threw": false,
+    "field": null
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "content is deliberately NOT hidden \u2014 vessel and cargo identity intact is the pivot. A clean row must pass."
+  },
+  {
+   "id": "me-adv-04-tenant-id-at-depth",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"provenance\":{\"chain\":[{\"tenant_id\":\"t-1\"}]}}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.provenance.chain[0].tenant_id"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "buried three levels down inside an array. A shallow check would pass this, and the failure is silent at write time and irreversible at read time."
+  },
+  {
+   "id": "me-adv-05-sender-handle",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"sender_handle\":\"+15550001\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.sender_handle"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the inbox identity that heard it. Not a tenant id, and just as identifying \u2014 one handle names the desk."
+  },
+  {
+   "id": "me-adv-06-contributor-hash",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"contributor_hash\":\"\\\\\\\\xdeadbeef\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.contributor_hash"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "the hash is pseudonymous, not anonymous: it is STABLE, so it links every datum one desk ever contributed. It belongs only in market_contributions."
+  },
+  {
+   "id": "me-adv-07-raw-ref",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"raw_ref\":\"r2://tenant-a/msg-1\"}}",
+   "expected": {
+    "threw": true,
+    "field": "market_row.raw_ref"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "field"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a pointer back into the contributor's private plane \u2014 and this one carries the tenant in the string itself."
+  },
+  {
+   "id": "me-tn-01-lookalike-key-passes",
+   "task": "market_embargo",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"assertNoContributorFields\",\"payload\":{\"rate\":33.5,\"charterer_id\":\"c-9\",\"vessel_id\":\"v-2\"}}",
+   "expected": {
+    "threw": false,
+    "field": null
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "*_id is not automatically a contributor. Charterer and vessel ids are CONTENT under the pivot; over-blocking would make the guard unusable and it would be turned off."
+  },
+  {
+   "id": "me-rnd-08-five-desks-one-row",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"corroboration\",\"heard\":[{\"tenant\":\"t-1\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-2\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-3\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-4\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-5\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}}]}",
+   "expected": {
+    "rows": 1,
+    "corroboration_n": [
+     5
+    ],
+    "skipped_no_key": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rows",
+     "corroboration_n",
+     "skipped_no_key"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X1.3 acceptance verbatim: the same fixture heard by five desks is ONE row with n=5, not five rows. Without this the plane counts its own echo as corroboration."
+  },
+  {
+   "id": "me-adv-08-same-desk-twice",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"corroboration\",\"heard\":[{\"tenant\":\"t-1\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-1\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-2\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}}]}",
+   "expected": {
+    "rows": 1,
+    "corroboration_n": [
+     2
+    ],
+    "skipped_no_key": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "corroboration_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "corroboration counts DISTINCT contributors. One desk forwarding a circular twice is one witness \u2014 counting it twice is how a single rumour becomes market truth."
+  },
+  {
+   "id": "me-adv-09-no-identity-never-collapses",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"corroboration\",\"heard\":[{\"tenant\":\"t-1\",\"input\":{\"vessel\":{\"imo\":null,\"name\":\"OCEAN STAR\",\"dwt\":null},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-2\",\"input\":{\"vessel\":{\"imo\":null,\"name\":\"OCEAN STAR\",\"dwt\":null},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}}]}",
+   "expected": {
+    "rows": 0,
+    "corroboration_n": [],
+    "skipped_no_key": 2
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rows",
+     "skipped_no_key"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "identity.ts:39 \u2014 a name with no IMO and no DWT band is a claim, not an identity. Two vessels share a name; merging them would have each falsely corroborate the other. UNDER-merging is the safe direction."
+  },
+  {
+   "id": "me-adv-10-different-laycan-stays-apart",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"corroboration\",\"heard\":[{\"tenant\":\"t-1\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-08-20\"}},{\"tenant\":\"t-2\",\"input\":{\"vessel\":{\"imo\":9123456,\"name\":\"MV ELBE TRADER\",\"dwt\":56732},\"load\":\"Santos\",\"disch\":\"Ravenna\",\"laycan_from\":\"2026-09-15\"}}]}",
+   "expected": {
+    "rows": 2,
+    "corroboration_n": [
+     1,
+     1
+    ],
+    "skipped_no_key": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rows",
+     "corroboration_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "one vessel can fix the same route twice. Collapsing on vessel+route alone would corrupt the record and invent corroboration that nobody gave."
+  },
+  {
+   "id": "me-rnd-09-subs-fails-after-release",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"nextSubsStatus\",\"current\":\"clean\",\"incoming\":\"failed\"}",
+   "expected": {
+    "subs_status": "failed"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "subs_status"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X1.5: a fixture released clean at 12h that fails subs at 48h must flip everywhere. Misinforming the market with a stale 'done' is the failure this line exists to prevent."
+  },
+  {
+   "id": "me-adv-11-on-subs-never-downgrades",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"nextSubsStatus\",\"current\":\"failed\",\"incoming\":\"on_subs\"}",
+   "expected": {
+    "subs_status": "failed"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "subs_status"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a late-arriving earlier report must not resurrect a terminal state. on_subs precedes clean/failed in time, so it never overwrites one."
+  },
+  {
+   "id": "me-tn-02-null-never-overwrites",
+   "task": "market_embargo",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"nextSubsStatus\",\"current\":\"clean\",\"incoming\":null}",
+   "expected": {
+    "subs_status": "clean"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "subs_status"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "a report that says nothing about subs erases nothing. Absence is not a correction."
+  },
+  {
+   "id": "me-adv-12-basisless-never-aggregates",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"reduceRateClaims\",\"claims\":[{\"rate\":33.5,\"basis\":null,\"confidence\":0.9,\"heard_at\":\"2026-07-26T08:00:00Z\"}]}",
+   "expected": {
+    "headline_rate": null,
+    "headline_basis": null,
+    "disputed": false,
+    "aggregable": false
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "headline_rate",
+     "aggregable"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "\u00a72.6a on the shared plane: a rate whose basis is unknown is visible but never aggregates. FIO and FILO are different numbers for the same voyage."
+  },
+  {
+   "id": "me-rnd-10-highest-confidence-headline",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"reduceRateClaims\",\"claims\":[{\"rate\":33.5,\"basis\":\"fio\",\"confidence\":0.6,\"heard_at\":\"2026-07-26T08:00:00Z\"},{\"rate\":34,\"basis\":\"FIO\",\"confidence\":0.9,\"heard_at\":\"2026-07-26T09:00:00Z\"}]}",
+   "expected": {
+    "headline_rate": 34,
+    "headline_basis": "fio",
+    "disputed": false,
+    "aggregable": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "headline_rate",
+     "headline_basis",
+     "disputed",
+     "aggregable"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "highest confidence wins the headline; 33.5 vs 34.0 is 1.47% apart, inside RATE_DISPUTE_TOLERANCE (3%), so no dispute. NOTE the basis comes back CANONICALISED: the winning claim said \"FIO\" and the headline says \"fio\". That is a deliberate choice in identity.ts \u2014 one canonical form so bases group \u2014 and it is pinned here because it is the kind of thing a display layer quietly \"fixes\" back to the broker's own casing, at which point grouping silently stops working. I expected \"FIO\" when writing this case and the code was right, not me."
+  },
+  {
+   "id": "me-adv-13-dispute-flagged-not-averaged",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"reduceRateClaims\",\"claims\":[{\"rate\":34,\"basis\":\"fio\",\"confidence\":0.9,\"heard_at\":\"2026-07-26T09:00:00Z\"},{\"rate\":40,\"basis\":\"fio\",\"confidence\":0.8,\"heard_at\":\"2026-07-26T09:30:00Z\"}]}",
+   "expected": {
+    "headline_rate": 34,
+    "disputed": true
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "headline_rate",
+     "disputed"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "17.6% apart on the SAME basis: both kept, row flagged disputed. Averaging two irreconcilable reports produces a number nobody said."
+  },
+  {
+   "id": "me-rnd-11-bucket-floors",
+   "task": "market_embargo",
+   "stream": "random",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseBucket\",\"now\":\"2026-07-26T20:07:33.412Z\"}",
+   "expected": {
+    "bucket": "2026-07-26T20:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "bucket"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X1.2: release stamps floor to 15 minutes so 'who heard it first' cannot be reconstructed from the timestamps."
+  },
+  {
+   "id": "me-adv-14-bucket-hides-minutes-apart",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"releaseBucket\",\"now\":\"2026-07-26T20:14:59.999Z\"}",
+   "expected": {
+    "bucket": "2026-07-26T20:00:00.000Z"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "bucket"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "two desks releasing 7 minutes apart must land on the SAME stamp. A raw clock would order contributors by who was fastest, which is contributor identity by another route."
+  },
+  {
+   "id": "me-tn-03-unknown-is-the-default",
+   "task": "market_embargo",
+   "stream": "true_negative",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"accountClass\",\"company_type\":null}",
+   "expected": {
+    "class": "unknown"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "class"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "X1.4 \u2014 never guess an account's class. 'unknown' is honest; a guess becomes a fact the moment it renders."
+  }
+ ]
+}

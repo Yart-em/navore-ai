@@ -29,6 +29,7 @@ export const TASKS = [
   "fact_merge",
   "anonymizer",
   "signals_weighting",
+  "market_embargo",
 ] as const;
 export type Task = (typeof TASKS)[number];
 
