@@ -67,14 +67,13 @@ export async function POST(req: NextRequest) {
       };
     } else {
       const { data: fixtures } = await db.from("fixtures").select("rate, terms, fixed_on").not("fixed_on", "is", null).limit(500);
-      const observations: RateObservation[] = (fixtures ?? [])
-        .map((f) => {
-          const r = (f as { rate?: { value?: number | null; unit?: string | null } }).rate;
-          return r?.unit === "usd_per_mt" && typeof r.value === "number"
-            ? { cell_id: b.cell_id, basin_id: "", rate: r.value, at: (f as { fixed_on: string }).fixed_on, weight: 1 }
-            : null;
-        })
-        .filter((x): x is RateObservation => x != null);
+      const observations: RateObservation[] = [];
+      for (const f of fixtures ?? []) {
+        const r = (f as { rate?: { value?: number | null; unit?: string | null } }).rate;
+        if (r?.unit === "usd_per_mt" && typeof r.value === "number") {
+          observations.push({ cell_id: b.cell_id, basin_id: "", rate: r.value, at: (f as { fixed_on: string }).fixed_on, weight: 1 });
+        }
+      }
       estimate = partialPool(b.cell_id, observations, DEFAULT_POOL);
     }
 
