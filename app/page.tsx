@@ -1,15 +1,82 @@
-export default function Home() {
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Shell, type ThreadSummary, type ViewKey } from "@/components/Shell";
+import { ThreadView } from "@/components/ThreadView";
+import { InboxView } from "@/components/InboxView";
+import { TonnageView } from "@/components/TonnageView";
+import { SignIn } from "@/components/SignIn";
+import { useToast } from "@/components/Primitives";
+import { api, ApiError, currentSession, isConfigured } from "@/lib/ui/client";
+
+/**
+ * F12 product surface. Chat-first: threads lead the rail, and matching /
+ * negotiation / estimation are kinds of thread rather than separate sections.
+ * Inbox and Tonnage are the two standing views alongside them.
+ */
+export default function App() {
+  const [ready, setReady] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+  const [view, setView] = useState<ViewKey>("threads");
+  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const { toast, node: toastNode } = useToast();
+
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const s = await currentSession();
+      if (!live) return;
+      setSignedIn(Boolean(s));
+      setReady(true);
+    })();
+    return () => { live = false; };
+  }, []);
+
+  /**
+   * A correction is evidence about the world, not a UI state change: the tap
+   * raises a typed proposal. Until the supersede endpoint ships it is reported
+   * honestly as not-yet-routed rather than silently swallowed — the one thing a
+   * correction affordance must never do is look like it worked when it did not.
+   */
+  const onFlag = useCallback((subject: string) => {
+    toast(`Flagged: ${subject} — correction queue lands with the supersede endpoint`);
+  }, [toast]);
+
+  const newThread = useCallback(async () => {
+    try {
+      const r = await api<{ thread: { id: string; title: string | null; kind: string } }>(
+        "/api/chat/threads",
+        { method: "POST", body: JSON.stringify({ kind: "adhoc", title: "New thread" }) },
+      );
+      setThreads((t) => [{ id: r.thread.id, title: r.thread.title, kind: r.thread.kind }, ...t]);
+      setActive(r.thread.id);
+      setView("threads");
+    } catch (e) {
+      toast(e instanceof ApiError ? `Could not open thread: ${e.status} — ${e.message}` : String(e));
+    }
+  }, [toast]);
+
+  if (!ready) return <div style={{ padding: 40, color: "var(--ash)" }}>Loading…</div>;
+  if (!isConfigured() || !signedIn) return <SignIn />;
+
+  const activeTitle = threads.find((t) => t.id === active)?.title ?? "New thread";
+
   return (
-    <main style={{ maxWidth: 720, margin: "80px auto", padding: "0 24px" }}>
-      <h1 style={{ fontSize: 32, marginBottom: 8 }}>Navore AI</h1>
-      <p style={{ color: "#555", lineHeight: 1.6 }}>
-        Intelligent freight broker — Phase 1 scaffold. Every number shows its source,
-        age, and confidence. Co-pilot, not oracle.
-      </p>
-      <ul style={{ color: "#777", lineHeight: 1.8, marginTop: 24 }}>
-        <li>Zone 1–5 trust architecture: inbound → quarantined extraction → evidence core → agents → humans</li>
-        <li>Next: evidence ledger schema (Supabase), Unipile ingestion, open-tonnage board</li>
-      </ul>
-    </main>
+    <>
+      <Shell
+        view={view}
+        onView={setView}
+        threads={threads}
+        activeThread={active}
+        onThread={setActive}
+        onNewThread={() => void newThread()}
+      >
+        {view === "threads" ? <ThreadView threadId={active} title={activeTitle} onFlag={onFlag} /> : null}
+        {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
+        {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
+      </Shell>
+      {toastNode}
+    </>
   );
 }
