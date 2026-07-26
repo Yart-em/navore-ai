@@ -69,7 +69,19 @@ const TRIP_PATTERNS: [RegExp, TripType, string][] = [
   // the real basis stated later in the same line ("...12 yrs old, ... trip out at
   // 15k" parsed as period). A duration only means a period charter when it is
   // attached to period vocabulary.
-  [/\bperiod\b|\b(?:for|abt|about)\s+\d+\s*-?\s*\d*\s*(?:months?|mos|yrs?|years?)\b|\b\d+\s*-?\s*\d*\s*(?:months?|mos)\s+(?:charter|period|tc)\b/i, "period", "period"],
+  // Ranges are written every way a desk can think of: "4/6 months", "3-5 mos",
+  // "4 to 6 months", "min 11 max 13 months", "12 months timecharter", "one year
+  // tc". Requiring a hyphen missed the slash form, which is the STANDARD
+  // dry-cargo period shorthand — those quotes all fell to basis-unknown, so
+  // they never aggregated and never got a counter.
+  [
+    /\bperiod\b/i,
+    "period", "period",
+  ],
+  [
+    /\b(?:for|abt|about|min|max)?\s*\d+\s*(?:[-\/]|\s+to\s+)?\s*\d*\s*(?:months?|mos)\b(?!\s+(?:since|old|ago))|\b(?:one|two|three)?\s*\d*\s*(?:yrs?|years?)\s*(?:tc|t\/c|time\s*charter|charter)\b|\b(?:one|a)\s+year\s+(?:tc|t\/c|time\s*charter)\b|\b\d+\s*(?:months?|mos)\s+(?:time\s*charter|timecharter|tc|t\/c|charter)\b/i,
+    "period", "period",
+  ],
   // `\bvc\b` alone fired on "vc gas carrier enquiry"; require voyage vocabulary.
   [/\bvoyage\s*charter\b|\bv\/c\b|\bper\s*mt\b|\busd\s*\/\s*mt\b/i, "single_voyage", "voyage"],
   [/\btrip\b/i, "trip_out", "trip"],
@@ -141,15 +153,49 @@ function firstInText<T>(
   }
   if (hits.length === 0) return null;
   hits.sort((a, b) => a.at - b.at);
-  const distinct = [...new Set(hits.map((h) => h.value))];
-  return {
-    value: hits[0].value,
-    label: hits[0].label,
-    // Every OTHER distinct reading present in the message. A quote sheet saying
-    // "14.5 rv / 16 t/o" prices both sides, and picking the earlier one by
-    // position would tag a 16k fronthaul as a round voyage.
-    others: distinct.length > 1 ? hits.filter((h) => h.value !== hits[0].value).map((h) => h.label) : [],
-  };
+
+  // Ambiguity means TWO PRICED BASES, not two mentions.
+  //
+  // A quote sheet writes the rate immediately before its basis — "14.5 rv / 16
+  // t/o", "14k bhaul and 19k fhaul" — and those genuinely cannot be told apart,
+  // so we refuse. A passing reference ("last fronthaul we did was 19k; this is
+  // a rv") reads as obvious to a human, and refusing on it rejected messages
+  // that were never ambiguous.
+  const priced = hits.filter((h) => rateImmediatelyBefore(text, h.at));
+
+  if (priced.length >= 2) {
+    const seen = new Set<T>([priced[0].value]);
+    const others: string[] = [];
+    for (const h of priced) {
+      if (seen.has(h.value)) continue;
+      seen.add(h.value);
+      others.push(h.label);
+    }
+    // Dedupe by VALUE, not label: "trip out" and bare "trip" are one reading and
+    // were being reported as two competing trip types.
+    if (others.length > 0) return { value: priced[0].value, label: priced[0].label, others };
+    return { value: priced[0].value, label: priced[0].label, others: [] };
+  }
+
+  if (priced.length === 1) return { value: priced[0].value, label: priced[0].label, others: [] };
+
+  // Nothing is attached to a rate, so nothing is competing. Take the LAST term:
+  // a message that references a past basis before stating the current one
+  // ("unlike the fronthaul, this trip out is short") ends on the one it means.
+  const last = hits[hits.length - 1];
+  return { value: last.value, label: last.label, others: [] };
+}
+
+/**
+ * Does a rate sit immediately before this term, the way a quote is written?
+ *
+ * Deliberately tight. A wide window let "…was 19k; this is a rv" count BOTH the
+ * mentioned fronthaul and the actual rv as priced, which is what made the
+ * ambiguity check fire on unambiguous messages.
+ */
+const RATE_BEFORE = /\d[\d,.]*\s*(?:k|000|usd|\$|pd|per\s*day)?\s*[-/]?\s*$/i;
+function rateImmediatelyBefore(text: string, at: number): boolean {
+  return RATE_BEFORE.test(text.slice(Math.max(0, at - 12), at));
 }
 
 /**
@@ -182,6 +228,10 @@ export function parseRateBasis(text: string, hint?: Partial<RateBasis>): BasisPa
   const deliveryHit = firstInText(text, DELIVERY_PATTERNS);
   if (deliveryHit) matched.push(deliveryHit.label);
   const delivery: Delivery | null = deliveryHit?.value ?? hint?.delivery ?? null;
+  // Delivery is half of basisKey, so a model-guessed APS vs DOP moves the rate
+  // into a different cell just as surely as a guessed trip type. The trip type
+  // was guarded and this was not.
+  const deliveryFromText = deliveryHit !== null;
 
   const redelMatch = REDELIVERY_RE.exec(text);
   const redelivery_range = redelMatch ? clean(redelMatch[1]) : hint?.redelivery_range ?? null;
@@ -197,6 +247,9 @@ export function parseRateBasis(text: string, hint?: Partial<RateBasis>): BasisPa
   if (trip && !tripFromText) {
     gaps.push(`trip type supplied as a hint, not stated in the message — not aggregatable`);
   }
+  if (delivery && !deliveryFromText) {
+    gaps.push(`delivery terms supplied as a hint, not stated in the message — not aggregatable`);
+  }
   if (ambiguousTrip.length > 0) {
     gaps.push(
       `more than one trip type stated (${[tripHit!.label, ...ambiguousTrip].join(", ")}) — ` +
@@ -210,7 +263,7 @@ export function parseRateBasis(text: string, hint?: Partial<RateBasis>): BasisPa
     basis,
     // Trip type is the aggregation key, and it must come from the TEXT and be
     // unambiguous. Anything else describes an unknown market and must not pool.
-    known: tripFromText && ambiguousTrip.length === 0,
+    known: tripFromText && ambiguousTrip.length === 0 && (delivery === null || deliveryFromText),
     gap: gaps.length > 0 ? `unresolved: ${gaps.join("; ")}` : null,
     matched,
   };

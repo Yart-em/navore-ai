@@ -27,17 +27,22 @@ export function resolveSide(actingFor: string | null | undefined): Side | null {
   if (!actingFor) return null;
   const s = actingFor.trim().toLowerCase();
 
-  if (s === "charterer") return "cargo";
-  if (s === "owner") return "tonnage";
-  if (s === "operator") return "spread";
+  // Bare plurals reach here from a UI or a typed correction.
+  if (/^charterers?$/.test(s)) return "cargo";
+  if (/^(?:disponent\s+)?owners?$/.test(s)) return "tonnage";
+  if (/^operators?$/.test(s)) return "spread";
 
   if (s.startsWith("broker_for_")) {
     // A broker argues their principal's side, so the seat is whoever they cover.
-    const covering = s.slice("broker_for_".length);
-    if (covering.startsWith("charter")) return "cargo";
-    if (covering.startsWith("owner") || covering.startsWith("disponent")) return "tonnage";
-    if (covering.startsWith("operator")) return "spread";
-    // A broker covering someone we cannot classify has no resolvable direction.
+    // lib/chat/seat.ts slugifies the model's FREE TEXT, so this sees whatever a
+    // broker actually says: "the owners", "head owners", "chrtrs", "receivers",
+    // "cargo interests". Matching on a prefix blocked every one of those — fail
+    // safe, but "head owners" is the most standard phrasing in tramp and it
+    // blocked the entire strategy.
+    const covering = s.slice("broker_for_".length).replace(/^(?:the|a|our)_/, "");
+    if (/charter|chtrs?|chrtrs?|cargo|receiver|shipper|trader/.test(covering)) return "cargo";
+    if (/owner|disponent|dispo|tonnage|head_own/.test(covering)) return "tonnage";
+    if (/operator/.test(covering)) return "spread";
     return null;
   }
   return null;

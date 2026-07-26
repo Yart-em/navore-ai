@@ -316,12 +316,18 @@ export async function runRelationshipNotes(): Promise<RelationshipStats> {
     tenant_id: string; counterparty_id: string; rounds: RoundRow[]; acting_for: string | null;
   }>();
   for (const r of rounds) {
-    const key = `${r.tenant_id ?? ""}|${r.counterparty_id}`;
+    // The SEAT is part of the key. Grouping on (tenant, counterparty) alone
+    // captured acting_for from whichever ladder arrived first and signed every
+    // other ladder with it — so a counterparty we have faced from both chairs,
+    // who conceded in both, published as "escalates ~0.6% per round", and the
+    // result depended on row arrival order.
+    const seat = seatByNegotiation.get(r.negotiation_id) ?? null;
+    const key = `${r.tenant_id ?? ""}|${r.counterparty_id}|${seat ?? "seat_unknown"}`;
     const g = groups.get(key) ?? {
       tenant_id: (r.tenant_id ?? "") as string,
       counterparty_id: r.counterparty_id as string,
       rounds: [],
-      acting_for: seatByNegotiation.get(r.negotiation_id) ?? null,
+      acting_for: seat,
     };
     g.rounds.push(r as RoundRow);
     groups.set(key, g);

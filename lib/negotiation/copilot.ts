@@ -19,6 +19,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { recordOutcome } from "@/lib/chat/store";
 import { extractHotQuote, type HotQuote } from "@/lib/pipeline/hot-path";
 import { loadAnchors } from "./anchors";
+import { basisKey } from "./basis";
 import { readLeverage, type LeverageInputs, type LeverageRead } from "./leverage";
 import { priceOptions, type StrategyOptions } from "./options";
 import { verifyQuote, unavailableMarket, type Verification } from "./verify";
@@ -87,6 +88,7 @@ export async function runCopilotTurn(db: SupabaseClient, input: CopilotInput): P
     market_cell_id: input.market_cell_id ?? null,
     estimate_id: input.estimate_id ?? null,
     unit,
+    basis_key: basisKey(quote.basis.basis),
   });
   if (anchors.engine_gap) gaps.push(anchors.engine_gap);
 

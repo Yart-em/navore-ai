@@ -137,7 +137,9 @@ export function verifyQuote(
     comparable &&
     quote.basis_known &&
     market.unavailable === null &&
-    market.level !== null &&
+    // A level of 0 is not a market — it is an empty aggregate that would make
+    // any quote look infinitely strong.
+    market.level !== null && market.level !== 0 &&
     market.basis_key !== null &&
     market.basis_key === basisKey(quote.basis);
 

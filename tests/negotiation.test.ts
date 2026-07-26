@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { basisKey, describeBasis, parseRateBasis, sameBasis } from "../lib/negotiation/basis";
 import { readLeverage } from "../lib/negotiation/leverage";
+import { resolveSide } from "../lib/negotiation/seat";
 import { priceOptions } from "../lib/negotiation/options";
 import { computeNotes, MIN_DETECTION_CONFIDENCE } from "../lib/negotiation/relationship";
 import {
@@ -200,6 +201,62 @@ test("describeBasis says 'basis unstated' rather than implying one", () => {
   assert.match(describeBasis(parseRateBasis("14.5").basis), /unstated/);
 });
 
+test("period ranges parse in every form a desk writes them", () => {
+  // regression: requiring a hyphen missed the SLASH form, which is the standard
+  // dry-cargo period shorthand — every one of these fell to basis-unknown.
+  for (const t of [
+    "abt 4/6 months", "11/13 mos", "abt 4 to 6 months", "min 11 max 13 months",
+    "12 months timecharter", "one year tc", "period 3-5 mos", "13k for 3-5 months",
+  ]) {
+    assert.equal(parseRateBasis(t).basis.trip_type, "period", `missed: ${t}`);
+  }
+});
+
+test("a duration describing the SHIP is still not a period charter", () => {
+  assert.equal(
+    parseRateBasis("handy 28k dwt, 3 months since drydock, backhaul cont/med 9k").basis.trip_type,
+    "backhaul",
+  );
+  assert.equal(parseRateBasis("12 yrs old, trip out at 15k").basis.trip_type, "trip_out");
+});
+
+test("ambiguity means two PRICED bases, not two mentions", () => {
+  // A quote sheet writes the rate immediately before its basis; refuse those.
+  for (const t of ["14.5 rv / 16 t/o", "quoting 14k bhaul and 19k fhaul same ship"]) {
+    assert.equal(parseRateBasis(t).known, false, `should refuse: ${t}`);
+  }
+  // A passing reference reads as obvious to a human and must not be refused.
+  for (const [t, want] of [
+    ["last fronthaul we did was 19k; this is a rv", "round_voyage"],
+    ["unlike the fronthaul, this trip out is short", "trip_out"],
+  ] as const) {
+    const p = parseRateBasis(t);
+    assert.equal(p.known, true, `wrongly refused: ${t} (${p.gap})`);
+    assert.equal(p.basis.trip_type, want, "and must report the basis it actually means");
+  }
+});
+
+test("a hinted DELIVERY cannot establish the cell key either", () => {
+  // regression: trip_type was guarded against hint-only establishment and
+  // delivery was not — but basisKey is trip|delivery, so a model coin-flip
+  // between APS and DOP moved the rate into a different cell, flagged clean.
+  const p = parseRateBasis("rv far east", { delivery: "aps" });
+  assert.equal(p.known, false);
+  assert.ok(p.gap && /delivery terms supplied as a hint/.test(p.gap));
+});
+
+test("broker seats resolve from what the inferrer actually emits", () => {
+  // lib/chat/seat.ts slugifies the model's free text, so this sees "the owners",
+  // "head owners", "chrtrs" — prefix matching blocked every one of them.
+  for (const [seat, want] of [
+    ["broker_for_the_charterers", "cargo"], ["broker_for_head_owners", "tonnage"],
+    ["broker_for_chrtrs", "cargo"], ["broker_for_receivers", "cargo"],
+    ["owners", "tonnage"], ["charterers", "cargo"],
+  ] as const) {
+    assert.equal(resolveSide(seat), want, `${seat} did not resolve`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Verification — seat-relative, and refuses rather than guesses
 // ---------------------------------------------------------------------------
@@ -244,6 +301,68 @@ test("a basis-unknown quote is never compared to a cell", () => {
   assert.equal(v.vs_market, null, "no market comparison without a basis");
   assert.ok(v.gaps.some((g) => /basis not established/.test(g)));
   assert.equal(v.vs_breakeven, 1000, "the engine comparison is still valid");
+});
+
+test("a cell level of zero is not a market", () => {
+  const empty: MarketAnchor = { ...cell(0) };
+  const v = verifyQuote(quoted(13200), engine(13000), empty, "owner");
+  assert.equal(v.vs_market, null, "an empty aggregate would make any quote look infinitely strong");
+});
+
+test("without a market read, clearing breakeven is NOT advice to accept", () => {
+  // regression: with no comparable cell the anchor falls back to breakeven, so
+  // `remaining` is 0 and the headline read "Take it, or hold at their number" —
+  // presented as a recommendation on the strength of our own costs alone.
+  const noCell: MarketAnchor = { ...cell(14500), basis_key: null };
+  const s2 = priceOptions({
+    verification: verifyQuote(quoted(15000), engine(14000), noCell, "owner"),
+    leverage: readLeverage({ ...noLeverage, alternatives_count: 3 }),
+    acting_for: "owner", counterparty_opening: null, counterparty_concession_rate: 0.04,
+  });
+  const rec = s2.options.find((o) => o.kind === "recommend")!;
+  assert.ok(!/Take it/i.test(rec.rationale), `still reads as advice to accept: ${rec.rationale}`);
+  assert.match(rec.rationale, /do not read this as advice to accept/);
+});
+
+test("an unused cell is never cited as provenance", () => {
+  // regression: the audit line printed "cell:0 as of …" — a traceability chip
+  // asserting the market read zero, which no cell produced.
+  const noCell: MarketAnchor = { ...cell(14500), basis_key: null };
+  const s2 = priceOptions({
+    verification: verifyQuote(quoted(15000), engine(14000), noCell, "owner"),
+    leverage: readLeverage({ ...noLeverage, alternatives_count: 3 }),
+    acting_for: "owner", counterparty_opening: null, counterparty_concession_rate: 0.04,
+  });
+  for (const o of s2.options) {
+    assert.ok(!o.derived_from.some((d) => /^cell:0/.test(d)), `fabricated cell citation: ${o.kind}`);
+    assert.ok(o.derived_from.some((d) => /^cell:not used/.test(d)), `${o.kind} must say the cell was unused`);
+  }
+});
+
+test("a sourced breakeven yields a sourced counter even with no market", () => {
+  // regression: `sourced` required a market level, so it was unreachable
+  // wherever the cell was not comparable — i.e. almost always.
+  const noCell: MarketAnchor = { ...cell(14500), basis_key: null };
+  const s2 = priceOptions({
+    verification: verifyQuote(quoted(15000), engine(14000), noCell, "owner"),
+    leverage: readLeverage({ ...noLeverage, alternatives_count: 3 }),
+    acting_for: "owner", counterparty_opening: null, counterparty_concession_rate: 0.04,
+  });
+  assert.equal(s2.options.find((o) => o.kind === "recommend")!.source, "sourced");
+});
+
+test("the cargo side still gets a priced risk without a market read", () => {
+  // regression: the charterer branch keyed solely on the cell, so risk was
+  // permanently null for one of the two seats.
+  const noCell: MarketAnchor = { ...cell(14500), basis_key: null };
+  const s2 = priceOptions({
+    verification: verifyQuote(quoted(15000), engine(16000), noCell, "charterer"),
+    leverage: readLeverage({ ...noLeverage, acting_for: "charterer", alternatives_count: 3 }),
+    acting_for: "charterer", counterparty_opening: null, counterparty_concession_rate: 0.04,
+  });
+  const risk = s2.options.find((o) => o.kind === "risk")!;
+  assert.notEqual(risk.value, null, "the cargo side must still get a number");
+  assert.match(risk.rationale, /No market read/);
 });
 
 test("a cell with NO basis of its own is refused, not treated as a wildcard", () => {
@@ -567,6 +686,20 @@ test("disputed and low-confidence fixtures are excluded from ground truth", () =
   ]);
   assert.equal(n.n_fixtures, 1, "only the undisputed, high-confidence detection counts");
   assert.ok(Math.abs(n.reliability! - 1 / 3) < 0.01);
+});
+
+test("a counterparty faced from both chairs is scored per chair", () => {
+  // regression: grouping on (tenant, counterparty) captured acting_for from
+  // whichever ladder arrived first, so a counterparty who conceded in BOTH
+  // published as escalating — and the result depended on row arrival order.
+  const asCharterer = computeNotes("cp1", [
+    round("nA", 1, "counterparty", 16000), round("nA", 2, "counterparty", 15000),
+  ], [], "charterer");
+  const asOwner = computeNotes("cp1", [
+    round("nB", 1, "counterparty", 12000), round("nB", 2, "counterparty", 13000),
+  ], [], "owner");
+  assert.ok(asCharterer.concession_rate! > 0, "conceding as charterer reads positive");
+  assert.ok(asOwner.concession_rate! > 0, "conceding as owner reads positive too");
 });
 
 test("a thin sample is flagged so no one quotes its fitted numbers", () => {

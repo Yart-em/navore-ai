@@ -145,7 +145,11 @@ export function priceOptions(input: StrategyInputs): StrategyOptions {
   // The target we argue toward: the market when we have a usable read, else our
   // own breakeven. Both are stated, never blended silently.
   const anchor = marketLevel ?? breakeven;
-  const anchorSourced = marketLevel !== null && v.engine.breakeven.source === "sourced";
+  // `sourced` describes the ANCHOR the number was built from. Requiring a market
+  // level made it unreachable whenever the cell was unusable, so a counter built
+  // on a fully sourced breakeven was reported as assumed.
+  const anchorSourced = v.engine.breakeven.source === "sourced";
+  const haveMarket = marketLevel !== null;
 
   // --- recommend ------------------------------------------------------------
   // How much ground is left between their number and our target, IN OUR FAVOUR.
@@ -206,16 +210,21 @@ export function priceOptions(input: StrategyInputs): StrategyOptions {
   const remarketDays = input.remarket_days ?? DEFAULT_REMARKET_DAYS;
   const riskValue = wantsHigher
     ? (unit === "usd_per_day" ? round2(breakeven * remarketDays) : null)
-    : marketLevel !== null
-      ? round2(Math.abs(marketLevel - heard))
-      : null;
+    // Cargo side: the exposure is what re-fixing costs. Against the market when
+    // we have one; otherwise against our own breakeven, which is always known.
+    // Keying it solely on the cell made this null whenever the cell was not
+    // comparable — i.e. for one of the two seats, most of the time.
+    : round2(Math.abs((marketLevel ?? breakeven) - heard));
 
   const derivedCommon = [
     `engine:${engine_version}`,
     `breakeven:${round2(breakeven)} (${v.engine.breakeven.source})`,
-    v.market.unavailable === null && v.market.as_of
-      ? `cell:${round2(marketLevel ?? 0)} as of ${v.market.as_of.slice(0, 10)} (n=${v.market.n_observations})`
-      : `cell:unavailable (${v.market.unavailable ?? "no read"})`,
+    // Cite the cell ONLY when it actually anchored the number. Guarding on
+    // `unavailable` while `marketLevel` was null printed "cell:0 as of …" — a
+    // traceability chip asserting the market read zero, which no cell produced.
+    haveMarket && v.market.as_of
+      ? `cell:${round2(marketLevel!)} as of ${v.market.as_of.slice(0, 10)} (n=${v.market.n_observations})`
+      : `cell:not used (${v.market.unavailable ?? "basis not comparable to this rate"})`,
     `leverage:${leverage.score === null ? "unmeasured" : leverage.score.toFixed(2)}`,
     `basis:${v.basis_note}`,
   ];
@@ -234,9 +243,19 @@ export function priceOptions(input: StrategyInputs): StrategyOptions {
           `${round2(breakeven)} — counter at ${round2(recommend)} (breakeven) at the very least. ` +
           `There is no version of this fixture that works at their number.`
         : remaining === 0
-          ? `Their ${round2(heard)} is already past your target of ${round2(anchor)} — ` +
-            `counter-arguing risks the deal for ground you have already won. Take it, or ` +
-            `hold at their number.`
+          ? haveMarket
+            ? `Their ${round2(heard)} is already past your target of ${round2(anchor)} — ` +
+              `counter-arguing risks the deal for ground you have already won. Take it, or ` +
+              `hold at their number.`
+            // WITHOUT a market read this is NOT "take it". Clearing our own
+            // breakeven says the fixture is not loss-making; it says nothing
+            // about whether the number is good, and presenting it as a
+            // recommendation to accept was the single most misleading output
+            // this module produced.
+            : `Their ${round2(heard)} clears your breakeven of ${round2(breakeven)} by ` +
+              `${round2(Math.abs(heard - breakeven))}, so the fixture is not loss-making. ` +
+              `But there is no comparable market cell, so nothing here says whether it is a ` +
+              `GOOD number — do not read this as advice to accept.`
           : `Counter at ${round2(recommend)} — ${wantsHigher ? "above" : "below"} their ` +
             `${round2(heard)}, leaving ${round2(Math.abs(recommend - expectedSettle))} of room to ` +
             `concede toward the expected settle.`,
@@ -285,8 +304,11 @@ export function priceOptions(input: StrategyInputs): StrategyOptions {
         : wantsHigher
           ? `Walking costs about ${riskValue} — ${remarketDays} idle day(s) at breakeven ` +
             `before a replacement fixes.`
-          : `Walking costs about ${riskValue} — the gap between their number and the market ` +
-            `you would have to re-fix at.`,
+          : haveMarket
+            ? `Walking costs about ${riskValue} — the gap between their number and the market ` +
+              `you would have to re-fix at.`
+            : `Walking exposes about ${riskValue} — the gap between their number and your ` +
+              `breakeven. No market read, so this is your own economics, not a re-fix price.`,
       derived_from: [...derivedCommon, `remarket_days:${remarketDays} ASSUMED`],
       source: "assumed",
       unavailable: riskValue === null

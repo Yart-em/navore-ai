@@ -125,6 +125,34 @@ create index if not exists estimates_cargo_order_idx
 alter table negotiations add column if not exists estimate_id uuid references estimates(id);
 
 -- ---------------------------------------------------------------------------
+-- Basis-dimension the market plane (Estimator-Spec §2.6a rule 2).
+--
+-- Without this the whole basis-safety apparatus is decoration. verify.ts
+-- refuses to compare a rate to a cell whose basis it cannot confirm — correct —
+-- but nothing could ever set that basis, so the refusal fired on 100% of
+-- traffic: no market comparison, no `strong` verdict, and the counter fell back
+-- to "their number already beats your breakeven, take it" on every workable
+-- quote. Correct code behind a gate that could not open.
+--
+-- "rate basis" here is the aggregation key from lib/negotiation/basis.ts:
+-- `<trip_type>|<delivery>`, e.g. "round_voyage|aps".
+-- ---------------------------------------------------------------------------
+alter table market_observations add column if not exists rate_basis jsonb;
+alter table market_observations add column if not exists basis_key text;
+create index if not exists market_observations_basis_idx
+  on market_observations (market_cell_id, basis_key, observed_on desc)
+  where basis_key is not null;
+
+alter table market_index_snapshots add column if not exists basis_key text;
+create index if not exists market_index_snapshots_basis_idx
+  on market_index_snapshots (market_cell_id, basis_key, computed_at desc);
+
+comment on column market_index_snapshots.basis_key is
+  'Trip type and delivery terms this level was aggregated on. NULL means the '
+  'snapshot pools bases and must NOT be compared to a basis-specific rate — a '
+  'fronthaul and a backhaul level are different markets.';
+
+-- ---------------------------------------------------------------------------
 -- relationship_notes: provenance + the sample size behind every statistic.
 --
 -- A settle pattern computed from two deals is not a pattern. Without n and the

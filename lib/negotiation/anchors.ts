@@ -22,6 +22,8 @@ export interface AnchorLookup {
   market_cell_id?: number | null;
   /** Unit the quote is in, so anchors are comparable without conversion. */
   unit: string;
+  /** The quote's basis key, so the matching cell snapshot can be selected. */
+  basis_key?: string | null;
   /** Desk's target return, used when the estimate stored a target-based breakeven. */
   estimate_id?: string | null;
 }
@@ -49,22 +51,28 @@ export async function loadAnchors(db: SupabaseClient, q: AnchorLookup): Promise<
   } else {
     const { data, error } = await db
       .from("market_index_snapshots")
-      .select("level, spread, n_observations, n_contributors, computed_at, is_published")
+      .select("level, spread, n_observations, n_contributors, computed_at, is_published, basis_key")
       .eq("market_cell_id", q.market_cell_id)
       .eq("is_published", true)
+      // Prefer a snapshot on the SAME basis as the quote. A pooled (null-basis)
+      // snapshot is still returned when that is all there is, and verify.ts
+      // refuses it explicitly rather than comparing across bases.
       .order("computed_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(4);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    const onBasis = q.basis_key ? rows.find((r) => r.basis_key === q.basis_key) : undefined;
+    const chosen = onBasis ?? rows[0];
     market = error
       ? unavailableMarket(q.unit, `market snapshot unavailable: ${error.message}`)
       : marketAnchorFrom(
-          data
+          chosen
             ? {
-                level: data.level as number | null,
-                spread: data.spread as number | null,
-                n_observations: (data.n_observations as number) ?? 0,
-                n_contributors: (data.n_contributors as number) ?? 0,
-                computed_at: data.computed_at as string,
+                level: chosen.level as number | null,
+                spread: chosen.spread as number | null,
+                n_observations: (chosen.n_observations as number) ?? 0,
+                n_contributors: (chosen.n_contributors as number) ?? 0,
+                computed_at: chosen.computed_at as string,
+                basis_key: (chosen.basis_key as string | null) ?? null,
               }
             : null,
           q.unit,
@@ -89,6 +97,7 @@ async function loadEngineAnchor(
   // verdict without the right breakeven is not a weaker answer, it is a
   // different deal's answer.
   let estimateId = q.estimate_id ?? null;
+  let dealScopeUnverified = false;
 
   // Resolve the deal's own estimate. Two links, most specific first:
   //   1. negotiations.estimate_id — set when a cargo was priced more than once
@@ -141,17 +150,34 @@ async function loadEngineAnchor(
     return { anchor: null, gap: `engine run ${estimateId} not found for this tenant` };
   }
 
-  // Tenant-scoped is not deal-scoped. A caller-supplied estimate_id from the
-  // request body was previously trusted on the strength of the tenant check
-  // alone, which left the intra-tenant version of the wrong-voyage anchor fully
-  // reachable — the client just had to name it.
-  if (dealCargoOrderId && data.cargo_order_id && data.cargo_order_id !== dealCargoOrderId) {
-    return {
-      anchor: null,
-      gap:
-        `estimate ${data.id} was priced for a different cargo order than this negotiation — ` +
-        `its breakeven describes another voyage`,
-    };
+  // Tenant-scoped is not deal-scoped. A caller-supplied estimate_id was trusted
+  // on the strength of the tenant check alone, which left the intra-tenant
+  // version of the wrong-voyage anchor fully reachable — the client just had to
+  // name it. FAIL CLOSED: an estimate that cannot be PROVEN to belong to this
+  // deal is refused, including the (currently universal) case where the estimate
+  // row predates cargo_order_id and carries none.
+  if (dealCargoOrderId) {
+    if (!data.cargo_order_id) {
+      return {
+        anchor: null,
+        gap:
+          `estimate ${data.id} carries no cargo_order_id, so it cannot be shown to belong ` +
+          `to this negotiation. Re-run the estimate against the cargo order (0019 adds the ` +
+          `column) rather than anchoring on an unverifiable voyage.`,
+      };
+    }
+    if (data.cargo_order_id !== dealCargoOrderId) {
+      return {
+        anchor: null,
+        gap:
+          `estimate ${data.id} was priced for a different cargo order than this negotiation — ` +
+          `its breakeven describes another voyage`,
+      };
+    }
+  } else if (q.estimate_id) {
+    // No negotiation to check against, so the deal link cannot be verified at
+    // all. Usable, but the caller must be told the guard did not run.
+    dealScopeUnverified = true;
   }
 
   const outputs = (data.outputs ?? {}) as Record<string, unknown>;
@@ -169,33 +195,56 @@ async function loadEngineAnchor(
   return {
     anchor: {
       breakeven: {
-        value: breakeven,
+        value: breakeven.value,
         source: anyAssumed ? "assumed" : "sourced",
         note: anyAssumed ? "one or more engine inputs were assumed, not sourced" : undefined,
       },
       implied_tce: null,
-      unit: q.unit,
+      // The unit is the ENGINE'S, never the quote's.
+      //
+      // Labelling the anchor with `q.unit` was catastrophic and silent: a $/mt
+      // breakeven of 24.5 was tagged usd_per_day, compared against a 14,500
+      // $/day quote, and returned vs_breakeven = 14,475.5 with verdict
+      // "workable" and a walk-away of 24.5 $/day. It also defeated verify.ts's
+      // cross-unit guard, whose whole job is to catch exactly that — the guard
+      // compares quote.unit to engine.unit, and both had been forced equal.
+      unit: breakeven.unit,
       engine_version: String(data.engine_version ?? "unknown"),
       graph_version: (outputs.graph_version as string | null) ?? null,
     },
-    gap: null,
+    gap: dealScopeUnverified
+      ? `estimate ${data.id} was named directly with no negotiation to check it against — ` +
+        `the deal-scope guard did not run`
+      : null,
   };
 }
 
 /**
- * Find the breakeven in an engine output blob.
+ * Find the breakeven in an engine output blob, WITH ITS UNIT.
  *
- * The voyage engine's shape has moved (v0 → v2) and is owned by another
- * workstream, so this reads defensively across the known shapes and returns
- * null rather than reaching for the first number it can find.
+ * The unit is not optional metadata here — a $/mt freight breakeven and a $/day
+ * TCE differ by three orders of magnitude, and the field name is the only thing
+ * that says which one a given engine version wrote. The voyage engine's shape
+ * has moved (v0 → v2) and is owned by another workstream, so this reads
+ * defensively across the known shapes and returns null rather than reaching for
+ * the first number it can find.
  */
-function readBreakeven(outputs: Record<string, unknown>): number | null {
+function readBreakeven(outputs: Record<string, unknown>): { value: number; unit: string } | null {
   const result = (outputs.result ?? {}) as Record<string, unknown>;
+
   const be = result.breakeven_rate_usd_mt_at_target_tce as Record<string, unknown> | undefined;
-  if (be && typeof be.rate === "number") return be.rate;
-  if (typeof result.breakeven === "number") return result.breakeven;
-  if (typeof outputs.breakeven === "number") return outputs.breakeven as number;
-  const tce = result.tce_usd_day;
-  if (typeof tce === "number") return tce;
+  if (be && typeof be.rate === "number") return { value: be.rate, unit: "usd_per_mt" };
+
+  const beUnit = typeof result.breakeven_unit === "string" ? result.breakeven_unit : null;
+  if (typeof result.breakeven === "number" && beUnit) return { value: result.breakeven, unit: beUnit };
+  if (typeof outputs.breakeven === "number" && typeof outputs.breakeven_unit === "string") {
+    return { value: outputs.breakeven as number, unit: outputs.breakeven_unit as string };
+  }
+
+  if (typeof result.tce_usd_day === "number") {
+    return { value: result.tce_usd_day, unit: "usd_per_day" };
+  }
+  // A bare `breakeven` with no unit is unusable: guessing which of $/mt or
+  // $/day it is would reintroduce the same 1000x error from the other side.
   return null;
 }
