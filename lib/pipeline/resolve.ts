@@ -84,7 +84,7 @@ function rootSignature(r: EvidenceRow): string {
   const day = r.observed_at.slice(0, 10);
   const subj = normalizeName(String(p.subject ?? ""));
   const val = p.value != null ? String(p.value) : "noval";
-  const unit = p.unit != null ? String(p.unit) : "nou nit";
+  const unit = p.unit != null ? String(p.unit) : "nounit";
   return `${r.fact_type}|${subj}|${val}|${unit}|${day}`;
 }
 

@@ -44,8 +44,8 @@ function dwtBucket(dwt: number | null | undefined): string | null {
   if (!dwt) return null;
   if (dwt < 40000) return "<40k";
   if (dwt < 55000) return "40-55k";
-  if (dwt < 67000) return "55-65k";
-  if (dwt < 85000) return "65-85k";
+  if (dwt < 67000) return "55-67k"; // labels must match edges (was "55-65k" spanning to <67k)
+  if (dwt < 85000) return "67-85k";
   return ">85k";
 }
 

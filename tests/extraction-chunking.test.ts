@@ -11,7 +11,7 @@ test("short text is one chunk, untouched", () => {
   assert.deepEqual(chunkText("mv ALPHA open santos ppt"), ["mv ALPHA open santos ppt"]);
 });
 
-test("chunks break at line boundaries, never mid-line", () => {
+test("chunks break at line boundaries, never mid-line (lines shorter than maxChars)", () => {
   const lines = Array.from({ length: 400 }, (_, i) => `mv VESSEL-${String(i).padStart(3, "0")} 55,000 dwt open santos ${i} jan`);
   const text = lines.join("\n");
   const chunks = chunkText(text, 1000, 200);
@@ -20,12 +20,38 @@ test("chunks break at line boundaries, never mid-line", () => {
     const first = c.split("\n")[0];
     assert.ok(lines.includes(first), `chunk starts mid-line: ${first.slice(0, 50)}`);
     const last = c.split("\n").at(-1)!;
-    assert.ok(lines.includes(last) || c.endsWith("\n") === false, "chunk ends mid-line");
+    // a chunk either ends on a whole source line or is the final chunk
+    const isWholeLine = lines.includes(last) || c === chunks[chunks.length - 1];
+    assert.ok(isWholeLine, `chunk ends mid-line: ${last.slice(0, 50)}`);
   }
   // every vessel line appears in at least one chunk, whole
   for (const line of lines) {
     assert.ok(chunks.some((c) => c.includes(line)), `lost: ${line}`);
   }
+});
+
+test("a sparse-newline blob backs off to ANY newline in the window, not just the tail 20%", () => {
+  // first newline sits at ~4% of the window — the old tail-only rule hard-cut here
+  const head = Array.from({ length: 6 }, (_, i) => `line-${i} short`).join("\n");
+  const tail = "x".repeat(5000);
+  const text = `${head}\n${tail}`;
+  const chunks = chunkText(text, 2000, 200);
+  assert.equal(chunks[0], head, "window must back off to the last whole line, not hard-cut the blob");
+  const last = chunks[chunks.length - 1];
+  assert.ok(last.endsWith(tail.slice(-20)), "the tail is covered to its final character");
+  assert.ok(chunks.some((c) => c.includes("x".repeat(1500))), "long x-runs survive whole inside chunks");
+  // and everything is covered: walking the chunks reaches every character
+  let cursor = 0;
+  for (const c of chunks) {
+    const at = text.indexOf(c, cursor);
+    assert.ok(at >= cursor, "chunks are contiguous forward steps");
+    cursor = at + 1;
+  }
+});
+
+test("pathological params throw instead of looping forever", () => {
+  assert.throws(() => chunkText("abcdefghij".repeat(200), 100, 60), /progress must be guaranteed/);
+  assert.throws(() => chunkText("abc", 0), /maxChars must be positive/);
 });
 
 test("overlap keeps boundary entries present in consecutive chunks", () => {
@@ -50,6 +76,20 @@ test("mergeFacts collapses overlap duplicates but keeps distinct facts", () => {
   const merged = mergeFacts([a, b]);
   assert.equal(merged.length, 3);
   assert.deepEqual(merged.map((f) => f.subject), ["ALPHA", "BETA", "GAMMA"]);
+});
+
+test("mergeFacts keeps the highest-confidence copy, and laycan_to/dwt distinguish facts", () => {
+  const low = [{ subject: "ALPHA", value: 55000, unit: "dwt", currency: null, load_port: "santos", disch_port: null, laycan_from: null, laycan_to: null, dwt: 55000, confidence: 0.4 }];
+  const high = [{ subject: "ALPHA", value: 55000, unit: "dwt", currency: null, load_port: "santos", disch_port: null, laycan_from: null, laycan_to: null, dwt: 55000, confidence: 0.9 }];
+  const merged = mergeFacts([low, high]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].confidence, 0.9, "the confident copy survives, not the first by chunk order");
+
+  const differing = mergeFacts([
+    [{ subject: "ALPHA", value: 55000, unit: "dwt", currency: null, load_port: "santos", disch_port: null, laycan_from: "1 jan", laycan_to: null, dwt: null, confidence: 0.8 }],
+    [{ subject: "ALPHA", value: 55000, unit: "dwt", currency: null, load_port: "santos", disch_port: null, laycan_from: "1 jan", laycan_to: "5 jan", dwt: null, confidence: 0.8 }],
+  ]);
+  assert.equal(differing.length, 2, "facts differing only in laycan_to are NOT duplicates");
 });
 
 test("HTML position lists keep line structure through strip + chunk (App A #16 review)", () => {

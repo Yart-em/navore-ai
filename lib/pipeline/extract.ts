@@ -172,41 +172,62 @@ export function extractText(raw: unknown): string {
  * boundaries with overlap instead; extraction runs per chunk and the fact sets
  * are merged by signature, so a position list of any length is fully read and
  * never double-counted.
+ *
+ * Guards (bounty-round findings): the boundary back-off searches the WHOLE
+ * window, not just the tail 20% (a sparse-newline blob no longer degrades to
+ * hard cuts); overlap is capped so progress is guaranteed; a single line
+ * longer than maxChars still splits mid-line — unavoidable, and loudly
+ * documented rather than hidden.
  */
 export function chunkText(text: string, maxChars = 6000, overlap = 400): string[] {
+  if (!(maxChars > 0)) throw new Error("chunkText: maxChars must be positive");
+  if (overlap < 0 || overlap >= maxChars / 2) {
+    throw new Error(`chunkText: overlap ${overlap} must be in [0, ${maxChars / 2}) — progress must be guaranteed`);
+  }
   if (text.length <= maxChars) return [text];
   const chunks: string[] = [];
   let pos = 0;
   while (pos < text.length) {
     let end = Math.min(pos + maxChars, text.length);
     if (end < text.length) {
-      // back off to a line boundary in the tail of the window
+      // back off to the last newline anywhere in the window (was: tail 20% only)
       const nl = text.lastIndexOf("\n", end);
-      if (nl > pos + maxChars * 0.8) end = nl;
+      if (nl > pos) end = nl;
     }
     chunks.push(text.slice(pos, end));
     if (end >= text.length) break;
     // resume inside the overlap at a line boundary — the next chunk starts on
-    // a whole line, so no list entry is ever split mid-line
-    const resume = text.indexOf("\n", end - overlap);
-    pos = resume > pos && resume < end ? resume + 1 : end - overlap;
+    // a whole line, so no list entry is ever split mid-line. The position must
+    // ALWAYS advance: a chunk smaller than the overlap would otherwise step
+    // backwards (reproduced as an infinite loop).
+    const resume = text.indexOf("\n", Math.max(0, end - overlap));
+    const next = resume > pos && resume < end ? resume + 1 : end - overlap;
+    pos = Math.min(Math.max(next, pos + 1), end);
   }
   return chunks;
 }
 
-/** Merge per-chunk fact lists; identical facts from the overlap collapse once. */
+/**
+ * Merge per-chunk fact lists; identical facts from the overlap collapse once.
+ * The signature covers every fact field that distinguishes two facts (laycan
+ * included), and the surviving copy is the HIGHEST-confidence one — never the
+ * first by accident of chunk order.
+ */
 export function mergeFacts<T extends Record<string, unknown>>(factSets: T[][]): T[] {
-  const seen = new Set<string>();
-  const out: T[] = [];
+  const bySig = new Map<string, T>();
   for (const facts of factSets) {
     for (const f of facts) {
-      const sig = JSON.stringify([f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port, f.laycan_from]);
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      out.push(f);
+      const sig = JSON.stringify([
+        f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port,
+        f.laycan_from, f.laycan_to, f.dwt,
+      ]);
+      const existing = bySig.get(sig);
+      const conf = typeof f.confidence === "number" ? f.confidence : 0;
+      const existingConf = existing && typeof existing.confidence === "number" ? existing.confidence : 0;
+      if (!existing || conf > existingConf) bySig.set(sig, f);
     }
   }
-  return out;
+  return [...bySig.values()];
 }
 
 async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string): Promise<boolean> {

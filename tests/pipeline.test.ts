@@ -30,8 +30,10 @@ test("noisy-OR: zero-weight (telemetry) sources cannot dominate", () => {
 // ---- Anonymizer wall helpers ----
 
 test("dwt buckets map to the SOW bands", () => {
-  assert.equal(dwtBucket(57000), "55-65k");
-  assert.equal(dwtBucket(82000), "65-85k");
+  assert.equal(dwtBucket(57000), "55-67k");
+  assert.equal(dwtBucket(66999), "55-67k");
+  assert.equal(dwtBucket(67000), "67-85k");
+  assert.equal(dwtBucket(82000), "67-85k");
   assert.equal(dwtBucket(null), null);
 });
 
