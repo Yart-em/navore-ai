@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
-import { Age, Confidence, Empty, ErrorBanner, Figure } from "./Primitives";
+import { Age, Confidence, Empty, ErrorBanner, Figure, WrongTap } from "./Primitives";
 import { api, ApiError } from "@/lib/ui/client";
 import { fmtNum, freshnessStep } from "@/lib/ui/format";
 
@@ -128,10 +128,25 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
                             />
                           </td>
                           <td>
-                            <Confidence score={r.current_score} nSources={r.n_logical_sources} />
+                            <span style={{ display: "inline-flex", alignItems: "center" }}>
+                              <Confidence score={r.current_score} nSources={r.n_logical_sources} />
+                              <WrongTap subject={`decayed score for ${r.vessel_name ?? r.subject_key}`} onFlag={onFlag} />
+                            </span>
                           </td>
-                          <td>{fmtNum(r.n_logical_sources)}</td>
-                          <td style={{ color: "var(--ink-meta)" }}>{fmtNum(r.n_evidence)}</td>
+                          {/* Corroboration counts are the numbers the whole honesty story
+                              rests on — they get provenance and a tap like everything else. */}
+                          <td>
+                            <Figure
+                              value={fmtNum(r.n_logical_sources)} pv="src"
+                              subject={`source count for ${r.vessel_name ?? r.subject_key}`} onFlag={onFlag}
+                            />
+                          </td>
+                          <td style={{ color: "var(--ink-meta)" }}>
+                            <Figure
+                              value={fmtNum(r.n_evidence)} pv="src"
+                              subject={`evidence count for ${r.vessel_name ?? r.subject_key}`} onFlag={onFlag}
+                            />
+                          </td>
                           <td><Age iso={r.last_seen_at} /></td>
                         </tr>
                       );

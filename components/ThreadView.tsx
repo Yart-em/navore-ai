@@ -38,10 +38,25 @@ interface TurnResult {
   warnings: string[];
 }
 
-interface Turn { id: string; role: "user"; text: string; result?: TurnResult; error?: string }
+export interface Turn { id: string; role: "user"; text: string; result?: TurnResult; error?: string }
 
-export function ThreadView({ threadId, title, onFlag }: { threadId: string | null; title: string; onFlag: (s: string) => void }) {
-  const [turns, setTurns] = useState<Turn[]>([]);
+/**
+ * Turns are OWNED BY THE PAGE, keyed by thread. They used to live here, and
+ * because the view is remounted per thread (so a draft can't follow you), an
+ * in-flight reply was dropped deterministically: switch away and back and the
+ * turn was gone from the screen with no history endpoint to recover it. Held
+ * above the remount, a reply that lands while you're elsewhere is still there
+ * when you return — and `sentFor` becomes a real guard rather than dead code.
+ */
+export function ThreadView({
+  threadId, title, onFlag, turns, onTurns,
+}: {
+  threadId: string | null;
+  title: string;
+  onFlag: (s: string) => void;
+  turns: Turn[];
+  onTurns: (threadId: string, update: (prev: Turn[]) => Turn[]) => void;
+}) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -61,20 +76,20 @@ export function ThreadView({ threadId, title, onFlag }: { threadId: string | nul
     // Pin the thread this send belongs to: a reply that lands after the user
     // has moved on must not attach its numbers to a different thread.
     const sentFor = threadId;
-    setTurns((t) => [...t, { id: localId, role: "user", text }]);
+    onTurns(sentFor, (t) => [...t, { id: localId, role: "user", text }]);
     setDraft("");
     try {
       const result = await api<TurnResult>("/api/chat/turn", {
         method: "POST",
         body: JSON.stringify({ thread_id: sentFor, message: text }),
       });
-      if (!mounted.current || sentFor !== threadId) return;
-      setTurns((t) => t.map((x) => (x.id === localId ? { ...x, result } : x)));
+      // Always record the result against the thread it belongs to, even if the
+      // user has moved on — the page owns it, so it survives this unmount.
+      onTurns(sentFor, (t) => t.map((x) => (x.id === localId ? { ...x, result } : x)));
     } catch (e) {
-      if (!mounted.current || sentFor !== threadId) return;
       const msg = e instanceof ApiError ? `${e.status} — ${e.message}` : String(e);
-      setTurns((t) => t.map((x) => (x.id === localId ? { ...x, error: msg } : x)));
-      setErr(msg);
+      onTurns(sentFor, (t) => t.map((x) => (x.id === localId ? { ...x, error: msg } : x)));
+      if (mounted.current) setErr(msg);
     } finally {
       if (mounted.current) { setBusy(false); taRef.current?.focus(); }
     }

@@ -61,6 +61,7 @@ export function Shell({
                 <button
                   key={t.id}
                   className={`nav-item${view === "threads" && activeThread === t.id ? " on" : ""}`}
+                  aria-current={view === "threads" && activeThread === t.id ? "page" : undefined}
                   onClick={() => { onView("threads"); onThread(t.id); }}
                   title={t.title ?? "Untitled thread"}
                 >
@@ -75,11 +76,11 @@ export function Shell({
 
           <div className="nav-group">
             <div className="eyebrow" style={{ padding: "10px 9px 6px" }}>Desk</div>
-            <button className={`nav-item${view === "inbox" ? " on" : ""}`} onClick={() => onView("inbox")}>
+            <button className={`nav-item${view === "inbox" ? " on" : ""}`} aria-current={view === "inbox" ? "page" : undefined} onClick={() => onView("inbox")}>
               <Icon name="inbox" /> Inbox
               {unreadCount ? <span className="count">{unreadCount}</span> : null}
             </button>
-            <button className={`nav-item${view === "tonnage" ? " on" : ""}`} onClick={() => onView("tonnage")}>
+            <button className={`nav-item${view === "tonnage" ? " on" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>
               <Icon name="ship" /> Tonnage board
             </button>
           </div>
@@ -92,9 +93,9 @@ export function Shell({
 
       <main className="main">
         <nav className="mobile-nav" aria-label="Views" style={{ padding: "10px 16px 0" }}>
-          <button className={`chip${view === "threads" ? " copper" : ""}`} onClick={() => onView("threads")}>Threads</button>
-          <button className={`chip${view === "inbox" ? " copper" : ""}`} onClick={() => onView("inbox")}>Inbox</button>
-          <button className={`chip${view === "tonnage" ? " copper" : ""}`} onClick={() => onView("tonnage")}>Tonnage</button>
+          <button className={`chip${view === "threads" ? " copper" : ""}`} aria-current={view === "threads" ? "page" : undefined} onClick={() => onView("threads")}>Threads</button>
+          <button className={`chip${view === "inbox" ? " copper" : ""}`} aria-current={view === "inbox" ? "page" : undefined} onClick={() => onView("inbox")}>Inbox</button>
+          <button className={`chip${view === "tonnage" ? " copper" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>Tonnage</button>
           <button className="chip" onClick={onNewThread}>+ New</button>
         </nav>
         {children}

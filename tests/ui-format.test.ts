@@ -93,3 +93,21 @@ test("threadTitle truncates opaque provider ids and survives empties", () => {
   assert.ok(out.length <= 46, `expected truncation, got ${out.length} chars`);
   assert.ok(out.endsWith("…"));
 });
+
+test("threadTitle never splits an emoji or a ZWJ sequence (the old slice did)", () => {
+  // 60 family emoji: each is a multi-codepoint ZWJ cluster. A UTF-16 slice
+  // emits a lone surrogate (renders as U+FFFD); a code-point slice splits the
+  // family into separate people. Neither may happen.
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+  const out = threadTitle({ thread_key: family.repeat(60) });
+  assert.ok(out.endsWith("…"), "should truncate");
+  assert.ok(!out.includes("\uFFFD"), "no replacement char");
+  // every retained cluster must still be a whole family, not a fragment
+  const kept = out.slice(0, -1);
+  assert.equal(kept.length % family.length, 0, `truncated mid-cluster: ${JSON.stringify(kept.slice(-8))}`);
+});
+
+test("threadTitle leaves short unicode titles untouched", () => {
+  const s = "MV Ø Kestrel — 大連/漢堡 🇩🇪";
+  assert.equal(threadTitle({ thread_key: s }), s);
+});

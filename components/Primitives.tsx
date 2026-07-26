@@ -92,29 +92,30 @@ function stopClock(): void {
   document.removeEventListener("visibilitychange", onVisible);
 }
 
-function useMinuteTick(enabled: boolean): void {
-  const [, setTick] = useState(0);
+/** Returns a `now` that actually advances. */
+function useNow(pinned?: Date): Date {
+  const [now, setNow] = useState<Date>(() => pinned ?? new Date());
   useEffect(() => {
-    if (!enabled) return;
-    const bump = () => setTick((t) => t + 1);
+    if (pinned) return;
+    const bump = () => setNow(new Date());
     clockSubs.add(bump);
     startClock();
     return () => { clockSubs.delete(bump); if (clockSubs.size === 0) stopClock(); };
-  }, [enabled]);
+  }, [pinned]);
+  return pinned ?? now;
 }
 
 /**
  * Age that fades down the gray ramp as it gets older (the ramp IS the signal).
  *
- * `now` is read AFTER mount rather than during the first render: reading the
- * clock while rendering makes the output impure, and the server's "now" and the
- * client's "now" would disagree at hydration. The first paint uses the pinned
- * value if one was given, and otherwise a single mount-time timestamp.
+ * The clock must actually ADVANCE. An earlier attempt pinned `now` at mount to
+ * keep render pure — which re-froze the ramp it was written to unfreeze: the
+ * tick re-rendered, but the timestamp never moved, so every row read its
+ * mount-time value forever. `useNow` holds the current time in state and the
+ * shared clock replaces it, so re-render and re-read happen together.
  */
 export function Age({ iso, now }: { iso: string | null | undefined; now?: Date }) {
-  useMinuteTick(!now);                 // a pinned `now` (tests/SSR) must stay pinned
-  const [mountedAt] = useState(() => new Date());
-  const at = now ?? mountedAt;
+  const at = useNow(now);              // a pinned `now` (tests/SSR) stays pinned
   const step = freshnessStep(iso, at);
   return (
     <span className={`num fresh-${step}`} title={iso ?? "no timestamp"}>

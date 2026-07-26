@@ -7,9 +7,10 @@
  *     evidence literally sits lower on the ramp. Never fake freshness with it.
  *   - White is reserved for the ONE primary action per screen.
  *   - Copper is the only accent; provenance chips are copper editorial links.
- *   - The gilded gradient is for DATA VISUALISATION only (chart strokes and the
- *     single-value confidence fill). Never for progress/status meters — those
- *     use --slate so a UI affordance can't masquerade as a data reading.
+ *   - The gilded gradient is for DATA VISUALISATION (chart strokes, the
+ *     single-value confidence fill) plus exactly two brand marks: the wordmark
+ *     and the .banner surface. Never for progress/status meters — those use a
+ *     flat gray so a UI affordance can't masquerade as a data reading.
  *   - The didone serif is DISPLAY-ONLY: h1 and the wordmark. Never body.
  *   - No monospace except provenance chips (a deliberate ledger signature).
  */
@@ -117,7 +118,8 @@ h1 em { font-style: italic; }
   transition: background-color 0.16s ease, color 0.16s ease;
 }
 .nav-item .ic { color: var(--ink-icon); flex: none; }
-.nav-item.on { background: var(--carbon); color: var(--bone); border-color: var(--graphite); }
+.nav-item.on { background: var(--carbon); color: var(--bone); border-color: var(--graphite); position: relative; }
+.nav-item.on::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 2px; background: var(--copper); }
 .nav-item.on .ic { color: var(--copper); }
 @media (hover: hover) { .nav-item:hover { background: var(--carbon); color: var(--bone); } }
 .nav-item .count { margin-left: auto; font-size: 10.5px; color: var(--ink-meta); font-variant-numeric: tabular-nums; }
@@ -177,7 +179,7 @@ body { overflow-x: hidden; }
 button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s ease; }
 @media (hover: hover) { button.chip:hover { color: var(--bone); border-color: var(--steel); } }
 .chip.copper { color: var(--copper); border-color: rgba(204, 145, 102, 0.35); }
-.chip.warn { color: var(--ember); border-color: rgba(176, 87, 77, 0.4); }
+.chip.warn { color: var(--ink-err); border-color: rgba(176, 87, 77, 0.4); }  /* text: --ember is 3.8:1 */
 .chip.good { color: var(--sage); border-color: rgba(107, 143, 113, 0.4); }
 
 /* provenance chips — the only monospace in the product */
@@ -198,7 +200,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 .fresh-1 { color: var(--silver); }  /* < 24h  */
 .fresh-2 { color: var(--mist); }    /* < 2d   */
 .fresh-3 { color: var(--fog); }     /* < 4d   */
-.fresh-4 { color: var(--steel); }   /* < 7d   */
+.fresh-4 { color: var(--ink-meta); } /* < 7d — steel is 4.35:1 on a card */
 .fresh-5 { color: var(--ink-meta); } /* older — still legible: stale data misleads most */
 
 /* ---------- chat ---------- */
@@ -213,7 +215,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 .composer-wrap { border-top: 1px solid var(--graphite); background: var(--obsidian); padding: 14px 24px 18px; }
 .composer {
   display: flex; gap: 10px; align-items: flex-end; max-width: 860px;
-  background: var(--carbon); border: 1px solid var(--slate); border-radius: 14px; padding: 10px 12px;
+  background: var(--carbon); border: 1px solid var(--ink-icon); border-radius: 14px; padding: 10px 12px;
   transition: border-color 0.16s ease;
 }
 .composer:focus-within { border-color: var(--steel); }
@@ -221,7 +223,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   flex: 1; background: none; border: none; resize: none; color: var(--bone); font: inherit;
   font-size: 14px; line-height: 1.5; max-height: 180px; min-height: 22px; outline: none;
 }
-.composer textarea::placeholder { color: var(--ink-icon); }
+.composer textarea::placeholder { color: var(--ink-meta); }  /* placeholder is text: 5.06:1 */
 
 /* ---------- inbox ---------- */
 .msg-row {
@@ -251,6 +253,10 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 }
 .tbl td:nth-child(-n + 2) { text-align: left; }
 .tbl tr:last-child td { border-bottom: none; }
+/* The freshness fade is set on the ROW, but `.tbl td { color }` is more specific
+   than the inherited value, so most cells rendered flat --silver regardless of
+   age — making the "rows fade as they age" copy false for most of each row. */
+.tbl tr[class*="fresh-"] td { color: inherit; }
 
 /* confidence pill — width encodes the number, colour encodes corroboration */
 .conf { display: inline-flex; align-items: center; gap: 7px; }
@@ -260,7 +266,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 
 /* Progress/status meter: deliberately NOT the gilded data gradient. */
 .meter .track { display: block; width: 46px; height: 4px; border-radius: 3px; background: var(--onyx); overflow: hidden; }
-.meter .fill { display: block; height: 100%; border-radius: 3px; background: var(--slate); }
+.meter .fill { display: block; height: 100%; border-radius: 3px; background: var(--smoke); }  /* 3.05:1 on the onyx track — visible, still not the data gradient */
 
 /* ---------- states ---------- */
 .empty { padding: 40px 8px; color: var(--fog); font-size: 13px; font-weight: 300; max-width: 62ch; }
@@ -285,7 +291,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   *:hover > .wrong { opacity: 1; }
   .wrong:hover { color: var(--ember); }
 }
-@media (hover: none) { .wrong { opacity: 0.5; } }
+@media (hover: none) { .wrong { opacity: 1; } }  /* no hover to reveal it — 0.5 measured 1.8:1 */
 
 .toast {
   position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 60;

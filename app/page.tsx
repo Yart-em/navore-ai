@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Shell, type ThreadSummary, type ViewKey } from "@/components/Shell";
-import { ThreadView } from "@/components/ThreadView";
+import { ThreadView, type Turn } from "@/components/ThreadView";
 import { InboxView } from "@/components/InboxView";
 import { TonnageView } from "@/components/TonnageView";
 import { SignIn } from "@/components/SignIn";
@@ -20,6 +20,12 @@ export default function App() {
   const [view, setView] = useState<ViewKey>("threads");
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [active, setActive] = useState<string | null>(null);
+  /** Turns per thread, held ABOVE the per-thread remount so an in-flight reply
+   *  is not lost when the user switches away and back. */
+  const [turnsByThread, setTurnsByThread] = useState<Record<string, Turn[]>>({});
+  const onTurns = useCallback((threadId: string, update: (prev: Turn[]) => Turn[]) => {
+    setTurnsByThread((m) => ({ ...m, [threadId]: update(m[threadId] ?? []) }));
+  }, []);
   const { toast, node: toastNode } = useToast();
 
   useEffect(() => {
@@ -83,7 +89,14 @@ export default function App() {
       >
         {/* key={active}: a thread switch REMOUNTS the view, so one thread's turns,
             draft and errors can never render under another thread's title. */}
-        {view === "threads" ? <ThreadView key={active ?? "none"} threadId={active} title={activeTitle} onFlag={onFlag} /> : null}
+        {view === "threads" ? <ThreadView
+            key={active ?? "none"}
+            threadId={active}
+            title={activeTitle}
+            onFlag={onFlag}
+            turns={active ? (turnsByThread[active] ?? []) : []}
+            onTurns={onTurns}
+          /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
       </Shell>

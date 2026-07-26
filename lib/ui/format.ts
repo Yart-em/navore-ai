@@ -84,6 +84,13 @@ export interface CommsThread {
   own_origin_last: boolean;
 }
 
+/** Grapheme clusters where Intl.Segmenter exists, code points otherwise. */
+function segmentGraphemes(s: string): string[] {
+  const Seg = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: string }) => { segment(x: string): Iterable<{ segment: string }> } }).Segmenter;
+  if (!Seg) return Array.from(s);
+  return [...new Seg(undefined, { granularity: "grapheme" }).segment(s)].map((g) => g.segment);
+}
+
 /**
  * A provider thread_ref is an opaque id and reads as noise to a broker, so the
  * list shows a humane label without inventing information: a recognisable ref
@@ -92,9 +99,11 @@ export interface CommsThread {
 export function threadTitle(t: Pick<CommsThread, "thread_key">): string {
   const k = (t.thread_key ?? "").trim();
   if (!k) return "Untitled thread";
-  const chars = Array.from(k);           // code points, not UTF-16 units
-  if (chars.length <= 48) return k;
-  return `${chars.slice(0, 45).join("")}…`;
+  // Grapheme clusters, not code points: Array.from() splits a ZWJ sequence or a
+  // flag into its parts, so a family emoji truncates into strangers.
+  const units = segmentGraphemes(k);
+  if (units.length <= 48) return k;
+  return `${units.slice(0, 45).join("")}…`;
 }
 
 /** One-tap taxonomy labels offered on Unassigned messages (feeds golden sets). */
