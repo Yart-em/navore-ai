@@ -41,6 +41,31 @@ export default function App() {
   }, []);
 
   /**
+   * Load the rail.
+   *
+   * `threads` was only ever appended to by `newThread`, so every reload showed
+   * an empty rail while the threads sat in the database — the list endpoint has
+   * existed since copilot shipped it and nothing here called it. The third
+   * instance this session of two correct halves with a dead join.
+   */
+  useEffect(() => {
+    if (!signedIn) return;
+    let live = true;
+    void (async () => {
+      try {
+        const r = await api<{ threads: ThreadSummary[] }>("/api/chat/threads?limit=100");
+        if (!live) return;
+        setThreads(r.threads ?? []);
+        // Do NOT auto-select: opening someone's most recent negotiation because
+        // they loaded the page is a decision the app should not make for them.
+      } catch (e) {
+        if (live) toast(e instanceof ApiError ? `Could not load threads: ${e.status} — ${e.message}` : String(e));
+      }
+    })();
+    return () => { live = false; };
+  }, [signedIn, toast]);
+
+  /**
    * A correction is evidence about the world, not a UI state change: the tap
    * raises a typed proposal. Until the supersede endpoint ships it is reported
    * honestly as not-yet-routed rather than silently swallowed — the one thing a
@@ -56,6 +81,11 @@ export default function App() {
       setSignedIn(Boolean(session));
     });
     return () => data.subscription.unsubscribe();
+  }, []);
+
+  /** A P&C claim is one-way, so the rail only ever needs to learn `true`. */
+  const onThreadPrivate = useCallback((threadId: string) => {
+    setThreads((ts) => ts.map((t) => (t.id === threadId ? { ...t, private: true } : t)));
   }, []);
 
   const onFlag = useCallback((subject: string) => {
@@ -121,6 +151,8 @@ export default function App() {
             onFlag={onFlag}
             turns={active ? (turnsByThread[active] ?? []) : []}
             onTurns={onTurns}
+            isPrivate={Boolean(threads.find((t) => t.id === active)?.private)}
+            onPrivate={onThreadPrivate}
           /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}

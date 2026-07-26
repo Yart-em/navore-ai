@@ -18,6 +18,8 @@ export interface ThreadSummary {
   title: string | null;
   kind: string;
   updated_at?: string | null;
+  /** X8.2 P&C: this thread and its linked deal rows never release. One-way. */
+  private?: boolean;
 }
 
 const KIND_ICON: Record<string, IconName> = {

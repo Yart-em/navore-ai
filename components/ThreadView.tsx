@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { Empty, ErrorBanner, Figure, WrongTap } from "./Primitives";
 import { api, ApiError } from "@/lib/ui/client";
@@ -71,22 +71,162 @@ export interface Turn { id: string; role: "user"; text: string; result?: TurnRes
  * above the remount, a reply that lands while you're elsewhere is still there
  * when you return — and `sentFor` becomes a real guard rather than dead code.
  */
+/**
+ * X8.2 — the P&C escape hatch, at the thread.
+ *
+ * `PATCH /api/chat/threads` sets `chat_threads.private` and cascades to the
+ * linked `evidence` / `fixtures` / `negotiations` rows through the audited
+ * path. Three things this control must never soften:
+ *
+ * - **It is one-way, and it says so before you commit.** 0037 enforces that in
+ *   a trigger; the confirm text states it, because a desk discovering the
+ *   irreversibility from a 400 afterwards is a desk we misled.
+ * - **It withholds; it does not recall.** If any linked row already released,
+ *   the response says `already_released` and so does this UI. An unqualified
+ *   "private" would overstate what the flag achieved, which on a contractual
+ *   obligation is the worst thing to overstate.
+ * - **The cascade is re-runnable and the button stays available**, because
+ *   `linked_refs` grows: a fixture linked after the claim is not covered until
+ *   the claim is re-applied. The label changes rather than disappearing.
+ */
+function PrivacyControl({
+  threadId, isPrivate, onPrivate, onNote,
+}: {
+  threadId: string | null;
+  isPrivate: boolean;
+  onPrivate?: (threadId: string) => void;
+  onNote: (s: string) => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
+  const claim = useCallback(async () => {
+    if (!threadId) return;
+    setBusy(true);
+    try {
+      const r = await api<{ cascaded_to?: unknown[]; already_released?: boolean }>(
+        "/api/chat/threads",
+        {
+          method: "PATCH",
+          body: JSON.stringify({ thread_id: threadId, private: true, reason: reason.trim() || undefined }),
+        },
+      );
+      onPrivate?.(threadId);
+      const n = Array.isArray(r.cascaded_to) ? r.cascaded_to.length : 0;
+      onNote(
+        r.already_released
+          ? `Marked private — ${n} linked record${n === 1 ? "" : "s"} withheld from here on. Anything already released cannot be recalled.`
+          : `Marked private — ${n} linked record${n === 1 ? "" : "s"} will not be released.`,
+      );
+      if (live.current) { setAsking(false); setReason(""); }
+    } catch (e) {
+      onNote(e instanceof ApiError ? `Could not mark private: ${e.status} — ${e.message}` : String(e));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  }, [threadId, reason, onPrivate, onNote]);
+
+  if (!threadId) return null;
+
+  if (isPrivate && !asking) {
+    return (
+      <button
+        className="chip warn"
+        title="This thread is private. Re-apply to cover records linked since."
+        onClick={() => setAsking(true)}
+      >
+        <Icon name="shield" /> Private — re-apply
+      </button>
+    );
+  }
+
+  if (!asking) {
+    return (
+      <button className="chip" onClick={() => setAsking(true)}>
+        <Icon name="shield" /> Mark private (P&amp;C)
+      </button>
+    );
+  }
+
+  return (
+    <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+      <label htmlFor="pc-reason" className="eyebrow">P&amp;C reason</label>
+      <input
+        id="pc-reason"
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="e.g. CP clause 28 — charterer's name not to circulate"
+        style={{
+          background: "var(--carbon)", border: "1px solid var(--ink-icon)", color: "var(--bone)",
+          borderRadius: 8, padding: "5px 9px", fontSize: 12, minWidth: 260,
+        }}
+      />
+      <button className="btn ghost" disabled={busy} onClick={() => void claim()}>
+        {busy ? "Marking…" : isPrivate ? "Re-apply" : "Mark private — cannot be undone"}
+      </button>
+      <button className="btn quiet" disabled={busy} onClick={() => { setAsking(false); setReason(""); }}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
 export function ThreadView({
-  threadId, title, onFlag, turns, onTurns,
+  threadId, title, onFlag, turns, onTurns, isPrivate = false, onPrivate,
 }: {
   threadId: string | null;
   title: string;
   onFlag: (s: string) => void;
   turns: Turn[];
   onTurns: (threadId: string, update: (prev: Turn[]) => Turn[]) => void;
+  /** X8.2: this thread and its linked deal rows never release. One-way. */
+  isPrivate?: boolean;
+  onPrivate?: (threadId: string) => void;
 }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  /** Persisted turns, distinct from `turns` (this session's, held above the
+   *  remount). Kept separate so an in-flight send is never clobbered by a
+   *  history refetch. */
+  const [history, setHistory] = useState<{ id: string; role: string; content: string; created_at: string }[] | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   /** Alive only while THIS mount is on screen — see the guard in send(). */
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  /**
+   * Load what was said before this session.
+   *
+   * `/api/chat/history` has existed since copilot shipped it; this pane never
+   * called it, and told the user so in copy that said the endpoint "is not
+   * built yet". Both halves correct, join dead — the fourth instance of that
+   * shape this session, and the reason the empty-state text above changed.
+   *
+   * Failure is NOT rendered as an empty thread. An empty stream and a failed
+   * fetch look identical to a broker, and "there is nothing here" is the more
+   * damaging of the two to assert wrongly.
+   */
+  useEffect(() => {
+    if (!threadId) { setHistory([]); return; }
+    let live = true;
+    void (async () => {
+      try {
+        const r = await api<{ messages: { id: string; role: string; content: string; created_at: string }[] }>(
+          `/api/chat/history?thread_id=${encodeURIComponent(threadId)}`,
+        );
+        if (live) setHistory(r.messages ?? []);
+      } catch (e) {
+        if (!live) return;
+        setHistory([]);
+        setErr(e instanceof ApiError ? `Earlier turns could not be loaded (${e.status}) — this pane shows only this session.` : String(e));
+      }
+    })();
+    return () => { live = false; };
+  }, [threadId]);
 
   async function send() {
     const text = draft.trim();
@@ -139,6 +279,16 @@ export function ThreadView({
         <span className="eyebrow">Thread</span>
         <span style={{ fontSize: 13, color: "var(--bone)" }}>{title}</span>
         <span className="spacer" />
+        {/* X8.2 lives in the topbar, not in a menu. A desk under a P&C clause
+            has to be able to claim it DURING the conversation that is creating
+            the obligation — a control two clicks deep is one a broker reaches
+            after the embargo has already run. */}
+        <PrivacyControl
+          threadId={threadId}
+          isPrivate={isPrivate}
+          onPrivate={onPrivate}
+          onNote={onFlag}
+        />
         <span className="chip">memory: artifacts, not transcript</span>
       </div>
 
@@ -146,14 +296,30 @@ export function ThreadView({
 
       <div className="scrollarea">
         <div className="stream">
-          {turns.length === 0 ? (
+          {history && history.length > 0 ? (
+            history.map((m) => (
+              <div
+                key={m.id}
+                className={m.role === "user" ? "turn-user" : "turn-ai"}
+                /* Persisted turns are dimmed one step: they are context, not the
+                   live exchange. The provenance chips that ride a fresh reply
+                   are not reconstructed here, so this deliberately does not
+                   imitate one — a citation-less line styled as a cited one
+                   would be the worst possible borrow of authority. */
+                style={m.role === "user" ? undefined : { color: "var(--fog)" }}
+              >
+                {m.content}
+              </div>
+            ))
+          ) : null}
+
+          {turns.length === 0 && (!history || history.length === 0) ? (
             <Empty title="No turns in this session">
               Ask for an estimate, a candidate list, or a market read. Every number that comes
               back carries its source and a one-tap “this is wrong”.
               <div className="note" style={{ marginTop: 10 }}>
                 Earlier turns in this thread are persisted but not shown — the read endpoint for
-                thread history is not built yet, so this pane only lists what you sent in this
-                session. It is not a claim that the thread is empty.
+                nothing has been said in this thread yet.
               </div>
             </Empty>
           ) : (
@@ -204,7 +370,7 @@ export function ThreadView({
         </div>
         <div className="note" style={{ maxWidth: 860, marginTop: 8 }}>
           Enter sends · Shift+Enter for a new line. The backend assembles memory and returns it;
-          assistant replies arrive once the model call ships.
+          replies cite what they used.
         </div>
       </div>
     </>

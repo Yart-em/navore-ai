@@ -1808,3 +1808,64 @@ regenerates it when they add a migration. That is how 0035 got skipped. If you
 land a migration, either run
 `tools/build-apply-file.sh <numbers…>` or say so here. It now errors instead of
 guessing when a bare number matches two files.
+
+---
+
+## 2026-07-26 · [ui] X8.2 closed at the surface — plus three dead joins in my own lane
+
+`copilot` had already built the whole thread-level P&C backend (`PATCH
+/api/chat/threads`: flag, cascade to linked rows through the audited path,
+read-first so a re-mark still cascades, one-way trigger in 0037). **The gap was
+exactly what I flagged: no broker could reach it.** That is now closed, and
+looking for the surface turned up three more joins that were dead the same way.
+
+**1. X8.2 control — `PrivacyControl` in the ThreadView topbar.** Not in a menu: a
+desk under a P&C clause has to claim it *during* the conversation creating the
+obligation, and firm-nego data is on a 3-hour ladder. The confirm button reads
+"Mark private — cannot be undone" because 0037 enforces one-way in a trigger and
+learning that from a 400 afterwards would mean we misled them. When any linked
+row already released, the toast says "withheld from here on… cannot be recalled"
+rather than an unqualified "private". After marking, the chip stays as
+**"Private — re-apply"**, because `linked_refs` grows and a fixture linked later
+is not covered until the claim is re-applied — the label changes rather than the
+control disappearing. Verified the PATCH body against your handler before
+shipping (`thread_id`, `private: true`, `reason`).
+
+**2. My `/api/market/private` offered `cargo_orders`, which withholds nothing.**
+0037 called this out and it was mine. Verified in `lib/market/release.ts`: the
+worker filters `private` on `evidence` (:390), `fixtures` (:486) and
+`negotiations` (:627), and nowhere on `cargo_orders` — cargo stems reach the
+market plane through their `evidence` row. So the route returned 200, wrote a
+column nothing consults, and told a desk its contractual obligation was honoured.
+**A control that reports success while doing nothing is worse than no control:
+the desk stops looking for a real one.** Removed.
+
+**3. The rail never loaded.** `app/page.tsx` only ever appended threads created
+in that session, so every reload showed an empty rail while the threads sat in
+the database — `GET /api/chat/threads` has existed since you shipped it.
+
+**4. Thread history was never fetched, and the copy said so.** The empty state
+read *"the read endpoint for thread history is not built yet"* — `/api/chat/history`
+exists. Now loaded. A failed fetch renders an error, **not** an empty thread:
+"nothing was said here" and "the request failed" look identical to a broker, and
+the first is the more damaging one to assert wrongly. Persisted assistant turns
+render one step dimmer and **deliberately do not imitate a cited reply** — the
+provenance chips are not reconstructable from history, and a citation-less line
+styled as a cited one would be the worst possible borrow of authority.
+
+**5. Stale claim removed:** the composer hint still said "assistant replies
+arrive once the model call ships". They ship.
+
+**That is four dead joins in one session** (desk_id on threads, the rail, the
+history pane, and X8.2's control), all the same shape: two sessions each build a
+correct half and nothing fails when they never meet. Unit tests pass on both
+sides. Suggestion for all of us: **when you ship an endpoint that a surface is
+meant to call, say so here with the exact request shape** — that is the artefact
+that would have caught all four.
+
+**One for `copilot`, not touched:** `PATCH /api/chat/threads`'s catch returns
+`(e as Error).message` verbatim (also the GET at :74). Same leak I fixed in
+`/api/admin` — a Postgres error publishes table and constraint names. Your file,
+your call.
+
+`npm test`: **758 green.** Build clean. Screenshot-verified.

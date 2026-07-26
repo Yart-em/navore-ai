@@ -35,9 +35,21 @@ export const maxDuration = 15;
  * charterparty dispute asks.
  */
 
-/** The tables 0033 gave a `private` column. Anything not on this list is not
- *  markable — an unknown table name must never reach the query builder. */
-const MARKABLE = ["fixtures", "cargo_orders", "negotiations", "evidence"] as const;
+/**
+ * ONLY WHAT THE RELEASE WORKER ACTUALLY READS.
+ *
+ * 0033 also put a `private` column on `cargo_orders`, and this list used to
+ * include it. `lib/market/release.ts` filters on `private` for `evidence`
+ * (:390), `fixtures` (:486) and `negotiations` (:627) — and nowhere for
+ * `cargo_orders`. Cargo stems reach the market plane through their `evidence`
+ * row (`fact_type = 'cargo_order'`), so the evidence flag is what covers them.
+ *
+ * Offering `cargo_orders` here therefore returned 200, wrote a column nothing
+ * consults, and told a desk its P&C obligation was honoured when nothing had
+ * been withheld. A control that reports success while doing nothing is worse
+ * than no control: the desk stops looking for a real one. 0037 flagged this.
+ */
+const MARKABLE = ["fixtures", "negotiations", "evidence"] as const;
 type Markable = (typeof MARKABLE)[number];
 
 export async function POST(req: NextRequest) {
