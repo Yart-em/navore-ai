@@ -11,7 +11,7 @@ import { isConfigured, currentSession, supabaseBrowser } from "@/lib/ui/client";
  * artifact cards.
  */
 
-export type ViewKey = "threads" | "inbox" | "tonnage" | "updates" | "negotiation";
+export type ViewKey = "threads" | "inbox" | "tonnage" | "updates" | "negotiation" | "precision";
 
 export interface ThreadSummary {
   id: string;
@@ -97,6 +97,9 @@ export function Shell({
             </button>
             <button className={`nav-item${view === "negotiation" ? " on" : ""}`} aria-current={view === "negotiation" ? "page" : undefined} onClick={() => onView("negotiation")}>
               <Icon name="scale" /> Read a counter
+            </button>
+            <button className={`nav-item${view === "precision" ? " on" : ""}`} aria-current={view === "precision" ? "page" : undefined} onClick={() => onView("precision")}>
+              <Icon name="check" /> Match quality
             </button>
             {/* A real link, not an onView tab: /connect is its own route so it
                 can be sent in an onboarding email and reached before there is

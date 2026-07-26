@@ -7,6 +7,7 @@ import { InboxView } from "@/components/InboxView";
 import { TonnageView } from "@/components/TonnageView";
 import { UpdatesView } from "@/components/UpdatesView";
 import { NegotiationView } from "@/components/NegotiationView";
+import { PrecisionView } from "@/components/PrecisionView";
 import { SignIn } from "@/components/SignIn";
 import { useToast } from "@/components/Primitives";
 import { api, ApiError, currentSession, isConfigured, supabaseBrowser } from "@/lib/ui/client";
@@ -176,6 +177,7 @@ export default function App() {
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
         {view === "updates" ? <UpdatesView onFlag={onFlag} /> : null}
         {view === "negotiation" ? <NegotiationView onFlag={onFlag} /> : null}
+        {view === "precision" ? <PrecisionView /> : null}
       </Shell>
       {toastNode}
     </>

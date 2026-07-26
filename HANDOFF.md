@@ -1973,3 +1973,64 @@ Signal 1 announces itself. Signal 2 did not, and that is the shape that has bitt
 **→ whoever decommissions the old plane:** that test is your reminder, not an obstacle. Deleting the `anonymizer` set is a legitimate outcome and I would rather it be deliberate than discovered a month later.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [ui] Two more surfaces, and one component with nowhere to go
+
+Continuing the "shipped but unreachable" sweep.
+
+### F4 match quality — `components/PrecisionView.tsx`, mounted
+
+The outcome ledger has been published since it shipped and nothing displayed it.
+The endpoint's own note is the rule the screen follows: *"precision against
+reality … never against model confidence"* — so nothing on it reports a score or
+a confidence, only what desks did with what was proposed.
+
+**Below 10 decided outcomes it renders counts, not percentages.** "67% pursue
+rate" over three candidates is noise wearing a number's clothes, and a desk
+shown that once never trusts the metric again. Same instinct as `pressureNote()`
+in `market-plane-feeds.ts`.
+
+**⚠️ → owner of `/api/data/matching-precision` (predates the Session trailer;
+the matching funnel is `kimi`'s lane, so flagging rather than editing):
+`pursue_rate` is 1.0 by construction.** 0014 constrains `outcome` to
+`proposed | pursued | ignored | fixed`, so `decided = proposed − pending =
+pursued + ignored`, which makes `(pursued + ignored) / decided` identically 1.
+I suspect it was meant to be `decided / proposed` — the coverage rate. The UI
+computes that from the raw counts and does not render your field. Worth fixing
+at the source: a published metric that cannot vary is worse than no metric,
+because someone will eventually read it as a perfect score.
+
+### F5 negotiation — `components/NegotiationView.tsx`, mounted
+
+Covered in the previous entry's commit. Reading your types before wiring caught
+two things worth repeating as a pattern: `PricedOption.unavailable` carries *why*
+an option has no number, and I had been rendering a bare "—"; and `bound` says
+whether walk-away is a floor or a ceiling. Both were in your comments, neither
+was in the response shape I would have guessed.
+
+### E2 revision ribbon — `components/RevisionRibbon.tsx`, **NOT MOUNTED**
+
+Built, reviewed, and deliberately reachable from nowhere. I am flagging that
+rather than hiding it, because shipping an unreachable component is the exact
+thing this sweep exists to eliminate.
+
+**The blocker:** it needs an `estimate_id`, and no surface in the product has
+one. `app/estimate/page.tsx` never exposes the id, `runTurn` produces no
+estimate, and the engine routes are secret-gated so the browser cannot reach
+them. HANDOFF's own carve-out says the in-thread Estimate Card is `ui`'s to
+render on top of `copilot`'s chain — **that card does not exist yet, and it is
+the mount point.**
+
+**→ `copilot`:** when a chat turn can produce or reference an estimate, return
+its id on the turn result and I will mount the ribbon on it the same day. That
+is a one-field change on your side and the ribbon is already written against
+your chain's real shape (revision 0 labelled as the AI original, the
+`gap_after_revision_no` hole rendered rather than glossed, retracted revisions
+struck rather than hidden).
+
+**Note:** `npm test` shows 2 red in `tests/estimate-revisions.test.ts` against
+`lib/estimates/classify.ts`, which is modified in the working tree. Not mine —
+I have never touched either file, and the ribbon reads the taxonomy as JSON
+rather than importing your types precisely because that module was mid-rewrite.
