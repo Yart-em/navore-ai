@@ -1226,3 +1226,24 @@ Migration `0033_market_plane.sql` + `lib/market/` + `/api/workers/release` (cron
 - Phase D reveal re-scans released fixtures each run (limit 200) — fine at pilot volume, index if it grows.
 
 Linter gained the X9 rule: view-touching migrations ≥0007 must re-assert `security_invoker` in the SAME file (the 0004→0009 incident, closed structurally).
+
+---
+
+## 2026-07-26 · [kimi] X2 SHIPPED: matching funnel v2 — market-wide pool, intake binding, TCE ranking, range grammar. 611 tests green, build clean.
+
+`POST /api/matching/run` now draws the pool from three sources (X2): the tenant's own `open_tonnage_current` ∪ released `market_tonnage` ∪ AIS-inferred openings (`port_calls` open dwell ≥ 24h — X2.7, always `ais_inferred`-labelled, floor confidence so a heard position always outranks it), deduped by imo (own > market > ais).
+
+**The audited defects, dead:**
+- **X2.1** `toCandidate` no longer coerces `dwt: null → 0`; unknown dwt is kept + flagged "dwt unverified", never spec-dropped as "dwt 0 below minimum" (known-dwt drops still fire loudly — test-pinned both ways).
+- **X2.2** `open_date` = the extracted open/ETA date (`laycan_from`, flagged `sourced`); `last_seen_at` only as an `assumed`-flagged fallback. The "ETA computed from the day the email arrived" defect is dead.
+- **X2.3** both laycan edges: arrival before `laycan_from` is NOT dropped and NOT free — idle days flow INTO the voyage-v2 estimate as port idle at the load berth, so early arrival is priced in the breakeven, not just flagged ("3 weeks early scores best" inverted: the ranking-flip test proves it).
+- **X2.4** intake binding via the REAL `intake()` (voyage-v2): over-intake candidates drop at a new `intake` stage with the binding constraint named; marginal fits flagged. No SF on the requirement → volume check honestly skipped (engine's own sf=0 → ∞ path), disclosed in `tce_basis`.
+- **X2.5** TCE-ranked shortlist: per survivor a mini-estimate through the REAL engine (`buildMiniEstimateInput` → `runMode`+`price` in lib/engine/matching/tce.ts — imported, never re-implemented), ranked by **required freight to owner's breakeven at class TC** (`beFreight` with hire=altTce). Old `confidence × freshness × proximity` survives as tiebreaker — and the flip is test-pinned: a candidate can win the old score and lose the board on earnings. Every ranked survivor carries `tce_basis` (the assumed-input ledger — preset particulars, class TC, flat DAs) as the "why #1" decomposition.
+- **X2.6** range grammar (`ranges.ts`): Skaw–Passero / Continent / USG / ECSA / WCI as lat/lon membership boxes over the routing artifact — "open Skaw–Passero" matches Rotterdam (pinned); range positions priced from the NEAREST member, flagged, never guessed to a point.
+- **X2.8** seat verdict: `acting_for` on the body → `verdict` line frames the same breakeven as charterer reference / owner floor / both.
+
+**Honest deviations from the SOW text:**
+- The acceptance pin "ranking flips when cell rate moves" assumed ranking against the cell's pooled rate. Shipped ranking is against CLASS TC breakevens (the SOW's own named metric, "required freight to owner's breakeven") — deterministic, always computable, and the flip pin is met by the idle-pricing flip instead. Cell-rate context belongs to the verdict decomposition once the X4 plane densifies; not fabricated meanwhile.
+- Mini-estimates use desk-case presets (ecsa/suez/baltic) for vessel particulars + flat $50k DAs + no war AP / ECA split — every item on the candidate's `tce_basis` ledger. `disch_port` is optional on the API: without it survivors stay score-ranked with the reason on them, never silently TCE'd.
+
+X3 (inverse funnel) is next in this lane: `open_cargo_current` mirror + `runCargoFunnel` + `POST /api/matching/cargoes`.

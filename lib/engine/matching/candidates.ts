@@ -10,6 +10,7 @@
  */
 
 import { knownPorts } from "@/lib/engine/routing";
+import { resolvePositionText } from "./ranges";
 import type { TonnageCandidate } from "./funnel";
 
 export interface OpenTonnageRow {
@@ -72,16 +73,27 @@ export function toCandidate(
   latest: EvidencePayload | null,
   registry: { built_year?: number | null; draft_m?: number | null; geared?: boolean | null; grain_fitted?: boolean | null } | null,
 ): TonnageCandidate {
+  // X2.6: the open position may be a port OR an area ("Skaw-Passero", "ECSA").
+  const position = resolvePositionText(latest?.load_port, matchPortCode);
+  // X2.2: the open date is the EXTRACTED open/ETA date (laycan_from in the
+  // payload — previously declared and unused); last_seen_at is only the
+  // fallback and is flagged "assumed" so nobody mistakes the day the email
+  // arrived for the day the vessel opens.
+  const extractedOpen = latest?.laycan_from?.slice(0, 10);
   return {
     imo: row.imo ?? undefined,
     name: row.vessel_name ?? latest?.subject ?? "unknown",
-    dwt: row.dwt ?? 0,
+    dwt: row.dwt ?? null, // X2.1: unknown stays unknown — never coerced to 0
+    vessel_class: row.vessel_class ?? undefined,
     built_year: registry?.built_year ?? undefined,
     draft_m: registry?.draft_m ?? undefined,
     geared: registry?.geared ?? undefined,
     grain_fitted: registry?.grain_fitted ?? undefined,
-    open_port: matchPortCode(latest?.load_port) ?? undefined,
-    open_date: row.last_seen_at?.slice(0, 10),
+    open_port: position?.kind === "port" ? position.code : undefined,
+    open_ports: position?.kind === "range" ? position.codes : undefined,
+    open_position_kind: position?.kind,
+    open_date: extractedOpen ?? row.last_seen_at?.slice(0, 10),
+    open_date_source: extractedOpen ? "sourced" : "assumed",
     confidence: row.current_score,
   };
 }

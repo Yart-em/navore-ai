@@ -9,12 +9,17 @@
  */
 
 import { routeBetween, RoutingError } from "@/lib/engine/routing";
+import { buildMiniEstimateInput, miniEstimate } from "./tce";
 
 export interface CargoRequirement {
   qty_mt: number;
   load_port: string; // UN/LOCODE or routing port code
+  /** Stem's discharge — required for TCE ranking (X2.5); without it survivors stay score-ranked and say why. */
+  disch_port?: string;
   laycan_from: string; // ISO date
   laycan_to: string; // ISO date
+  /** Cargo stowage factor, cft/mt — without it the intake volume check is skipped and flagged (X2.4). */
+  stowage_factor?: number;
   min_dwt?: number;
   max_dwt?: number;
   max_draft_m?: number;
@@ -26,15 +31,26 @@ export interface CargoRequirement {
 export interface TonnageCandidate {
   imo?: number;
   name: string;
-  dwt: number;
+  /** NULL when unknown — an unverified dwt is flagged, never coerced to 0 and
+   *  never spec-dropped as "dwt 0 below minimum" (X2.1). */
+  dwt: number | null;
+  vessel_class?: string | null;
   built_year?: number;
   draft_m?: number;
   geared?: boolean;
   grain_fitted?: boolean;
   open_port?: string;
+  /** Range grammar (X2.6): member port codes when the position is an area. */
+  open_ports?: string[];
+  open_position_kind?: "port" | "range";
   open_date?: string; // ISO date
+  /** X2.2: "sourced" = extracted open/ETA date; "assumed" = last-heard fallback. */
+  open_date_source?: "sourced" | "assumed";
   /** 0..1 corroborated confidence from the ledger. */
   confidence: number;
+  /** Where the pool found this candidate (X2/X2.7): the tenant's own facet, the
+   *  released market plane, or an AIS-inferred opening. */
+  pool_source?: "own" | "market" | "ais_inferred";
   evidence_refs?: string[];
 }
 
@@ -42,19 +58,35 @@ export interface ScoredCandidate extends TonnageCandidate {
   score: number;
   eta_date?: string;
   ballast_nm?: number;
+  /** The port the ballast leg was priced from (nearest member for ranges). */
+  ballast_from_port?: string;
+  /** X2.3: arrival before laycan_from is priced as idle days, never dropped. */
+  idle_days?: number;
+  /** X2.5: required freight to owner's breakeven at class TC, $/mt — the
+   *  PRIMARY ranking number. Null when unpriced (no discharge / unverifiable). */
+  be_freight_usd_mt?: number;
+  voyage_days?: number;
+  /** X2.5: the "why" — every assumed input behind be_freight_usd_mt. */
+  tce_basis?: string[];
   flags: string[];
 }
 
 export interface DroppedCandidate {
   candidate: TonnageCandidate;
-  stage: "spec" | "laycan";
+  stage: "spec" | "laycan" | "intake";
   reason: string;
 }
 
 export interface FunnelResult {
   survivors: ScoredCandidate[];
   dropped: DroppedCandidate[];
-  stages: { spec: { in: number; out: number }; laycan: { in: number; out: number } };
+  stages: {
+    spec: { in: number; out: number };
+    laycan: { in: number; out: number };
+    intake?: { in: number; out: number };
+  };
+  /** X2.8: seat-aware one-liner (§2.6b acting_for). */
+  verdict?: string;
 }
 
 export interface MatchOptions {
@@ -64,6 +96,8 @@ export interface MatchOptions {
   buffer_days?: number;
   /** Reference "now" for age and decay (tests pin it; production passes Date). */
   now?: Date;
+  /** §2.6b seat for the verdict line (X2.8). */
+  acting_for?: "charterer" | "owner" | "broker";
 }
 
 const DAYS = 86400_000;
@@ -76,8 +110,10 @@ export class MatchInputError extends Error {
 }
 
 function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string | null {
-  if (req.min_dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
-  if (req.max_dwt != null && c.dwt > req.max_dwt) return `dwt ${c.dwt} above maximum ${req.max_dwt}`;
+  // X2.1: an unknown dwt is UNVERIFIED, not zero — it is flagged downstream,
+  // never spec-dropped as "dwt 0 below minimum".
+  if (req.min_dwt != null && c.dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
+  if (req.max_dwt != null && c.dwt != null && c.dwt > req.max_dwt) return `dwt ${c.dwt} above maximum ${req.max_dwt}`;
   if (req.max_draft_m != null && c.draft_m != null && c.draft_m > req.max_draft_m)
     return `draft ${c.draft_m} m exceeds ${req.max_draft_m} m`;
   if (req.max_age_y != null && c.built_year != null && now.getUTCFullYear() - c.built_year > req.max_age_y)
@@ -115,14 +151,25 @@ export function runMatchingFunnel(
 
   // ---- stage 2: laycan feasibility (routing engine)
   const layOut: ScoredCandidate[] = [];
+  const laycanFrom = req.laycan_from ? Date.parse(req.laycan_from) : null; // door-validated above
   for (const c of specOut) {
     const flags: string[] = [];
+    if (c.dwt == null) flags.push("dwt unverified — kept, never spec-dropped (X2.1)");
+    if (c.open_date && c.open_date_source === "assumed") {
+      flags.push("open date is last-heard, not an extracted open/ETA date (assumed, X2.2)");
+    }
     let ballastNm: number | undefined;
+    let ballastFromPort: string | undefined;
     let etaDate: string | undefined;
-    if (!c.open_port) {
+    let idleDays: number | undefined;
+    const positionCodes = c.open_port ? [c.open_port] : (c.open_ports ?? []);
+    if (positionCodes.length === 0) {
       flags.push("no open position — laycan unverifiable, kept");
       layOut.push({ ...c, score: 0, flags });
       continue;
+    }
+    if (c.open_position_kind === "range") {
+      flags.push(`range position (${positionCodes.length} member ports) — nearest member assumed (X2.6)`);
     }
     // one bad open_date must not take the whole batch down (bounty-round finding)
     const openFrom = c.open_date ? Date.parse(c.open_date) : now.getTime();
@@ -132,8 +179,27 @@ export function runMatchingFunnel(
       continue;
     }
     try {
-      const r = routeBetween(c.open_port, req.load_port);
-      ballastNm = r.distance_nm;
+      // X2.6: a range position is priced from its NEAREST member port — best
+      // case, flagged above; member ports that fail routing are skipped, and
+      // only a total failure makes the position unverifiable.
+      let best: { nm: number; port: string } | null = null;
+      let routingFailures = 0;
+      for (const code of positionCodes) {
+        try {
+          const r = routeBetween(code, req.load_port);
+          if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: code };
+        } catch (e) {
+          if (e instanceof RoutingError) routingFailures++;
+          else throw e;
+        }
+      }
+      if (!best) {
+        flags.push(`position unverifiable in routing graph (all ${routingFailures} member(s) failed) — kept, needs manual check`);
+        layOut.push({ ...c, score: 0, flags });
+        continue;
+      }
+      ballastNm = best.nm;
+      ballastFromPort = best.port;
       const days = ballastNm / (speed * 24) + bufferDays;
       const eta = openFrom + days * DAYS;
       etaDate = new Date(eta).toISOString().slice(0, 10);
@@ -145,6 +211,12 @@ export function runMatchingFunnel(
         });
         continue;
       }
+      // X2.3: BOTH laycan edges — arrival before laycan_from is not "best",
+      // it is idle time. Priced at the class TC in the ranking, never dropped.
+      if (laycanFrom != null && eta < laycanFrom) {
+        idleDays = Math.round(((laycanFrom - eta) / DAYS) * 10) / 10;
+        flags.push(`arrives ${idleDays} d before laycan_from — idle priced, not dropped (X2.3)`);
+      }
     } catch (e) {
       if (e instanceof RoutingError) {
         flags.push(`position unverifiable in routing graph (${e.message.slice(0, 80)}) — kept, needs manual check`);
@@ -154,21 +226,87 @@ export function runMatchingFunnel(
       throw e;
     }
     // deterministic score: confidence × recency of position × ballast shortness
+    // (X2.5 replaces this as the PRIMARY rank with a TCE metric; this survives
+    // as the tiebreaker.)
     const ageDays = c.open_date ? Math.max(0, (now.getTime() - openFrom) / DAYS) : 30;
     const freshness = 1 / (1 + ageDays / 7);
     const proximity = ballastNm != null ? 1 / (1 + ballastNm / 3000) : 0.3;
     const score = round3(c.confidence * freshness * proximity);
-    layOut.push({ ...c, score, eta_date: etaDate, ballast_nm: ballastNm, flags });
+    layOut.push({ ...c, score, eta_date: etaDate, ballast_nm: ballastNm, ballast_from_port: ballastFromPort, idle_days: idleDays, flags });
   }
 
-  layOut.sort((a, b) => b.score - a.score);
+  // ---- stage 3 (X2.4/X2.5): intake binding + required-freight ranking.
+  // Runs only when the stem has a discharge — without one a voyage estimate
+  // is not a voyage, and survivors stay score-ranked with the reason on them.
+  let intakeStage: { in: number; out: number } | undefined;
+  if (req.disch_port) {
+    intakeStage = { in: layOut.length, out: 0 };
+    let ladenNm: number | null = null;
+    try {
+      ladenNm = routeBetween(req.load_port, req.disch_port).distance_nm;
+    } catch (e) {
+      if (!(e instanceof RoutingError)) throw e;
+      // lane unresolvable: survivors keep the old score as primary, loudly
+      for (const s of layOut) s.flags.push(`laden leg ${req.load_port}→${req.disch_port} unresolvable — TCE unpriced (X2.5)`);
+    }
+    const stillIn: ScoredCandidate[] = [];
+    for (const s of layOut) {
+      if (ladenNm == null || s.ballast_nm == null || !s.ballast_from_port) {
+        stillIn.push(s); // unverifiable-position candidates stay kept-and-flagged
+        continue;
+      }
+      const assumed: string[] = [];
+      const st = buildMiniEstimateInput(s, req, s.ballast_from_port, { ballast: s.ballast_nm, laden: ladenNm }, assumed);
+      const me = miniEstimate(st, assumed);
+      if (me.intake.over_intake) {
+        dropped.push({
+          candidate: s,
+          stage: "intake",
+          reason: `cannot lift ${req.qty_mt} mt — ${me.intake.binding} (max ${Math.round(me.intake.max)} mt, X2.4)`,
+        });
+        continue;
+      }
+      if (me.intake.max < req.qty_mt * 1.05) {
+        s.flags.push(`marginal intake: max ${Math.round(me.intake.max)} mt vs stem ${req.qty_mt} (X2.4)`);
+      }
+      s.be_freight_usd_mt = me.be_freight_usd_mt;
+      s.voyage_days = me.voyage_days;
+      s.tce_basis = me.assumed;
+      stillIn.push(s);
+    }
+    intakeStage.out = stillIn.length;
+    // X2.5: required freight is the PRIMARY rank (lowest first); the old
+    // confidence × freshness × proximity score survives as the tiebreaker.
+    stillIn.sort((a, b) => (a.be_freight_usd_mt ?? Infinity) - (b.be_freight_usd_mt ?? Infinity) || b.score - a.score);
+    layOut.length = 0;
+    layOut.push(...stillIn);
+  } else {
+    for (const s of layOut) s.flags.push("no discharge port on the requirement — TCE unpriced, score-ranked (X2.5)");
+    layOut.sort((a, b) => b.score - a.score);
+  }
+
+  // X2.8: the seat-aware verdict line (§2.6b) — one number, two seats.
+  let verdict: string | undefined;
+  const best = layOut.find((s) => s.be_freight_usd_mt != null);
+  if (best) {
+    const owner = `owner floor $${best.be_freight_usd_mt}/mt (${best.name}) — below this the voyage earns less than the class's next-best employment`;
+    const charterer = `charterer reference $${best.be_freight_usd_mt}/mt (${best.name}) — the cheapest full breakeven on the board, owner's floor not your max`;
+    const seat = opts.acting_for ?? "broker";
+    verdict =
+      seat === "owner" ? `${owner}. Priced at class TC; particulars assumed.` :
+      seat === "charterer" ? `${charterer}. Priced at class TC; particulars assumed.` :
+      `${charterer}; ${owner}. Priced at class TC; particulars assumed.`;
+  }
+
   return {
     survivors: layOut,
     dropped,
     stages: {
       spec: { in: candidates.length, out: specOut.length },
-      laycan: { in: specOut.length, out: layOut.length },
+      laycan: { in: specOut.length, out: intakeStage ? intakeStage.in : layOut.length },
+      ...(intakeStage ? { intake: intakeStage } : {}),
     },
+    verdict,
   };
 }
 
