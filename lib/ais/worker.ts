@@ -4,6 +4,7 @@ import { routeBetween, RoutingError, knownPorts } from "@/lib/engine/routing";
 import { greatCircleNm } from "@/lib/engine/routing";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { AisNotConfigured, defaultProvider, type AisProvider, type PositionFix } from "./provider";
+import { inferCall, shouldCloseCall } from "./port-calls";
 
 /**
  * AIS position layer (SOW F4: "AIS ballast/idle inference"). Two jobs:
@@ -53,13 +54,14 @@ export interface AisStats {
   consistent: number;
   stale: number;
   contradicts: number;
+  port_calls: number;
   errors: string[];
   not_configured: boolean;
 }
 
 export async function runAisBatch(provider: AisProvider = defaultProvider(), limitImos = 200): Promise<AisStats> {
   const db = supabaseAdmin();
-  const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, errors: [], not_configured: false };
+  const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, port_calls: 0, errors: [], not_configured: false };
 
   // vessels of interest: recent open-tonnage evidence
   const { data: ev } = await db
@@ -133,6 +135,39 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
     });
     if (chkErr) stats.errors.push(`check ${fix.imo}: ${chkErr.message}`);
     else stats.checks++;
+
+    // F4 port-call inference: slow + near a routing port = calling at it.
+    // Open calls close when the vessel moves on — history accumulates, the
+    // exotic-destination answer becomes queryable over time.
+    const call = inferCall(fix);
+    if (call) {
+      const { data: openCall } = await db
+        .from("port_calls")
+        .select("id, first_seen_at, fixes_count")
+        .eq("imo", call.imo)
+        .eq("port", call.port)
+        .is("departed_at", null)
+        .order("last_seen_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (openCall) {
+        await db.from("port_calls").update({ last_seen_at: call.at, fixes_count: (openCall.fixes_count as number) + 1 }).eq("id", openCall.id);
+      } else {
+        await db.from("port_calls").insert({
+          imo: call.imo, port: call.port, first_seen_at: call.at, last_seen_at: call.at,
+          source: fix.source, inferred_note: "slow (<1 kn) within 15 nm of the port position — an inference, not a berth confirmation",
+        });
+        stats.port_calls++;
+      }
+    } else {
+      // close any open call this vessel has elsewhere
+      const { data: openCalls } = await db.from("port_calls").select("id, port").eq("imo", fix.imo).is("departed_at", null);
+      for (const oc of openCalls ?? []) {
+        if (shouldCloseCall(fix, oc.port as string)) {
+          await db.from("port_calls").update({ departed_at: fix.observedAt }).eq("id", oc.id);
+        }
+      }
+    }
   }
 
   await appendAuditLog(db, "worker:ais", { provider: provider.source, stats });
