@@ -258,13 +258,43 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
   // is a what-if" was stored as a confident, teachable market_correction, the
   // class this file says "moves a cell that prices other desks' deals".
   const declared = opts.scenarioFields ?? [];
-  // The declaration is normalised the same way the field is, so `rows[0].port`
-  // and `rows.port` are the same declaration — otherwise the one array path the
-  // docstring describes could not be declared a what-if at all.
+  // A DECLARATION COVERS ITS OWN PATH, NOT ITS SECTION.
+  //
+  // Matching the declaration against every candidate name — which includes the
+  // bare section root — meant any what-if silenced everything beside it:
+  // declaring `b.pFo` exploratory also silenced a real `b.pMgo` correction, and
+  // declaring `t.recvPct` (a preference) silenced `t.hire`, a market correction
+  // that moves a cell pricing other desks' deals. A desk exploring one number
+  // must not mute the corrections it makes in the same breath.
+  //
+  // Only the two prefix relations count, and they are the two that mean
+  // something: the declaration IS the field, or one contains the other because
+  // the diff emitted a container the desk named inside (or vice versa).
+  //
+  // Indices are honoured when the desk gives them: `rows[0].port` declares that
+  // leg, `rows.port` declares the port on every leg. Stripping unconditionally
+  // would make one leg's what-if silence the others.
+  const fieldRaw = edit.field;
+  const fieldGeneric = fieldRaw.replace(/\[\d+\]/g, "");
+  const covers = (d: string, f: string) =>
+    d === f || d.startsWith(`${f}.`) || f.startsWith(`${d}.`);
+  const hasIndex = (p: string) => /\[\d+\]/.test(p);
   const declaredScenario = declared.some((raw) => {
+    if (covers(raw, fieldRaw)) return true;
     const d = raw.replace(/\[\d+\]/g, "");
-    return names.includes(raw) || names.includes(d) ||
-      names.some((n) => d.startsWith(`${n}.`) || raw.startsWith(`${n}.`));
+    // A BARE LEAF is a legitimate shorthand — a desk writes `pFo`, not
+    // `b.pFo`. Safe because a leaf names one field: `pFo` cannot reach `pMgo`,
+    // which is the whole failure being fixed here.
+    const fieldLeaf = fieldGeneric.split(".").pop();
+    if (!raw.includes(".") && raw === fieldLeaf) return true;
+    // An index-free declaration speaks about that leaf on every element.
+    if (!hasIndex(raw)) return covers(d, fieldGeneric);
+    // An INDEXED declaration against a CONTAINER field: the diff emitted the
+    // whole array (a length change) and the desk named a leg inside it. Still
+    // that desk's what-if, so it counts — but only against the container, never
+    // against a sibling leg, which is what comparing generics both ways would
+    // have done.
+    return !hasIndex(fieldRaw) && d.startsWith(`${fieldRaw}.`);
   });
   if (opts.wholeRevisionIsScenario || declaredScenario) {
     return {

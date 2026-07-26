@@ -428,3 +428,37 @@ test("an itinerary correction can teach again", () => {
   );
   assert.equal(classifyEdit(edits[0], { scenarioFields: ["rows.port"] }).edit_class, "scenario");
 });
+
+test("a what-if covers its own path and nothing beside it", () => {
+  // Matching the declaration against every candidate name — which includes the
+  // bare SECTION root — meant any what-if silenced everything next to it:
+  // declaring `b.pFo` exploratory also silenced a real `b.pMgo` correction, and
+  // declaring `t.recvPct` (a preference) silenced `t.hire`, which moves a cell
+  // pricing other desks' deals. A desk exploring one number must not mute the
+  // corrections it makes in the same breath.
+  for (const [declared, field] of [
+    ["t.recvPct", "t.hire"], ["t.altTce", "t.opexOwner"], ["b.pFo", "b.pMgo"],
+    ["meta.name", "meta.vessel"], ["c.addcom", "c.freight"], ["e.eua", "e.ghgi"],
+    ["x.warAp", "x.canal"], ["rows[0].port", "rows[3].da"],
+    ["rows[0].port", "rows[1].port"],
+  ] as const) {
+    const base = classifyEdit({ field, from: 1, to: 2 });
+    const declaredAs = classifyEdit({ field, from: 1, to: 2 }, { scenarioFields: [declared] });
+    assert.notEqual(base.edit_class, "scenario", `${field} should not be a scenario on its own`);
+    assert.equal(declaredAs.edit_class, base.edit_class,
+      `declaring ${declared} silenced ${field}`);
+  }
+
+  // …and it still covers its own path in both directions of specificity, plus
+  // the bare-leaf shorthand and the indexed/index-free array forms.
+  for (const [declared, field] of [
+    ["b.pFo", "b.pFo"], ["b.pFo", "b"], ["b", "b.pFo"], ["pFo", "b.pFo"],
+    ["rows[0].port", "rows[0].port"], ["rows.port", "rows[2].port"],
+    ["rows[0].port", "rows"],
+  ] as const) {
+    assert.equal(
+      classifyEdit({ field, from: 1, to: 2 }, { scenarioFields: [declared] }).edit_class,
+      "scenario", `declaring ${declared} did not cover ${field}`,
+    );
+  }
+});
