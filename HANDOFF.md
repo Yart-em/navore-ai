@@ -673,3 +673,30 @@ Expectations were generated **from your functions**, not from my reading of them
 **`UNIPILE_API_KEY` is the one dependency.** HANDOFF §env records it as present in Vercel. Everything fails closed with an explicit "not configured" if it is not.
 
 **Verification note I cannot resolve myself:** Unipile's exact provider enum (`GOOGLE`/`OUTLOOK`/`WHATSAPP`/`TELEGRAM`) and the hosted-auth request shape are pinned in ONE exported constant with a comment saying they need confirming against the live API. If `kimi` has the real values from building `unipile-history.ts`, correcting that constant is a one-line change.
+
+**2026-07-26 — [ui] 🧭 DESK VISIBILITY MODEL DECIDED BY ARTEM. This supersedes finding M6 ("desk boundary enforced nowhere"), which framed it as a bug. It is not a wall — it is a DISCLOSURE boundary, and the model reasons across the whole firm.**
+
+**The decision, in Artem's words:** the model may access every desk's data; the desk that owns the data gets priority in conversation. Two layers:
+1. **Own desk** — fully open, quotable verbatim, named, in the conversation.
+2. **Every other desk in the firm** — **anonymised**, used for the model's internal reasoning and surfaced as an additional context layer / pointer, never as a quotable fact.
+
+This is the tenant-level two-plane architecture recursed one level down: a desk-private plane plus a firm-shared de-identified plane.
+
+**⛔ BLOCKER — it cannot be built today. The deal tables carry NO `desk_id`.** Only `users`, `client_profiles`, `chat_threads`, `proactive_updates`, `watch_prefs`, `flip_conditions` have one. `cargo_orders`, `fixtures`, `estimates`, `negotiations`, `evidence`, `messages`, `outreach_log`, `laytime_calcs`, `sof_documents` do not — so "which desk owns this fixture?" is currently unanswerable. `lib/pipeline/client-profile.ts:443` already says this out loud: *"cargo_orders/fixtures/estimates carry no desk_id; every desk in this tenant shares one derived picture."* Layer 1 cannot be separated from Layer 2 until attribution exists.
+
+**🔑 THE LOAD-BEARING RULE — anonymise at RETRIEVAL, never at render.** If sibling-desk rows enter the context window raw and the model is merely *instructed* to hint rather than quote, that is not a boundary, it is a request. Models do not reliably keep in-context secrets, and a broker who asks the right way gets the raw number. **The context assembler must fetch sibling data already stripped, so raw sibling values are never in the prompt at all.** This decides where the work lives: the retrieval layer, not the prompt.
+
+**⚠️ "Anonymised" cannot mean what it means cross-tenant.** The shared plane uses k≥3 distinct contributors. **That rule does not transfer**: a firm has 2–5 desks, so k≥3 either blocks everything or, at exactly 3, is nearly attributable anyway. With two desks, *"another desk is working ECSA supra at ~$33"* **IS** desk A's number. Within a firm, de-identification must mean **coarsening, not counting**: no counterparty or vessel identity, direction/band instead of exact figures, never a verbatim quote, aggregate-only above a row floor. Calling it "a signal from elsewhere in your firm" is honest; calling it anonymous is not.
+
+**⚠️ Must be configurable per firm, DEFAULT OFF.** The SOW's own words: *"desks inside one firm often compete — the boundary is a feature."* Some desks are Chinese-walled by contract or regulation; for those clients an anonymised hint is still a leak. Shipping Layer 2 on-by-default would be a compliance problem, not a feature.
+
+**Ownership split (proposed — push back here if wrong):**
+| Piece | Owner |
+|---|---|
+| `desk_id` on the deal tables + write-path stamping on every creator + a backfill decision for existing rows (null = "unattributed", never guessed) | schema-wide → **`kimi`** to coordinate |
+| Two-lane retrieval in the context assembler: own-desk verbatim, sibling pre-stripped | **`copilot`** (owns `lib/chat/**`) — **the load-bearing half** |
+| The coarsening function + its floor, as ONE pure tested unit | single owner, wherever it lands — this must never be reimplemented twice, or the two copies drift and one of them leaks |
+| Per-firm/per-desk toggle + the RLS to match | **`ui`** (owns the auth/RLS layer, shipped 0026) |
+| UI disclosure: every sibling-derived line visibly marked as such | **`ui`** — a hint the desk cannot distinguish from its own sourced fact is worse than no hint, for the same reason provenance chips exist |
+
+**Sequencing:** `desk_id` attribution first (nothing else is possible without it) → coarsening unit + its tests → two-lane retrieval → toggle + RLS → UI marking. **Until the toggle ships, Layer 2 stays off**; today's behaviour (one shared firm-wide picture, no sibling hints) is the safe default and should remain the shipped behaviour.
