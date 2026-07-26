@@ -50,6 +50,13 @@ export interface Vessel {
   constants: number;
   fw: number;
   rob: number;
+  /**
+   * Dock water density, t/m³ (spec §2.2 salinity/DWA). Default 1.025 (salt).
+   * A brackish restricting port floats the vessel deeper, so the SAME draft
+   * mark displaces less cargo — intake scales by density/1.025. Flagged
+   * assumed whenever set below salt water.
+   */
+  waterDensity?: number;
 }
 
 /** Speed/consumption matrix: two quoted points per condition (§2.1, S13). */
@@ -243,8 +250,8 @@ export interface PriceResult {
   tce: number;
   perDay: number;
   allIn: number;
-  /** Charterer breakeven: max hire worth paying (§2.6b). */
-  beHire: number;
+  /** Charterer breakeven: max hire worth paying (§2.6b). null when the hire commission leaves nothing to divide by. */
+  beHire: number | null;
   beFreight: number;
   ownBallast: number;
   ownDays: number;
@@ -252,8 +259,8 @@ export interface PriceResult {
   ownNet: number;
   ownTce: number;
   /** Owner breakeven: min hire acceptable vs next-best employment (§2.6b). */
-  minHire: number;
-  window: number;
+  minHire: number | null;
+  window: number | null;
 }
 
 export interface ModeResults {
@@ -268,6 +275,12 @@ export interface IntakeResult {
   vol: number;
   dwtAtDraft: number;
   binding: string;
+  /** Cargo quantity the inquiry asks for (spec §2.2: cap = min(dwt, vol, requested)). */
+  requested: number;
+  /** True when the inquiry asks for more than the vessel can lift — flagged, never silently loaded. */
+  over_intake: boolean;
+  water_density: number;
+  density_note: string | null;
 }
 
 export interface SweepPoint {

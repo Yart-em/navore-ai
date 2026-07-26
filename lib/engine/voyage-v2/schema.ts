@@ -25,6 +25,7 @@ export const EstimateInputSchema = z.object({
     constants: z.number().nonnegative(),
     fw: z.number().nonnegative(),
     rob: z.number().nonnegative(),
+    waterDensity: z.number().positive().max(1.03).optional(),
   }),
   m: z.object({
     balKnF: z.number().positive(),
@@ -52,7 +53,7 @@ export const EstimateInputSchema = z.object({
         ecaPort: z.boolean(),
         nm: z.number().nonnegative().optional(),
         eca: z.number().nonnegative().optional(),
-        wf: z.number(),
+        wf: z.number().min(-100),
         qty: z.number().nonnegative(),
         rate: z.number().nonnegative(),
         terms: z.number().positive(),

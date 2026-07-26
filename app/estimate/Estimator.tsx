@@ -53,7 +53,7 @@ function setPath(obj: unknown, path: string, value: unknown): void {
 
 const fm = (n: number, d = 0) =>
   (isFinite(n) ? n : 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-const $m = (n: number, d = 0) => (n < 0 ? "−$" : "$") + fm(Math.abs(n), d);
+const $m = (n: number | null, d = 0) => (n == null ? "n/a" : (n < 0 ? "−$" : "$") + fm(Math.abs(n), d));
 const $k = (n: number) => {
   const a = Math.abs(n);
   return (n < 0 ? "−$" : "$") + (a >= 1000 ? fm(a / 1000, a >= 10000 ? 0 : 1) + "k" : fm(a, 0));
@@ -134,7 +134,7 @@ export default function Estimator() {
     setOrig(JSON.parse(JSON.stringify(fresh)) as EstimateInput);
   };
 
-  const modeCol = (label: string, f: (p: PriceResult) => number, dec = 0) => (
+  const modeCol = (label: string, f: (p: PriceResult) => number | null, dec = 0) => (
     <tr>
       <td>{label}</td>
       <td>{$m(f(out.m.F), dec)}</td>

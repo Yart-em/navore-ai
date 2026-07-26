@@ -67,8 +67,11 @@ export function runMode(st: EstimateInput, sp: SpeedPair): RunResult {
     let d = 0;
     let dEca = 0;
     if (nm > 0 && kn > 0) {
-      d = nm / (kn * 24) * (1 + r.wf / 100);
-      dEca = Math.min(r.eca ?? 0, nm) / (kn * 24) * (1 + r.wf / 100);
+      // wf is a margin, never a time machine: cap the factor at zero so a
+      // garbage weather input cannot produce negative sea days.
+      const wfc = Math.max(1 + r.wf / 100, 0);
+      d = nm / (kn * 24) * wfc;
+      dEca = Math.min(r.eca ?? 0, nm) / (kn * 24) * wfc;
     }
     const lFo = (d - dEca) * cons;
     const lMgo = dEca * cons + d * st.m.lsgoSea;
@@ -135,9 +138,11 @@ export function price(st: EstimateInput, R: RunResult): PriceResult {
   o.tce = R.days > 0 ? (o.net - o.voyage) / R.days : 0;
   o.perDay = R.days > 0 ? o.result / R.days : 0;
   o.allIn = qty > 0 ? (o.voyage + o.hire) / qty : 0;
-  /* charterer breakeven: the MAX hire worth paying (§2.6b) */
+  /* charterer breakeven: the MAX hire worth paying (§2.6b). acHire=100%
+     leaves nothing to divide by — the breakevens are null, not Infinity. */
   const fixed = (st.t.cve / MONTH_DAYS) * R.days + st.t.ilohc + st.t.surveys + st.t.bonus * ac;
-  o.beHire = R.days > 0 ? (o.net - o.voyage - fixed) / (R.days * ac) : 0;
+  const acOk = ac > 1e-9;
+  o.beHire = R.days > 0 && acOk ? (o.net - o.voyage - fixed) / (R.days * ac) : null;
   o.beFreight = qty > 0 && o.commPct < 1 ? (o.voyage + o.hire) / (qty * (1 - o.commPct)) : 0;
   /* owner side: the MIN hire acceptable vs next-best employment (§2.6b) */
   o.ownBallast = R.ownFo * st.b.pFo + R.ownMgo * st.b.pMgo + R.ownDa;
@@ -147,8 +152,8 @@ export function price(st: EstimateInput, R: RunResult): PriceResult {
   o.ownTce = o.ownDays > 0 ? (o.ownEarn - o.ownBallast) / o.ownDays : 0;
   /* next-best is quoted as a TCE — a gross daily equivalent, opex sits on both
      sides and cancels. Adding opex here would double-count it. */
-  o.minHire = R.days > 0 ? (st.t.altTce * o.ownDays + o.ownBallast - st.t.bonus * ac) / (R.days * ac) : 0;
-  o.window = o.beHire - o.minHire;
+  o.minHire = R.days > 0 && acOk ? (st.t.altTce * o.ownDays + o.ownBallast - st.t.bonus * ac) / (R.days * ac) : null;
+  o.window = o.beHire != null && o.minHire != null ? o.beHire - o.minHire : null;
   return o;
 }
 
@@ -159,16 +164,24 @@ export function modes(st: EstimateInput): ModeResults {
   return { F, E, best: E.result >= F.result ? "E" : "F" };
 }
 
-/** S2 intake — §2.2: draft/TPC deduction, bunkers+FW+constants, grain volume. */
+/** S2 intake — §2.2: draft/TPC deduction, salinity/DWA, bunkers+FW+constants, grain volume. */
 export function intake(st: EstimateInput): IntakeResult {
   const v = st.v;
-  const dwtAtDraft = v.dwt - Math.max(0, v.draftDes - v.draftAllow) * v.tpc * 100;
-  const avail = dwtAtDraft - v.rob - v.fw - v.constants;
+  const density = v.waterDensity != null && v.waterDensity > 0 ? v.waterDensity : 1.025;
+  const dwtSalt = v.dwt - Math.max(0, v.draftDes - v.draftAllow) * v.tpc * 100;
+  // DWA: in lighter water the same draft mark displaces less — never load the
+  // salt-water figure into a brackish restricting port (spec §2.2).
+  const dwtAtDraft = Math.max(0, dwtSalt * (density / 1.025));
+  const avail = Math.max(0, dwtAtDraft - v.rob - v.fw - v.constants);
   const vol = v.sf > 0 ? v.grain / v.sf : Infinity; // grain cbft / SF cft-per-mt
   const max = Math.min(avail, vol);
   return {
     max, avail, vol, dwtAtDraft,
     binding: avail < vol ? `deadweight at ${v.draftAllow.toFixed(2)} m draft` : "grain volume / stowage factor",
+    requested: st.c.qty,
+    over_intake: st.c.qty > max,
+    water_density: density,
+    density_note: density < 1.025 ? `DWA applied at ${density} t/m³ (assumed dock water)` : null,
   };
 }
 
@@ -263,7 +276,9 @@ export function cash(st: EstimateInput, R: RunResult, o: PriceResult): CashResul
   ev.push({ d: Math.max(1, stem), v: -o.bunkers });
   for (let i = 0; i < st.rows.length; i++) {
     const lg = R.legs[i];
-    if (st.rows[i].da > 0 && !(lg && lg.portOwner)) {
+    // da !== 0: a rebate (negative DA) is cash too — it must hit the ledger
+    // exactly the way it hits the P&L, or the two never reconcile.
+    if (st.rows[i].da !== 0 && !(lg && lg.portOwner)) {
       ev.push({ d: lg ? lg.day : 0, v: -st.rows[i].da }); // owners' calls, owners' bill
     }
   }

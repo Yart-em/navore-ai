@@ -220,6 +220,8 @@ async function processMessage(
       detection_confidence: f.confidence,
       disputed: lane === "review",
       audited: false,
+      model_id: detectionRaw.modelId,
+      detector_version: DETECTOR_VERSION,
     });
     if (fxErr) {
       if (fxErr.code === "23505") continue; // dedup index: already detected — fine

@@ -73,16 +73,19 @@ function moments(obs: RateObservation[]): Moment {
  * Partial pooling: level = (n_c·mean_c + k·mean_basin) / (n_c + k).
  * A data-rich cell stands on its own; a thin cell is pulled toward the basin
  * by exactly the strength of its thinness; an empty cell inherits the basin
- * and says so.
+ * and says so. A cell with NO observations of its own can still inherit its
+ * basin when the caller names it (`basinOf`) — the alternative was pricing
+ * never-seen cells at the floor forever.
  */
 export function partialPool(
   cellId: string,
   observations: RateObservation[],
   params: PoolParams = DEFAULT_POOL,
+  opts?: { basinOf?: (cellId: string) => string | null },
 ): PooledEstimate {
   const cellObs = observations.filter((o) => o.cell_id === cellId);
-  const basinId = cellObs[0]?.basin_id ?? observations.find((o) => o.cell_id === cellId)?.basin_id ?? "";
-  const basinObs = observations.filter((o) => o.basin_id === basinId);
+  const basinId = cellObs[0]?.basin_id ?? opts?.basinOf?.(cellId) ?? "";
+  const basinObs = basinId ? observations.filter((o) => o.basin_id === basinId) : [];
   const c = moments(cellObs);
   const b = moments(basinObs);
 

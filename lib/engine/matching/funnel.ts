@@ -68,6 +68,13 @@ export interface MatchOptions {
 
 const DAYS = 86400_000;
 
+export class MatchInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MatchInputError";
+  }
+}
+
 function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string | null {
   if (req.min_dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
   if (req.max_dwt != null && c.dwt > req.max_dwt) return `dwt ${c.dwt} above maximum ${req.max_dwt}`;
@@ -88,6 +95,14 @@ export function runMatchingFunnel(
   const now = opts.now ?? new Date();
   const speed = opts.service_speed_kn ?? 12;
   const bufferDays = opts.buffer_days ?? 1;
+  // Input-level guards: an invalid requirement fails loudly at the door —
+  // garbage dates/speed must never let every candidate pass as feasible.
+  if (!(speed > 0)) throw new MatchInputError(`service_speed_kn must be > 0, got ${speed}`);
+  const laycanTo = Date.parse(req.laycan_to);
+  if (!isFinite(laycanTo)) throw new MatchInputError(`laycan_to "${req.laycan_to}" is not a parseable date`);
+  if (req.laycan_from && !isFinite(Date.parse(req.laycan_from))) {
+    throw new MatchInputError(`laycan_from "${req.laycan_from}" is not a parseable date`);
+  }
   const dropped: DroppedCandidate[] = [];
 
   // ---- stage 1: spec fit
@@ -100,7 +115,6 @@ export function runMatchingFunnel(
 
   // ---- stage 2: laycan feasibility (routing engine)
   const layOut: ScoredCandidate[] = [];
-  const laycanTo = Date.parse(req.laycan_to);
   for (const c of specOut) {
     const flags: string[] = [];
     let ballastNm: number | undefined;
@@ -110,11 +124,17 @@ export function runMatchingFunnel(
       layOut.push({ ...c, score: 0, flags });
       continue;
     }
+    // one bad open_date must not take the whole batch down (bounty-round finding)
+    const openFrom = c.open_date ? Date.parse(c.open_date) : now.getTime();
+    if (!isFinite(openFrom)) {
+      flags.push(`open_date "${c.open_date}" unparseable — laycan unverifiable, kept`);
+      layOut.push({ ...c, score: 0, flags });
+      continue;
+    }
     try {
       const r = routeBetween(c.open_port, req.load_port);
       ballastNm = r.distance_nm;
       const days = ballastNm / (speed * 24) + bufferDays;
-      const openFrom = c.open_date ? Date.parse(c.open_date) : now.getTime();
       const eta = openFrom + days * DAYS;
       etaDate = new Date(eta).toISOString().slice(0, 10);
       if (eta > laycanTo) {
@@ -134,7 +154,7 @@ export function runMatchingFunnel(
       throw e;
     }
     // deterministic score: confidence × recency of position × ballast shortness
-    const ageDays = c.open_date ? Math.max(0, (now.getTime() - Date.parse(c.open_date)) / DAYS) : 30;
+    const ageDays = c.open_date ? Math.max(0, (now.getTime() - openFrom) / DAYS) : 30;
     const freshness = 1 / (1 + ageDays / 7);
     const proximity = ballastNm != null ? 1 / (1 + ballastNm / 3000) : 0.3;
     const score = round3(c.confidence * freshness * proximity);

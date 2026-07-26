@@ -174,7 +174,7 @@ test("APS delivery moves the ballast to owners' account", () => {
   assert.ok(F.ownD > 0, "APS must book owner days before first load");
   const p = modes(st).F;
   assert.ok(p.ownDays > p.days, "owner clock covers the ballast too");
-  assert.ok(p.minHire > 0 && p.beHire > 0, "both breakevens priced");
+  assert.ok(p.minHire != null && p.minHire > 0 && p.beHire != null && p.beHire > 0, "both breakevens priced");
 });
 
 test("sweep reports an attainable optimum and never a negative day count", () => {

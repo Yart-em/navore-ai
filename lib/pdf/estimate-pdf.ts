@@ -15,6 +15,8 @@ const GILD: [number, number, number] = [0.68, 0.58, 0.34];
 const fm = (n: number, d = 0) =>
   (isFinite(n) ? n : 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const $m = (n: number, d = 0) => (n < 0 ? "-$" : "$") + fm(Math.abs(n), d);
+/** nullable money (breakevens can be null at pathological inputs) — never print a fake $0 */
+const $n = (n: number | null, d = 0) => (n == null ? "n/a" : $m(n, d));
 const $k = (n: number) => {
   const a = Math.abs(n);
   return (n < 0 ? "-$" : "$") + (a >= 1000 ? fm(a / 1000, a >= 10000 ? 0 : 1) + "k" : fm(a, 0));
@@ -54,8 +56,8 @@ export function buildEstimatePdf(out: EstimateOutput, opts?: { revision?: string
       ? `Eco steaming wins by ${$k(out.modes.E.result - out.modes.F.result)} — slower burns less than the extra days cost. ` +
         `TCE ${$m(best.tce)}/day over ${fm(best.days, 1)} days, result ${$k(best.result)}. ` +
         (seat === "charterer"
-          ? `This trip carries hire up to ${$m(best.beHire)}/day; the freight breakeven at the asked hire is $${fm(best.beFreight, 2)}/mt.`
-          : `Floor under the hire is ${$m(best.minHire)}/day against next-best employment.`)
+          ? `This trip carries hire up to ${$n(best.beHire)}/day; the freight breakeven at the asked hire is $${fm(best.beFreight, 2)}/mt.`
+          : `Floor under the hire is ${$n(best.minHire)}/day against next-best employment.`)
       : `Full speed pays here — the extra days cost more than the fuel saves. ` +
         `TCE ${$m(best.tce)}/day over ${fm(best.days, 1)} days, result ${$k(best.result)}.`;
   for (const line of wrap(verdict, 9.5, W)) {
@@ -116,8 +118,8 @@ export function buildEstimatePdf(out: EstimateOutput, opts?: { revision?: string
   y += 22;
   for (const [label, f] of [
     ["TCE", (p: typeof best) => `${$m(p.tce)}/d`],
-    ["Breakeven hire (charterer max)", (p: typeof best) => `${$m(p.beHire)}/d`],
-    ["Min hire (owner floor)", (p: typeof best) => `${$m(p.minHire)}/d`],
+    ["Breakeven hire (charterer max)", (p: typeof best) => `${$n(p.beHire)}/d`],
+    ["Min hire (owner floor)", (p: typeof best) => `${$n(p.minHire)}/d`],
   ] as [string, (p: typeof best) => string][]) {
     texts.push({ x: colX[0], y, text: label, size: 8.5, gray: 0.35 });
     texts.push({ x: colX[1], y, text: f(out.modes.F), size: 8.5, gray: 0.25 });
