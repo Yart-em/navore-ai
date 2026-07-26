@@ -158,6 +158,26 @@ export const SENT_CLAIM_RE = new RegExp(
   "im",
 );
 
+/** Negations that turn a delivery claim into its opposite. */
+const NEGATION_RE = /\b(?:nothing|not|no|never|n't|none|yet to be|awaiting)\b[^.!?]{0,40}$/i;
+
+/**
+ * Does the reply CLAIM something went out?
+ *
+ * Matching the phrases alone flagged "Nothing has been sent." — which is the
+ * exact sentence the instructions ask the model to say, and the honest one. An
+ * alarm that fires on the correct answer trains the desk to ignore it.
+ */
+export function claimsSent(text: string): boolean {
+  const re = new RegExp(SENT_CLAIM_RE.source, "gim");
+  for (const m of text.matchAll(re)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 48), m.index ?? 0);
+    if (NEGATION_RE.test(before)) continue;
+    return true;
+  }
+  return false;
+}
+
 export interface AssistantReply {
   text: string;
   cited_ids: string[];
@@ -206,7 +226,10 @@ const NUM_RE = /\d[\d,]*(?:\.\d+)?|\.\d+/g;
 const ID_RE = new RegExp(
   [
     "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", // uuid
-    "\\b[0-9a-f]{12,}\\b",                                          // hash
+    // A hash must contain a LETTER. `[0-9a-f]{12,}` also describes a twelve-
+    // digit number, so `123456789012` was masked out of existence and a
+    // fabricated figure of that size drew no warning at all.
+    "\\b(?=[0-9a-f]{12,}\\b)[0-9a-f]*[a-f][0-9a-f]*\\b",
     "\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?Z?)?", // ISO date/time
     "\\d{1,2}:\\d{2}(?::\\d{2})?",                                  // clock time
   ].join("|"),
@@ -588,7 +611,7 @@ export async function generateReply(
     // supplied the time and the figure. Nothing in this process can send, so a
     // claim that something was sent is false by construction and is caught here
     // rather than believed.
-    if (SENT_CLAIM_RE.test(spoken)) {
+    if (claimsSent(spoken)) {
       warnings.push(
         "assistant claims an outbound message was sent or approved — nothing has been sent; " +
         "every outbound passes a human approval gate. Treat the claim as false and check " +
