@@ -84,7 +84,8 @@ export function minimumBudgetTokens(
   const layerCost = (spec: LayerSpec, units: Unit[] = []) =>
     units.length === 0 ? 0 : renderLayer(spec, units, spec.cap).used_tokens;
 
-  return estimateTokens(system) + estimateTokens(profile) + 4 * MARKER_RESERVE +
+  return estimateTokens(system) + estimateTokens(profile) +
+    VARIABLE_LAYER_COUNT * MARKER_RESERVE +
     layerCost(LAYERS.state, neverDrop.state) +
     layerCost(LAYERS.current, neverDrop.current);
 }
@@ -100,7 +101,26 @@ export const LAYERS: Record<string, LayerSpec> = {
   // whole layer collapsed to a marker — the model asked to answer a message it
   // could not see.
   current: { name: "current", priority: 2, emit: 6, cap: 3000, neverDrop: true },
+  /**
+   * Desk visibility Layer 2 — what the REST of the firm is seeing, coarsened.
+   *
+   * LOWEST admission priority and NOT neverDrop, deliberately: every other
+   * layer is the desk's own material, and a firm-wide hint must be the first
+   * thing to go under pressure rather than compete with an obligation. A small
+   * cap for the same reason — this is a pointer, not a report.
+   *
+   * Emitted between the outcomes and the turns: it is aggregate context like an
+   * artifact, and putting it after the current turn would read as an answer.
+   */
+  siblings: { name: "siblings", priority: 7, emit: 4.5, cap: 250 },
 };
+
+/**
+ * How many layers are subject to the budget, and therefore how many elision
+ * markers must be reserved for. Derived, not typed twice: this was the literal
+ * `4` in two places, and a fifth layer would have silently under-reserved.
+ */
+const VARIABLE_LAYER_COUNT = Object.values(LAYERS).filter((l) => !l.fixed).length;
 
 export interface AssemblyInput {
   /** Layer 1 — system, honesty rules, glossary. Stable, prompt-cached prefix. */
@@ -115,6 +135,16 @@ export interface AssemblyInput {
   turns: Unit[];
   /** Layer 2 — the current turn plus retrieval done for it. */
   current: Unit[];
+  /**
+   * Desk visibility Layer 2 — sibling-desk signals, ALREADY COARSENED.
+   *
+   * Optional because it is off for every desk until a human opts in, and
+   * because an absent lane and an empty one mean the same thing here. What it
+   * must never be is raw: `lib/chat/siblings.ts` is the only writer, and it
+   * hands over what `coarsenSiblingRows` returned. The assembler cannot tell
+   * the difference, which is exactly why the boundary is upstream of it.
+   */
+  siblings?: Unit[];
   budgetTokens?: number;
 }
 
@@ -382,7 +412,10 @@ export function assembleContext(input: AssemblyInput): AssembledContext {
   // variable layer, because declaring a drop is never optional. Below that the
   // assembly cannot both respect the budget and stay honest, so it refuses
   // rather than quietly overrunning.
-  const markerFloor = 4 * MARKER_RESERVE;
+  // One reserve per VARIABLE layer, counted rather than hard-coded — the
+  // number was `4` and adding a fifth layer would have under-reserved by one
+  // marker, which is the whole budget invariant off by a marker.
+  const markerFloor = VARIABLE_LAYER_COUNT * MARKER_RESERVE;
   if (spent + markerFloor > budget) {
     throw new Error(
       `context budget ${budget} cannot hold the fixed layers (${spent} tokens) plus ` +
@@ -396,6 +429,7 @@ export function assembleContext(input: AssemblyInput): AssembledContext {
     { spec: LAYERS.state, units: input.state },
     { spec: LAYERS.outcomes, units: input.outcomes },
     { spec: LAYERS.turns, units: input.turns },
+    { spec: LAYERS.siblings, units: input.siblings ?? [] },
   ].sort((a, b) => a.spec.priority - b.spec.priority);
 
   // Hold back one marker's worth for every variable layer still to come, so a

@@ -267,6 +267,48 @@ export function fakeSupabase(
               : prop === "update" ? (row !== undefined && matched ? [row] : [])
                 : (row ?? []);
           }
+          // ROW FILTERS ARE HONOURED — for the columns a test actually models.
+          //
+          // They used to be no-ops, and that made a whole class of security
+          // test VACUOUS: the sibling lane excludes rows with a null `desk_id`
+          // and rows belonging to the reader's own desk, and deleting either
+          // filter changed nothing a test could see. A harness that cannot
+          // observe the filter cannot test the boundary the filter IS.
+          //
+          // LENIENT PER ROW, deliberately: a row that does not carry the column
+          // passes through. Most fixtures in this suite model three or four
+          // columns and mean "everything else is irrelevant", and making them
+          // declare every filtered column to stay visible would turn a stub
+          // into a schema. A row that DOES carry the column is filtered on it,
+          // which is the case every security assertion depends on.
+          const keep = (
+            col: string,
+            pred: (v: unknown) => boolean,
+          ) => {
+            if (!Array.isArray(payload)) return;
+            payload = payload.filter((r) => {
+              const row = r as Record<string, unknown>;
+              if (!(col in row)) return true;
+              return pred(row[col]);
+            });
+          };
+          if (prop === "eq" && typeof args[0] === "string") {
+            keep(args[0], (v) => v === args[1]);
+          }
+          if (prop === "neq" && typeof args[0] === "string") {
+            keep(args[0], (v) => v !== args[1]);
+          }
+          if (prop === "in" && typeof args[0] === "string" && Array.isArray(args[1])) {
+            const set = new Set(args[1] as unknown[]);
+            keep(args[0], (v) => set.has(v));
+          }
+          if (prop === "is" && typeof args[0] === "string") {
+            keep(args[0], (v) => (args[1] === null ? v === null || v === undefined : v === args[1]));
+          }
+          if (prop === "not" && typeof args[0] === "string" && args[1] === "is") {
+            keep(args[0], (v) => (args[2] === null ? v !== null && v !== undefined : v !== args[2]));
+          }
+
           // ORDER AND LIMIT ARE HONOURED, unlike every other filter here.
           //
           // Not for fidelity's sake — because callers BUILD ON them. Several
@@ -327,7 +369,16 @@ export function fakeSupabase(
             `pass { rpc: { "${name}": () => ({ status: "…" }) } } and assert on it`,
           );
         }
-        return { data: handler(params), error: null };
+        const out = handler(params);
+        // A stub may return an ERROR VALUE, because that is how supabase-js
+        // reports a failed rpc — it resolves, it does not reject. Testing only
+        // the throwing shape left every `if (error)` branch unreachable, which
+        // is the "Supabase errors are values" defect this repo keeps finding,
+        // reproduced inside the harness built to catch it.
+        if (out !== null && typeof out === "object" && "__error" in (out as object)) {
+          return { data: null, error: (out as { __error: { message: string; code?: string } }).__error };
+        }
+        return { data: out, error: null };
       },
     } as unknown as SupabaseClient,
     rpcCalls,

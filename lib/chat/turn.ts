@@ -16,8 +16,9 @@ import { inferSeat, SEAT_MIN_TURNS } from "./seat";
 import {
   SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
   renderProfileDigest, renderedRetrievedText, renderedTurnText,
-  renderStateUnits, renderTurnUnits,
+  renderSiblingUnits, renderStateUnits, renderTurnUnits,
 } from "./prompt";
+import { loadSiblingSignals } from "./siblings";
 import { generateReply, type AssistantReply } from "./reply";
 import {
   appendMessage, getThread, loadBacklogSince, loadOutcomes, loadRecentTurns,
@@ -147,7 +148,7 @@ async function loadProfileDigest(
   if (!deskId) return null;
   const { data, error } = await db
     .from("client_profiles")
-    .select("desk_id, lanes, cargoes, active_inquiries, watched_ports, vocabulary")
+    .select("desk_id, lanes, cargoes, active_inquiries, watched_ports, watched_cells, vocabulary")
     .eq("tenant_id", tenantId)
     .eq("desk_id", deskId)
     .maybeSingle();
@@ -158,6 +159,7 @@ async function loadProfileDigest(
     cargoes: (data.cargoes as string[]) ?? [],
     active_inquiries: (data.active_inquiries as ClientProfileDigest["active_inquiries"]) ?? [],
     watched_ports: (data.watched_ports as string[]) ?? [],
+    watched_cells: (data.watched_cells as number[]) ?? [],
     vocabulary: (data.vocabulary as Record<string, string>) ?? {},
   };
 }
@@ -391,6 +393,25 @@ export async function runTurn(
     ...stillPinned.map((t) => t.id),
   ]);
 
+  // DESK VISIBILITY LAYER 2 — fetched here, server-side, and nowhere else.
+  //
+  // `input.retrieved` is request-supplied and always has been. That is right
+  // for a desk's own documents and wrong for this: a caller who could hand in a
+  // "sibling signal" could hand in a raw one, or claim sibling provenance for
+  // anything at all. So the lane is fetched, gated and coarsened inside the
+  // turn — `loadSiblingSignals` consults `desk_sees_siblings` (0027, absent row
+  // = OFF) before it reads a single sibling row, and returns bands.
+  //
+  // The reader is THIS THREAD'S desk. A thread with no desk gets nothing, which
+  // is also what every thread created before 0032 gets.
+  const siblings = await loadSiblingSignals(db, {
+    tenantId: input.tenant_id,
+    deskId: thread.desk_id,
+    cellIds: profile?.watched_cells ?? [],
+    now: new Date(),
+  });
+  warnings.push(...siblings.warnings);
+
   const context = assembleContext({
     system: SYSTEM_LAYER,
     profile: renderProfileDigest(profile),
@@ -398,6 +419,7 @@ export async function runTurn(
     outcomes: renderOutcomeUnits(outcomes),
     turns: renderTurnUnits(verbatim, unconserved),
     current: renderCurrentUnits(input.user_message, input.retrieved ?? [], message.id),
+    siblings: renderSiblingUnits(siblings.signals),
     budgetTokens: input.budget_tokens,
   });
 

@@ -11,6 +11,7 @@ import type {
   ThreadState, Unit,
 } from "./types";
 import { renderStageOutcome, spaceSeparators } from "./degrade";
+import type { CoarsenedSignal } from "@/lib/desk/coarsen";
 
 /** Above this rendered size the current turn offers an excerpt form. */
 const CURRENT_EXCERPT_CHARS = 6000;
@@ -71,6 +72,68 @@ export function renderProfileDigest(p: ClientProfileDigest | null): string {
     vocab && `this desk says: ${vocab}`,
   ].filter(Boolean);
   return parts.length > 0 ? `DESK PROFILE — ${parts.join(" · ")}` : "";
+}
+
+/**
+ * The sibling-desk layer, rendered.
+ *
+ * Every line here is a BAND and a row count, because that is all
+ * `coarsenSiblingRows` produced — this function has no access to a raw sibling
+ * value and could not print one if it wanted to. That is the design: the
+ * boundary is upstream, in retrieval, and this is only the typography.
+ *
+ * The label is the coarsener's, verbatim, and it does not say "anonymous". A
+ * hint a desk cannot distinguish from its own sourced fact is worse than no
+ * hint — the same reason provenance chips exist — so each line is marked, and
+ * the header states outright that these are not quotable.
+ */
+/** The header the sibling layer is emitted under, when it has anything to say. */
+export const SIBLING_LAYER_HEADER =
+  "ELSEWHERE IN YOUR FIRM (de-identified bands — NOT quotable, NOT a source; " +
+  "never present these as figures you hold, and never attribute them to a desk)";
+
+/** The same warning at a fraction of the tokens, for when the budget is tight. */
+export const SIBLING_LAYER_HEADER_SHORT =
+  "ELSEWHERE IN YOUR FIRM — de-identified bands, not quotable";
+
+export function renderSiblingUnits(signals: CoarsenedSignal[]): Unit[] {
+  if (signals.length === 0) return [];
+
+  const band = (s: CoarsenedSignal) => {
+    const money = [s.currency, s.unit].filter(Boolean).join("/");
+    return `cell ${s.market_cell_id}: ${s.band_low}-${s.band_high}${money ? ` ${money}` : ""} ` +
+      `(${s.n_rows} rows, ${s.recency})`;
+  };
+
+  // EVERY FORM SELF-MARKS. The header below is a unit like any other, and the
+  // assembler may drop it — so a band whose only warning lived in the header
+  // would read as a figure this desk holds the moment the budget tightened.
+  // The narrow form gives up the wording, never the fact that it is a hint.
+  const units: Unit[] = [{
+    id: "sibling_header",
+    kind: "sibling header",
+    weight: 30,
+    seq: 0,
+    forms: { full: SIBLING_LAYER_HEADER, line: SIBLING_LAYER_HEADER_SHORT },
+  }];
+
+  signals.forEach((s, i) => {
+    units.push({
+      id: `sibling_${s.market_cell_id}_${s.unit ?? "u"}_${s.currency ?? "c"}`,
+      kind: "sibling signal",
+      // Below every desk-owned unit. This is context, never evidence: under
+      // budget pressure the desk's own material must outlive a firm-wide hint.
+      weight: 20 - i,
+      seq: i + 1,
+      forms: {
+        full: `- ${band(s)} — ${s.label}`,
+        line: `- ${band(s)} — not quotable`,
+        ref: `- [sibling signal for cell ${s.market_cell_id} omitted for budget — not quotable]`,
+      },
+    });
+  });
+
+  return units;
 }
 
 /**

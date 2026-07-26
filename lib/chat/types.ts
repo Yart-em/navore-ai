@@ -192,6 +192,15 @@ export interface ClientProfileDigest {
     disch_region?: string | null;
   }[];
   watched_ports: string[];
+  /**
+   * The market cells this desk trades, from `client_profiles.watched_cells`.
+   *
+   * Not rendered into the profile digest — it is ids, which say nothing to a
+   * model. It is here because it is the SCOPE of the sibling lane: "what is the
+   * rest of the firm seeing" is only answerable, and only relevant, for the
+   * cells this desk actually works.
+   */
+  watched_cells: number[];
   vocabulary: Record<string, string>;
 }
 
