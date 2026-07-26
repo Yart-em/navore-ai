@@ -102,9 +102,13 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
       continue;
     }
 
+    // the send is what was PROPOSED — the stored draft, never a template
+    const draft = (fresh?.meta as { draft?: { subject?: string; text?: string } } | null)?.draft;
+    const subject = draft?.subject ?? `Open tonnage inquiry${row.imo ? ` — IMO ${row.imo}` : ""}`;
+    const text = draft?.text ?? `Re: open tonnage inquiry${row.imo ? ` (IMO ${row.imo})` : ""}`;
+
     try {
-      const text = `Re: open tonnage inquiry${row.imo ? ` (IMO ${row.imo})` : ""}`;
-      const sent = await sendViaUnipile(target, "Open tonnage inquiry", text);
+      const sent = await sendViaUnipile(target, subject, text);
       const now = new Date();
       const cooldownUntil = new Date(now.getTime() + COOLDOWN_HOURS * 3600_000).toISOString();
       const { error: upErr } = await db

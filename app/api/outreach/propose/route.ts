@@ -76,6 +76,9 @@ export async function POST(req: NextRequest) {
         cargo_order_id: cargo_order_id ?? null,
         status: verdict.verdict === "allow" ? "proposed" : "blocked",
         cooldown_until: verdict.cooldown_until,
+        // the draft rides on the row — the send worker sends what was proposed,
+        // never a template substitution after the fact
+        ...(draft ? { meta: { draft } } : {}),
       })
       .select("id")
       .single();
