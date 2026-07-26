@@ -198,6 +198,13 @@ export interface ReplyOutcome {
 /**
  * Every numeric literal, however it is written.
  *
+ * INDIAN GROUPING IS READ FIRST. `1,00,000` was shattering into fragments — `1`,
+ * then `00,000`, whose key normalised to `0` — so a lakh-written lumpsum
+ * verified against ANY context containing a zero, and an engine run with
+ * `"canal": 0` (ordinary on a non-canal route) waved through an invented
+ * six-figure number in silence. Read as one token it is checked like any other
+ * figure, in both directions, and the nonsense fragment disappears.
+ *
  * NO lookbehind. The previous form skipped any digit preceded by a word char,
  * `.` or `-`, which meant `USD14750`, the upper half of `14,500-15,500` and
  * `-21000` were not merely exempt from checking — they were INVISIBLE to it,
@@ -205,7 +212,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /\d{1,3}(?:[\u002c\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c\u0027\u2019\u02bc]\d{3})+(?:\.\d+)?(?!\d)|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?(?!\d)|\d{1,3}(?:[\u002c\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c\u0027\u2019\u02bc]\d{3})+(?:\.\d+)?(?!\d)|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -600,7 +607,14 @@ export async function generateReply(
     // question — "Shall I counter at USD 17,250?" shipped straight to the desk
     // with a clean bill. A number put to the desk is a number stated.
     const spoken = [parsed.reply, parsed.asked ?? ""].join("\n");
-    const report = checkNumbers(spoken, contextPrompt, opts);
+    // Verified against the UNTRUSTED half only. Our own system layer carries a
+    // glossary ("4x30 cr = 4x30t cranes"), and passing the whole prompt let that
+    // boilerplate stand as evidence: a fabricated "30 days" came back not as
+    // fabricated but as a unit mismatch — telling the desk "the digits exist"
+    // when they existed only in our prompt — and "4 candidates" drew nothing at
+    // all. Evidence is the desk's words and the deterministic artifacts; the
+    // instructions we wrote are neither.
+    const report = checkNumbers(spoken, untrusted, opts);
     const unverified = report.unverified;
 
     if (unverified.length > 0) {

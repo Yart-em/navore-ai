@@ -7,7 +7,10 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { classifyEdit, diffInputs, teachableEdits, type ClassifiedEdit, type ClassifyOptions } from "./classify";
+import {
+  classifyEdit, diffInputs, teachableEdits,
+  type ClassifiedEdit, type ClassifyOptions, type EditClass,
+} from "./classify";
 
 export const REVISIONS_VERSION = "estimate-revisions-v1.0";
 
@@ -19,7 +22,18 @@ export interface RevisionRow {
   inputs: Record<string, unknown>;
   outputs: Record<string, unknown>;
   edited_fields: ClassifiedEdit[];
-  edit_classes: Record<string, string>;
+  /**
+   * `{field: {class, confident}}`. Declared as `Record<string,string>` while the
+   * writer stored objects, so a card checking `edit_classes[f] === "scenario"`
+   * compiled clean and was always false.
+   */
+  edit_classes: Record<string, { class: EditClass; confident: boolean }>;
+  /** Returned by `select("*")`; a ribbon cannot tell live from retracted without them. */
+  tenant_id?: string;
+  confirmed?: boolean;
+  retracted_at?: string | null;
+  retracted_by?: string | null;
+  retraction_reason?: string | null;
   engine_version: string | null;
   graph_version: string | null;
   source: string;

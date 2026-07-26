@@ -61,6 +61,11 @@ export async function POST(req: NextRequest) {
   }
 
   const deskId = typeof body.desk_id === "string" ? body.desk_id : null;
+  // A non-uuid reaches Postgres as a cast error and is returned verbatim in a
+  // 500 — the pattern the history route's comment condemns, still live here.
+  if (deskId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deskId)) {
+    return NextResponse.json({ error: "desk_id must be a uuid" }, { status: 400 });
+  }
 
   try {
     // desk_id is caller-supplied and chat_threads.desk_id references desks(id)

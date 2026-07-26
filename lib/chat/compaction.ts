@@ -103,7 +103,7 @@ export function splitSentences(text: string): string[] {
  * every miss costs window budget, so recall here is what keeps the thread lean.
  */
 const CONSTRAINT_RE =
-  /\b(max|maximum|min|minimum|no more than|no less than|at least|at most|not older than|needs?|requires?|must|only if|subject to|no worse than|exceeds?|cap(?:ped)?|limit(?:ed|s)?|over|under|below|above|firm|wants?|insists?|stipulates?|excludes?|refuses?|declines?|won'?t accept|can'?t|cannot|will not accept|strictly|only\\b|range\\b|older than|younger than|no (?:ice|grabs?|vessels?|worse|older)|nothing (?:older|less|more)|tolerance)\b/i;
+  /\b(max|maximum|min|minimum|no more than|no less than|at least|at most|not older than|needs?|requires?|must|only if|subject to|no worse than|exceeds?|cap(?:ped)?|limit(?:ed|s)?|over|under|below|above|firm|wants?|insists?|stipulates?|excludes?|refuses?|declines?|won'?t accept|can'?t|cannot|will not accept|strictly|only\b|range\b|older than|younger than|no (?:ice|grabs?|vessels?|worse|older)|nothing (?:older|less|more)|tolerance)\b/i;
 const COMMITMENT_RE =
   /\b(i'?ll|i will|we'?ll|we will|i'?m going to|we'?re going to|(?:will |am |i |we )?(?:revert|reverting|send|sending|com(?:e|ing) back|confirm(?:ing)?|check(?:ing)?|get(?:ting)?)\b|on it\b|by (today|tomorrow|eod|cob|end of day))/i;
 /**
@@ -139,7 +139,37 @@ function maskVesselNames(text: string): string {
  * conservation check actually chases: a number that appears in a folded turn
  * and nowhere else is the classic silent loss.
  */
-const NUMBER_RE = /(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(%|k|m|mt|dwt|nm|kn|days?|usd|eur|\$)?/gi;
+/** Units that bind to a preceding number, so 12.5 kn and 12.5 usd never match. */
+const UNIT_WORDS = new Set([
+  "%", "k", "m", "mt", "dwt", "nm", "kn", "day", "days", "usd", "eur", "$",
+  "pct", "yrs", "years", "yr", "age", "cbm", "teu", "ton", "tons", "tonnes",
+]);
+
+/**
+ * A figure and its unit.
+ *
+ * LONGEST UNIT FIRST, and the alternation is BUILT FROM `UNIT_WORDS` so the two
+ * cannot drift apart again. Both faults were live: `k` sat before `kn`, so
+ * "12.5 kn" keyed `12.5k` while the conservation haystack built `12.5kn` — the
+ * turn was extracted into constraints and then judged unaccounted, pinned
+ * forever and never releasable. `m` shadowed `mt` identically. And ten of the
+ * units the conservation check knows about (`pct`, `years`, `cbm`, `teu`,
+ * `tonnes`…) were missing from this pattern altogether.
+ *
+ * `kn` and `mt` are the two commonest units in dry cargo, so this had compaction
+ * effectively switched off for ordinary phrasing — while silently conserving
+ * "12.5 kn service speed" with "12.5 k per day", the cross-unit collision the
+ * unit key exists to prevent.
+ */
+const UNIT_ALTERNATION = [...UNIT_WORDS]
+  .sort((a, b) => b.length - a.length)
+  .map((u) => u.replace(/[$%]/g, "\\$&"))
+  .join("|");
+
+const NUMBER_RE = new RegExp(
+  `(?<![\\w.])(\\d[\\d,]*(?:\\.\\d+)?)\\s*(${UNIT_ALTERNATION})?`,
+  "gi",
+);
 
 // ---------------------------------------------------------------------------
 // Extraction
@@ -269,11 +299,6 @@ export interface ConservationReport {
 /** Strip formatting so 56,800 and 56800 are the same number. */
 const numKey = (n: string): string => n.replace(/,/g, "").replace(/^0+(?=\d)/, "");
 
-/** Units that bind to a preceding number, so 12.5 kn and 12.5 usd never match. */
-const UNIT_WORDS = new Set([
-  "%", "k", "m", "mt", "dwt", "nm", "kn", "day", "days", "usd", "eur", "$",
-  "pct", "yrs", "years", "yr", "age", "cbm", "teu", "ton", "tons", "tonnes",
-]);
 
 /**
  * Candidate slot ids for a sentence.

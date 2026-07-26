@@ -29,8 +29,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "thread_id must be a uuid" }, { status: 400 });
   }
 
-  const afterAt = p.get("after_at");
-  const afterId = p.get("after_id");
+  // Empty string is ABSENT, not a cursor. The paired check used `=== null`
+  // while the validation and the cursor construction used truthiness, so
+  // `?after_at=&after_id=<uuid>` passed the pairing test, skipped validation,
+  // and paged from row 1 again with a `next` set — an endless first page, which
+  // is the failure the validation exists to prevent.
+  const afterAt = p.get("after_at") || null;
+  const afterId = p.get("after_id") || null;
   if ((afterAt === null) !== (afterId === null)) {
     // Half a keyset silently pages from the wrong place; refuse it.
     return NextResponse.json(

@@ -217,13 +217,27 @@ const MARKER_ID_LIMIT = 8;
  */
 const MARKER_RESERVE = 48;
 
-function buildTail(layer: LayerSpec, dropped: Elision[]): string {
+function buildTail(layer: LayerSpec, dropped: Elision[], cap = Infinity): string {
   if (dropped.length === 0) return "";
   if (dropped.length === 1) return dropped[0].marker;
-  const ids = dropped.slice(0, MARKER_ID_LIMIT).map((d) => d.id);
-  const rest = dropped.length - ids.length;
-  return `[${dropped.length} ${layer.name} items omitted for budget — retrievable by id: ` +
-    `${ids.join(", ")}${rest > 0 ? ` +${rest} more` : ""}]`;
+
+  // The marker itself has to FIT. Eight uuid ids cost ~120 tokens, so on a small
+  // layer the tail alone could exceed the entire cap — `cap - reserve` clamped
+  // to 0, the tail was appended anyway, and `used_tokens <= budget_tokens` broke
+  // with no neverDrop layer involved, then reported to the desk as "an
+  // obligation-bearing layer overran". Naming fewer ids is a real loss, so the
+  // COUNT is always stated and the shortfall is always named: the desk is told
+  // how many it cannot see, which is the difference between a bound and a
+  // silent truncation.
+  const head = `[${dropped.length} ${layer.name} items omitted for budget`;
+  for (let n = Math.min(MARKER_ID_LIMIT, dropped.length); n > 0; n--) {
+    const ids = dropped.slice(0, n).map((d) => d.id);
+    const rest = dropped.length - n;
+    const text = `${head} — retrievable by id: ${ids.join(", ")}` +
+      `${rest > 0 ? ` +${rest} more` : ""}]`;
+    if (estimateUnitTokens(text) <= cap) return text;
+  }
+  return `${head}; ids do not fit this budget]`;
 }
 
 /**
@@ -243,30 +257,38 @@ function buildTail(layer: LayerSpec, dropped: Elision[]): string {
 function renderLayer(layer: LayerSpec, units: Unit[], cap: number): LayerPlan {
   let result = admitUnits(layer, units, cap);
   let dropped = result.elided.filter((e) => e.degraded_to === null);
+  let tail = buildTail(layer, dropped, cap);
 
-  // ITERATE TO A FIXED POINT, don't reserve once.
+  // ITERATE UNTIL THE BODY AND ITS OWN MARKER BOTH FIT.
   //
-  // Reserving from pass 1's dropped set and then building the tail from pass
-  // 2's — which is LARGER, because reserving space evicted more — let the tail
-  // outgrow its own reserve and the layer overrun its cap. Measured at 29% over
-  // on a plain `turns` layer, which breaks `used_tokens <= budget_tokens` with
-  // no neverDrop layer involved at all, and then reports it to the desk as "an
-  // obligation-bearing layer overran", naming a cause that is not the cause.
+  // Reserving once from the FIRST pass's dropped set and then building the
+  // marker from the second's — which is larger, because reserving evicted more —
+  // let the marker outgrow its reserve and the layer overrun its cap. Measured
+  // at 29% over on a plain `turns` layer, which breaks `used_tokens <=
+  // budget_tokens` with no neverDrop layer involved, and is then reported to the
+  // desk as "an obligation-bearing layer overran" — a cause that is not the
+  // cause. Convergence is on the pair, because each depends on the other.
   //
-  // Each round drops at least one more unit, so the loop terminates; the bound
-  // is a backstop, and the final tail is always built from the final dropped
-  // set, which is what keeps the marker honest about what was actually dropped.
-  for (let pass = 0; pass < units.length + 1 && dropped.length > 0; pass++) {
-    const reserve = estimateUnitTokens(buildTail(layer, dropped));
-    const next = admitUnits(layer, units, Math.max(0, cap - reserve));
+  // Each pass either fits or drops at least one more unit, so it terminates; the
+  // bound is a backstop. The marker is always built from the FINAL dropped set,
+  // which is what keeps it honest about what actually went.
+  for (let pass = 0; pass < units.length + 2; pass++) {
+    const tailTokens = tail ? estimateUnitTokens(tail) : 0;
+    if (result.used + tailTokens <= cap) break;
+
+    const next = admitUnits(layer, units, Math.max(0, cap - tailTokens));
     const nextDropped = next.elided.filter((e) => e.degraded_to === null);
-    const settled = nextDropped.length === dropped.length;
+    const nextTail = buildTail(layer, nextDropped, cap);
+    const stalled =
+      nextDropped.length === dropped.length && next.used === result.used;
     result = next;
     dropped = nextDropped;
-    if (settled) break;
+    tail = nextTail;
+    // A neverDrop layer cannot shed anything; it overruns loudly by design and
+    // turn.ts warns. Anything else has simply run out of room to give.
+    if (stalled) break;
   }
 
-  const tail = buildTail(layer, dropped);
   const used = result.used + (tail ? estimateUnitTokens(tail) : 0);
 
   const body = [...result.admitted].sort(byEmissionOrder).map((a) => a.unit.forms[a.form]!);
