@@ -104,6 +104,10 @@ export async function POST(req: NextRequest) {
             // Figures the model stated that were NOT in its context. Non-empty
             // means it invented them; show them as unsourced, never quote onward.
             unverified_numbers: result.reply.unverified_numbers,
+            // Figures whose digits ARE in the context but as a different kind of
+            // number — a distance quoted as a day rate. Computed and stored, it
+            // previously reached the desk only as prose inside `warnings`.
+            unit_mismatched_numbers: result.reply.unit_mismatched_numbers,
           }
         : null,
       assistant_message_id: result.assistant_message_id,
@@ -129,6 +133,10 @@ export async function POST(req: NextRequest) {
         compactor_version: result.conservation.compactor_version,
         folded: result.conservation.folded_message_ids.length,
         kept_verbatim: result.conservation.kept_verbatim_message_ids.length,
+        // Counted over the DESK's turns only. The assistant's own prose is
+        // deliberately not an obligation, so it is neither folded nor pinned —
+        // these numbers are per-turn-examined for user turns, not for the batch.
+        scope: "user turns",
         unaccounted_tokens: result.conservation.verdicts.flatMap((v) => v.unaccounted).length,
       },
       warnings: result.warnings,

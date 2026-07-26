@@ -274,19 +274,40 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
       .gte("fixed_on", sinceDate);
     if (fixErr) stats.warnings.push(`fixtures ${tenantId}: ${fixErr.message}`);
 
-    const { data: corrections, error: corrErr } = await db
-      .from("corrections")
-      .select("field, old_value, new_value, source")
-      .eq("tenant_id", tenantId)
-      // Estimate-card edits are excluded IN THE QUERY, not just in the reader.
-      // One confirmed revision writes a row per teachable field, so within a
-      // most-recent-500 window they would crowd out the desk's actual "this is
-      // wrong" taps — the profile would be derived mostly from structured field
-      // edits that carry no terminology at all. `source is null` keeps the
-      // pre-existing rows, which predate the column being set.
-      .or("source.is.null,source.not.like.estimate_*")
-      .order("created_at", { ascending: false })
-      .limit(MAX_CORRECTIONS);
+    // Estimate-card edits are excluded IN THE QUERY, not only in the reader.
+    // One confirmed revision writes a row per teachable field, so inside a
+    // most-recent-500 window they would crowd out the desk's actual "this is
+    // wrong" taps — the profile would then be derived mostly from structured
+    // field edits, which carry no terminology at all. `source is null` keeps the
+    // pre-existing rows, which predate the column being set.
+    //
+    // Falls back to an unfiltered read if the filter is rejected. That filter
+    // is the only PostgREST `not.like` in this codebase and there is no live
+    // database here to prove the syntax against — and a rejected filter would
+    // otherwise take out the WHOLE correction read, losing the desk's real taps
+    // to protect them from crowding. `vocabularyFromCorrections` drops
+    // estimate-sourced rows on its own, so the fallback is correct, just noisier.
+    const correctionsQuery = () =>
+      db.from("corrections")
+        .select("field, old_value, new_value, source")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(MAX_CORRECTIONS);
+
+    let { data: corrections, error: corrErr } = await correctionsQuery()
+      .or("source.is.null,source.not.like.estimate_*");
+    if (corrErr) {
+      const retry = await correctionsQuery();
+      if (!retry.error) {
+        stats.warnings.push(
+          `corrections ${tenantId}: estimate-edit filter rejected (${corrErr.message}) — ` +
+          `read unfiltered; vocabulary still excludes them, but they count against ` +
+          `the ${MAX_CORRECTIONS} cap`,
+        );
+        corrections = retry.data;
+        corrErr = null;
+      }
+    }
     if (corrErr) stats.warnings.push(`corrections ${tenantId}: ${corrErr.message}`);
 
     // No silent caps: say which reads were truncated, and record it on the row
