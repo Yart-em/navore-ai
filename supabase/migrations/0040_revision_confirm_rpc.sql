@@ -77,11 +77,26 @@ begin
     get diagnostics written = row_count;
   end if;
 
-  return jsonb_build_object('status', 'confirmed', 'corrections_written', written);
+  -- The caller is told which of the two it was. Reporting "confirmed" for a
+  -- re-confirm would be true but useless: a desk pressing the button twice
+  -- should be able to see that the second press changed nothing.
+  return jsonb_build_object(
+    'status', case when r.confirmed then 'already_confirmed' else 'confirmed' end,
+    'corrections_written', written
+  );
 end;
 $$;
 
+-- REVOKE THEN GRANT, in that order and both explicit.
+--
+-- A function is EXECUTE-able by PUBLIC by default, so the revoke is what stops a
+-- tenant JWT calling a SECURITY DEFINER routine that writes rows its own grants
+-- forbid. But the revoke takes `service_role` with it — it is a distinct role,
+-- not the owner — and without the grant back, the two endpoints that exist to
+-- call this would both fail with "permission denied for function". Revoking
+-- without granting is how a security fix becomes an outage.
 revoke all on function confirm_estimate_revision(uuid, uuid, uuid, jsonb) from public, anon, authenticated;
+grant execute on function confirm_estimate_revision(uuid, uuid, uuid, jsonb) to service_role;
 
 /**
  * Retraction, with the same atomicity.
@@ -133,3 +148,4 @@ end;
 $$;
 
 revoke all on function retract_estimate_revision(uuid, uuid, uuid, text) from public, anon, authenticated;
+grant execute on function retract_estimate_revision(uuid, uuid, uuid, text) to service_role;

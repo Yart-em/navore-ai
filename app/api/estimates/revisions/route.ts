@@ -424,7 +424,7 @@ async function confirmRevision(
   }
 
   return NextResponse.json({
-    status: "confirmed",
+    status: status === "already_confirmed" ? "already confirmed" : "confirmed",
     revision_id: revisionId,
     teachable,
     corrections_written: (result as { corrections_written?: number } | null)?.corrections_written ?? 0,
