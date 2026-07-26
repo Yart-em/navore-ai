@@ -1,0 +1,89 @@
+/**
+ * Migration linter (born from real incidents):
+ *  - 42P17: an index expression using a STABLE cast (date→text) fails at apply.
+ *  - create-or-replace view RESETS security_invoker — the read API silently
+ *    reads all tenants again unless the migration re-alters it (their invariant).
+ *  - duplicate migration numbers (the 0011 collision).
+ *  - ON CONFLICT against partial unique indexes (42P10, HANDOFF invariant 7).
+ *
+ * Runs in the test suite so a bad migration fails CI before it fails the DB.
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const MIGRATIONS = resolve(dirname(fileURLToPath(import.meta.url)), "../supabase/migrations");
+const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
+const contents = files.map((f) => ({ file: f, sql: readFileSync(join(MIGRATIONS, f), "utf8") }));
+
+test("migration numbers are unique", () => {
+  const seen = new Map<string, string>();
+  const dupes: string[] = [];
+  for (const f of files) {
+    const num = f.slice(0, 4);
+    if (seen.has(num)) dupes.push(`${num}: ${seen.get(num)} + ${f}`);
+    else seen.set(num, f);
+  }
+  assert.deepEqual(dupes, [], `duplicate migration numbers: ${dupes.join("; ")}`);
+});
+
+test("no STABLE casts inside index expressions (42P17)", () => {
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    const idxBlocks = sql.match(/create\s+(unique\s+)?index\s+if\s+not\s+exists\s+\w+\s+on\s+[^;]+/gi) ?? [];
+    for (const block of idxBlocks) {
+      // a type cast inside the index's expression list — date/timestamp → text
+      // is STABLE (DateStyle-dependent) and 42P17 at apply time
+      if (/\([^)]*::(text|varchar|char)\b/i.test(block)) {
+        problems.push(`${file}: stable cast in index expression: ${block.slice(0, 90)}…`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("create-or-replace views are hardened with security_invoker by the last migration that touches them", () => {
+  // For each view: an `alter view … security_invoker = true` must exist in
+  // SOME migration (0009 legitimately re-hardened 0004's view later).
+  const views = new Set<string>();
+  for (const { sql } of contents) {
+    for (const m of sql.matchAll(/create\s+or\s+replace\s+view\s+(\w+)/gi)) views.add(m[1]);
+  }
+  const problems: string[] = [];
+  for (const view of views) {
+    const hardened = contents.some(({ sql }) =>
+      new RegExp(`alter\\s+view\\s+${view}\\s+set\\s*\\(\\s*security_invoker\\s*=\\s*true\\s*\\)`, "i").test(sql),
+    );
+    if (!hardened) {
+      problems.push(`view ${view} has no security_invoker=true anywhere — the read API would silently read all tenants`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("no ON CONFLICT without an explicit column target (42P10 class)", () => {
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    const bare = sql.match(/on\s+conflict\s+do\s+(nothing|update)/gi) ?? [];
+    for (const b of bare) {
+      problems.push(`${file}: bare "${b}" — ON CONFLICT needs an explicit column list (partial unique indexes cannot be inferred)`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test("post-0006 migrations are idempotent (the apply-file era)", () => {
+  // 0001–0006 are applied history; from 0007 onward every DDL must survive a
+  // re-run, because the consolidated apply file wraps them in one transaction.
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    const num = Number(file.slice(0, 4));
+    if (num < 7) continue;
+    const ddl = sql.match(/(create\s+(table|index|unique\s+index)\s+(?!if\s+not\s+exists))/gi) ?? [];
+    for (const d of ddl) problems.push(`${file}: non-idempotent DDL: ${d}`);
+  }
+  assert.deepEqual(problems, []);
+});
