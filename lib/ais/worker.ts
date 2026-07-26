@@ -80,13 +80,34 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
       latestClaim.set(imo, { port: matchPortCode((r.payload as { load_port?: string })?.load_port) ?? null, at: r.observed_at as string });
     }
   }
-  const imos = [...latestClaim.keys()].slice(0, limitImos);
-  stats.imos_tracked = imos.length;
-  if (!imos.length) return stats;
+  const imos = [...latestClaim.keys()];
+  // X5.2: the watched fleet grows — active voyages + funnel survivors join
+  // the open-tonnage claimants. Polling stays cheap because the set stays small.
+  const { data: activeVoyages } = await db
+    .from("voyages")
+    .select("vessel_imo")
+    .neq("status", "complete")
+    .not("vessel_imo", "is", null)
+    .limit(500);
+  for (const v of activeVoyages ?? []) if (!latestClaim.has(v.vessel_imo as number)) imos.push(v.vessel_imo as number);
+  const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+  const { data: survivors } = await db
+    .from("matching_candidates")
+    .select("imo")
+    .not("imo", "is", null)
+    .gte("created_at", weekAgo)
+    .limit(500);
+  for (const s of survivors ?? []) {
+    const imo = s.imo as number;
+    if (!imos.includes(imo)) imos.push(imo);
+  }
+  const tracked = imos.slice(0, limitImos);
+  stats.imos_tracked = tracked.length;
+  if (!tracked.length) return stats;
 
   let fixes: PositionFix[] = [];
   try {
-    fixes = await provider.latestPositions(imos);
+    fixes = await provider.latestPositions(tracked);
   } catch (e) {
     if (e instanceof AisNotConfigured) {
       stats.not_configured = true;

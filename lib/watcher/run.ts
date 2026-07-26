@@ -94,6 +94,10 @@ function titleFor(e: WatchEvent): string {
     case "port_da": return `${e.facts.port}: DA estimate ${Number(e.facts.from_usd).toLocaleString("en-US")}→${Number(e.facts.to_usd).toLocaleString("en-US")} USD`;
     case "port_restriction": return `${e.facts.port}: war-risk level ${e.facts.from_level}→${e.facts.to_level}`;
     case "cell_move": return `Market cell ${e.facts.market_cell_id}: index ${e.facts.direction} ${e.facts.z_score != null ? `(${e.facts.z_score}σ)` : "off a flat series"}`;
+    case "eta_slip": return `ETA slip: ${e.facts.vessel} (${e.facts.direction} ${e.facts.slip_days} d vs plan)`;
+    case "laycan_at_risk": return `Laycan at risk: ${e.facts.vessel} (margin ${e.facts.margin_days} d)`;
+    case "awaiting_berth": return `Awaiting berth: ${e.facts.vessel} at ${e.facts.port} (${e.facts.idle_hours}h)`;
+    case "deviation": return `Deviation: ${e.facts.vessel}`;
   }
 }
 
@@ -114,6 +118,23 @@ function bodyFor(e: WatchEvent, corrLabel: string, impactLine: string | null): s
       break;
     case "cell_move":
       lines.push(`Published index level ${e.facts.level} vs trailing mean ${e.facts.trailing_mean}${e.facts.z_score != null ? ` — a ${e.facts.z_score}σ move` : ""}.`);
+      break;
+    case "eta_slip":
+      lines.push(`Forecast ETA ${e.facts.forecast_eta} vs plan ${e.facts.planned_eta} (${e.facts.direction} ${e.facts.slip_days} days).`);
+      break;
+    case "laycan_at_risk":
+      lines.push(`Forecast ETA ${e.facts.forecast_eta} vs cancelling ${e.facts.cancelling} — margin ${e.facts.margin_days} days.`);
+      break;
+    case "awaiting_berth":
+      lines.push(
+        `Idle at anchorage ${e.facts.idle_hours}h (AIS-inferred, not a berth confirmation).` +
+          (e.facts.projected_demurrage_hours != null
+            ? ` At current berthing pace ≈ ${e.facts.projected_demurrage_hours}h on demurrage${e.facts.projected_demurrage_usd != null ? ` ≈ $${Number(e.facts.projected_demurrage_usd).toLocaleString("en-US")}` : ""} — a projection, not a claim.`
+            : ""),
+      );
+      break;
+    case "deviation":
+      lines.push(`${e.facts.detail} (${e.facts.basis}).`);
       break;
   }
   if (impactLine) lines.push(impactLine);

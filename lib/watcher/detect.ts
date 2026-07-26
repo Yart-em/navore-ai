@@ -13,7 +13,11 @@ export type WatchTopic =
   | "port_congestion"   // congestion_days moved materially
   | "port_da"           // da_estimate_usd moved materially
   | "port_restriction"  // restrictions/war_risk_level changed
-  | "cell_move";        // published index level moved >1σ vs its own trailing window
+  | "cell_move"         // published index level moved >1σ vs its own trailing window
+  | "eta_slip"          // X5.4: voyage ETA moved past the slip threshold vs plan
+  | "laycan_at_risk"    // X5.4: forecast ETA past cancelling − buffer
+  | "awaiting_berth"    // X5.4: AIS idle at the destination anchorage ≥ N h (laytime accruing)
+  | "deviation";        // X5.4/X5.6: position off the corridor, or a contradicting position check
 
 export interface Corroboration {
   nSources: number;

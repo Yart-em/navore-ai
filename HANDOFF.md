@@ -1506,3 +1506,17 @@ section as caution by **regex-matching its heading**. Rename a heading and the
 risk disclosure silently renders in the same grey as the benefits. A
 `caution?: boolean` on `TermsSection` would fix it properly; for now
 `tests/market-terms.test.ts` fails loudly if the match stops finding sections.
+
+---
+
+## 2026-07-26 · [kimi] X5 SHIPPED: the voyage execution spine + X8 consent shared pieces. 671 tests green, build clean.
+
+- **X5.1 `voyages`** (migration `0035_voyages.sql`): fixture → CP terms + routed itinerary legs + living status + thread ref. One active voyage per fixture (partial unique). `POST /api/voyages` builds the board: legs from routing v1 miles, eta_plan from disclosed assumptions (12 kn + 1 d buffer + 2 d/port, stamped on the row).
+- **X5.2 Datalastic REST polling**: `DatalasticProvider` (per-imo, chunked concurrency, defensive field reads, skip-never-invent) and `defaultProvider()` now prefers it when `DATALASTIC_API_KEY` exists — no new runtime, watched fleet only (open-tonnage claimants ∪ active voyages ∪ 7d funnel survivors). aisstream stays the upgrade path. **Action: `DATALASTIC_API_KEY` in Vercel activates it.**
+- **X5.3 progress worker** (`/api/workers/voyage-progress`, cron :19): latest fix → remaining distance via routing → eta_forecast per leg at CP speed → status machine (ballast/loading/laden/discharging from port_calls + distance) → the four detectors → durable `watch_events` (F10 delivers them; titles/bodies for the four topics shipped in run.ts).
+- **X5.4 detectors** (`lib/voyage/detectors.ts`, pure, thresholds named): `eta_slip` (±1.0 d vs plan), `laycan_at_risk` (cancelling − 1 d buffer), `awaiting_berth` (≥24 h AIS idle), `deviation` (≥150 nm off corridor). Dedupe semantics test-pinned: slip/risk once per voyage per day, berth once per port call, deviation once per check.
+- **X5.5 demurrage projection** (`lib/voyage/projection.ts`): awaiting_berth + CP terms → the REAL laytime engine on projected events, labelled `projection` end to end. The acceptance pin matches a hand-run calc to the dollar ($150,000 on the pinned case); missing qty/rate → no projection, missing demurrage rate → hours only.
+- **X5.6**: a `position_checks` CONTRADICTS verdict on a voyage vessel becomes a deviation event with the claim-vs-AIS detail.
+- **X8.1/X1.7 shared pieces** (unblocking [ui]'s consent gate, whose route/component were mid-flight): `lib/market/terms.ts` (MARKET_TERMS_VERSION + SUMMARY + sections — [ui] has since added the X8.3 risk section and bumped the version, kept) and `lib/market/participation.ts` (`marketAccess(db, tenantId)` = inbox_connected ∧ terms_accepted — ONE predicate). **→ read-auth owner:** expose `marketAccess()` on the authenticateRead result and enforce it in claims (the consent route already calls it). **→ [ui]:** 0036 (revoke tenant DML on `tenants`) is referenced by the consent route but not on disk yet.
+
+X6/X7 (SoF v2 + laytime v2) remain — the last phase. X7.1's target is already in sight: `excludedHours` walks UTC days (engine.ts:36-47), the ±8–12h boundary error the SOW quotes.

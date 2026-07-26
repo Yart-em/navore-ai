@@ -1,0 +1,283 @@
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { knownPorts } from "@/lib/engine/routing";
+import { distanceFixToPort } from "@/lib/ais/worker";
+import type { WatchEvent } from "@/lib/watcher/detect";
+import {
+  etaSlipEvent,
+  laycanAtRiskEvent,
+  awaitingBerthEvent,
+  deviationEvent,
+  corridorDeviationNm,
+  DEVIATION_THRESHOLD_NM,
+} from "./detectors";
+import { projectDemurrage } from "./projection";
+
+/**
+ * The voyage progress recompute (Market-Execution-SOW X5.3, cron :19): for
+ * every active voyage — latest AIS fix → remaining distance via routing v1 →
+ * ETA per leg at CP speed → compare against laycan/cancelling and the CP
+ * itinerary, then feed the four detectors (X5.4) and persist durable
+ * watch_events (the F10 deliver phase picks them up from there).
+ *
+ * X5.6: a `position_checks` CONTRADICTS verdict on a voyage vessel becomes a
+ * deviation event — an owner claiming "passing Gibraltar" while AIS shows
+ * Piraeus is a watcher event, not a table row nobody reads.
+ *
+ * Status machine is deliberately simple and honest: berth/anchorage vs
+ * underway comes from port_calls + fix speed; "near" means within the
+ * port-call inference radius.
+ */
+
+const CP_DEFAULT_SPEED_KN = 12;
+const NEAR_PORT_NM = 15; // matches the port-call inference radius
+
+export interface VoyageLeg {
+  port: string;
+  unlocode?: string;
+  purpose: "load" | "disch";
+  eta_plan?: string;
+  eta_forecast?: string;
+  nm?: number;
+}
+
+export interface ProgressStats {
+  voyages_active: number;
+  progressed: number;
+  no_fix: number;
+  events_written: number;
+  projections: number;
+  status_changes: number;
+  warnings: string[];
+  errors: string[];
+}
+
+const portCoords = (code: string): { lat: number; lon: number } | null => {
+  const p = knownPorts().find((x) => x.code === code);
+  return p ? { lat: p.lat, lon: p.lon } : null;
+};
+
+export async function runVoyageProgress(): Promise<ProgressStats> {
+  const db = supabaseAdmin();
+  const now = new Date();
+  const stats: ProgressStats = { voyages_active: 0, progressed: 0, no_fix: 0, events_written: 0, projections: 0, status_changes: 0, warnings: [], errors: [] };
+
+  const { data: voyages, error } = await db
+    .from("voyages")
+    .select("id, tenant_id, fixture_id, vessel_imo, vessel_name, cp_terms, legs, status")
+    .neq("status", "complete")
+    .limit(200);
+  if (error) throw new Error(`voyages fetch: ${error.message}`);
+  stats.voyages_active = voyages?.length ?? 0;
+  if (!voyages?.length) return stats;
+
+  for (const v of voyages) {
+    try {
+      if (v.vessel_imo == null) {
+        stats.warnings.push(`voyage ${v.id}: no vessel imo — progress unverifiable`);
+        continue;
+      }
+      const { data: fix } = await db
+        .from("vessel_positions")
+        .select("lat, lon, speed_kn, observed_at, source")
+        .eq("imo", v.vessel_imo)
+        .order("observed_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!fix) {
+        stats.no_fix++;
+        continue;
+      }
+
+      const cp = (v.cp_terms ?? {}) as Record<string, unknown>;
+      const speedKn = typeof cp.speed_kn === "number" && cp.speed_kn > 0 ? cp.speed_kn : CP_DEFAULT_SPEED_KN;
+      const legs = (v.legs ?? []) as VoyageLeg[];
+      const loadLeg = legs.find((l) => l.purpose === "load");
+      const dischLeg = legs.find((l) => l.purpose === "disch");
+      const loadCode = loadLeg?.unlocode ?? (typeof cp.load_port === "string" ? cp.load_port : null);
+      const dischCode = dischLeg?.unlocode ?? (typeof cp.disch_port === "string" ? cp.disch_port : null);
+
+      // port-call state at either end (open call = slow near port ≥ once)
+      const { data: openCalls } = await db
+        .from("port_calls")
+        .select("id, port, first_seen_at, last_seen_at")
+        .eq("imo", v.vessel_imo)
+        .is("departed_at", null);
+      const callAtLoad = (openCalls ?? []).find((c) => c.port === loadCode) ?? null;
+      const callAtDisch = (openCalls ?? []).find((c) => c.port === dischCode) ?? null;
+
+      // status machine (X5.1's living field)
+      let status: string = v.status as string;
+      if (callAtDisch) status = "discharging";
+      else if (callAtLoad) status = "loading";
+      else if (loadCode && dischCode) {
+        const dLoad = safeDistance(fix, loadCode);
+        status = dLoad != null && dLoad > 300 ? "ballast" : "laden";
+      }
+
+      // ETA at the next unfinished port
+      const target = status === "ballast" || status === "loading" ? loadLeg : dischLeg;
+      const targetCode = status === "ballast" || status === "loading" ? loadCode : dischCode;
+      let forecastEta: string | null = null;
+      if (targetCode) {
+        const d = safeDistance(fix, targetCode);
+        if (d != null) {
+          const days = d / (speedKn * 24);
+          forecastEta = new Date(now.getTime() + days * 86_400_000).toISOString();
+        }
+      }
+
+      const events: WatchEvent[] = [];
+
+      // X5.4 detectors
+      if (forecastEta && target?.eta_plan) {
+        const ev = etaSlipEvent({
+          voyageId: v.id as string,
+          vesselName: (v.vessel_name as string) ?? "unknown",
+          load: loadCode, disch: dischCode,
+          plannedEta: target.eta_plan,
+          forecastEta,
+          now,
+        });
+        if (ev) events.push(ev);
+      }
+      const cancelling = typeof cp.laycan_to === "string" ? cp.laycan_to : typeof cp.cancelling === "string" ? cp.cancelling : null;
+      if (forecastEta && cancelling && (status === "ballast" || status === "loading")) {
+        const ev = laycanAtRiskEvent({
+          voyageId: v.id as string,
+          vesselName: (v.vessel_name as string) ?? "unknown",
+          load: loadCode, disch: dischCode,
+          forecastEta,
+          cancelling,
+          now,
+        });
+        if (ev) events.push(ev);
+      }
+
+      // awaiting_berth + the X5.5 projection, labelled end to end
+      let projection: ReturnType<typeof projectDemurrage> = null;
+      const anchorCall = callAtDisch ?? callAtLoad;
+      if (anchorCall) {
+        const idleH = (now.getTime() - Date.parse(anchorCall.first_seen_at as string)) / 3_600_000;
+        const ev = awaitingBerthEvent({
+          voyageId: v.id as string,
+          vesselName: (v.vessel_name as string) ?? "unknown",
+          port: anchorCall.port as string,
+          portCallId: anchorCall.id as number,
+          idleHours: idleH,
+        });
+        if (ev) {
+          projection = projectDemurrage({
+            waitingSince: new Date(anchorCall.first_seen_at as string),
+            now,
+            cargoQtyMt: typeof cp.cargo_qty_mt === "number" ? cp.cargo_qty_mt : null,
+            terms: {
+              rate_mt_day: typeof cp.handling_rate_mt_day === "number" ? cp.handling_rate_mt_day : null,
+              turn_time_hours: typeof cp.turn_time_hours === "number" ? cp.turn_time_hours : null,
+              demurrage_per_day: typeof cp.demurrage_per_day === "number" ? cp.demurrage_per_day : null,
+              basis: (cp.laytime_basis as "shex" | "shinc" | undefined) ?? null,
+              form: (cp.form as "gencon" | "synacomex" | undefined) ?? null,
+            },
+          });
+          if (projection) {
+            stats.projections++;
+            ev.facts.projection_kind = "projection";
+            ev.facts.projected_demurrage_hours = projection.projected_demurrage_hours;
+            ev.facts.projected_demurrage_usd = projection.projected_demurrage_usd;
+            ev.facts.projection_basis = projection.basis.join("; ");
+          }
+          events.push(ev);
+        }
+      }
+
+      // X5.6: position_checks contradicts on a voyage vessel → deviation event
+      const { data: chk } = await db
+        .from("position_checks")
+        .select("id, verdict, distance_nm, claimed_port, claimed_at")
+        .eq("imo", v.vessel_imo)
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (chk?.verdict === "contradicts") {
+        events.push(deviationEvent({
+          voyageId: v.id as string,
+          vesselName: (v.vessel_name as string) ?? "unknown",
+          basis: "position_check",
+          detail: `claimed ${chk.claimed_port ?? "?"} at ${String(chk.claimed_at).slice(0, 10)}, AIS shows ${Math.round(Number(chk.distance_nm ?? 0))} nm away`,
+          referenceId: chk.id as number,
+          ports: [loadCode, dischCode].filter((p): p is string => !!p),
+        }));
+      } else if (loadCode && dischCode) {
+        // corridor half: fix off the last-port → next-port chord by > threshold
+        const from = status === "ballast" || status === "loading" ? null : portCoords(loadCode);
+        const to = status === "ballast" || status === "loading" ? portCoords(loadCode) : portCoords(dischCode);
+        if (from && to) {
+          const dev = corridorDeviationNm({ lat: fix.lat as number, lon: fix.lon as number }, from, to);
+          if (dev > DEVIATION_THRESHOLD_NM) {
+            events.push(deviationEvent({
+              voyageId: v.id as string,
+              vesselName: (v.vessel_name as string) ?? "unknown",
+              basis: "corridor",
+              detail: `${Math.round(dev)} nm off the ${loadCode}→${dischCode} corridor (equirectangular approximation)`,
+              referenceId: `${dayKeyOf(now)}`,
+              ports: [loadCode, dischCode],
+            }));
+          }
+        }
+      }
+
+      // persist: durable watch_events (dedupe on event_key — F10 delivers from here)
+      if (events.length) {
+        const rows = events.map((e) => ({
+          event_key: e.eventKey,
+          topic: e.topic,
+          ports: e.ports,
+          port_names: [],
+          regions: [],
+          cell_ids: e.cellIds,
+          route_ids: e.routeIds,
+          magnitude: e.magnitude,
+          corroboration: e.corroboration,
+          facts: e.facts,
+          source_refs: e.sourceRefs,
+          expires_at: new Date(now.getTime() + 7 * 86_400_000).toISOString(),
+        }));
+        const { error: evErr } = await db.from("watch_events").upsert(rows, { onConflict: "event_key", ignoreDuplicates: true });
+        if (evErr) stats.errors.push(`watch_events voyage ${v.id}: ${evErr.message}`);
+        else stats.events_written += rows.length;
+      }
+
+      // persist: the voyage board itself
+      const nextLegs = legs.map((l) => {
+        if (target && l === target && forecastEta) return { ...l, eta_forecast: forecastEta };
+        return l;
+      });
+      const { error: upErr } = await db
+        .from("voyages")
+        .update({ status, legs: nextLegs, updated_at: now.toISOString() })
+        .eq("id", v.id);
+      if (upErr) stats.errors.push(`voyage update ${v.id}: ${upErr.message}`);
+      else {
+        stats.progressed++;
+        if (status !== v.status) stats.status_changes++;
+      }
+    } catch (e) {
+      stats.errors.push(`voyage ${v.id}: ${(e as Error).message}`);
+    }
+  }
+
+  await appendAuditLog(db, "worker:voyage-progress", { stats });
+  return stats;
+}
+
+function safeDistance(fix: { lat: unknown; lon: unknown }, portCode: string): number | null {
+  try {
+    return distanceFixToPort({ lat: Number(fix.lat), lon: Number(fix.lon) }, portCode);
+  } catch {
+    return null;
+  }
+}
+
+function dayKeyOf(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}

@@ -47,6 +47,10 @@
     {
       "path": "/api/workers/release",
       "schedule": "13 * * * *"
+    },
+    {
+      "path": "/api/workers/voyage-progress",
+      "schedule": "19 * * * *"
     }
   ]
 }
