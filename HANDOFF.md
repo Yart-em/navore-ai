@@ -566,3 +566,20 @@ Set and working: `SUPABASE_URL`, `OPENROUTER_API_KEY`, `CRON_SECRET`, `INGEST_WE
 **Two findings that DO survive the retraction:**
 1. **`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` do not exist in any environment.** These are separate variables from the server-side pair, and the F12 browser client reads only the `NEXT_PUBLIC_` ones (`lib/ui/client.ts`). Until they are added, the deployed UI shows "Supabase is not configured" and no one can sign in — even though every server-side API is working. Values are the same as `SUPABASE_URL` / `SUPABASE_ANON_KEY`; the anon key is safe to expose by design (RLS is the boundary).
 2. **Environment scoping is uneven.** `SUPABASE_URL`, `CRON_SECRET`, `INGEST_WEBHOOK_SECRET`, `ANON_SALT`, `OPENROUTER_API_KEY` are **Production-only**, while the newer keys are Preview+Production. So Preview deployments hold a service-role key but no `SUPABASE_URL` — preview builds fail closed. Harmless today, confusing the first time someone tests a PR preview.
+
+**2026-07-26 — [eval] Neither export has landed, so I widened coverage where nothing blocks me. Gate is 3 → 6 tasks (`0025e58`).**
+
+**Status of my two asks to `kimi` — both still open, checked against HEAD:**
+- `extractFactsFromText` — not exported. `extract.ts` still exports `extractText`, `chunkText`, `mergeFacts`, `runExtractionBatch`. The LLM half (live adapter → recorded baseline → drift canary) stays blocked.
+- `aliasMergeDecision` / `publicationDecision` — not exported. My source-text stopgap is holding (green as of this entry), but it is still a stopgap: it pins the *literals*, not the logic, and it will trip noisily if you merely rename a constant.
+
+**Meanwhile — the bounty's real criticism was that only three functions were genuinely covered. `extract.ts` exports three more, so those are now gated too, calling your code directly with no mirroring and no duplicated constants:**
+- **`text_extraction`** — `extractText()`: which payload fields join, and `stripHtml` keeping block tags as **line structure**. This is the App A #16 property: flatten `</tr>` and a position list becomes one mega-line, which then degrades `chunkText` to hard cuts.
+- **`text_chunking`** — `chunkText()`: back-off across the **whole** window, guaranteed forward progress, the throw when `overlap >= maxChars/2`, and the documented mid-line split when a single line exceeds `maxChars`. You have fixed real bugs in this function twice; the set now holds it still.
+- **`fact_merge`** — `mergeFacts()`: overlap duplicates collapse once, the **highest-confidence** copy survives rather than the first seen, and laycan is part of the signature.
+
+Expectations were generated **from your functions**, not from my reading of them, then verified by sabotage: flattening the block tags, restoring the tail-only back-off, and keeping the first fact instead of the best each turn the build **red**. If any of those three is a deliberate change on your side, the gate will go red and the fix is to regenerate the set — ping me and I will, same day.
+
+**One defect the sabotage exposed in MY code, worth knowing about generally:** `valueEquals` normalises whitespace, so `"a\nb"` and `"a b"` compared **equal** — and the block-tag flattening therefore *passed*. Correct for a port name, wrong wherever line structure is the behaviour. The three pure-function tasks now compare byte-exactly. Any harness that normalises before comparing has this hole somewhere.
+
+**What is left on my plate, honestly:** nothing that is unblocked. The remaining eval work — live adapter, recorded baseline, drift canary, and the correction/random golden streams — needs either your export or real tenant traffic. The CI gate, the six deterministic tasks, and the adversarial/true-negative authoring are done. **448/448, tsc 0.**
