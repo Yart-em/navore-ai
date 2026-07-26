@@ -5,10 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Default = what is actually pending. The verification block below asserts
-# 0028/0029 unconditionally, so a stale default wrote a file that VERIFIES
-# migrations it does not CONTAIN — and HANDOFF tells Artem to paste it.
-MIGRATIONS=${@:-"0026 0027 0028 0029 0030"}
+# Default = every migration 0021+ (the post-0020 era; all are idempotent, so
+# including already-applied ones is harmless). Stale defaults wrote files that
+# VERIFIED migrations they did not CONTAIN — the DO block below asserts the
+# whole 0033-0043 era, so the default must reach it.
+MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk '$1+0 >= 21' | tr '\n' ' ')}
 OUT=supabase/apply-pending.sql
 
 {
@@ -92,6 +93,45 @@ begin
         and qual like '%role%owner%'
     ) then raise warning 'desk_visibility read policy is still tenant-wide (re-run 0031)'; end if;
   end if;
+  -- 0033–0043: the market plane, embargo machinery, and the bug-bounty era.
+  for t in select 'market_tonnage' as n union select 'market_cargoes' union select 'market_negos' union select 'market_fixtures' union select 'market_contributions' union select 'voyages' union select 'open_cargo_current'
+  loop
+    if to_regclass('public.' || t.n) is null then raise warning 'MISSING table/view % (re-run 0033/0034/0035)', t.n; end if;
+  end loop;
+  if not exists (select 1 from information_schema.columns where table_name = 'market_contributions' and column_name = 'excluded_at')
+    then raise warning 'MISSING market_contributions.excluded_at (re-run 0039)'; end if;
+  for c in select 'evidence' as t union select 'fixtures' union select 'negotiation_rounds'
+  loop
+    if not exists (select 1 from information_schema.columns where table_name = c.t and column_name = 'released_at')
+      then raise warning 'MISSING %.released_at cursor (re-run 0039)', c.t; end if;
+  end loop;
+  if not exists (select 1 from information_schema.columns where table_name = 'extraction_runs' and column_name = 'attempts')
+    then raise warning 'MISSING extraction_runs.attempts (re-run 0039)'; end if;
+  if not exists (select 1 from information_schema.columns where table_name = 'fixture_detection_runs' and column_name = 'attempts')
+    then raise warning 'MISSING fixture_detection_runs.attempts (re-run 0039)'; end if;
+  if not exists (select 1 from information_schema.columns where table_name = 'tenants' and column_name = 'market_terms_version')
+    then raise warning 'MISSING tenants.market_terms_version (re-run 0039)'; end if;
+  if not exists (select 1 from information_schema.columns where table_name = 'fixtures' and column_name = 'updated_at')
+    then raise warning 'MISSING fixtures.updated_at (re-run 0043)'; end if;
+  if not exists (select 1 from information_schema.columns where table_name = 'ports' and column_name = 'tz_name')
+    then raise warning 'MISSING ports.tz_name (re-run 0038)'; end if;
+  if exists (select 1 from ports where tz_name = 'Asia/Ho_Chi_Minh_City')
+    then raise warning 'ports.tz_name still carries the bogus zone (re-run 0042)'; end if;
+  if not exists (select 1 from pg_constraint where conname = 'voyages_status_ck')
+    then raise warning 'MISSING voyages_status_ck (re-run 0039/0043)'; end if;
+  if not exists (select 1 from pg_constraint where conname = 'matching_candidates_kind_ck')
+    then raise warning 'MISSING matching_candidates_kind_ck (re-run 0039/0043)'; end if;
+  -- The version-pinned give-to-get gate: the function must name the current
+  -- terms version AND the four read policies must call it. An older function
+  -- body means consent is no longer pinned (re-run 0039/0043).
+  if (select pg_get_functiondef('market_participation_ok()'::regprocedure)) not like '%market_terms_version%'
+    then raise warning 'market_participation_ok is NOT version-pinned (re-run 0039/0043)'; end if;
+  for p in select 'market_tonnage' as t union select 'market_cargoes' union select 'market_negos' union select 'market_fixtures'
+  loop
+    if not exists (
+      select 1 from pg_policies where tablename = p.t and policyname = 'market_read' and qual like '%market_participation_ok%'
+    ) then raise warning 'market_read on % lost the participation gate (re-run 0039/0043)', p.t; end if;
+  end loop;
   raise notice 'migration apply verified: all pending migrations landed';
 end $$;
 commit;

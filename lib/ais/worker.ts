@@ -90,7 +90,10 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
     .neq("status", "complete")
     .not("vessel_imo", "is", null)
     .limit(500);
-  for (const v of activeVoyages ?? []) imos.push(v.vessel_imo as number);
+  for (const v of activeVoyages ?? []) {
+    const imo = v.vessel_imo as number;
+    if (!imos.includes(imo)) imos.push(imo); // one vessel, two active voyages = one poll, not two (credits are metered)
+  }
   const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
   const { data: survivors } = await db
     .from("matching_candidates")

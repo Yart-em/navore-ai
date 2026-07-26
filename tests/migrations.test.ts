@@ -121,6 +121,21 @@ test("no ON CONFLICT without an explicit column target (42P10 class)", () => {
   assert.deepEqual(problems, []);
 });
 
+test("the SQL participation gate literal matches MARKET_TERMS_VERSION (a bump without a migration locks everyone out)", () => {
+  // 0039/0043 hardcode the version in market_participation_ok(); terms.ts owns
+  // the truth. They must move together — the gate honoring stale text is a
+  // self-inflicted outage (fail-closed, but avoidable by this pin).
+  const { MARKET_TERMS_VERSION } = require("../lib/market/terms") as typeof import("../lib/market/terms");
+  const gateSql = contents
+    .filter(({ sql }) => sql.includes("market_participation_ok"))
+    .map(({ sql }) => sql)
+    .join("\n");
+  assert.ok(
+    gateSql.includes(`market_terms_version = '${MARKET_TERMS_VERSION}'`),
+    `the SQL gate does not pin the current MARKET_TERMS_VERSION (${MARKET_TERMS_VERSION}) — bump it in the gate migration`,
+  );
+});
+
 test("IANA zones in port-tz migrations are real (the Asia/Ho_Chi_Minh_City class)", () => {
   // A zone string that does not exist in the tzdb is worse than none: it
   // throws LaytimeError on first wall-basis use at that port. Validate every

@@ -93,6 +93,13 @@ export class DatalasticProvider implements AisProvider {
               errors.push(`imo ${imo}: position has no timestamp — dropped, never passed off as fresh`);
               return null;
             }
+            // Datalastic stamps UTC ("2026-07-26 09:00:00") WITHOUT an offset —
+            // passing it verbatim lets Postgres guess the session zone. Their
+            // format is declared UTC, so make the zone explicit, never a guess.
+            const tsStr = String(ts);
+            const observedAt = /([zZ]|[+-]\d{2}:?\d{2})\s*$/.test(tsStr)
+              ? tsStr
+              : `${tsStr.replace(" ", "T")}Z`;
             const sog = d.sog != null ? Number(d.sog) : undefined;
             return {
               imo,
@@ -101,7 +108,7 @@ export class DatalasticProvider implements AisProvider {
               speedKn: sog,
               courseDeg: d.cog != null ? Number(d.cog) : undefined,
               status: (sog != null && sog < 1 ? "anchored" : "underway") as PositionFix["status"],
-              observedAt: String(ts),
+              observedAt,
               source: this.source,
             };
           } catch (e) {

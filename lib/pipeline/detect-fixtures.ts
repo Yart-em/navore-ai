@@ -277,6 +277,8 @@ async function processMessage(
         // CORRECTION, and corrections propagate (X1.5) — a duplicate is not
         // allowed to swallow "the fixture failed on subs".
         if (f.subs) {
+          const guardedFixedOn = (v: string | null): string =>
+            v && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : "1970-01-01";
           const { data: dupes } = await db
             .from("fixtures")
             .select("id, subs_status, thread_ref, fixed_on")
@@ -287,15 +289,17 @@ async function processMessage(
           const match = (dupes ?? []).find(
             (d) =>
               (d.thread_ref ?? "") === (message.thread_ref ?? "") &&
-              // the 0015 dedup index date-casts; the LLM prints timestamps —
-              // compare DATES on both sides or a "failed" subs correction is
-              // silently swallowed (bug-bounty LOW, proven)
-              (d.fixed_on ?? "1970-01-01").slice(0, 10) === (f.fixed_on ?? "1970-01-01").slice(0, 10),
+              // compare the same guarded value the INSERT stored — an ISO-
+              // guarded null coalesces to epoch, a raw LLM print does not
+              // (round-2 residual: a "failed" correction silently swallowed)
+              (d.fixed_on ?? "1970-01-01").slice(0, 10) === guardedFixedOn(f.fixed_on),
           );
           if (match) {
             const next = nextSubsStatus(match.subs_status, f.subs);
             if (next !== match.subs_status) {
-              const { error: sErr } = await db.from("fixtures").update({ subs_status: next }).eq("id", match.id);
+              // updated_at (0043) moves the row into the A2b propagator's window —
+              // a correction on an old row is never silently missed again
+              const { error: sErr } = await db.from("fixtures").update({ subs_status: next, updated_at: new Date().toISOString() }).eq("id", match.id);
               if (sErr) stats.errors.push(`subs update ${match.id}: ${sErr.message}`);
             }
           }
@@ -311,8 +315,11 @@ async function processMessage(
   }
 
   if (failures > 0) {
-    await db.from("fixture_detection_runs").delete().eq("message_id", message.id);
-    throw new Error(`${failures} fixture inserts failed — message left unclaimed for retry`);
+    // Do NOT delete the claim row: deleting it resets `attempts` to zero on
+    // every cycle and the retry loop burns full LLM cost forever (round-2).
+    // Leaving it uncompleted lets stale-reclaim increment attempts — a
+    // deterministic failure dead-letters after MAX_ATTEMPTS, loudly bounded.
+    throw new Error(`${failures} fixture inserts failed — claim left uncompleted for bounded stale-reclaim (attempts)`);
   }
 
   await db.from("fixture_detection_runs").update({ completed_at: new Date().toISOString(), fixtures_found: written }).eq("message_id", message.id);
@@ -343,8 +350,11 @@ export async function runFixtureDetectionBatch(limit = 5): Promise<DetectStats> 
   for (const message of batch ?? []) {
     stats.scanned++;
     if (claimed.length >= limit) { stats.skipped_already++; continue; }
-    const { data: run } = await db.from("fixture_detection_runs").select("message_id").eq("message_id", message.id).maybeSingle();
-    if (run) { stats.skipped_already++; continue; }
+    const { data: run } = await db.from("fixture_detection_runs").select("completed_at").eq("message_id", message.id).maybeSingle();
+    // only a COMPLETED run skips here — an uncompleted (crashed/poisoned) one
+    // must reach claimMessage's stale-reclaim/attempts path (round-2: the
+    // any-row skip made that whole branch unreachable dead code)
+    if (run?.completed_at) { stats.skipped_already++; continue; }
     if (await claimMessage(db, message.id, stats)) { claimed.push(message); stats.claimed++; }
     else stats.skipped_already++;
   }

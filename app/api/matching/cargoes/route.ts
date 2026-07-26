@@ -82,11 +82,12 @@ export async function POST(req: NextRequest) {
       open_date: vIn.open_date,
     };
     if (vIn.imo != null) {
-      const { data: reg } = await db
+      const { data: reg, error: regErr } = await db
         .from("vessels")
         .select("imo, name, dwt, vessel_class, built_year, geared")
         .eq("imo", vIn.imo)
         .maybeSingle();
+      if (regErr) return NextResponse.json({ error: `vessel registry read failed: ${regErr.message}` }, { status: 500 });
       if (reg) {
         v.name = vIn.name ?? reg.name ?? v.name;
         v.dwt = vIn.dwt ?? reg.dwt ?? null;
@@ -279,8 +280,12 @@ export async function POST(req: NextRequest) {
     }
 
     // ---- per-stem cell levels (X3.2) + nego-lead (X3.3) ----
-    const { data: classCells } = await db.from("market_cells").select("id, vessel_class").is("route_id", null);
-    const { data: lanes } = await db.from("market_cell_lanes").select("market_cell_id, vessel_class, load_region, disch_region");
+    // every enrichment read is error-checked — a swallowed failure silently
+    // demotes every rate-less stem to "none" (the class batch C killed in the
+    // vessel route; the mirror gets the same contract)
+    const { data: classCells, error: classCellsErr } = await db.from("market_cells").select("id, vessel_class").is("route_id", null);
+    const { data: lanes, error: lanesErr } = await db.from("market_cell_lanes").select("market_cell_id, vessel_class, load_region, disch_region");
+    if (classCellsErr || lanesErr) return NextResponse.json({ error: `cell maps read failed: ${(classCellsErr ?? lanesErr)!.message}` }, { status: 500 });
     const cellMaps: CellMaps = {
       byLane: new Map((lanes ?? []).map((l) => [laneKey(l.vessel_class, l.load_region, l.disch_region), l.market_cell_id])),
       byClass: new Map((classCells ?? []).map((c) => [c.vessel_class, c.id])),
@@ -295,7 +300,7 @@ export async function POST(req: NextRequest) {
         const cell = cls ? resolveCell(cellMaps, cls, s.load_port, s.disch_port) : null;
         if (cell) {
           if (!levelByCell.has(cell.cellId)) {
-            const { data: snap } = await db
+            const { data: snap, error: snapErr } = await db
               .from("market_index_snapshots")
               .select("level, computed_at")
               .eq("market_cell_id", cell.cellId)
@@ -303,6 +308,7 @@ export async function POST(req: NextRequest) {
               .order("computed_at", { ascending: false })
               .limit(1)
               .maybeSingle();
+            if (snapErr) return NextResponse.json({ error: `snapshot read cell ${cell.cellId}: ${snapErr.message}` }, { status: 500 });
             if (snap?.level != null) levelByCell.set(cell.cellId, { level: snap.level as number, computed_at: snap.computed_at as string });
           }
           const lv = levelByCell.get(cell.cellId);
@@ -312,7 +318,7 @@ export async function POST(req: NextRequest) {
       // X3.3: "last counter on this route printed $X" — the 3h plane's lead.
       const routeKey = `${s.load_port}→${s.disch_port}|${(v.vessel_class ?? "").toLowerCase()}`;
       if (!negoLeadByRoute.has(routeKey)) {
-        const { data: nego } = await db
+        const { data: nego, error: negoErr } = await db
           .from("market_negos")
           .select("levels, last_event_at")
           .eq("load_port", s.load_port)
@@ -322,6 +328,7 @@ export async function POST(req: NextRequest) {
           .order("last_event_at", { ascending: false })
           .limit(1)
           .maybeSingle();
+        if (negoErr) return NextResponse.json({ error: `negos read failed: ${negoErr.message}` }, { status: 500 });
         const levels = (nego?.levels ?? []) as { value?: number; unit?: string | null }[];
         const last = levels[levels.length - 1];
         if (nego && last?.value != null) {
@@ -330,7 +337,7 @@ export async function POST(req: NextRequest) {
       }
       // X3.3: "last done" on the route — the latest RELEASED fixture (12h plane).
       if (!lastDoneByRoute.has(routeKey)) {
-        const { data: done } = await db
+        const { data: done, error: doneErr } = await db
           .from("market_fixtures")
           .select("rate_value, rate_unit, released_at")
           .eq("load_port", s.load_port)
@@ -340,6 +347,7 @@ export async function POST(req: NextRequest) {
           .order("released_at", { ascending: false })
           .limit(1)
           .maybeSingle();
+        if (doneErr) return NextResponse.json({ error: `fixtures read failed: ${doneErr.message}` }, { status: 500 });
         if (done?.rate_value != null) {
           lastDoneByRoute.set(routeKey, { value: done.rate_value as number, unit: done.rate_unit as string | null, at: String(done.released_at).slice(0, 10) });
         }

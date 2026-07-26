@@ -59,13 +59,15 @@ export function matchPortCode(portText: string | null | undefined): string | nul
   const idx = nameIndex();
   const direct = idx.get(t);
   if (direct) return direct;
-  // "santos brazil" → drop the last token; "up river santos" → drop the first
+  // "santos brazil" → drop the last token; "up river santos" → drop the first.
+  // When BOTH truncations hit and DIFFER ("santos rotterdam"), the text names
+  // two ports — the honest answer is null, never an order-dependent guess.
   const tokens = t.split(" ");
   if (tokens.length > 1) {
-    const dropLast = idx.get(tokens.slice(0, -1).join(" "));
-    if (dropLast) return dropLast;
-    const dropFirst = idx.get(tokens.slice(1).join(" "));
-    if (dropFirst) return dropFirst;
+    const dropLast = idx.get(tokens.slice(0, -1).join(" ")) ?? null;
+    const dropFirst = idx.get(tokens.slice(1).join(" ")) ?? null;
+    if (dropLast && dropFirst && dropLast !== dropFirst) return null;
+    return dropLast ?? dropFirst;
   }
   return null;
 }

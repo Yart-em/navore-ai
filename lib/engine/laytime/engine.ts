@@ -138,9 +138,15 @@ function excludedIntervals(
     if (shexFamily && (day.dow === 6 || day.dow === 0 || holiday)) {
       let counts = true;
       // X7.2: under shex_uu an excluded day COUNTS when the SoF shows work in
-      // it (inclusive of the boundary instant — a completion AT the segment's
-      // end is evidence of that day, not of nothing).
-      if (basis === "shex_uu" && workEvidenceMs?.some((t) => t >= day.fromMs && t <= day.toMs)) counts = false;
+      // it. Half-open days — a boundary instant belongs to the day it STARTS,
+      // never both (round-2: exact-midnight completions flipped the whole
+      // weekend); the window's final instant counts for the final day.
+      if (
+        basis === "shex_uu" &&
+        workEvidenceMs?.some((t) => t >= day.fromMs && (t < day.toMs || (day.toMs === toMs && t === day.toMs)))
+      ) {
+        counts = false;
+      }
       if (counts) out.push({ from: day.fromMs, to: day.toMs });
     } else if (basis === "shexfs" && (day.dow === 5 || day.dow === 6 || holiday)) {
       out.push({ from: day.fromMs, to: day.toMs });
@@ -253,9 +259,16 @@ export function computeLaytime(input: LaytimeInput): LaytimeResult {
       continue;
     }
     const iv = { from: parseTs(w.from, "interruption", tz), to: parseTs(w.to, "interruption", tz) };
-    const h = overlap(start, end, iv.from, iv.to) / HOUR;
-    deductedIvs.push({ from: Math.max(iv.from, start), to: Math.min(iv.to, end) });
-    audit.push(`deduct ${h.toFixed(2)} h — ${w.kind} interruption${w.note ? ` (${w.note})` : ""}`);
+    // An interruption entirely outside the window deducts NOTHING — clamping
+    // to {from > to} and letting the union add a NEGATIVE span invented
+    // demurrage behind a "deduct 0.00 h" audit line (round-2 HIGH).
+    const clamped = { from: Math.max(iv.from, start), to: Math.min(iv.to, end) };
+    if (clamped.to <= clamped.from) {
+      audit.push(`interruption ${w.from}→${w.to} outside the laytime window — not deducted`);
+      continue;
+    }
+    deductedIvs.push(clamped);
+    audit.push(`deduct ${((clamped.to - clamped.from) / HOUR).toFixed(2)} h — ${w.kind} interruption${w.note ? ` (${w.note})` : ""}`);
   }
   const interruptionH = deductedIvs.reduce((a, iv) => a + (iv.to - iv.from), 0) / HOUR;
   const unionH = unionHours(excludedIv, deductedIvs);
@@ -386,8 +399,9 @@ export function computeReversibleLaytime(
     demurrage_hours: round2(demH),
     despatch_hours: round2(desH),
     demurrage_usd: demUsd != null ? round2(demUsd) : null,
-    despatch_usd: desUsd,
+    despatch_usd: desUsd != null ? round2(desUsd) : null,
     audit: [
+      `REVERSIBLE account (X7.3): the pooled headline supersedes the per-port standalone numbers below (they are counterfactuals, not the claim)`,
       ...audit,
       ...l.audit.map((x) => `load: ${x}`),
       ...d.audit.map((x) => `disch: ${x}`),

@@ -84,24 +84,31 @@ export function reconcileReads(a: SoFEventWithRegion[], b: SoFEventWithRegion[],
   const aSorted = [...a].sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   for (let i = 0; i < aSorted.length; i++) {
     const ea = aSorted[i];
-    // 1. in-tolerance: SAME TYPE wins over any-type (steal nothing)
-    let bestSame = -1, bestSameDt = Infinity;
+    // 1. in-tolerance: SAME TYPE wins; among same-type, a NON-berth-clashing
+    // partner always beats a clashing one (dense multi-berth sequences must
+    // not phantom-conflict — round-2). berth_mismatch fires only when no
+    // non-clashing same-type partner exists.
+    let bestSameNoClash = -1, bestSameNoClashDt = Infinity;
+    let bestSameClash = -1, bestSameClashDt = Infinity;
     let bestAny = -1, bestAnyDt = Infinity;
     for (let j = 0; j < b.length; j++) {
       if (used.has(j)) continue;
       const dt = Math.abs(Date.parse(b[j].at) - Date.parse(ea.at));
       if (dt > toleranceMs) continue;
       if (b[j].type === ea.type) {
-        if (dt < bestSameDt) { bestSameDt = dt; bestSame = j; }
+        if (!berthClash(ea, b[j])) {
+          if (dt < bestSameNoClashDt) { bestSameNoClashDt = dt; bestSameNoClash = j; }
+        } else if (dt < bestSameClashDt) { bestSameClashDt = dt; bestSameClash = j; }
       } else if (dt < bestAnyDt) { bestAnyDt = dt; bestAny = j; }
     }
-    if (bestSame >= 0) {
-      used.add(bestSame);
-      if (berthClash(ea, b[bestSame])) {
-        conflicts.push({ index: i, a: ea, b: b[bestSame], kind: "berth_mismatch" });
-      } else {
-        confirmed.push({ ...ea, region: ea.region ?? b[bestSame].region });
-      }
+    if (bestSameNoClash >= 0) {
+      used.add(bestSameNoClash);
+      confirmed.push({ ...ea, region: ea.region ?? b[bestSameNoClash].region });
+      continue;
+    }
+    if (bestSameClash >= 0) {
+      used.add(bestSameClash);
+      conflicts.push({ index: i, a: ea, b: b[bestSameClash], kind: "berth_mismatch" });
       continue;
     }
     if (bestAny >= 0) {
@@ -278,6 +285,9 @@ export interface SoFParseResult {
   cargo_qty_mt: number | null;
   /** X6.4: the port's local-time convention as an IANA zone, when read. */
   tz_name: string | null;
+  /** The two model families named DIFFERENT zones — nothing was localized,
+   *  and the laytime handoff must reject rather than guess (round-2). */
+  tz_disagree: boolean;
   reads: { a: string; b: string };
 }
 
@@ -296,8 +306,15 @@ export async function parseSofDocument(
 
   const [ra, rb] = await Promise.all([readSofImage(modelA, b64, mime), readSofImage(modelB, b64, mime)]);
   const { confirmed: confirmedRaw, conflicts } = reconcileReads(ra.data.events, rb.data.events);
-  const tzName = ra.data.tz_name ?? rb.data.tz_name ?? null;
-  // X6.4: confirmed events are localized to instants when the zone was read
+  // A two-read tz disagreement is NOT silently resolved to read A: a contested
+  // zone localizes nothing (events stay as printed and the laytime handoff
+  // rejects them loudly) — silently shifting every event by hours on a coin
+  // flip is the worst direction (round-2).
+  const tzA = ra.data.tz_name ?? null;
+  const tzB = rb.data.tz_name ?? null;
+  const tzDisagree = tzA != null && tzB != null && tzA !== tzB;
+  const tzName = tzDisagree ? null : (tzA ?? tzB ?? null);
+  // X6.4: confirmed events are localized to instants only when the zone is uncontested
   const confirmed = localizeSofEvents(confirmedRaw, tzName);
 
   const db = supabaseAdmin();
@@ -307,7 +324,7 @@ export async function parseSofDocument(
       tenant_id: tenantId,
       desk_id: await resolveStampDeskId(db, tenantId, opts.deskId),
       image_ref: imageRef,
-      ocr_reads: { a: { model: ra.modelId, events: ra.data.events }, b: { model: rb.modelId, events: rb.data.events } },
+      ocr_reads: { a: { model: ra.modelId, tz_name: tzA, events: ra.data.events }, b: { model: rb.modelId, tz_name: tzB, events: rb.data.events } },
       conflicts,
       resolutions: null,
     })
@@ -328,6 +345,7 @@ export async function parseSofDocument(
     port: ra.data.port ?? rb.data.port,
     cargo_qty_mt: ra.data.cargo_qty_mt ?? rb.data.cargo_qty_mt,
     tz_name: tzName,
+    tz_disagree: tzDisagree,
     reads: { a: ra.modelId, b: rb.modelId },
   };
 }

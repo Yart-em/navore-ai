@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { knownPorts } from "@/lib/engine/routing";
+import { routeBetween, greatCircleNm } from "@/lib/engine/routing";
 import { distanceFixToPort } from "@/lib/ais/worker";
 import type { WatchEvent } from "@/lib/watcher/detect";
 import {
@@ -8,7 +8,6 @@ import {
   laycanAtRiskEvent,
   awaitingBerthEvent,
   deviationEvent,
-  corridorDeviationNm,
   DEVIATION_THRESHOLD_NM,
 } from "./detectors";
 import { projectDemurrage } from "./projection";
@@ -53,11 +52,6 @@ export interface ProgressStats {
   errors: string[];
 }
 
-const portCoords = (code: string): { lat: number; lon: number } | null => {
-  const p = knownPorts().find((x) => x.code === code);
-  return p ? { lat: p.lat, lon: p.lon } : null;
-};
-
 export async function runVoyageProgress(): Promise<ProgressStats> {
   const db = supabaseAdmin();
   const now = new Date();
@@ -88,6 +82,9 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
         .maybeSingle();
       if (!fix) {
         stats.no_fix++;
+        // touch the clock: a chronically-skipped voyage must cycle to the tail
+        // of the updated_at-ordered queue, not pin the front forever (round-2)
+        await db.from("voyages").update({ updated_at: now.toISOString() }).eq("id", v.id);
         continue;
       }
       // X5.6 staleness guard: a weeks-old fix drives no ETA and no event —
@@ -95,6 +92,7 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
       const fixAgeH = (now.getTime() - Date.parse(fix.observed_at as string)) / 3_600_000;
       if (!Number.isFinite(fixAgeH) || fixAgeH > 48) {
         stats.stale_fixes++;
+        await db.from("voyages").update({ updated_at: now.toISOString() }).eq("id", v.id);
         continue;
       }
 
@@ -114,6 +112,27 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
         .is("departed_at", null);
       const callAtLoad = (openCalls ?? []).find((c) => c.port === loadCode) ?? null;
       const callAtDisch = (openCalls ?? []).find((c) => c.port === dischCode) ?? null;
+
+      // TERMINAL STATE (round-2: nothing ever completed a voyage — delivered
+      // cargo kept cycling as laden forever, firing false ETAs daily). A
+      // CLOSED call at the discharge port means the job is done: complete,
+      // persist, and move on — no ETA, no events, no regrowth.
+      if (dischCode) {
+        const { data: closedDisch } = await db
+          .from("port_calls")
+          .select("id")
+          .eq("imo", v.vessel_imo)
+          .eq("port", dischCode)
+          .not("departed_at", "is", null)
+          .order("departed_at", { ascending: false })
+          .limit(1);
+        if ((closedDisch ?? []).length > 0 && v.status !== "complete") {
+          const { error: cErr } = await db.from("voyages").update({ status: "complete", updated_at: now.toISOString() }).eq("id", v.id);
+          if (cErr) stats.errors.push(`voyage complete ${v.id}: ${cErr.message}`);
+          else stats.status_changes++;
+        }
+        if ((closedDisch ?? []).length > 0) continue;
+      }
 
       // status machine (X5.1's living field) — from port-call STATE, not
       // distance-to-load: distance cannot distinguish "hasn't reached load"
@@ -232,23 +251,32 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
           referenceId: chk.id as number,
           ports: [loadCode, dischCode].filter((p): p is string => !!p),
         }));
-      } else if (loadCode && dischCode) {
-        // corridor half: fix off the last-port → next-port chord by > threshold
-        const from = status === "ballast" || status === "loading" ? null : portCoords(loadCode);
-        const to = status === "ballast" || status === "loading" ? portCoords(loadCode) : portCoords(dischCode);
-        if (from && to) {
-          const dev = corridorDeviationNm({ lat: fix.lat as number, lon: fix.lon as number }, from, to);
-          if (dev > DEVIATION_THRESHOLD_NM) {
-            events.push(deviationEvent({
-              voyageId: v.id as string,
-              vesselName: (v.vessel_name as string) ?? "unknown",
-              basis: "corridor",
-              detail: `${Math.round(dev)} nm off the ${loadCode}→${dischCode} corridor (equirectangular approximation)`,
-              referenceId: `${dayKeyOf(now)}`,
-              ports: [loadCode, dischCode],
-            }));
+      } else if (loadCode && dischCode && (status === "laden" || status === "discharging")) {
+        // corridor check against the ROUTED polyline (routing v1's own path),
+        // never an equirectangular chord — a straight chord over an ocean
+        // crossing measures correctly-routed vessels hundreds of nm "off
+        // corridor" and false-fires every day (round-2 HIGH).
+        try {
+          const routed = routeBetween(loadCode, dischCode);
+          const path = routed.polyline;
+          if (path.length > 0) {
+            let dev = Infinity;
+            for (const [plat, plon] of path) {
+              const d = greatCircleNm([fix.lat as number, fix.lon as number], [plat, plon]);
+              if (d < dev) dev = d;
+            }
+            if (dev > DEVIATION_THRESHOLD_NM) {
+              events.push(deviationEvent({
+                voyageId: v.id as string,
+                vesselName: (v.vessel_name as string) ?? "unknown",
+                basis: "corridor",
+                detail: `${Math.round(dev)} nm off the routed ${loadCode}→${dischCode} corridor (routing polyline, not a chord)`,
+                referenceId: `${dayKeyOf(now)}`,
+                ports: [loadCode, dischCode],
+              }));
+            }
           }
-        }
+        } catch { /* unroutable lane → no corridor opinion, not a deviation */ }
       }
 
       // persist: durable watch_events. Voyage topics carry TIME-DERIVED facts

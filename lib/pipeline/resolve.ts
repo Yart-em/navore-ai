@@ -154,6 +154,8 @@ export interface ResolveStats {
   lane_cells: number;
   facets_upserted: number;
   outliers_quarantined: number;
+  /** Rows skipped because no identity key exists (cargo stems missing route/laycan — counted, never silent). */
+  skipped_no_key: number;
   warnings: string[];
   errors: string[];
 }
@@ -202,7 +204,7 @@ async function updateChecked(
 
 export async function runResolveBatch(): Promise<ResolveStats> {
   const db = supabaseAdmin();
-  const stats: ResolveStats = { resolved_imo: 0, merge_queue: 0, cells_resolved: 0, lane_cells: 0, facets_upserted: 0, outliers_quarantined: 0, warnings: [], errors: [] };
+  const stats: ResolveStats = { resolved_imo: 0, merge_queue: 0, cells_resolved: 0, lane_cells: 0, facets_upserted: 0, outliers_quarantined: 0, skipped_no_key: 0, warnings: [], errors: [] };
 
   const since = new Date(Date.now() - WINDOW_DAYS * 86400_000).toISOString();
   const { data: rows, error } = await db
@@ -212,6 +214,11 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     .order("observed_at", { ascending: false })
     .limit(5000);
   if (error) throw new Error(`evidence fetch failed: ${error.message}`);
+  if ((rows ?? []).length === 5000) {
+    stats.warnings.push(
+      "evidence scan hit the 5000-row cap — oldest rows in the window starve this run (loud, not silent: tighten WINDOW_DAYS or add paging)",
+    );
+  }
 
   const usable = (rows ?? []).filter((r) => !r.is_own_origin && !r.quarantined) as EvidenceRow[];
 
@@ -230,7 +237,9 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   const PAGE = 1000;
   const aliasByName = new Map<string, { imo: number | null; confidence: number }>();
   for (let from = 0; ; from += PAGE) {
-    const { data: aliases, error: aErr } = await db.from("vessel_aliases").select("alias, imo, confidence").range(from, from + PAGE - 1);
+    // ordered pagination — range without order is unspecified, and this worker
+    // writes the table it pages (round-2: a shifted boundary = false unknown)
+    const { data: aliases, error: aErr } = await db.from("vessel_aliases").select("alias, imo, confidence").order("alias").range(from, from + PAGE - 1);
     if (aErr) {
       stats.errors.push(`vessel_aliases page ${from}: ${aErr.message}`);
       break;
@@ -242,7 +251,7 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   const registryByName = new Map<string, { imo: number; name: string; dwt: number | null; vessel_class: string | null }>();
   const vesselByImo = new Map<number, { imo: number; name: string; dwt: number | null; vessel_class: string | null }>();
   for (let from = 0; ; from += PAGE) {
-    const { data: registry, error: rErr } = await db.from("vessels").select("imo, name, dwt, vessel_class").range(from, from + PAGE - 1);
+    const { data: registry, error: rErr } = await db.from("vessels").select("imo, name, dwt, vessel_class").order("imo").range(from, from + PAGE - 1);
     if (rErr) {
       stats.errors.push(`vessels page ${from}: ${rErr.message}`);
       break;
@@ -371,7 +380,10 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     const key = r.fact_type === "cargo_order"
       ? cargoSubjectKey(r)
       : subjectKey(r.imo, (r.payload?.subject as string) ?? null);
-    if (!key) continue;
+    if (!key) {
+      if (r.fact_type === "cargo_order") stats.skipped_no_key++; // stem lacks route/laycan — counted, never silent
+      continue;
+    }
     const gk = `${r.tenant_id}|${r.fact_type}|${key}`;
     if (!groups.has(gk)) groups.set(gk, { tenantId: r.tenant_id, factType: r.fact_type, sKey: key, rows: [] });
     groups.get(gk)!.rows.push(r);
@@ -456,6 +468,12 @@ export async function runResolveBatch(): Promise<ResolveStats> {
 
   if (stats.facets_upserted > 0 && stats.cells_resolved === 0) {
     stats.warnings.push("facets upserted but ZERO market cells resolved — index will stay empty; check vessel_class values against market_cells seed");
+  }
+
+  if (stats.skipped_no_key > 0) {
+    stats.warnings.push(
+      `${stats.skipped_no_key} cargo_order row(s) skipped — no identity key (missing route/laycan); an extraction coverage gap, counted loudly, never silently dropped`,
+    );
   }
 
   await appendAuditLog(db, "worker:resolve", { window_days: WINDOW_DAYS, stats });

@@ -73,7 +73,8 @@ export async function negoLeadFeeds(): Promise<(FeedResult & { lead?: NegoLead }
   const [negosR, donesR] = await Promise.all([
     db.from("market_negos").select("load_port, disch_port, size_class, levels, last_event_at").eq("is_released", true).limit(1000),
     // last done: concluded $/mt fixtures, aggregable, undisputed, not failed —
-    // sorted by FIXED date (a late-heard release is not a later deal)
+    // sorted by FIXED date (a late-heard release is not a later deal; NULL
+    // fixed_on must not sort first on DESC)
     db.from("market_fixtures")
       .select("load_port, disch_port, rate_value, rate_unit, fixed_on, released_at")
       .eq("is_released", true)
@@ -81,8 +82,9 @@ export async function negoLeadFeeds(): Promise<(FeedResult & { lead?: NegoLead }
       .eq("aggregable", true)
       .eq("disputed", false)
       .not("rate_value", "is", null)
+      .not("fixed_on", "is", null)
       .or("subs_status.is.null,subs_status.neq.failed")
-      .order("fixed_on", { ascending: false })
+      .order("fixed_on", { ascending: false, nullsFirst: false })
       .limit(1000),
   ]);
   for (const [name, r] of [["market_negos", negosR], ["market_fixtures", donesR]] as const) {

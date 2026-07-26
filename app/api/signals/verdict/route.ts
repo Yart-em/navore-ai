@@ -67,16 +67,19 @@ export async function POST(req: NextRequest) {
     );
 
     // ---- the cell's route, for nego-lead / pressure / event risk ----
-    const { data: lane } = await db
+    const { data: lane, error: laneErr } = await db
       .from("market_cell_lanes")
       .select("vessel_class, load_region, disch_region")
       .eq("market_cell_id", cellId)
       .maybeSingle();
-    const { data: cellRow } = await db
+    if (laneErr) return NextResponse.json({ error: `cell lane read failed: ${laneErr.message}` }, { status: 500 });
+    const { data: cellRow, error: cellRowErr } = await db
       .from("market_cells")
       .select("route_id")
       .eq("id", cellId)
       .maybeSingle();
+    // a transient error here must NOT widen event_risk to the whole world
+    if (cellRowErr) return NextResponse.json({ error: `market_cells read failed: ${cellRowErr.message}` }, { status: 500 });
 
     let negoLead: VerdictInput["nego_lead"] = null;
     let pressure: VerdictInput["pressure"] = null;
@@ -89,6 +92,8 @@ export async function POST(req: NextRequest) {
         db.from("market_negos").select("load_port, disch_port, levels, last_event_at").eq("is_released", true).limit(500),
         // the "last done" anchor: concluded usd_per_mt fixtures, aggregable
         // (§2.6a), undisputed, not failed on subs — ordered by FIXED date
+        // (a late-heard release is not a later deal; NULL fixed_on must not
+        // sort first on DESC — Postgres puts NULLS FIRST there)
         db.from("market_fixtures")
           .select("load_port, disch_port, rate_value, fixed_on, released_at")
           .eq("is_released", true)
@@ -96,8 +101,9 @@ export async function POST(req: NextRequest) {
           .eq("aggregable", true)
           .eq("disputed", false)
           .not("rate_value", "is", null)
+          .not("fixed_on", "is", null)
           .or("subs_status.is.null,subs_status.neq.failed")
-          .order("fixed_on", { ascending: false })
+          .order("fixed_on", { ascending: false, nullsFirst: false })
           .limit(500),
         db.from("market_cargoes").select("load_port, disch_port").eq("is_released", true).limit(5000),
         db.from("market_tonnage").select("open_port, vessel_class").eq("is_released", true).limit(5000),
@@ -201,7 +207,14 @@ export async function POST(req: NextRequest) {
         .eq("tenant_id", b.tenant_id)
         .eq("kind", verdict.flip_condition.kind)
         .eq("active", true)
-        .contains("params", { market_cell_id: cellId, metric: verdict.flip_condition.metric, value: verdict.flip_condition.threshold_pct })
+        .contains("params", {
+          market_cell_id: cellId,
+          metric: verdict.flip_condition.metric,
+          value: verdict.flip_condition.threshold_pct,
+          // reference_level is part of the tripwire's identity: a fresh verdict
+          // must not inherit a stale anchor (round-2 LOW)
+          reference_level: verdict.flip_condition.reference_level,
+        })
         .limit(1)
         .maybeSingle();
       if (existingFlip) {

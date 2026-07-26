@@ -101,9 +101,9 @@ export async function PATCH(req: NextRequest) {
     document_id: z.string().uuid(),
     tenant_id: z.string().uuid(),
     resolutions: z.array(z.object({
-      index: z.number(),
+      index: z.number().int().nonnegative(), // the golden stream eats this — -3.5 is not a resolution
       chosen: z.enum(["a", "b", "edited"]),
-      event: z.unknown().optional(),
+      event: z.record(z.string(), z.unknown()).optional(),
     })),
   });
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
@@ -125,21 +125,32 @@ export async function PATCH(req: NextRequest) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!updated?.length) return NextResponse.json({ error: "sof document not found in this tenant" }, { status: 404 });
 
-  // every OCR conflict tap is a golden case (eval-suite harvesting stream)
+  // every OCR conflict tap is a golden case (eval-suite harvesting stream) —
+  // idempotent: a client retry after a post-update failure must not duplicate it
   try {
     const { data: set } = await db.from("golden_sets").select("id").eq("task", "sof_ocr").order("version", { ascending: false }).limit(1).maybeSingle();
     if (set) {
-      await db.from("golden_cases").insert({
-        golden_set_id: set.id,
-        task: "sof_ocr",
-        stream: "correction",
-        input_ref: body.document_id,
-        expected: body.resolutions,
-        source: "ocr_tap",
-        label_quality: { labeled_by: "user", double_labeled: false, iaa_adjudicated: false },
-        tenant_id: body.tenant_id,
-        added_by: "ocr_conflict_tap",
-      });
+      const { data: existingCase } = await db
+        .from("golden_cases")
+        .select("id")
+        .eq("golden_set_id", set.id)
+        .eq("task", "sof_ocr")
+        .eq("input_ref", body.document_id)
+        .limit(1)
+        .maybeSingle();
+      if (!existingCase) {
+        await db.from("golden_cases").insert({
+          golden_set_id: set.id,
+          task: "sof_ocr",
+          stream: "correction",
+          input_ref: body.document_id,
+          expected: body.resolutions,
+          source: "ocr_tap",
+          label_quality: { labeled_by: "user", double_labeled: false, iaa_adjudicated: false },
+          tenant_id: body.tenant_id,
+          added_by: "ocr_conflict_tap",
+        });
+      }
     }
   } catch { /* golden stream is additive — a missing set never blocks the resolution */ }
 

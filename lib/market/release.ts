@@ -13,6 +13,7 @@ import {
   cargoKey,
   negoKey,
   reduceRateClaims,
+  attributionTag,
   type RateClaim,
 } from "@/lib/market/identity";
 import { assertNoContributorFields } from "@/lib/market/contributor";
@@ -145,6 +146,7 @@ interface FixtureLike {
   rate?: { value?: number; unit?: string; currency?: string } | null;
   terms?: { text?: string; load_port?: string; disch_port?: string; laycan_from?: string; laycan_to?: string } | null;
   fixed_on: string | null;
+  heard_at?: string | null;
   detection_confidence?: number | null;
   subs_status?: string | null;
 }
@@ -184,8 +186,8 @@ export function fixtureToMarketRow(f: FixtureLike): {
           rate: f.rate.value,
           basis: null, // extraction does not capture fio/fiost yet — stored, shown, never aggregated
           confidence: f.detection_confidence ?? 0.5,
-          heard_at: fixtureEventTime({ fixed_on: f.fixed_on, heard_at: null }).toISOString(),
-          src: f.id, // P&C attribution: stripped with its contribution at flip time
+          heard_at: fixtureEventTime({ fixed_on: f.fixed_on, heard_at: f.heard_at ?? null }).toISOString(),
+          src: f.id, // re-tagged with the salted attributionTag at the wall (contribute)
         }
       : null;
   return {
@@ -275,9 +277,22 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
       throw e; // without attribution the market plane cannot run — fail closed, fail loud
     }
 
+    // The claim's attribution TAG is computed at the wall: the raw source id
+    // never enters a tenant-readable row (the flip recomputes the same tag
+    // from market_contributions to strip).
+    const taggedExtra =
+      extra?.claim?.src != null
+        ? { ...extra, claim: { ...extra.claim, src: attributionTag(source.table, source.id) } }
+        : extra;
+
     const rowPayload: Record<string, unknown> = {
       ...fields,
-      ...(extra?.sanctionsFlag !== undefined ? { sanctions_flag: extra.sanctionsFlag } : {}),
+      // sanctions_flag exists ONLY on tonnage and fixtures (0033) — adding it
+      // to cargoes/negos payloads makes every insert fail PGRST204, forever
+      // (round-2 HIGH: the whole cargo class was structurally dead).
+      ...(extra?.sanctionsFlag !== undefined && (table === "market_tonnage" || table === "market_fixtures")
+        ? { sanctions_flag: extra.sanctionsFlag }
+        : {}),
       extractor_version: source.extractorVersion ?? null,
       model_id: source.modelId ?? null,
     };
@@ -298,7 +313,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     let rowId: string;
     let releasedNow = false;
     if (!existingRow) {
-      const claims = extra?.claim ? [extra.claim] : [];
+      const claims = taggedExtra?.claim ? [taggedExtra.claim] : [];
       const reduced = table === "market_fixtures" ? reduceRateClaims(claims) : null;
       const { data: inserted, error: insErr } = await db
         .from(table)
@@ -328,17 +343,21 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
       }
     } else {
       rowId = existingRow.id;
-      const patch: Record<string, unknown> = { ...rowPayload };
+      // A corroboration never erases what the row already knows: nulls from a
+      // sparse later contribution do not overwrite (round-2 LOW).
+      const patch: Record<string, unknown> = Object.fromEntries(
+        Object.entries(rowPayload).filter(([, v]) => v !== null),
+      );
       if (table === "market_fixtures") {
         // X1.5: the living subs field follows the transition table in the UPDATE
         // path too — a subs-less corroboration never downgrades a terminal state.
         patch.subs_status = nextSubsStatus(existingRow.subs_status ?? null, (rowPayload.subs_status as string | null) ?? null);
-        if (extra?.claim) {
+        if (taggedExtra?.claim) {
           // Idempotent append: the same source never contributes its claim twice.
           const prior = (existingRow.rate_claims as RateClaim[]) ?? [];
-          const claims = extra.claim.src && prior.some((c) => c.src === extra.claim!.src)
+          const claims = taggedExtra.claim.src && prior.some((c) => c.src === taggedExtra.claim!.src)
             ? prior
-            : [...prior, extra.claim];
+            : [...prior, taggedExtra.claim];
           const reduced = reduceRateClaims(claims);
           patch.rate_claims = claims;
           patch.disputed = reduced.disputed;
@@ -361,7 +380,13 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
       heard_at: source.eventTime.toISOString(),
     });
     if (cErr) {
-      if (cErr.code !== "23505") stats.errors.push(`contribution ${key}: ${cErr.message}`);
+      if (cErr.code !== "23505") {
+        stats.errors.push(`contribution ${key}: ${cErr.message}`);
+        // A failed contribution is NOT terminal — returning the row id would
+        // let the caller advance the consumption cursor and lose the source
+        // forever (and leave the P&C hatch blind to it). Retry next run.
+        return null;
+      }
       // 23505 = this contributor already counted for this row — correct, not an error
     } else {
       stats.contributions_added++;
@@ -441,8 +466,14 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     if (!precheckFailed) {
       const imos = [...new Set((evidenceRows ?? []).map((r) => r.imo).filter(Boolean))] as number[];
       const vesselByImo = new Map<number, { vessel_class: string | null; sanctions_status: string }>();
-      if (imos.length) {
-        const { data: vs } = await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", imos);
+      for (const chunk of chunksOf(imos, IN_CHUNK)) {
+        const { data: vs, error: vsErr } = chunk.length
+          ? await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", chunk)
+          : { data: [], error: null };
+        if (vsErr) {
+          stats.errors.push(`A1 vessels join failed: ${vsErr.message} — class/sanctions lookup degraded loudly`);
+          break;
+        }
         for (const v of vs ?? []) vesselByImo.set(v.imo, v);
       }
 
@@ -452,7 +483,10 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
           terminal.push(e.id); // superseded: terminal — the correction carries it
           continue;
         }
-        if (contributed.has(e.id)) continue; // belt: cursor is primary, contributions dedup
+        if (contributed.has(e.id)) {
+          terminal.push(e.id); // crash-recovery: the cursor catches up even for rows contributed by an earlier run
+          continue;
+        }
         const mapped =
           e.fact_type === "open_tonnage" ? tonnageFromEvidence(e) : cargoFromEvidence(e);
         if (!mapped) {
@@ -516,8 +550,14 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     if (!precheckFailed) {
       const imos = [...new Set((fixtureRows ?? []).map((f) => f.imo).filter(Boolean))] as number[];
       const vesselByImo = new Map<number, { vessel_class: string | null; sanctions_status: string }>();
-      if (imos.length) {
-        const { data: vs } = await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", imos);
+      for (const chunk of chunksOf(imos, IN_CHUNK)) {
+        const { data: vs, error: vsErr } = chunk.length
+          ? await db.from("vessels").select("imo, vessel_class, sanctions_status").in("imo", chunk)
+          : { data: [], error: null };
+        if (vsErr) {
+          stats.errors.push(`A2 vessels join failed: ${vsErr.message} — class/sanctions lookup degraded loudly`);
+          break;
+        }
         for (const v of vs ?? []) vesselByImo.set(v.imo, v);
       }
 
@@ -529,7 +569,10 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
           terminal.push(f.id); // fields immutable — it can never gain a key
           continue;
         }
-        if (contributedF.has(f.id)) continue; // subs propagation runs in its own pass below
+        if (contributedF.has(f.id)) {
+          terminal.push(f.id); // cursor catches up; subs propagation runs in its own pass below
+          continue;
+        }
         const vessel = f.imo ? vesselByImo.get(f.imo) : null;
         if (vessel?.vessel_class) mapped.fields.vessel_class = vessel.vessel_class;
         const eventTime = fixtureEventTime(f);
@@ -557,7 +600,8 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     .from("fixtures")
     .select("id, imo, detected_vessel, terms, fixed_on, subs_status")
     .not("subs_status", "is", null)
-    .order("heard_at", { ascending: false })
+    .eq("private", false) // the hatch binds propagation too — a flagged fixture stops pushing state
+    .order("updated_at", { ascending: false }) // corrections touch updated_at, not heard_at (0043) — old rows no longer fall out of the window
     .limit(EVIDENCE_BATCH);
   if (subsErr) {
     stats.errors.push(`subs scan failed: ${subsErr.message}`);
@@ -589,24 +633,47 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
   } else {
     stats.rounds_scanned = rounds?.length ?? 0;
     const negoIds = [...new Set((rounds ?? []).map((r) => r.negotiation_id))];
-    const { data: negos } = negoIds.length
-      ? await db.from("negotiations").select("id, imo, cargo_order_id, private").in("id", negoIds)
-      : { data: [] };
-    const negoById = new Map((negos ?? []).map((n) => [n.id, n]));
-    const orderIds = [...new Set((negos ?? []).map((n) => n.cargo_order_id).filter(Boolean))] as string[];
-    const { data: orders } = orderIds.length
-      ? await db.from("cargo_orders").select("id, load_port, disch_port, laycan_from").in("id", orderIds)
-      : { data: [] };
-    const orderById = new Map((orders ?? []).map((o) => [o.id, o]));
-    const imos = [...new Set((negos ?? []).map((n) => n.imo).filter(Boolean))] as number[];
-    const { data: vs } = imos.length
-      ? await db.from("vessels").select("imo, vessel_class").in("imo", imos)
-      : { data: [] };
-    const classByImo = new Map((vs ?? []).map((v) => [v.imo, v.vessel_class]));
+    // Joins are chunked (URL bound) AND error-checked — an unchecked failure
+    // empties the map and every round is silently skipped while the scan
+    // reports 500 processed (round-2 MEDIUM).
+    let precheckFailed = false;
+    const negoById = new Map<string, { id: string; imo: number | null; cargo_order_id: string | null; private: boolean }>();
+    for (const chunk of chunksOf(negoIds, IN_CHUNK)) {
+      const { data: negos, error: nErr } = chunk.length
+        ? await db.from("negotiations").select("id, imo, cargo_order_id, private").in("id", chunk)
+        : { data: [], error: null };
+      if (nErr) {
+        stats.errors.push(`negotiations join failed: ${nErr.message} — phase A3 skipped (fail closed)`);
+        precheckFailed = true;
+        break;
+      }
+      for (const n of negos ?? []) negoById.set(n.id, n);
+    }
+    const orderIds = [...new Set([...negoById.values()].map((n) => n.cargo_order_id).filter(Boolean))] as string[];
+    const orderById = new Map<string, { id: string; load_port: string | null; disch_port: string | null; laycan_from: string | null }>();
+    if (!precheckFailed) {
+      for (const chunk of chunksOf(orderIds, IN_CHUNK)) {
+        const { data: orders, error: oErr } = chunk.length
+          ? await db.from("cargo_orders").select("id, load_port, disch_port, laycan_from").in("id", chunk)
+          : { data: [], error: null };
+        if (oErr) {
+          stats.errors.push(`cargo_orders join failed: ${oErr.message} — phase A3 skipped (fail closed)`);
+          precheckFailed = true;
+          break;
+        }
+        for (const o of orders ?? []) orderById.set(o.id, o);
+      }
+    }
+    const imos = [...new Set([...negoById.values()].map((n) => n.imo).filter(Boolean))] as number[];
+    const classByImo = new Map<number, string | null>();
+    if (!precheckFailed && imos.length) {
+      const { data: vs, error: vErr3 } = await db.from("vessels").select("imo, vessel_class").in("imo", imos);
+      if (vErr3) stats.errors.push(`vessels join failed: ${vErr3.message} — class lookup degraded loudly`);
+      for (const v of vs ?? []) classByImo.set(v.imo, v.vessel_class);
+    }
 
     const roundIds = (rounds ?? []).map((r) => r.id);
     let contributedR = new Set<string>();
-    let precheckFailed = false;
     for (const chunk of chunksOf(roundIds, IN_CHUNK)) {
       const { data: alreadyR, error: arErr } = chunk.length
         ? await db.from("market_contributions").select("source_id").eq("source_table", "negotiation_rounds").in("source_id", chunk)
@@ -622,7 +689,10 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     if (!precheckFailed) {
       const terminal: string[] = [];
       for (const round of rounds ?? []) {
-        if (contributedR.has(round.id)) continue;
+        if (contributedR.has(round.id)) {
+          terminal.push(round.id); // cursor catches up for rows contributed by an earlier run
+          continue;
+        }
         const nego = negoById.get(round.negotiation_id);
         if (!nego || nego.private) {
           if (nego?.private) stats.skipped_private++; // stays a candidate: unflagging is possible
@@ -646,7 +716,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
           currency: round.currency ?? null,
           occurred_at: round.occurred_at,
           round_no: round.round_no,
-          src: round.id, // P&C attribution: stripped with its contribution at flip time
+          src: attributionTag("negotiation_rounds", round.id), // P&C attribution: the tag, never the raw id
         };
         const { data: existingN, error: enErr } = await db.from("market_negos").select("id, levels").eq("identity_key", key).maybeSingle();
         if (enErr) {
@@ -729,33 +799,42 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
 
     for (const chunk of chunksOf(evIds, IN_CHUNK)) {
       const { data, error } = chunk.length ? await db.from("evidence").select("id").in("id", chunk).eq("private", true) : { data: [], error: null };
-      if (error) { stats.errors.push(`privacy check evidence: ${error.message} — treated as private (fail closed)`); markAllPrivate("evidence", evIds); privacyCheckFailed = true; break; }
+      if (error) { stats.errors.push(`privacy check evidence: ${error.message} — ALL sources treated as private (fail closed)`); privacyCheckFailed = true; break; }
       for (const r of data ?? []) privateSources.add(`evidence:${r.id}`);
     }
     if (!privacyCheckFailed) {
       for (const chunk of chunksOf(fxIds, IN_CHUNK)) {
         const { data, error } = chunk.length ? await db.from("fixtures").select("id").in("id", chunk).eq("private", true) : { data: [], error: null };
-        if (error) { stats.errors.push(`privacy check fixtures: ${error.message} — treated as private (fail closed)`); markAllPrivate("fixtures", fxIds); privacyCheckFailed = true; break; }
+        if (error) { stats.errors.push(`privacy check fixtures: ${error.message} — ALL sources treated as private (fail closed)`); privacyCheckFailed = true; break; }
         for (const r of data ?? []) privateSources.add(`fixtures:${r.id}`);
       }
     }
     if (!privacyCheckFailed && rdIds.length) {
       const { data, error } = await db.from("negotiation_rounds").select("id, negotiation_id, negotiations!inner(private)").in("id", rdIds);
-      if (error) { stats.errors.push(`privacy check rounds: ${error.message} — treated as private (fail closed)`); markAllPrivate("negotiation_rounds", rdIds); privacyCheckFailed = true; }
+      if (error) { stats.errors.push(`privacy check rounds: ${error.message} — ALL sources treated as private (fail closed)`); privacyCheckFailed = true; }
       else {
         for (const r of (data ?? []) as unknown as { id: string; negotiations: { private: boolean } }[]) {
           if (r.negotiations?.private) privateSources.add(`negotiation_rounds:${r.id}`);
         }
       }
     }
+    // ANY privacy-check failure marks EVERY source private — a fixture flagged
+    // private between write and flip must not release because an unrelated
+    // evidence query errored (a contractual control never fails open).
+    if (privacyCheckFailed) {
+      markAllPrivate("evidence", evIds);
+      markAllPrivate("fixtures", fxIds);
+      markAllPrivate("negotiation_rounds", rdIds);
+    }
 
     for (const rowId of pendingIds) {
       const rowContribs = contribs.filter((c) => c.market_row_id === rowId);
       const excluded = rowContribs.filter((c) => privateSources.has(`${c.source_table}:${c.source_id}`));
       const releasable = rowContribs.some((c) => !privateSources.has(`${c.source_table}:${c.source_id}`));
-      if (!releasable) continue; // every contributor took the P&C hatch — stays dark
 
-      // X8.2 in full: excluded contributions never count and never ship.
+      // Excluded contributions are MARKED even when every contributor took the
+      // hatch — otherwise the re-check repeats forever and 0039's excluded_at
+      // means nothing (round-2 bookkeeping gap).
       if (excluded.length > 0) {
         const { error: xErr } = await db
           .from("market_contributions")
@@ -768,11 +847,22 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
           stats.errors.push(`exclude contributions ${table} ${rowId}: ${xErr.message} — flip skipped (fail closed)`);
           continue;
         }
+      }
+      if (!releasable) continue; // every contributor took the P&C hatch — stays dark
+
+      // X8.2 in full: excluded contributions never count and never ship.
+      if (excluded.length > 0) {
         // Strip excluded claims/levels by their src attribution; rows whose
-        // claims predate src tagging strip un-attributed claims too (fail closed).
+        // claims predate src tagging strip un-attributed claims too (fail
+        // closed). A transient read error must NOT wipe the row — skip strip
+        // AND flip, retry next run (round-2: erasure was permanent).
         if (table === "market_fixtures") {
-          const { data: fxRow } = await db.from(table).select("rate_claims").eq("id", rowId).single();
-          const excludedIds = new Set(excluded.map((c) => c.source_id));
+          const { data: fxRow, error: fxRowErr } = await db.from(table).select("rate_claims, rate_value").eq("id", rowId).single();
+          if (fxRowErr) {
+            stats.errors.push(`strip read ${rowId}: ${fxRowErr.message} — strip and flip skipped (fail closed)`);
+            continue;
+          }
+          const excludedIds = new Set(excluded.map((c) => attributionTag(c.source_table, c.source_id)));
           const kept = ((fxRow?.rate_claims as RateClaim[]) ?? []).filter(
             (c) => c.src != null && !excludedIds.has(c.src),
           );
@@ -781,18 +871,27 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
             rate_claims: kept,
             disputed: reduced.disputed,
             aggregable: reduced.aggregable,
-            rate_value: reduced.headline_rate,
+            // a basis-less surviving set has no headline — keep the rate the
+            // row already showed rather than erasing it (round-2 LOW)
+            rate_value: reduced.headline_rate ?? fxRow!.rate_value,
             rate_basis: reduced.headline_basis,
           }).eq("id", rowId);
           if (stripErr) stats.errors.push(`strip claims ${rowId}: ${stripErr.message}`);
         }
         if (table === "market_negos") {
-          const { data: nRow } = await db.from(table).select("levels").eq("id", rowId).single();
-          const excludedIds = new Set(excluded.map((c) => c.source_id));
-          const kept = ((nRow?.levels as { src?: string }[]) ?? []).filter(
+          const { data: nRow, error: nRowErr } = await db.from(table).select("levels").eq("id", rowId).single();
+          if (nRowErr) {
+            stats.errors.push(`strip read ${rowId}: ${nRowErr.message} — strip and flip skipped (fail closed)`);
+            continue;
+          }
+          const excludedIds = new Set(excluded.map((c) => attributionTag(c.source_table, c.source_id)));
+          const kept = ((nRow?.levels as { src?: string; occurred_at?: string }[]) ?? []).filter(
             (l) => l.src != null && !excludedIds.has(l.src),
           );
-          const { error: stripErr } = await db.from(table).update({ levels: kept }).eq("id", rowId);
+          // last_event_at recomputes from what survives — an excluded round's
+          // event time must not outlive its level
+          const lastEvent = kept.length ? kept.map((l) => l.occurred_at ?? "").sort().at(-1) : null;
+          const { error: stripErr } = await db.from(table).update({ levels: kept, last_event_at: lastEvent }).eq("id", rowId);
           if (stripErr) stats.errors.push(`strip levels ${rowId}: ${stripErr.message}`);
         }
       }

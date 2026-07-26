@@ -40,8 +40,14 @@ export const RELEASE_BUCKET_MINUTES = 15;
  * under-delivered; the P&C window (flag BEFORE embargo) keeps its full length.
  */
 export function endOfDayUtc(dateOnly: string): Date {
-  const d = new Date(`${dateOnly.slice(0, 10)}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) throw new Error(`unparseable date-only value "${dateOnly}"`);
+  const day = dateOnly.slice(0, 10);
+  const d = new Date(`${day}T00:00:00Z`);
+  // Round-trip guard: Date() silently ROLLS impossible days forward
+  // ("2026-02-29" → Mar 2, "2026-11-31" → Dec 2) — the classic LLM-extraction
+  // garbage class, and a fabricated date moves the embargo (round-2 MEDIUM).
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== day) {
+    throw new Error(`unparseable date-only value "${dateOnly}"`);
+  }
   return new Date(d.getTime() + 86_400_000);
 }
 

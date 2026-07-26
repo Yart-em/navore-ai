@@ -8,6 +8,7 @@ import { LaytimeError } from "@/lib/engine/laytime";
 import { reconcileReads, type SoFEventWithRegion } from "@/lib/pipeline/sof";
 import { buildClaimPdf } from "@/lib/pdf/claim-pdf";
 import { knownPorts } from "@/lib/engine/routing";
+import { hasExplicitOffset, interpretInZone } from "@/lib/engine/laytime/tz";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -93,20 +94,6 @@ export async function POST(req: NextRequest) {
     if (!events.length) return NextResponse.json({ error: "no events to build a claim from" }, { status: 400 });
     if (!cargo) return NextResponse.json({ error: "cargo_qty_mt required" }, { status: 400 }); // before any engine call — the 422 was unreachable
 
-    // weather corroboration for WWD terms, when the port resolves
-    const weather: { interruption: string; records: Awaited<ReturnType<typeof fetchWeatherRecords>> }[] = [];
-    if (b.terms.wwd && port) {
-      const portRow = knownPorts().find((p) => p.name.toLowerCase() === port.toLowerCase());
-      if (portRow) {
-        const interruptions = events.filter((e) => e.type === "interruption_start");
-        for (const w of interruptions) {
-          const end = events.find((e) => e.type === "interruption_end" && Date.parse(e.at) >= Date.parse(w.at));
-          const records = await fetchWeatherRecords(portRow.lat, portRow.lon, w.at.slice(0, 10), (end?.at ?? w.at).slice(0, 10));
-          if (records.length) weather.push({ interruption: w.note ?? "weather interruption", records });
-        }
-      }
-    }
-
     // X7.1: the port's local calendar — from the port table (0038) when the
     // terms don't carry it; a wall basis without any zone is rejected downstream.
     let portTz: string | null = b.terms.port_tz ?? null;
@@ -118,6 +105,37 @@ export async function POST(req: NextRequest) {
         .limit(1)
         .maybeSingle();
       portTz = (portRow?.tz_name as string | null) ?? null;
+    }
+
+    // weather corroboration for WWD terms, when the port resolves
+    const weather: { interruption: string; records: Awaited<ReturnType<typeof fetchWeatherRecords>> }[] = [];
+    if (b.terms.wwd && port) {
+      const portRow = knownPorts().find((p) => p.name.toLowerCase() === port.toLowerCase());
+      if (portRow) {
+        // event times are zone-aware like the engine's money: zone-less parses
+        // interpret in the port zone, never server-locally (round-2)
+        const eventMs = (at: string): number | null => {
+          try {
+            return hasExplicitOffset(at) ? Date.parse(at) : portTz ? interpretInZone(at, portTz) : null;
+          } catch {
+            return null;
+          }
+        };
+        const interruptions = events.filter((e) => e.type === "interruption_start");
+        for (const w of interruptions) {
+          const wMs = eventMs(w.at);
+          if (wMs == null) continue; // additive corroboration skips, never guesses
+          const end = events.find((e) => e.type === "interruption_end" && (eventMs(e.at) ?? -Infinity) >= wMs);
+          const endMs = end ? eventMs(end.at) : null;
+          const records = await fetchWeatherRecords(
+            portRow.lat,
+            portRow.lon,
+            new Date(wMs).toISOString().slice(0, 10),
+            new Date(endMs ?? wMs).toISOString().slice(0, 10),
+          );
+          if (records.length) weather.push({ interruption: w.note ?? "weather interruption", records });
+        }
+      }
     }
 
     const claim = assembleClaim({ ...b.terms, port_tz: b.terms.port_tz ?? portTz ?? undefined }, cargo, events, { vessel, port }, weather);
@@ -136,7 +154,9 @@ export async function POST(req: NextRequest) {
     // F11: every claim persists its calc + audit trail (the claim IS the claim)
     try {
       const db = supabaseAdmin();
-      const { data: fixtureRow } = await db
+      // supabase errors are VALUES, not throws — a catch-only log is
+      // unreachable (round-2: persist failure was exactly as silent as round 1)
+      const { data: fixtureRow, error: persistError } = await db
         .from("laytime_calcs")
         .insert({
           tenant_id: b.tenant_id,
@@ -149,10 +169,12 @@ export async function POST(req: NextRequest) {
         })
         .select("id")
         .single();
-      if (fixtureRow?.id) (claim as unknown as Record<string, unknown>).calc_id = fixtureRow.id;
+      if (persistError) {
+        console.error(`[laytime:claim] PERSIST FAILED tenant=${b.tenant_id} doc=${b.document_id ?? "n/a"}: ${persistError.message}`);
+      } else if (fixtureRow?.id) {
+        (claim as unknown as Record<string, unknown>).calc_id = fixtureRow.id;
+      }
     } catch (persistErr) {
-      // persistence is not load-bearing for the claim itself — but a silent
-      // failure is a lie ("logged" was a comment, not a log line)
       console.error(`[laytime:claim] PERSIST FAILED tenant=${b.tenant_id} doc=${b.document_id ?? "n/a"}:`, persistErr);
     }
 

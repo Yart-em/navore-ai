@@ -15,6 +15,7 @@
  */
 
 import { normalizeName } from "@/lib/pipeline/normalize-name";
+import { createHash } from "crypto";
 
 export interface VesselRef {
   imo: number | null;
@@ -122,11 +123,25 @@ export interface RateClaim {
   confidence: number;
   heard_at: string;
   /**
-   * The source row this claim came from (fixtures/evidence id) — the P&C
-   * attribution: when a contribution is excluded at flip time, its claims are
-   * stripped by this tag. Claims without it (pre-0039) strip fail-closed.
+   * The P&C attribution TAG — a salted hash of the source row (see
+   * attributionTag), NOT the raw private-plane id. When a contribution is
+   * excluded at flip time, its claims strip by this tag. The raw id never
+   * rides in a tenant-readable row (round-2 finding: it did).
    */
   src?: string;
+}
+
+/**
+ * The attribution tag: opaque, deterministic per source row, computable on
+ * both sides of the wall (the release worker writes it into claims; the flip
+ * recomputes it from market_contributions to strip). Raw source ids stay in
+ * the service-role side table only. Throws without ANON_SALT, like the
+ * contributor hash it mirrors.
+ */
+export function attributionTag(sourceTable: string, sourceId: string): string {
+  const salt = process.env.ANON_SALT;
+  if (!salt) throw new Error("ANON_SALT not configured");
+  return createHash("sha256").update(`${sourceTable}:${sourceId}:${salt}`).digest("hex").slice(0, 24);
 }
 
 export interface RateHeadline {
@@ -156,8 +171,11 @@ export function reduceRateClaims(claims: readonly RateClaim[]): RateHeadline {
 
   let disputed = false;
   if (headline) {
+    // Groups are built from the CONFIDENCE-SORTED list — the anchor is the
+    // group's own highest-confidence claim, deterministic regardless of
+    // contribution arrival order (round-2: insertion order decided the flag).
     const byBasis = new Map<string, RateClaim[]>();
-    for (const c of withBasis) {
+    for (const c of sorted) {
       const k = normBasis(c.basis)!;
       if (!byBasis.has(k)) byBasis.set(k, []);
       byBasis.get(k)!.push(c);

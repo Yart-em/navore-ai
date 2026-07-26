@@ -410,10 +410,14 @@ async function processMessage(
   // unit/day), so a duplicate costs one row and zero confidence inflation.
   // Losing evidence has no equivalent recovery.
   if (evidenceFailures > 0) {
-    await db.from("extraction_runs").delete().eq("message_id", message.id);
+    // Do NOT delete the claim row: deleting it resets `attempts` to zero on
+    // every cycle and the retry loop burns full LLM cost FOREVER (round-2:
+    // the dead-letter guard only ever saw crash-class failures). Leaving it
+    // uncompleted lets the stale-reclaim path increment attempts — a
+    // deterministic failure dead-letters after MAX_ATTEMPTS, loudly bounded.
     throw new Error(
       `${evidenceFailures} of ${evidenceFailures + evidenceCount} evidence inserts failed — ` +
-      `message left unprocessed for retry`,
+      `claim left uncompleted for bounded stale-reclaim (attempts)`,
     );
   }
 

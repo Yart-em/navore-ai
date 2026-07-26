@@ -68,6 +68,13 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = computeLaytime(parsed.data);
+    // X6.1: types the engine cannot compute on are surfaced, never swallowed
+    const UNCOMPUTED = new Set(["nor_tendered", "berthed", "commenced", "completed", "interruption_start", "interruption_end", "docs_onboard"]);
+    const uncomputable = parsed.data.events.filter((e) => !UNCOMPUTED.has(e.type));
+    const body: Record<string, unknown> = { engine: "laytime-v1", ...result };
+    if (uncomputable.length) {
+      body.uncomputed_events = uncomputable.map((e) => ({ at: e.at, type: e.type, note: e.note ?? null, state: "shown, not deducted (X6.1; deduction grammar lands in X7.2's UU work evidence)" }));
+    }
     if (parsed.data.fixture_id && parsed.data.tenant_id) {
       const db = supabaseAdmin();
       const { error } = await db.from("laytime_calcs").insert({
@@ -82,7 +89,7 @@ export async function POST(req: NextRequest) {
       });
       if (error) return NextResponse.json({ error: `persist failed: ${error.message}` }, { status: 500 });
     }
-    return NextResponse.json({ engine: "laytime-v1", ...result });
+    return NextResponse.json(body);
   } catch (e) {
     if (e instanceof LaytimeError) {
       // the "unsupported clause → human" lane: loud, typed, never a guess
