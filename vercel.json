@@ -23,6 +23,10 @@
     {
       "path": "/api/workers/sanctions",
       "schedule": "33 * * * *"
+    },
+    {
+      "path": "/api/workers/signals-fit",
+      "schedule": "47 3 1 * *"
     }
   ]
 }
