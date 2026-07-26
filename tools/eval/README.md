@@ -105,6 +105,21 @@ but those modules read their env lazily inside functions, so nothing connects at
 import time — `npm test` with no Supabase, R2 or model credentials passes. The
 owning session wires a real extractor in by passing a function.
 
+## Replay is not a canary
+
+Two different jobs, both needed:
+
+| | question it answers | cost | when |
+|---|---|---|---|
+| **replay** recorded outputs | did *our* change break it? | free, offline | every push |
+| **live canary** on a small subset vs the recorded baseline | did *their* model change under us? | real spend | scheduled, blocking |
+
+Replaying stored outputs cannot detect provider drift — it replays the old
+output. A CI that only replays leaves the drift risk (SOW D1, "silent model
+drift via OpenRouter rerouting") unmitigated while looking covered. And a
+canary inside a job that is allowed to be red is not a canary: split the full
+LLM eval (nightly, non-blocking) from the canary subset (live, blocking).
+
 ## Known gaps
 
 - `eval_case_results.case_id` is a FK to `golden_cases(id)`, and the shipped table
