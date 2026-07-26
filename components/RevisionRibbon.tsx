@@ -93,7 +93,13 @@ const short = (v: unknown) => {
   return s.length > 28 ? `${s.slice(0, 27)}…` : s;
 };
 
-export function RevisionRibbon({ estimateId }: { estimateId: string | null }) {
+export function RevisionRibbon({ estimateId, framed = false }: {
+  estimateId: string | null;
+  /** Draw the card frame HERE, so it appears only when there is something in
+   *  it. The caller used to draw it unconditionally and got a titled empty box
+   *  whenever this returned null. */
+  framed?: boolean;
+}) {
   const [chain, setChain] = useState<ChainResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
@@ -130,7 +136,14 @@ export function RevisionRibbon({ estimateId }: { estimateId: string | null }) {
     );
   }
 
-  return <RevisionList chain={chain} />;
+  const list = <RevisionList chain={chain} />;
+  if (!framed) return list;
+  return (
+    <div className="card" style={{ marginBottom: 4 }}>
+      <div className="card-t"><Icon name="calc" /><span>Estimate revisions</span></div>
+      {list}
+    </div>
+  );
 }
 
 /**
@@ -219,7 +232,7 @@ export function RevisionList({ chain }: { chain: ChainResponse }) {
             {gapAfter && chain.total - chain.count > 0 && i < chain.revisions.length - 1 ? (
               // Without this the original and the tail read as consecutive.
               <div className="note" style={{ margin: "2px 0 8px 10px", color: "var(--ink-meta)" }}>
-                <Icon name="chev" /> {chain.total - chain.count} earlier revisions not shown
+                <Icon name="chev" /> {chain.total - chain.count} earlier revision{chain.total - chain.count === 1 ? "" : "s"} not shown
               </div>
             ) : null}
           </div>

@@ -132,6 +132,12 @@ export function Shell({
           <button className={`chip${view === "inbox" ? " copper" : ""}`} aria-current={view === "inbox" ? "page" : undefined} onClick={() => onView("inbox")}>Inbox</button>
           <button className={`chip${view === "tonnage" ? " copper" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>Tonnage</button>
           <button className={`chip${view === "negotiation" ? " copper" : ""}`} aria-current={view === "negotiation" ? "page" : undefined} onClick={() => onView("negotiation")}>Counter</button>
+          {/* The rail is display:none below 900px, so anything missing here is
+              unreachable on a phone — Match quality, and both standalone
+              routes, were. */}
+          <button className={`chip${view === "precision" ? " copper" : ""}`} aria-current={view === "precision" ? "page" : undefined} onClick={() => onView("precision")}>Quality</button>
+          <a className="chip" href="/connect">Channels</a>
+          <a className="chip" href="/admin">Desks</a>
           <button className={`chip${view === "updates" ? " copper" : ""}`} aria-current={view === "updates" ? "page" : undefined} onClick={() => onView("updates")}>Updates{updatesCount ? ` ${updatesCount}` : ""}</button>
           <button className="chip" onClick={onNewThread}>+ New</button>
         </nav>

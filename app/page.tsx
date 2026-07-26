@@ -101,7 +101,7 @@ export default function App() {
     let live = true;
     void (async () => {
       try {
-        const r = await api<{ count: number }>("/api/data/updates?unread=1&limit=200");
+        const r = await api<{ count: number }>("/api/data/updates?unread=1&count_only=1");
         if (live) setUpdatesCount(r.count ?? 0);
       } catch { /* a missing badge is not worth a toast — the view reports it */ }
     })();

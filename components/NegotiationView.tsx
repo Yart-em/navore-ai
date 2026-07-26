@@ -133,6 +133,7 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
   const side = seat === "owner" ? 1 : seat === "charterer" ? -1 : 0;
   const favour = (n: number | null): string => {
     if (n == null || side === 0) return "";
+    if (n === 0) return "";           // exactly at the anchor: neither way
     return n * side > 0 ? " in our favour" : " against us";
   };
   const v = result.verification;
@@ -180,14 +181,14 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
                     <div style={{ marginTop: 6 }}>
                       vs our breakeven:{" "}
                       <span className="num">
-                        {v.vs_breakeven == null ? "—" : fmt(Math.abs(v.vs_breakeven))}
+                        {v.vs_breakeven == null ? "—" : fmt(Math.abs(v.vs_breakeven), result.quote.unit)}
                       </span>
                       {v.vs_breakeven_pct != null ? ` (${Math.abs(v.vs_breakeven_pct).toFixed(1)}%)` : ""}
                       {favour(v.vs_breakeven)}
                       {v.vs_market != null ? (
                         <>
                           {" · vs market: "}
-                          <span className="num">{fmt(Math.abs(v.vs_market))}</span>
+                          <span className="num">{fmt(Math.abs(v.vs_market), result.quote.unit)}</span>
                           {favour(v.vs_market)}
                           {v.market_z != null ? ` (${Math.abs(v.market_z)} spreads from the cell)` : ""}
                         </>
@@ -265,8 +266,12 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
                   <Icon name="anchor" />
                   <span>Leverage</span>
                   {result.leverage.score != null ? (
-                    <span className={result.leverage.score >= 0 ? "chip good" : "chip warn"}>
-                      {result.leverage.score >= 0 ? "ours" : "theirs"} {Math.abs(result.leverage.score).toFixed(2)}
+                    // Three-way. Zero is not "ours": leverage.ts documents it as
+                    // the commonest shape in a quiet week — two strong opposing
+                    // factors cancelling — and `summarise` calls it CONTESTED.
+                    <span className={result.leverage.score > 0 ? "chip good" : result.leverage.score < 0 ? "chip warn" : "chip"}>
+                      {result.leverage.score > 0 ? "ours" : result.leverage.score < 0 ? "theirs" : "even"}{" "}
+                      {Math.abs(result.leverage.score).toFixed(2)}
                     </span>
                   ) : (
                     <span className="chip">unknown</span>
@@ -304,7 +309,11 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
 export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
   const [message, setMessage] = useState("");
   const [seat, setSeat] = useState<string>("charterer");
-  const [result, setResult] = useState<QuoteResult | null>(null);
+  /** The result AND the seat it was computed with. Reading the live `seat`
+   *  meant switching chips re-signed the deltas while the server-computed
+   *  verdict chip stayed put — reintroducing the very contradiction the
+   *  seat-relative signs were added to remove. */
+  const [result, setResult] = useState<{ data: QuoteResult; seat: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
@@ -322,7 +331,7 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
         method: "POST",
         body: JSON.stringify({ message: text, acting_for: seat }),
       });
-      if (live.current) setResult(r);
+      if (live.current) setResult({ data: r, seat });
     } catch (e) {
       if (live.current) {
         setError(
@@ -336,7 +345,6 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
     }
   }, [message, seat, busy]);
 
-  const v = result?.verification ?? null;
 
   return (
     <div className="scrollarea">
@@ -399,10 +407,17 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
                    weight change carry the state without it. */
                 style={seat === s ? { fontWeight: 600 } : undefined}
               >
-                {seat === s ? "✓ " : ""}{s}
+                <span aria-hidden="true" style={{ display: "inline-block", width: "0.9em" }}>
+                  {seat === s ? "✓" : ""}
+                </span>
+                {s}
               </button>
             ))}
-            <span style={{ marginLeft: "auto" }} />
+          </div>
+
+          <div style={{ marginTop: 12 }}>
+            {/* Outside the "Acting for" group: a submit button is not one of
+                the seat options. */}
             <button className="btn ghost" disabled={busy || !message.trim()} onClick={() => void run()}>
               {busy ? "Reading…" : "Read this counter"}
             </button>
@@ -425,7 +440,7 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
             </div>
           ) : null}
 
-          {result ? <NegotiationResult result={result} seat={seat} onFlag={onFlag} /> : null}
+          {result ? <NegotiationResult result={result.data} seat={result.seat} onFlag={onFlag} /> : null}
         </div>
       </div>
     </div>

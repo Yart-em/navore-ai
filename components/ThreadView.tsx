@@ -111,7 +111,7 @@ function PrivacyControl({
     if (!threadId) return;
     setBusy(true);
     try {
-      const r = await api<{ cascaded_to?: unknown[]; already_released?: string[] }>(
+      const r = await api<{ cascaded_to?: unknown[]; already_released?: string[]; warnings?: string[] }>(
         "/api/chat/threads",
         {
           method: "PATCH",
@@ -121,10 +121,14 @@ function PrivacyControl({
       onPrivate?.(threadId);
       const n = Array.isArray(r.cascaded_to) ? r.cascaded_to.length : 0;
       const leaked = Array.isArray(r.already_released) ? r.already_released.length : 0;
+      // Warnings carry "could not check whether it had already released" and
+      // "<table> <id> was not marked". Dropping them let the clean sentence
+      // print over a row nobody verified.
+      const warn = Array.isArray(r.warnings) && r.warnings.length > 0 ? ` ${r.warnings.join(" ")}` : "";
       onNote(
-        leaked > 0
+        (leaked > 0
           ? `Marked private — ${n} linked record${n === 1 ? "" : "s"} withheld from here on. ${leaked} had already released and cannot be recalled.`
-          : `Marked private — ${n} linked record${n === 1 ? "" : "s"} will not be released.`,
+          : `Marked private — ${n} linked record${n === 1 ? "" : "s"} will not be released.`) + warn,
       );
       if (live.current) { setAsking(false); setReason(""); }
     } catch (e) {
@@ -207,12 +211,20 @@ export function ThreadView({
   const sentThisSession = useMemo(() => {
     const ids = new Set<string>();
     for (const t of turns) {
-      const mid = (t as { result?: { message_id?: string } }).result?.message_id;
-      if (typeof mid === "string") ids.add(mid);
+      // BOTH ids. `message_id` is the user's row; the assistant reply is a
+      // separate row returned as `assistant_message_id`, and collecting only
+      // the first left every reply double-rendered.
+      const r = (t as { result?: { message_id?: string; assistant_message_id?: string } }).result;
+      if (typeof r?.message_id === "string") ids.add(r.message_id);
+      if (typeof r?.assistant_message_id === "string") ids.add(r.assistant_message_id);
     }
     return ids;
   }, [turns]);
   const [history, setHistory] = useState<{ id: string; role: string; content: string; created_at: string }[] | null>(null);
+  /** True when the thread has more turns than were fetched. Stated, never
+   *  silently dropped — the store orders ASCENDING, so what is missing is the
+   *  RECENT end, which is the half that matters. */
+  const [historyTruncated, setHistoryTruncated] = useState(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
   /** Alive only while THIS mount is on screen — see the guard in send(). */
   const mounted = useRef(true);
@@ -235,10 +247,11 @@ export function ThreadView({
     let live = true;
     void (async () => {
       try {
-        const r = await api<{ messages: { id: string; role: string; content: string; created_at: string }[] }>(
-          `/api/chat/history?thread_id=${encodeURIComponent(threadId)}`,
-        );
-        if (live) setHistory(r.messages ?? []);
+        const r = await api<{
+          messages: { id: string; role: string; content: string; created_at: string }[];
+          truncated?: boolean;
+        }>(`/api/chat/history?thread_id=${encodeURIComponent(threadId)}&limit=200`);
+        if (live) { setHistory(r.messages ?? []); setHistoryTruncated(Boolean(r.truncated)); }
       } catch (e) {
         if (!live) return;
         setHistory([]);
@@ -325,12 +338,11 @@ export function ThreadView({
 
       <div className="scrollarea">
         <div className="stream">
-          {estimateId ? (
-            <div className="card" style={{ marginBottom: 4 }}>
-              <div className="card-t"><Icon name="calc" /><span>Estimate revisions</span></div>
-              <RevisionRibbon estimateId={estimateId} />
-            </div>
-          ) : null}
+          {/* The ribbon owns its own frame: it returns null while loading and
+              on 404 (no chain yet), so drawing the card here produced a titled
+              empty box — which the estimateId prop explicitly promises not to
+              do. */}
+          {estimateId ? <RevisionRibbon estimateId={estimateId} framed /> : null}
 
           {/* Persisted turns that this session did NOT send.
               `turnsByThread` is held above the per-thread remount on purpose,
@@ -338,6 +350,13 @@ export function ThreadView({
               persisted — so a thread switch and back rendered each one twice,
               once plain and once with its provenance card. The local turn is
               the richer of the two, so history yields to it. */}
+          {historyTruncated ? (
+            <div className="note" style={{ color: "var(--ink-meta)" }}>
+              This thread is longer than what is shown — the earliest turns are here, later
+              ones are not loaded.
+            </div>
+          ) : null}
+
           {history && history.length > 0 ? (
             history.filter((m) => !sentThisSession.has(m.id)).map((m) => (
               <div

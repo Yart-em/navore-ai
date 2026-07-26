@@ -60,7 +60,16 @@ export async function POST(req: NextRequest) {
   const { data: existing } = await auth.db
     .from("watch_prefs").select("muted, cooldown_hours, daily_cap, quiet_from, quiet_to, tz")
     .eq("desk_id", b.desk_id).eq("topic", b.topic).maybeSingle();
-  const base = existing ?? { muted: false, cooldown_hours: 6, daily_cap: 10, quiet_from: DEFAULT_PREFS.quietFrom, quiet_to: DEFAULT_PREFS.quietTo, tz: "UTC" };
+  // ALL of it derived. Half-deriving left the same drift path open for the
+  // three hardcoded fields that closed for the other two.
+  const base = existing ?? {
+    muted: false,
+    cooldown_hours: DEFAULT_PREFS.cooldownHours,
+    daily_cap: DEFAULT_PREFS.dailyCap,
+    quiet_from: DEFAULT_PREFS.quietFrom,
+    quiet_to: DEFAULT_PREFS.quietTo,
+    tz: "UTC",
+  };
 
   const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
   const row = {

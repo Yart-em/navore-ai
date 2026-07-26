@@ -15,6 +15,16 @@ export async function GET(req: NextRequest) {
   const url = new URL(req.url);
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 200);
   const unreadOnly = url.searchParams.get("unread") === "1";
+  /* The rail badge needs one integer, and was being handed the whole feed —
+     title, body, impact and source_refs for up to 200 rows — on every view
+     switch. `head: true` sends none of it. */
+  if (url.searchParams.get("count_only") === "1") {
+    let c = auth.db.from("proactive_updates").select("id", { count: "exact", head: true });
+    if (unreadOnly) c = c.is("read_at", null);
+    const { count, error: cErr } = await c;
+    if (cErr) return NextResponse.json({ error: "could not count updates" }, { status: 500 });
+    return NextResponse.json({ count: count ?? 0, rows: [] });
+  }
 
   let q = auth.db
     .from("proactive_updates")

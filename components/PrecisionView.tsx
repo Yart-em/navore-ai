@@ -185,7 +185,8 @@ export function PrecisionView() {
               /* Not colour alone — see the same fix on the seat chips. */
               style={days === w ? { fontWeight: 600 } : undefined}
             >
-              {days === w ? "✓ " : ""}{w === 365 ? "1 year" : `${w} days`}
+              <span aria-hidden="true" style={{ display: "inline-block", width: "0.9em" }}>{days === w ? "✓" : ""}</span>
+              {w === 365 ? "1 year" : `${w} days`}
             </button>
           ))}
         </div>

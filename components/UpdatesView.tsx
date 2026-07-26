@@ -149,7 +149,7 @@ export function UpdateCard({
         <span className="chip">{topicLabel(r.topic)}</span>
         {sourceRefCount(r.source_refs) > 0 ? (
           <span className="chip" title={Object.keys(r.source_refs ?? {}).join(", ")}>
-            {sourceRefCount(r.source_refs)} row{sourceRefCount(r.source_refs) === 1 ? "" : "s"}
+            {sourceRefCount(r.source_refs)} ref{sourceRefCount(r.source_refs) === 1 ? "" : "s"}
           </span>
         ) : null}
         {!r.read_at ? (
@@ -267,7 +267,7 @@ export function UpdatesView({ onFlag, onCountChanged }: {
               style={unreadOnly ? { fontWeight: 600 } : undefined}
               onClick={() => setUnreadOnly(true)}
             >
-              {unreadOnly ? "✓ " : ""}Unread
+              <span aria-hidden="true" style={{ display: "inline-block", width: "0.9em" }}>{unreadOnly ? "✓" : ""}</span>Unread
             </button>
             <button
               className={!unreadOnly ? "chip copper" : "chip"}
@@ -275,13 +275,13 @@ export function UpdatesView({ onFlag, onCountChanged }: {
               style={!unreadOnly ? { fontWeight: 600 } : undefined}
               onClick={() => setUnreadOnly(false)}
             >
-              {!unreadOnly ? "✓ " : ""}All
+              <span aria-hidden="true" style={{ display: "inline-block", width: "0.9em" }}>{!unreadOnly ? "✓" : ""}</span>All
             </button>
           </span>
           <span className="spacer" style={{ marginLeft: "auto" }} />
           {unreadIds.length > 0 ? (
             <button className="btn ghost" disabled={busy} onClick={() => void markRead(unreadIds)}>
-              {busy ? "Marking…" : `Mark ${unreadIds.length} read`}
+              {busy ? "Marking…" : `Mark ${unreadIds.length} shown read`}
             </button>
           ) : null}
         </div>
@@ -319,8 +319,9 @@ export function UpdatesView({ onFlag, onCountChanged }: {
           <div>Watching: {LIVE_WATCH_TOPICS.map(topicLabel).join(" · ")}.</div>
           {PENDING_WATCH_TOPICS.length > 0 ? (
             <div style={{ marginTop: 4 }}>
-              Not live yet: {PENDING_WATCH_TOPICS.map(topicLabel).join(" · ")} — the voyage
-              detectors are built but not yet running, so these will not fire.
+              Not reaching desks: {PENDING_WATCH_TOPICS.map(topicLabel).join(" · ")} — these
+              are detected and recorded, but score below the delivery floor because the
+              voyage events carry no ports or regions yet. Being fixed.
             </div>
           ) : null}
         </div>
