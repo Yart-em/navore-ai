@@ -55,7 +55,7 @@ function linkLines(audit: string[], events: SoFEventRegion[]): ClaimLine[] {
     byType.set(e.type, list);
   }
   return audit.map((text) => {
-    const regions: ([number, number, number, number] | null)[] = [];
+    const regions: (Region | null)[] = [];
     for (const key of EVENT_REGION_KEYS) {
       if (text.includes(key.replace(/_/g, " ")) || text.includes(key)) {
         for (const e of byType.get(key) ?? []) regions.push(e.region);
