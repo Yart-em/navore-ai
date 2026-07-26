@@ -102,6 +102,11 @@ export function ConnectView() {
   const [busy, setBusy] = useState<Provider | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
+  // Which provider we came back from Unipile expecting. The callback lands
+  // out-of-band, so "waiting" has to be resolved by the poll — a notice that
+  // says "Waiting for confirmation…" after the account is visibly connected is
+  // just as wrong as one that never appears.
+  const awaiting = useRef<string | null>(null);
 
   // Monotonic sequence: a slow poll issued before a disconnect must not land
   // after it and resurrect the row it deleted.
@@ -123,6 +128,15 @@ export function ConnectView() {
     try {
       const r = await api<{ accounts: Account[]; traffic: Traffic }>("/api/accounts");
       if (!live.current || mine !== seq.current) return; // superseded
+      if (awaiting.current) {
+        const arrived = r.accounts.find(
+          (a) => a.status === "active" && a.identity?.hosted_provider === awaiting.current,
+        );
+        if (arrived) {
+          setNotice(`${LABELS[awaiting.current] ?? awaiting.current} connected.`);
+          awaiting.current = null;
+        }
+      }
       setAccounts(r.accounts);
       setTraffic(r.traffic);
       setLoadError(null);
@@ -146,6 +160,7 @@ export function ConnectView() {
         `${LABELS[failed] ?? failed} was not connected — the sign-in was cancelled or did not complete. Nothing was saved.`,
       );
     } else if (connected) {
+      awaiting.current = connected;
       setNotice(`${LABELS[connected] ?? connected} sign-in finished. Waiting for confirmation…`);
     }
     if (failed || connected) {
@@ -194,6 +209,7 @@ export function ConnectView() {
     setBusy(provider);
     setActionError(null);
     setNotice(null);
+    awaiting.current = null;
     try {
       const { url } = await api<{ url: string }>("/api/accounts/connect", {
         method: "POST",
