@@ -290,3 +290,22 @@ test("an explicit null and an absent key are not a change", () => {
   assert.deepEqual(diffInputs({ b: {} }, { b: { pMgo: null } }), []);
   assert.equal(diffInputs({ b: { pMgo: 890 } }, { b: {} }).length, 1, "a real value going away IS a change");
 });
+
+test("a what-if declared MORE specifically than the diff emits is still a scenario", () => {
+  // `diffInputs` emits the container whenever a section was previously null or
+  // absent, so declaring `b.pFo` exploratory while the diff emitted `b` silently
+  // missed — and the desk's explicit "this is a what-if" was stored as a
+  // confident, teachable market_correction, the class that moves a cell pricing
+  // other desks' deals.
+  const edits = diffInputs({ b: null }, { b: { pFo: 700, pMgo: 900 } });
+  assert.deepEqual(edits.map((e) => e.field), ["b"], "the diff emits the container");
+  const c = classifyEdit(edits[0], { scenarioFields: ["b.pFo"] });
+  assert.equal(c.edit_class, "scenario");
+  assert.deepEqual(teachableEdits([c], true), []);
+  // The less-specific direction still works.
+  assert.equal(classifyEdit({ field: "b.pFo", from: 620, to: 700 },
+    { scenarioFields: ["b"] }).edit_class, "scenario");
+  // And an unrelated declaration must NOT swallow a real correction.
+  assert.equal(classifyEdit(edits[0], { scenarioFields: ["c.freight"] }).edit_class,
+    "market_correction");
+});

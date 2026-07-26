@@ -186,8 +186,20 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
   // missed and the desk's explicit "this is exploratory" was recorded as an
   // asserted, teachable correction — the exact poisoning this class exists to
   // prevent, reached by using the feature correctly.
-  const declared = new Set(opts.scenarioFields ?? []);
-  if (opts.wholeRevisionIsScenario || names.some((n) => declared.has(n))) {
+  // Matched in BOTH directions of specificity.
+  //
+  // The declaration was compared only against names derived from the EMITTED
+  // field, so a declaration more specific than what the diff emitted was
+  // dropped: `diffInputs` emits the container whenever a section was previously
+  // null or absent (and always for arrays), so declaring `b.pFo` exploratory
+  // while the diff emitted `b` silently missed — and the desk's explicit "this
+  // is a what-if" was stored as a confident, teachable market_correction, the
+  // class this file says "moves a cell that prices other desks' deals".
+  const declared = opts.scenarioFields ?? [];
+  const declaredScenario = declared.some(
+    (d) => names.includes(d) || names.some((n) => d.startsWith(`${n}.`)),
+  );
+  if (opts.wholeRevisionIsScenario || declaredScenario) {
     return {
       ...edit,
       edit_class: "scenario",

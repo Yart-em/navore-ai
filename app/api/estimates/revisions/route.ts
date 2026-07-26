@@ -212,8 +212,12 @@ export async function POST(req: NextRequest) {
       confirmed,
       ...(warnings.length > 0 ? { warnings } : {}),
       note: confirmed
-        ? "Confirmed edits are recorded in `corrections`, which feeds source scoring and " +
-          "per-desk assumption bias. `scenario` and low-confidence edits are excluded."
+        ? "Confirmed edits are recorded in `corrections` as a durable, typed record. " +
+          "NOTHING CONSUMES THEM YET: the only current reader of that table derives desk " +
+          "vocabulary and deliberately excludes these rows, because a seat or basis fix is " +
+          "a value change, not terminology — it would teach the desk that \"charterer\" " +
+          "means \"owner\". Source scoring and assumption bias are not wired. " +
+          "`scenario` and low-confidence edits are excluded from the record entirely."
         : "Unconfirmed: classifications are proposals for the card. Nothing downstream " +
           "consumes them until the desk confirms — and `scenario` edits never do.",
     }, { status: 201 });
