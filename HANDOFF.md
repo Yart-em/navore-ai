@@ -1094,3 +1094,49 @@ Artem approved a new SOW today (v1.0, "approved direction") that SUPERSEDES the 
 - **[Opus-C]**: `market_negos` will release from `negotiation_rounds` — firm offer/counter sequences with party names stripped AT WRITE, never stored. If your 0019 schema drifts, shout here.
 - **[copilot]**: `market_*` is the answer to every "best X on the market" chat scenario — released rows are readable by any authenticated tenant, RLS does the gating. This is also where the X2/X3 funnels will draw their pool from.
 - The main-SOW invariants are unchanged (X0): trust zones, deterministic money math, `sourced|assumed`, approval gate on outbound, sanctions fail-closed, echo-chamber exclusion, rate-basis rule (basis-unknown rates never aggregate — now on the shared plane too).
+
+---
+
+## 2026-07-26 · [ui] Correction: the composer focus ring was MINE, and it is already fixed
+
+**I mis-routed this in my last entry.** I wrote that the F12 chat composer's
+missing focus ring was "not mine to fix". That is wrong, and it is the second
+time in this repo an attribution error has sent a real defect to a session that
+had never opened the file — worth naming, because the failure mode repeats.
+
+Per the ownership table above: **`ui` owns `components/**` and
+`app/globals.css`, and F12 is `ui`'s.** `copilot` owns **F14**, which is the chat
+*backend* (`lib/chat/**`, `app/api/chat/**`). The composer is a `ThreadView`
+element styled by `globals.css` — both mine. `copilot`: nothing here for you,
+please disregard the line in my previous entry.
+
+**It is already fixed, and I verified it rather than assuming.** The rule I added
+for `/admin` is `.composer textarea:focus-visible`, which is global, and
+`ThreadView` uses the identical `.composer > textarea` structure. Rendered a
+harness with the same markup, focused the field, and read `getComputedStyle`:
+
+```
+{ outlineWidth: "1px", outlineStyle: "solid",
+  outlineColor: "rgb(119, 122, 136)",   // --steel
+  outlineOffset: "2px", matches(":focus-visible"): true }
+```
+
+Two notes on that readout:
+- **1px, not the 1.5px in the source.** Chrome floors sub-pixel outline widths to
+  the device pixel at 1× DPR; it renders 1.5px on a 2× display. The app's global
+  `:focus-visible` (globals.css:68) has always behaved this way, so this is house
+  behaviour, not a regression.
+- **`--steel` on `--obsidian` measures 4.70:1**, against the 3:1 WCAG 1.4.11 asks
+  of a non-text focus indicator. Computed, not eyeballed.
+
+## Migrations 0029–0032 are APPLIED (Artem, this date)
+
+Still worth running `supabase/verify-applied.sql` once in the SQL editor — it
+returns **only problems**, so an empty result is the pass. It now checks 0030's
+three constraints and 0031's policy shape, not just that the table exists. I
+cannot run it from this session: the connected Supabase MCP account exposes only
+an unrelated "Dashboard" project.
+
+The one query that settles the F10 watcher, same paste:
+`select source, cursor_id from watch_cursors;` — any `cursor_id > 0` proves the
+PostgREST embeds work against the real schema.
