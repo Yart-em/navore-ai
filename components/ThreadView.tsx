@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { RevisionRibbon } from "./RevisionRibbon";
 import { Empty, ErrorBanner, Figure, WrongTap } from "./Primitives";
 import { api, ApiError } from "@/lib/ui/client";
 import { fmtNum } from "@/lib/ui/format";
@@ -175,7 +176,7 @@ function PrivacyControl({
 }
 
 export function ThreadView({
-  threadId, title, onFlag, turns, onTurns, isPrivate = false, onPrivate,
+  threadId, title, onFlag, turns, onTurns, isPrivate = false, onPrivate, estimateId = null,
 }: {
   threadId: string | null;
   title: string;
@@ -185,6 +186,9 @@ export function ThreadView({
   /** X8.2: this thread and its linked deal rows never release. One-way. */
   isPrivate?: boolean;
   onPrivate?: (threadId: string) => void;
+  /** From the thread's `linked_refs.estimate_id`. Null on threads that are not
+   *  about an estimate — the ribbon renders nothing rather than an empty box. */
+  estimateId?: string | null;
 }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -296,6 +300,13 @@ export function ThreadView({
 
       <div className="scrollarea">
         <div className="stream">
+          {estimateId ? (
+            <div className="card" style={{ marginBottom: 4 }}>
+              <div className="card-t"><Icon name="calc" /><span>Estimate revisions</span></div>
+              <RevisionRibbon estimateId={estimateId} />
+            </div>
+          ) : null}
+
           {history && history.length > 0 ? (
             history.map((m) => (
               <div

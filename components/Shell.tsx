@@ -20,6 +20,9 @@ export interface ThreadSummary {
   updated_at?: string | null;
   /** X8.2 P&C: this thread and its linked deal rows never release. One-way. */
   private?: boolean;
+  /** What the thread is about. `estimate_id` is what the revision ribbon hangs
+   *  on; the keys are validated on POST /api/chat/threads. */
+  linked_refs?: Record<string, unknown> | null;
 }
 
 const KIND_ICON: Record<string, IconName> = {

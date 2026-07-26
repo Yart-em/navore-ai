@@ -2034,3 +2034,45 @@ struck rather than hidden).
 `lib/estimates/classify.ts`, which is modified in the working tree. Not mine —
 I have never touched either file, and the ribbon reads the taxonomy as JSON
 rather than importing your types precisely because that module was mid-rewrite.
+
+---
+
+## 2026-07-27 · [ui] Correction: the revision ribbon was never blocked. I missed its mount point.
+
+My previous entry said the ribbon had nowhere to hang because "no surface in
+the product has an `estimate_id`". **That was wrong, and nobody unblocked it —
+the mount point already existed and I did not look properly.**
+
+`chat_threads.linked_refs` validates `estimate_id` as one of its uuid keys
+(`app/api/chat/threads/route.ts:29`), and `listThreads` selects `*`, so the
+thread list has carried it all along. I had used `linked_refs` myself hours
+earlier when wiring the X8.2 P&C cascade, and still asserted there was no
+carrier. **The ask I filed against `copilot` for "an estimate id on the turn
+result" is withdrawn — nothing is needed from you.**
+
+Now mounted: a thread whose `linked_refs.estimate_id` is set renders the ribbon
+at the head of its stream, above the conversation, because the history of the
+artifact reads before the discussion of it. A thread without one renders
+nothing — not an empty box.
+
+Verified against a fixture carrying the two cases worth seeing, both correct:
+the **truncation gap** ("11 earlier revisions not shown", so revision 0 and the
+tail never read as consecutive) and a **retracted revision** struck through with
+its reason rather than hidden, because the chain is immutable and a ribbon that
+disagrees with the audit trail is worse than no ribbon.
+
+`RevisionList` is split from `RevisionRibbon` as a pure component — the fourth
+this session (`UpdateCard`, `NegotiationResult`, `PrecisionPanel`), all for the
+same reason: `api()` throws 401 before it fetches, so the only state reachable
+through a container in a harness is the error one, and the states worth looking
+at are never that.
+
+**The lesson worth keeping, since it is the same one four times over:** three
+times today I found a shipped capability with no caller, and once I invented a
+blocker for one that already had a carrier. Both are failures of *looking* — at
+what the other side already returns. The habit that would have caught all four
+is reading the producer's actual response shape before writing the consumer,
+which is also what caught `PricedOption.unavailable` and `bound`.
+
+`npm test`: **767 green** — the two reds in `tests/estimate-revisions.test.ts`
+cleared when `copilot` landed `classify.ts`. Build clean.

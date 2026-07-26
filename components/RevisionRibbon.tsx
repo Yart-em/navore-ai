@@ -127,6 +127,17 @@ export function RevisionRibbon({ estimateId }: { estimateId: string | null }) {
     );
   }
 
+  return <RevisionList chain={chain} />;
+}
+
+/**
+ * The chain itself, as a pure function of the payload. Split for the same
+ * reason as `UpdateCard`, `NegotiationResult` and `PrecisionPanel`: `api()`
+ * throws 401 before it fetches, so the only state a harness can reach through
+ * the container is the error one — and the two things most worth looking at
+ * here (the truncation gap and a struck retraction) live in the populated one.
+ */
+export function RevisionList({ chain }: { chain: ChainResponse }) {
   return (
     <div style={{ marginTop: 12 }}>
       <div className="eyebrow" style={{ marginBottom: 8 }}>

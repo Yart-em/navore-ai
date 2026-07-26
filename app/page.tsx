@@ -171,6 +171,14 @@ export default function App() {
             turns={active ? (turnsByThread[active] ?? []) : []}
             onTurns={onTurns}
             isPrivate={Boolean(threads.find((t) => t.id === active)?.private)}
+            estimateId={
+              // The thread says what it is about. A thread linked to an
+              // estimate gets its revision ribbon; one that is not, does not.
+              (() => {
+                const v = threads.find((t) => t.id === active)?.linked_refs?.estimate_id;
+                return typeof v === "string" ? v : null;
+              })()
+            }
             onPrivate={onThreadPrivate}
           /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
