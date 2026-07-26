@@ -50,6 +50,20 @@ export interface LayerSpec {
   neverDrop?: boolean;
 }
 
+/**
+ * The smallest budget that can hold the contractual layers plus the declaration
+ * of what was dropped.
+ *
+ * Exported so a caller can REFUSE BEFORE IT WRITES. `assembleContext` runs at
+ * the end of a turn, by which point the user message is persisted and the
+ * compaction cursor has moved — so a budget it cannot satisfy produced a "bad
+ * request" that had already mutated the thread. It is a pure function of the
+ * two fixed layers, so the check costs nothing.
+ */
+export function minimumBudgetTokens(system: string, profile: string): number {
+  return estimateTokens(system) + estimateTokens(profile) + 4 * MARKER_RESERVE;
+}
+
 export const LAYERS: Record<string, LayerSpec> = {
   system: { name: "system", priority: 1, emit: 1, cap: 1500, fixed: true },
   profile: { name: "profile", priority: 6, emit: 2, cap: 200, fixed: true },

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runTurn } from "@/lib/chat/turn";
 import { MAX_MESSAGE_CHARS } from "@/lib/chat/compaction";
+import { BudgetTooSmallError } from "@/lib/chat/turn";
 import { authenticateRead } from "@/lib/read-auth";
 
 export const runtime = "nodejs";
@@ -172,6 +173,10 @@ export async function POST(req: NextRequest) {
       warnings: result.warnings,
     });
   } catch (e) {
+    // Refused before any write, and it says so.
+    if (e instanceof BudgetTooSmallError) {
+      return NextResponse.json({ error: e.message }, { status: 400 });
+    }
     const message = (e as Error).message;
     // The assembler refuses a budget that cannot hold the contractual layers,
     // and it names the figure it needs. That is the caller's input being wrong,

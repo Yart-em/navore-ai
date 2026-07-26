@@ -205,7 +205,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /\d{1,3}(?:[ \u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /\d{1,3}(?:[ \u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -355,7 +355,7 @@ const dimensionsOf = (unit: string): Set<string> =>
  * became `18` and was then waved through as a counting word.
  */
 function numKeys(raw: string): string[] {
-  const plain = raw.replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u066c'\u2019\u02bc ]/g, "");
+  const plain = raw.replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc ]/g, "");
   const trimmed = plain.includes(".")
     ? plain.replace(/0+$/, "").replace(/\.$/, "")
     : plain;
@@ -372,6 +372,18 @@ interface Figure {
   marked: boolean;
   /** -1, 1. Direction is part of the claim: a loss is not a profit. */
   sign: number;
+}
+
+/** One figure, read at a known span. Used when a list group is split apart. */
+function figureAt(text: string, start: number, end: number, raw: string): Figure {
+  const unit = unitAt(text, start, end);
+  return {
+    raw,
+    keys: numKeys(raw),
+    unit,
+    marked: unit !== null || /[.]/.test(raw),
+    sign: 1,
+  };
 }
 
 function figures(text: string): Figure[] {
@@ -392,8 +404,31 @@ function figures(text: string): Figure[] {
     // An ordinal is a position, not a quantity: "revert by the 21st".
     if (/^(?:st|nd|rd|th)\b/i.test(clean.slice(end, end + 4))) continue;
 
+    // A COMMA IS ONLY A THOUSANDS MARK IN PROSE.
+    //
+    // `{"legs":[14,500]}` renders two numbers, and reading them as one
+    // manufactured the key `14500` — so "counter at 14,500 usd/day" verified
+    // against a figure nobody ever computed. That is precisely the fabrication
+    // this file exists to catch, and it was reachable from any numeric array in
+    // a payload: leg distances, a consumption curve, a rate ladder. A CSV row
+    // (`Rotterdam,12,750,none`) does the same.
+    //
+    // The tell is what sits immediately before: prose writes "at 14,500", while
+    // a list writes "[14,500" or ",12,750". When the group is list-punctuated,
+    // each part is emitted as its own figure instead.
+    const listPunctuated =
+      m[0].includes(",") && /[[,]$/.test(clean.slice(Math.max(0, start - 1), start));
+    if (listPunctuated) {
+      let offset = start;
+      for (const part of m[0].split(",")) {
+        if (part.length > 0) out.push(figureAt(clean, offset, offset + part.length, part));
+        offset += part.length + 1;
+      }
+      continue;
+    }
+
     const unit = unitAt(clean, start, end);
-    const plain = m[0].replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u066c'\u2019\u02bc ]/g, "");
+    const plain = m[0].replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc ]/g, "");
 
     // A four-digit year is a date, not a figure — but ONLY where it is written
     // as one. Skipping the whole 1900-2100 window unconditionally was a hole in

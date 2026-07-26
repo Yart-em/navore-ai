@@ -7,7 +7,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { assembleContext, ASSEMBLER_VERSION } from "./assembler";
+import { assembleContext, ASSEMBLER_VERSION, minimumBudgetTokens } from "./assembler";
 import {
   closeSeatQuestion, compactThread, raiseSeatQuestion, releasePins,
   type ConservationReport,
@@ -54,6 +54,18 @@ export const VERBATIM_TAIL = VERBATIM_TAIL_EXCHANGES * 2;
  * thread, or close obligations that no longer apply), never a quiet trim.
  */
 export const STATE_PRESSURE_THRESHOLD = 120;
+
+/** The caller asked for a window too small to be assembled honestly. */
+export class BudgetTooSmallError extends Error {
+  constructor(asked: number, floor: number) {
+    super(
+      `budget_tokens ${asked} is below the floor of ${floor} for this thread — the system ` +
+      `prompt and profile digest are contractual, and declaring what was dropped is not ` +
+      `optional. Nothing was written.`,
+    );
+    this.name = "BudgetTooSmallError";
+  }
+}
 
 
 /**
@@ -158,6 +170,22 @@ export async function runTurn(
 
   const thread = await getThread(db, input.tenant_id, input.thread_id);
   if (!thread) throw new Error(`thread ${input.thread_id} not found for this tenant`);
+
+  // REFUSE BEFORE THE FIRST WRITE.
+  //
+  // Assembly happens at the end of the turn, so a budget it cannot satisfy used
+  // to throw only after the user message was persisted and the compaction cursor
+  // had advanced: the caller got a "bad request" and no message id, while the
+  // transcript had grown. Repeat the call and the thread fills with turns that
+  // failed. The floor is a pure function of the two contractual layers, so it
+  // costs one profile read to know the answer up front.
+  const profile = await loadProfileDigest(db, input.tenant_id, thread.desk_id);
+  if (input.budget_tokens !== undefined) {
+    const floor = minimumBudgetTokens(SYSTEM_LAYER, renderProfileDigest(profile));
+    if (input.budget_tokens < floor) {
+      throw new BudgetTooSmallError(input.budget_tokens, floor);
+    }
+  }
 
   const message = await appendMessage(db, {
     tenant_id: input.tenant_id,
@@ -299,7 +327,6 @@ export async function runTurn(
 
   const verbatim = [...stillPinned, ...compaction.keep_verbatim, ...tail]
     .filter((t, i, a) => a.findIndex((x) => x.id === t.id) === i);
-  const profile = await loadProfileDigest(db, input.tenant_id, thread.desk_id);
 
   // Turns the conservation check refused to fold hold the only copy of
   // something. The assembler must know, so it can protect them ahead of
@@ -417,8 +444,13 @@ export async function runTurn(
     // caller-supplied, so an id alone would let a caller subtract ARBITRARY text
     // from the verifiable context by labelling it with an assistant message id —
     // erasing real sources and having their figures reported as fabricated.
-    // (It could only ever add flags, never remove them, so it is noise rather
-    // than a way through; it is still not something a caller should control.)
+    //
+    // And it is NOT merely noise — that reasoning was wrong and is corrected
+    // here, because a future edit trusting it would reopen the hole. Erasing a
+    // figure from the corpus removes it from `present`, so a REPLY quoting a
+    // NEIGHBOURING figure loses its evidence while a fabrication that happens to
+    // match the erased text can pass: subtracting "14,500" from a report and
+    // answering "4,500" verified. It removes flags as readily as it adds them.
     const byId = new Map(assistantTurns.map((t) => [t.id, t.content]));
     for (const unit of input.retrieved ?? []) {
       const content = byId.get(unit.id);
