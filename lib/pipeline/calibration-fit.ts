@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { resolveRegion } from "@/lib/market-cells";
+import { knownPorts } from "@/lib/engine/routing";
 
 /**
  * Rolling calibration bias (SOW F6): realized voyage results close the loop.
@@ -19,6 +20,23 @@ const median = (xs: number[]): number => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
+/**
+ * Port text → basin, accepting BOTH vocabularies the ledger carries: free
+ * broker names ("Santos") via market-cells, and UN/LOCODEs ("BRSSZ") via the
+ * routing artifact's port table. Anything else stays null — never a guess.
+ */
+export function toRegion(portText: string | null | undefined): string | null {
+  if (!portText) return null;
+  const direct = resolveRegion(portText);
+  if (direct) return direct;
+  const upper = portText.toUpperCase().trim();
+  if (/^[A-Z]{5}$/.test(upper)) {
+    const port = knownPorts().find((p) => p.code === upper);
+    if (port) return resolveRegion(port.name);
+  }
+  return null;
+}
+
 export interface EstimateForBias {
   engine_version: string;
   outputs: Record<string, unknown>;
@@ -35,8 +53,8 @@ export function breakevenOf(e: EstimateForBias): { lane: string; breakeven: numb
     const rows = input?.rows ?? [];
     const load = rows.find((r) => r.purpose === "load")?.unlocode;
     const disch = rows.find((r) => r.purpose === "disch")?.unlocode;
-    const lr = load ? resolveRegion(load) : null;
-    const dr = disch ? resolveRegion(disch) : null;
+    const lr = load ? toRegion(load) : null;
+    const dr = disch ? toRegion(disch) : null;
     if (!lr || !dr) return null;
     return { lane: `${lr}→${dr}`, breakeven: modes.F.beFreight };
   }
@@ -44,8 +62,8 @@ export function breakevenOf(e: EstimateForBias): { lane: string; breakeven: numb
   const result = o.result as { breakeven_rate_usd_mt_at_target_tce?: { rate?: number } } | undefined;
   const route = o.route as { load?: string; disch?: string } | undefined;
   if (result?.breakeven_rate_usd_mt_at_target_tce?.rate && route?.load && route?.disch) {
-    const lr = resolveRegion(route.load);
-    const dr = resolveRegion(route.disch);
+    const lr = toRegion(route.load);
+    const dr = toRegion(route.disch);
     if (!lr || !dr) return null;
     return { lane: `${lr}→${dr}`, breakeven: result.breakeven_rate_usd_mt_at_target_tce.rate };
   }
@@ -58,8 +76,8 @@ export function realizedOf(f: {
   terms: { load_port?: string | null; disch_port?: string | null } | null;
 }): { lane: string; realized: number } | null {
   if (f.rate?.unit !== "usd_per_mt" || typeof f.rate.value !== "number") return null;
-  const lr = resolveRegion(f.terms?.load_port);
-  const dr = resolveRegion(f.terms?.disch_port);
+  const lr = toRegion(f.terms?.load_port);
+  const dr = toRegion(f.terms?.disch_port);
   if (!lr || !dr) return null;
   return { lane: `${lr}→${dr}`, realized: f.rate.value };
 }
