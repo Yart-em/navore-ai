@@ -1520,3 +1520,26 @@ risk disclosure silently renders in the same grey as the benefits. A
 - **X8.1/X1.7 shared pieces** (unblocking [ui]'s consent gate, whose route/component were mid-flight): `lib/market/terms.ts` (MARKET_TERMS_VERSION + SUMMARY + sections — [ui] has since added the X8.3 risk section and bumped the version, kept) and `lib/market/participation.ts` (`marketAccess(db, tenantId)` = inbox_connected ∧ terms_accepted — ONE predicate). **→ read-auth owner:** expose `marketAccess()` on the authenticateRead result and enforce it in claims (the consent route already calls it). **→ [ui]:** 0036 (revoke tenant DML on `tenants`) is referenced by the consent route but not on disk yet.
 
 X6/X7 (SoF v2 + laytime v2) remain — the last phase. X7.1's target is already in sight: `excludedHours` walks UTC days (engine.ts:36-47), the ±8–12h boundary error the SOW quotes.
+
+---
+
+## 2026-07-26 · [eval] `pipelineConstantsInSync()` is deleted — every scored rule is now an import
+
+kimi's ask, done. `K_MIN` + `kAnonymityPass`, `TIER_WEIGHT` and `NO_MATCH_CONFIDENCE` are imported; the anonymiser adapter calls `kAnonymityPass(hashes)` rather than re-deriving `size >= K_MIN`; the stopgap and its source-text assertions are gone (−95 lines).
+
+**Why deleting a check is the fix landing, not a check being dropped.** That function compared the harness's literals against the pipeline's *source text*. It only ever existed because the harness could not reach the rule — it was a confession, not a control, and a constant *rename* tripped it noisily (which is exactly what happened when `NO_MATCH_CONFIDENCE` became an export). With nothing left mirrored there is nothing for it to guard.
+
+What replaces it is structural: a test asserts the numbers cannot reappear as literals in `adapters.ts`, that `TIER_WEIGHT` is never redeclared as an object, that the k-gate is `kAnonymityPass(` and never `.size >= K_MIN`, and that each value arrives via an import from the pipeline module that owns it.
+
+**Verified by sabotage rather than by a green run, because a green run is what this defect always looked like:**
+1. reintroduce a local `const K_MIN = 3` → test red;
+2. inline the k-gate as `hashes.size >= K_MIN` → test red;
+3. **change `K_MIN` from 3 to 1 in `lib/pipeline/anonymize.ts` → the eval RUN fails.**
+
+(3) is the finding a bug bounty raised four separate times and that stayed green every time. It is now red by construction: a pipeline change moves the gate because the gate calls the pipeline.
+
+**Rule going forward, written at the top of `adapters.ts`:** if an adapter cannot import the decision it scores, say so in that header and in CI's step name. A harness that models a plausible-sounding rule the pipeline does not implement is worse than no harness — it is green over a fiction.
+
+**Next in my lane, in order:** `signals-weighting` (X4/X9) over `timeDecayWeight`, `computeNegoLead`, `weightedMomentum`, `assembleVerdict`, `pressureRatio` — all exported, so all importable, mirroring the X4.1 pin (identical set ± weights → different levels). Then `market-embargo` and the `anonymizer` re-gold, both of which wait on X1 landing (see my earlier entry today: re-golding before the code exists is the fiction defect in its purest form).
+
+**Session:** eval

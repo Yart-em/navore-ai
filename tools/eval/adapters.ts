@@ -11,37 +11,40 @@
  *   - LLM tasks run against a replay adapter in CI, and against a live model
  *     adapter when a key is present.
  *
- * ⚠ READ THIS BEFORE TRUSTING A GREEN RUN.
+ * ⚠ THE RULE THIS FILE EXISTS TO ENFORCE.
  *
- * WHAT IS THE SHIPPED IMPLEMENTATION (imported, so a pipeline change moves this
- * gate): `noisyOr`, `dwtBucket`, `contributorHashHex`, `extractText`,
- * `chunkText`, `mergeFacts`, and — since kimi exported them on 2026-07-26
- * (7ebb341) — `aliasMergeDecision` and `publicationDecision`, the two rules that
- * actually decide whether two vessels merge and whether an observation reaches
- * the shared plane. Both are now CALLED here, not re-implemented.
+ * **Nothing here re-implements a pipeline decision. Every scored rule is an
+ * import.** `noisyOr`, `dwtBucket`, `contributorHashHex`, `extractText`,
+ * `chunkText`, `mergeFacts`, `aliasMergeDecision`, `publicationDecision`,
+ * `kAnonymityPass`, `NO_MATCH_CONFIDENCE`, `TIER_WEIGHT`, `K_MIN` — all called
+ * or re-exported, never copied. A pipeline change therefore moves this gate by
+ * construction rather than by anyone remembering to update a mirror.
  *
- * WHAT IS STILL A COPY, and therefore what a green run does NOT prove:
- *   - the k-anonymity gate (`contributors.size >= K_MIN`, anonymize.ts:255);
- *     K_MIN is an unexported module constant.
- *   - the source-tier weights feeding noisyOr (resolve.ts:57).
- *   - (the no-registry-match floor left this list on 2026-07-26: kimi exported
- *     `NO_MATCH_CONFIDENCE`, so it is imported now, not copied.)
- * `pipelineConstantsInSync()` at the bottom asserts each of those literals
- * against the pipeline SOURCE TEXT, so a value change goes red. A rename goes
- * red too (noisily, which is correct: it is a copy that has lost its anchor).
+ * That was not true until 2026-07-26, and the cost is worth remembering. A bug
+ * bounty sabotaged `K_MIN = 1` and the DWT tolerance to 9.9 IN THE PIPELINE and
+ * this harness stayed green, because the two decisions that mattered lived
+ * inside unexported async DB functions and the adapters mirrored them. The
+ * stopgap was `pipelineConstantsInSync()`, which asserted the harness's literals
+ * against the pipeline's SOURCE TEXT. It has been deleted: kimi exported the
+ * last three (`K_MIN` + `kAnonymityPass`, `TIER_WEIGHT`, `NO_MATCH_CONFIDENCE`),
+ * so there is no copy left for it to guard. A source-text assertion is a
+ * confession that the harness cannot reach the rule; deleting it is the fix
+ * landing, not the check being dropped.
  *
- * Why any of this matters (bug bounty, 2026-07-26): with the merge and
- * publication rules mirrored, sabotaging `K_MIN = 1` and the DWT tolerance to
- * 9.9 IN THE PIPELINE left this harness green. Two of those three holes are now
- * closed by construction rather than by assertion.
- *
- * Every reference adapter either calls the pipeline's function or cites the line
- * of resolve.ts / anonymize.ts it copies. If it can do neither, it does not
- * belong here.
+ * **If you add an adapter that cannot import the decision it scores, say so in
+ * a comment here and in CI's step name.** A harness that models a plausible
+ * rule the pipeline does not implement is worse than no harness — it is green
+ * over a fiction, and this file shipped that four separate times.
  */
-import { NO_MATCH_CONFIDENCE, aliasMergeDecision, noisyOr } from "../../lib/pipeline/resolve";
+import { NO_MATCH_CONFIDENCE, TIER_WEIGHT, aliasMergeDecision, noisyOr } from "../../lib/pipeline/resolve";
 import { chunkText, extractFactsFromText, extractText, mergeFacts } from "../../lib/pipeline/extract";
-import { dwtBucket, contributorHashHex, publicationDecision } from "../../lib/pipeline/anonymize";
+import {
+  K_MIN,
+  contributorHashHex,
+  dwtBucket,
+  kAnonymityPass,
+  publicationDecision,
+} from "../../lib/pipeline/anonymize";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -120,8 +123,8 @@ export const resolutionAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
 
 /* ───────────────────────── fact corroboration ───────────────────────── */
 
-/** resolve.ts:31 — evidence weight by source tier, default tier 2 */
-export const TIER_WEIGHT: Record<number, number> = { 0: 0.4, 1: 1.0, 2: 0.7 };
+/** Re-exported for the golden sets; the values are the pipeline's. */
+export { TIER_WEIGHT };
 
 /**
  * Facet corroboration, as resolve.ts:331-337 computes it: rows are collapsed by
@@ -160,8 +163,8 @@ export const corroborationAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
 
 /* ──────────────────────────── anonymiser ──────────────────────────── */
 
-/** anonymize.ts:29 — unexported, so this remains a copy. */
-export const K_MIN = 3;
+/** Re-exported for the golden sets; the value is the pipeline's. */
+export { K_MIN };
 
 /**
  * Shared-plane publication.
@@ -203,7 +206,10 @@ export const anonymizerAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
     };
   }
 
-  const published = hashes.size >= K_MIN;
+  // kAnonymityPass is what writeSnapshot calls (anonymize.ts:264). Scoring
+  // `size >= K_MIN` here would be a copy of a one-line rule that is now
+  // importable — which is the whole defect this file kept shipping.
+  const published = kAnonymityPass(hashes);
   return {
     output: {
       is_published: published,
@@ -292,70 +298,6 @@ export const factMergeAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
  * ugly on purpose — a source-text assertion is the weakest form of coupling,
  * and it should be deleted the moment the decisions are exported properly.
  */
-export interface ConstantDrift {
-  name: string;
-  file: string;
-  harness: string;
-  pipeline: string | null;
-  agrees: boolean;
-}
-
-export function pipelineConstantsInSync(): ConstantDrift[] {
-  // require() rather than import: this runs in tests and the CLI, never in the
-  // Next build, and it must read the file as text rather than as a module.
-  const { readFileSync } = require("fs") as typeof import("fs");
-  const { join } = require("path") as typeof import("path");
-  const read = (rel: string) => readFileSync(join(__dirname, "../../lib/pipeline", rel), "utf8");
-  const resolve = read("resolve.ts");
-  const anonymize = read("anonymize.ts");
-
-  const grab = (src: string, re: RegExp): string | null => {
-    const m = re.exec(src);
-    return m ? m[1] : null;
-  };
-
-  // MERGE_CONFIDENCE, DWT_REQUIRED_CONFIDENCE and DWT_TOLERANCE used to be
-  // checked here. They are gone because `aliasMergeDecision` is now imported —
-  // there is no copy left to drift. Only genuine copies belong in this list; an
-  // entry for an imported value would be theatre.
-  const numeric = [
-    {
-      name: "K_MIN",
-      file: "anonymize.ts",
-      harness: String(K_MIN),
-      pipeline: grab(anonymize, /const\s+K_MIN\s*=\s*(\d+)/),
-    },
-  ].map((d) => ({ ...d, agrees: d.pipeline !== null && Number(d.pipeline) === Number(d.harness) }));
-
-  // TIER_WEIGHT is a record, not a scalar: a weight change silently rescales
-  // every corroborated confidence, so it needs its own comparison. Compare the
-  // parsed NUMBERS, not the text — `1.0` and `1` are the same weight, and a
-  // textual compare would cry wolf on a reformat.
-  const weightsSrc = grab(resolve, /const\s+TIER_WEIGHT[^=]*=\s*\{([^}]*)\}/);
-  const parsePairs = (s: string): string => {
-    const out: string[] = [];
-    for (const [, k, v] of s.matchAll(/(-?\d+)\s*:\s*(-?[\d.]+)/g)) {
-      out.push(`${Number(k)}:${Number(v)}`);
-    }
-    return out.sort().join(",");
-  };
-  const harnessWeights = parsePairs(
-    Object.entries(TIER_WEIGHT).map(([k, v]) => `${k}:${v}`).join(","),
-  );
-  const pipelineWeights = weightsSrc === null ? null : parsePairs(weightsSrc);
-  return [
-    ...numeric,
-    {
-      name: "TIER_WEIGHT",
-      file: "resolve.ts",
-      harness: harnessWeights,
-      pipeline: pipelineWeights,
-      // An unparseable or empty match is drift, not agreement: the anchor is gone.
-      agrees: pipelineWeights !== null && pipelineWeights !== "" && pipelineWeights === harnessWeights,
-    },
-  ];
-}
-
 /* ─────────────────────── live extraction (drift canary) ─────────────────── */
 
 /**

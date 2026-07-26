@@ -24,7 +24,7 @@ import {
 import { dedupeKey, fingerprintSet, gatingCases, loadSet, validateSet } from "../tools/eval/loader";
 import { SCORERS } from "../tools/eval/scorers";
 import { aggregate, canaryTokenLeak, gate, PRODUCTION_MIN_CASES } from "../tools/eval/aggregate";
-import { anonymizerAdapter, brokenAdapter, corroborationAdapter, pipelineConstantsInSync, replayAdapter, resolutionAdapter } from "../tools/eval/adapters";
+import { anonymizerAdapter, brokenAdapter, corroborationAdapter, replayAdapter, resolutionAdapter } from "../tools/eval/adapters";
 import { runTask } from "../tools/eval/run";
 import type { AdapterOutput, GoldenCase, GoldenSet } from "../tools/eval/types";
 
@@ -867,25 +867,46 @@ test("a tenant-scoped case never carries its content into a CI artifact", async 
   rmSync(res.artifact, { force: true });
 });
 
-test("the constants this harness duplicates still match the pipeline", () => {
-  // A bug bounty demonstrated the consequence of mirroring: K_MIN=1 and a 9.9
-  // DWT tolerance in the PIPELINE left this harness green. The alias-merge and
-  // publication rules stopped being mirrors when kimi exported
-  // `aliasMergeDecision` / `publicationDecision` (7ebb341) — the adapters call
-  // them now, so their constants left this list. What remains is what is still
-  // genuinely copied, and this source-text assertion is what closes that hole.
-  const drift = pipelineConstantsInSync();
-  assert.deepEqual(
-    drift.map((d) => d.name).sort(),
-    ["K_MIN", "TIER_WEIGHT"],
-    "the copied-constant list changed — add the check, or delete the entry only because the value is now imported",
-  );
-  for (const d of drift) {
-    assert.ok(
-      d.agrees,
-      `${d.name} drifted: harness has ${d.harness}, ${d.file} has ${d.pipeline ?? "(not found)"}. ` +
-        `Either the pipeline rule changed and the harness is now scoring a fiction, or the constant was renamed.`,
+test("no adapter re-implements a pipeline rule — every scored decision is imported", () => {
+  /*
+   * This replaces `pipelineConstantsInSync()`, deleted once kimi exported the
+   * last three mirrored values. That check compared the harness's literals
+   * against the pipeline's SOURCE TEXT — a confession that the harness could
+   * not reach the rule. Now it can, so the check to keep is the structural one:
+   * the numbers must not reappear as literals here.
+   *
+   * The failure this prevents is the file's own history, four times over: a bug
+   * bounty sabotaged K_MIN and the DWT tolerance IN THE PIPELINE and the gate
+   * stayed green, because the adapters scored copies.
+   */
+  const src = readFileSync(new URL("../tools/eval/adapters.ts", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("*/") + 2); // skip the header, which discusses them
+
+  for (const [name, literal] of [
+    ["K_MIN", "3"],
+    ["MERGE_CONFIDENCE", "0.9"],
+    ["DWT_REQUIRED_CONFIDENCE", "0.85"],
+    ["DWT_TOLERANCE", "0.1"],
+    ["NO_MATCH_CONFIDENCE", "0.5"],
+  ] as const) {
+    assert.doesNotMatch(
+      body,
+      new RegExp(`(const|let)\\s+${name}\\s*(:[^=]+)?=\\s*${literal}`),
+      `${name} must be imported from the pipeline, not redeclared here`,
     );
+  }
+  // The tier weights as an object literal are the same hazard in another shape.
+  assert.doesNotMatch(body, /TIER_WEIGHT[^=]*=\s*\{/, "TIER_WEIGHT must be imported");
+  // And the k-gate must be the shipped predicate, not an inline comparison.
+  assert.match(body, /kAnonymityPass\(/);
+  assert.doesNotMatch(body, /\.size\s*>=\s*K_MIN/, "call kAnonymityPass, do not re-derive it");
+
+  // Every pipeline value the adapters use arrives by import.
+  for (const name of ["K_MIN", "kAnonymityPass", "publicationDecision"]) {
+    assert.match(src, new RegExp(`import \\{[^}]*${name}[^}]*\\} from "\\.\\./\\.\\./lib/pipeline/anonymize"`, "s"), name);
+  }
+  for (const name of ["NO_MATCH_CONFIDENCE", "TIER_WEIGHT", "aliasMergeDecision", "noisyOr"]) {
+    assert.match(src, new RegExp(`import \\{[^}]*${name}[^}]*\\} from "\\.\\./\\.\\./lib/pipeline/resolve"`), name);
   }
 });
 
