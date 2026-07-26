@@ -40,6 +40,14 @@ export interface CPTerms {
   demurrage_per_day?: number;
   /** Despatch rate, $ per day (prorated per hour). */
   despatch_per_day?: number;
+  /**
+   * ISO alpha-2 country of the call — exact-calendar holidays (v2). On
+   * SHEX-family bases, curated FIXED national holidays in the window also
+   * deduct (holidays-2026.1). Movable feasts are never approximated.
+   */
+  port_country?: string;
+  /** Desk-entered holidays, ISO dates ("2026-04-03") — the movable-feast lane. */
+  custom_holidays?: string[];
 }
 
 export type SoFEventType =

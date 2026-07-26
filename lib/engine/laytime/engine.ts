@@ -12,6 +12,7 @@
  */
 
 import { LaytimeError } from "./types";
+import { basisExcludesHolidays, isHoliday } from "./holidays";
 import type { Interruption, LaytimeInput, LaytimeResult, RateBasis, SoFEvent } from "./types";
 
 const HOUR = 3600_000;
@@ -23,24 +24,32 @@ function parseTs(at: string, what: string): number {
 }
 
 /** Hours between a and b (b > a) that fall in the basis's EXCLUDED periods. */
-function excludedHours(fromMs: number, toMs: number, basis: RateBasis): number {
+function excludedHours(
+  fromMs: number,
+  toMs: number,
+  basis: RateBasis,
+  terms?: { port_country?: string; custom_holidays?: string[] },
+): number {
   if (basis === "shinc" || basis === "fhinc") return 0;
   let excluded = 0;
+  const withHolidays = basisExcludesHolidays(basis) && (terms?.port_country != null || (terms?.custom_holidays?.length ?? 0) > 0);
   // walk day by day (UTC): Saturday=6, Sunday=0, Friday=5
   for (let t = fromMs; t < toMs; ) {
     const dayStart = new Date(t);
     dayStart.setUTCHours(0, 0, 0, 0);
-    const nextDay = dayStart.getTime() + 24 * HOUR;
+    const dayStartMs = dayStart.getTime();
+    const nextDay = dayStartMs + 24 * HOUR;
     const segEnd = Math.min(nextDay, toMs);
     const dow = dayStart.getUTCDay();
-    if (basis === "shex" && (dow === 6 || dow === 0)) {
+    const holiday = withHolidays && isHoliday(dayStartMs, terms?.port_country, terms?.custom_holidays);
+    if (basis === "shex" && (dow === 6 || dow === 0 || holiday)) {
       excluded += segEnd - t;
-    } else if (basis === "shexfs" && (dow === 5 || dow === 6)) {
+    } else if (basis === "shexfs" && (dow === 5 || dow === 6 || holiday)) {
       excluded += segEnd - t;
-    } else if (basis === "satpm" && (dow === 6 || dow === 0)) {
+    } else if (basis === "satpm" && (dow === 6 || dow === 0 || holiday)) {
       // excluded from Saturday 12:00 through Monday 00:00
       const fromH = dow === 6 ? 12 : 0;
-      const exStart = Math.max(t, dayStart.getTime() + fromH * HOUR);
+      const exStart = Math.max(t, dayStartMs + fromH * HOUR);
       if (exStart < segEnd) excluded += segEnd - exStart;
     }
     t = segEnd;
@@ -102,7 +111,7 @@ export function computeLaytime(input: LaytimeInput): LaytimeResult {
 
   // --- used time (deductions determine WHEN demurrage starts)
   const elapsedH = (end - start) / HOUR;
-  const excludedH = excludedHours(start, end, terms.basis);
+  const excludedH = excludedHours(start, end, terms.basis, terms);
   let interruptionH = 0;
   const deducted: { from: number; to: number }[] = [];
   for (const w of interruptions) {
@@ -128,7 +137,7 @@ export function computeLaytime(input: LaytimeInput): LaytimeResult {
       // counting time is exhausted, EVERY hour counts — no further basis
       // exclusions or interruption deductions.
       const counting = (t1: number): number => {
-        let h = (t1 - start) / HOUR - excludedHours(start, t1, terms.basis);
+        let h = (t1 - start) / HOUR - excludedHours(start, t1, terms.basis, terms);
         for (const d of deducted) h -= overlap(start, t1, d.from, d.to) / HOUR;
         return h;
       };
