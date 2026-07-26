@@ -85,13 +85,15 @@ export async function POST(req: NextRequest) {
 
   const db = supabaseAdmin();
   try {
-    // Idempotent and NON-overwriting: the first acceptance is the one that
-    // counts. Re-POSTing must not quietly move the timestamp — that date is
-    // the answer to "when did this firm agree to contribute", and a value that
-    // drifts every time someone reloads the page answers nothing.
+    // Idempotent and NON-overwriting WITHIN a version: the first acceptance of
+    // THIS text is the one that counts. A version bump is not a quiet update —
+    // consent is to a specific document, and the gate (0039) requires the
+    // version on the tenant to match the current one, so a superseded
+    // acceptance must be re-recordable (new timestamp + new version + a fresh
+    // audit row), never silently grandfathered.
     const { data: existing } = await db
-      .from("tenants").select("market_terms_accepted_at").eq("id", auth.tenantId).maybeSingle();
-    if (existing?.market_terms_accepted_at) {
+      .from("tenants").select("market_terms_accepted_at, market_terms_version").eq("id", auth.tenantId).maybeSingle();
+    if (existing?.market_terms_accepted_at && existing.market_terms_version === MARKET_TERMS_VERSION) {
       return NextResponse.json({
         status: "ok", accepted_at: existing.market_terms_accepted_at, already: true,
       });
@@ -99,23 +101,26 @@ export async function POST(req: NextRequest) {
 
     const acceptedAt = new Date().toISOString();
     const { error } = await db
-      .from("tenants").update({ market_terms_accepted_at: acceptedAt }).eq("id", auth.tenantId);
+      .from("tenants")
+      .update({ market_terms_accepted_at: acceptedAt, market_terms_version: MARKET_TERMS_VERSION })
+      .eq("id", auth.tenantId);
     if (error) throw new Error(error.message);
 
     // Audited even if the append fails: the acceptance is committed, so a 500
     // here would tell an owner they had not signed when they had.
     let audited = true;
     try {
-      await appendAuditLog(db, "market:consent_accepted", {
+      await appendAuditLog(db, existing?.market_terms_accepted_at ? "market:consent_renewed" : "market:consent_accepted", {
         tenant_id: auth.tenantId, actor: userId,
         terms_version: MARKET_TERMS_VERSION, accepted_at: acceptedAt,
+        previous_version: existing?.market_terms_version ?? null,
       });
     } catch (auditErr) {
       audited = false;
       console.error(`[market:consent] AUDIT APPEND FAILED tenant=${auth.tenantId}`, auditErr);
     }
 
-    return NextResponse.json({ status: "ok", accepted_at: acceptedAt, audited });
+    return NextResponse.json({ status: "ok", accepted_at: acceptedAt, audited, renewed: !!existing?.market_terms_accepted_at });
   } catch (e) {
     console.error(`[market:consent] tenant=${auth.tenantId}`, e);
     return NextResponse.json({ error: "acceptance could not be recorded — it has been logged for support" }, { status: 500 });

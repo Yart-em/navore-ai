@@ -8,7 +8,8 @@ alter table ports add column if not exists tz_name text;
 
 -- Curated zones for the ports the beachhead lanes actually call (IANA names).
 -- Extend as lanes grow — a wrong zone is worse than none (none throws loudly).
-update ports set tz_name = 'Europe/Amsterdam' where unlocode in ('NLRTM', 'NLAMS', 'NLANR');
+update ports set tz_name = 'Europe/Amsterdam' where unlocode in ('NLRTM', 'NLAMS');
+update ports set tz_name = 'Europe/Brussels' where unlocode in ('BEANR');
 update ports set tz_name = 'Europe/London'    where unlocode in ('GBLGP', 'GBFXT', 'GBIMM');
 update ports set tz_name = 'Europe/Berlin'    where unlocode in ('DEHAM', 'DEBRV');
 update ports set tz_name = 'Europe/Paris'     where unlocode in ('FRLEH', 'FRDKK');
@@ -32,7 +33,7 @@ update ports set tz_name = 'Asia/Shanghai'    where unlocode in ('CNSHA', 'CNNGB
 update ports set tz_name = 'Asia/Tokyo'       where unlocode in ('JPYOK', 'JPKOB', 'JPCHB');
 update ports set tz_name = 'Asia/Seoul'       where unlocode in ('KRPUS', 'KRINC');
 update ports set tz_name = 'Asia/Jakarta'     where unlocode in ('IDJKT', 'IDSUB');
-update ports set tz_name = 'Asia/Ho_Chi_Minh_City' where unlocode in ('VNSGN', 'VNHPH');
+update ports set tz_name = 'Asia/Ho_Chi_Minh' where unlocode in ('VNSGN', 'VNHPH', 'VNVUT');
 update ports set tz_name = 'Australia/Sydney' where unlocode in ('AUSYD', 'AUNTL');
 update ports set tz_name = 'Australia/Perth'  where unlocode in ('AUFRE', 'AUKWI', 'AUDAM');
 update ports set tz_name = 'America/Sao_Paulo' where unlocode in ('BRSSZ', 'BRRIO', 'BRPNG', 'BRRIG', 'BRSUA', 'BRITQ');
@@ -52,8 +53,20 @@ update ports set tz_name = 'Africa/Cairo'     where unlocode in ('EGALY', 'EGSUZ
 update ports set tz_name = 'Africa/Casablanca' where unlocode in ('MACAS');
 update ports set tz_name = 'Africa/Algiers'   where unlocode in ('DZALG');
 update ports set tz_name = 'Africa/Lagos'     where unlocode in ('NGLOS', 'NGPHC');
-update ports set tz_name = 'Africa/Johannesburg' where unlocode in ('ZACPT', 'ZADUR', 'ZARBA');
-update ports set tz_name = 'Africa/Dar_es_Salaam' where unlocode in ('TZDAR', 'TZMOM');
+update ports set tz_name = 'Africa/Johannesburg' where unlocode in ('ZACPT', 'ZADUR', 'ZARCB');
+update ports set tz_name = 'Africa/Dar_es_Salaam' where unlocode in ('TZDAR');
+update ports set tz_name = 'Africa/Nairobi' where unlocode in ('KEMBA');
+
+-- Black Sea basin + MEG (the 0009 beachhead lanes call these; unzoned would
+-- throw on first wall-basis use — fail-closed, but the lane dies anyway)
+update ports set tz_name = 'Europe/Moscow' where unlocode in ('RUROV', 'RUNVS');
+update ports set tz_name = 'Europe/Kiev' where unlocode in ('UAODS', 'UAYUZ');
+update ports set tz_name = 'Europe/Sofia' where unlocode in ('BGVAR');
+update ports set tz_name = 'Europe/Bucharest' where unlocode in ('ROCND');
+update ports set tz_name = 'Asia/Dubai' where unlocode in ('AERUW');
+update ports set tz_name = 'Asia/Riyadh' where unlocode in ('SADMM', 'SAJED', 'SAJUB', 'SAYNB');
+update ports set tz_name = 'Asia/Baghdad' where unlocode in ('IQUQR');
+update ports set tz_name = 'Asia/Kolkata' where unlocode in ('INMAA');
 
 comment on column ports.tz_name is
   'IANA zone for port-local laytime calendars (X7.1). NULL = unzoned: wall '

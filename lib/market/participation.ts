@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { MARKET_TERMS_VERSION } from "@/lib/market/terms";
 
 /**
  * The market-plane access predicate (Market-Execution-SOW X1.7 give-to-get +
@@ -23,9 +24,12 @@ export async function marketAccess(
 ): Promise<MarketAccess> {
   const [{ count: inboxes }, { data: tenant }] = await Promise.all([
     db.from("channel_accounts").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).eq("status", "active"),
-    db.from("tenants").select("market_terms_accepted_at").eq("id", tenantId).maybeSingle(),
+    db.from("tenants").select("market_terms_accepted_at, market_terms_version").eq("id", tenantId).maybeSingle(),
   ]);
   const inbox_connected = (inboxes ?? 0) > 0;
-  const terms_accepted = tenant?.market_terms_accepted_at != null;
+  // Consent is version-pinned at acceptance (0039), so it is version-pinned
+  // at access: a superseded acceptance closes the gate until re-consent.
+  const terms_accepted =
+    tenant?.market_terms_accepted_at != null && tenant.market_terms_version === MARKET_TERMS_VERSION;
   return { inbox_connected, terms_accepted, allowed: inbox_connected && terms_accepted };
 }

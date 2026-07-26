@@ -121,6 +121,25 @@ test("no ON CONFLICT without an explicit column target (42P10 class)", () => {
   assert.deepEqual(problems, []);
 });
 
+test("IANA zones in port-tz migrations are real (the Asia/Ho_Chi_Minh_City class)", () => {
+  // A zone string that does not exist in the tzdb is worse than none: it
+  // throws LaytimeError on first wall-basis use at that port. Validate every
+  // zone literal in update statements against Intl — deterministic in CI.
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    if (!/port_tz|tz_name/.test(sql)) continue;
+    for (const m of sql.matchAll(/set\s+tz_name\s*=\s*'([^']+)'/gi)) {
+      const zone = m[1];
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: zone });
+      } catch {
+        problems.push(`${file}: "${zone}" is not an IANA timezone`);
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
 test("post-0006 migrations are idempotent (the apply-file era)", () => {
   // 0001–0006 are applied history; from 0007 onward every DDL must survive a
   // re-run, because the consolidated apply file wraps them in one transaction.
