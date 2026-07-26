@@ -169,16 +169,31 @@ export async function PATCH(req: NextRequest) {
     // audit entry would leave two writers disagreeing, and the entry is the
     // part a charterparty dispute actually asks for.
     const linked = (data.linked_refs ?? {}) as Record<string, unknown>;
+    // ONLY WHAT THE RELEASE WORKER ACTUALLY READS.
+    //
+    // `lib/market/release.ts` filters on `private` for `evidence`, `fixtures`
+    // and `negotiations` (via negotiation_rounds). `cargo_orders.private` is
+    // read nowhere, so flagging it withheld nothing while the response listed
+    // it as covered — a checkbox that changes nothing, which this migration's
+    // own header calls worse than absent.
+    //
+    // `evidence` is the source for the tonnage and cargo tiers, and those
+    // release IMMEDIATELY on corroboration — the shortest fuse of the whole
+    // ladder, and the one that was not being flagged at all.
     const REF_TABLES: [string, string][] = [
       ["negotiation_id", "negotiations"],
-      ["cargo_order_id", "cargo_orders"],
       ["fixture_id", "fixtures"],
+      ["evidence_id", "evidence"],
     ];
     const cascaded: string[] = [];
     const cascadeWarnings: string[] = [];
     for (const [key, table] of REF_TABLES) {
       const id = linked[key];
-      if (typeof id !== "string" || !UUID_RE.test(id)) continue;
+      if (typeof id !== "string") continue;
+      if (!UUID_RE.test(id)) {
+        cascadeWarnings.push(`linked_refs.${key} is not a uuid — nothing was marked for it`);
+        continue;
+      }
       const { error: markErr } = await supabaseAdmin()
         .from(table).update({ private: true })
         .eq("id", id).eq("tenant_id", auth.tenantId);
@@ -213,7 +228,9 @@ export async function PATCH(req: NextRequest) {
         "It does NOT retract anything already released — firm negotiation data is on a " +
         "3-hour ladder and fixtures on 12 hours, so the flag has to precede them. " +
         "The THREAD flag is one-way; an individual row can still be un-marked via " +
-        "POST /api/market/private while it is unreleased." +
+        "POST /api/market/private while it is unreleased. Evidence rows reach the " +
+        "market on IMMEDIATE release, so a thread whose evidence is not linked here " +
+        "is not fully covered — mark those directly." +
         (cascaded.length === 0
           ? " This thread has no linked deal rows yet, and anything linked later inherits " +
             "nothing automatically — mark it again after linking."

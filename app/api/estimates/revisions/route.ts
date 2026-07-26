@@ -386,6 +386,15 @@ async function confirmRevision(
   const classified = (Array.isArray(owned.edited_fields) ? owned.edited_fields : []) as ClassifiedEdit[];
   const teachable = teachableEdits(classified, true);
 
+  // RE-READ AFTER THE WRITE, and let that decide.
+  //
+  // The guard only covered the not-yet-confirmed branch, so on an
+  // already-confirmed row the update was skipped entirely and a concurrent
+  // retract — which sets `retracted_at` AND deletes this revision's corrections
+  // — was followed by the confirm re-inserting them onto a retracted revision,
+  // permanently, because a second retract 409s. The insert is outside any
+  // transaction either way, so the decision has to be made from the row's state
+  // AFTER the write, not from the state read before it.
   if (!owned.confirmed) {
     // THE UPDATE HAS TO REPORT WHETHER IT APPLIED. A zero-row update is not an
     // error, so without reading the result a confirm that lost a race to a
@@ -414,9 +423,25 @@ async function confirmRevision(
   }
 
   // The teachable record is written HERE, on confirmation, because that is when
-  // the desk asserts it. Keyed by revision so a re-confirm cannot double-write
-  // and a retraction can withdraw exactly this set.
+  // the desk asserts it. Keyed by revision so a retraction can withdraw exactly
+  // this set.
   const warnings: string[] = [];
+
+  const { data: after, error: afterErr } = await supabaseAdmin()
+    .from("estimate_revisions")
+    .select("confirmed, retracted_at")
+    .eq("id", revisionId).eq("tenant_id", auth.tenantId).maybeSingle();
+  if (afterErr) return NextResponse.json(...asSurfaced(afterErr));
+  if (!after || after.retracted_at || !after.confirmed) {
+    return NextResponse.json(
+      {
+        error: "revision was retracted before this confirmation completed — nothing was taught",
+        retryable: false,
+      },
+      { status: 409 },
+    );
+  }
+
   if (teachable.length > 0) {
     const target = `estimate_revision:${revisionId}`;
     const { count, error: readErr } = await supabaseAdmin()

@@ -328,7 +328,11 @@ test("a field known only by its SECTION is classified but not trusted", () => {
   // "confirm on the card" safety net dead code, exactly where it was needed
   // most: an unlisted field was classified with full confidence off nothing but
   // the section it sits in.
-  for (const field of ["t.opexOwner", "t.acHire", "e.uplift", "flags.b"]) {
+  // Genuinely unlisted leaves. `t.opexOwner`, `t.acHire` and `e.uplift` used to
+  // be here and were a pure OMISSION from the field sets rather than a
+  // judgement — nine of thirteen hire-terms leaves fell back to their section
+  // and could never teach. They are listed now; the net is for what comes next.
+  for (const field of ["t.someNewTerm", "v.newSpec", "e.futureLevy", "flags.b"]) {
     const c = classifyEdit({ field, from: 1, to: 2 });
     assert.equal(c.confident, false, `${field} was trusted on a section guess`);
     assert.match(c.reason, /Confirm on the card/);
@@ -372,4 +376,22 @@ test("a whole section is a guess, however the diff reached it", () => {
   for (const field of ["v.dwt", "b.pFo", "x.canal", "bunker_price_usd"]) {
     assert.equal(classifyEdit({ field, from: 1, to: 2 }).confident, true, field);
   }
+});
+
+test("the hire-terms and emissions leaves teach again", () => {
+  // Nine of thirteen HireTerms leaves and four of six Emissions leaves were
+  // absent from the field sets, so they fell back to their section and could
+  // never teach — a pure omission. The traded ones stay in MARKET.
+  for (const [field, want] of [
+    ["t.opexOwner", "source_correction"], ["t.cve", "source_correction"],
+    ["t.ilohc", "source_correction"], ["t.acHire", "source_correction"],
+    ["e.uplift", "source_correction"], ["e.ghgi", "source_correction"],
+    ["e.eua", "market_correction"], ["e.eurUsd", "market_correction"],
+    ["t.hire", "market_correction"], ["t.altTce", "market_correction"],
+  ] as const) {
+    const c = classifyEdit({ field, from: 1, to: 2 });
+    assert.equal(c.edit_class, want, field);
+    assert.equal(c.confident, true, `${field} must be able to teach`);
+  }
+  assert.deepEqual(overlappingFieldNames(), {}, "and the sets stay disjoint");
 });

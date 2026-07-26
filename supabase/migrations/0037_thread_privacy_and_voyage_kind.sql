@@ -51,4 +51,40 @@ create index if not exists chat_threads_private_idx
  * with the first about reversibility. So the thread carries the desk-facing
  * flag and the route delegates each linked row to the audited path — one code
  * path writes those columns, and it is the one that leaves a record.
+ *
+ * The route marks `negotiations`, `fixtures` and `evidence`: exactly the three
+ * the release worker filters on. `cargo_orders.private` exists but is read
+ * nowhere, so setting it would withhold nothing while reporting that it had.
  */
+
+/**
+ * ONE-WAY, ENFORCED, not merely asserted in a comment.
+ *
+ * `chat_threads` is tenant-writable — 0010's policy is `FOR ALL` and no
+ * migration revokes DML — so a tenant JWT could PostgREST-update `private` back
+ * to false directly, past the route that refuses it. The column comment claimed
+ * "never un-private" while nothing stopped it, which is the shape of promise
+ * this codebase keeps finding: a rule stated where it cannot be enforced.
+ *
+ * Clearing it cannot recall what has already released, so the database refuses
+ * the write rather than letting a desk believe it undid something.
+ */
+create or replace function chat_threads_private_is_one_way()
+returns trigger
+language plpgsql
+as $$
+begin
+  if old.private and not new.private then
+    raise exception
+      'chat_threads.private cannot be cleared: releases already made cannot be recalled. '
+      'An individual unreleased row can still be un-marked via /api/market/private.'
+      using errcode = 'check_violation';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists chat_threads_private_one_way_trg on chat_threads;
+create trigger chat_threads_private_one_way_trg
+  before update of private on chat_threads
+  for each row execute function chat_threads_private_is_one_way();

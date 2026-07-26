@@ -141,7 +141,10 @@ const NOT_A_PORT = new Set([
   // and one weak piece of conservation evidence — recorded, not hidden.
   "CARGO", "GRAIN", "BASIS", "LADEN", "ABOUT", "TODAY", "TOTAL", "ALPHA", "BRAVO",
   "OWNER", "CHRTR", "VESSL", "STEEL", "COALS", "SUGAR", "WHEAT", "SCRAP",
-  "PROMT", "PROMPT", "SPOTS", "CLEAN", "DIRTY", "FIXED", "FIRM", "OFFER",
+  // Five characters only — the pattern is `[A-Z]{2}[A-Z]{3}`, so `FIRM` (4) and
+  // `PROMPT` (6) could never match and are gone. That was the exact mistake the
+  // previous pass claimed to be fixing.
+  "PROMT", "SPOTS", "CLEAN", "DIRTY", "FIXED", "OFFER",
   "DISCH", "LOADS", "RANGE", "OPTNS", "REDEL", "DELVY", "SUBJS", "TERMS",
   "RATES", "FRGHT", "DEMUR", "DESPT", "LAYCN", "SHIPS", "HOLDS", "GEARS",
 ]);
@@ -434,8 +437,22 @@ const HAY_TOKEN_RE = /[a-z0-9$%][a-z0-9.,'’-]*/g;
 function haystackTokens(parts: string[]): Set<string> {
   const out = new Set<string>();
   for (const part of parts) {
-    const seq: string[] = [];
-    for (const m of normalize(part).matchAll(HAY_TOKEN_RE)) {
+    const text = normalize(part);
+    let seq: string[] = [];
+    let prevEnd = 0;
+    for (const m of text.matchAll(HAY_TOKEN_RE)) {
+      const start = m.index ?? 0;
+      // PUNCTUATION BREAKS THE RUN. Separating the parts stopped one ITEM from
+      // running into the next, but inside a part a comma is just as much a
+      // boundary: "we can only work PACIFIC OCEAN, STAR PIONEER" recorded the
+      // pair `ocean star` and conserved a turn about a ship nobody listed —
+      // the same fabrication, one boundary narrower.
+      if (/[.,;:!?/|()[\]{}"]/.test(text.slice(prevEnd, start))) {
+        addAdjacency(out, seq);
+        seq = [];
+      }
+      prevEnd = start + m[0].length;
+
       const t = m[0].replace(/[.,'’-]+$/, "");
       if (!t) continue;
       out.add(t);
@@ -612,8 +629,6 @@ function fullyPreserved(sentence: string, set: Set<string>): boolean {
   return words.every((w) => set.has(w) || set.has(numKey(w)));
 }
 
-/** Contiguity check for multi-word phrases, against the joined haystack. */
-const phraseCache = new WeakMap<Set<string>, string>();
 /**
  * Is `phrase` present as a CONTIGUOUS run?
  *

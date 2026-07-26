@@ -155,6 +155,15 @@ begin
     alter table estimate_revisions
       add constraint estimate_revisions_source_ck check (source in ('ui_card', 'api', 'worker'));
   end if;
+  -- BACKFILL FIRST. `add constraint … check` VALIDATES EXISTING ROWS, and the
+  -- earlier POST wrote exactly `confirmed = true, confirmed_at = null` — so on
+  -- any database that already ran it, adding the check without this line fails
+  -- the whole migration. `created_at` is the honest stamp: it is when the row
+  -- was written, which for those rows is when it was confirmed.
+  update estimate_revisions
+     set confirmed_at = created_at
+   where confirmed and confirmed_at is null;
+
   -- The stamp invariant, enforced for INSERT as well as UPDATE. The trigger
   -- only sees updates, so without this a row could be born confirmed with no
   -- record of when — the state the trigger's own guard forbids, reached through

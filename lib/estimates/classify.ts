@@ -125,6 +125,16 @@ const SOURCE_FIELDS = new Set([
   "c.qty", "c.basis", "c.addcom", "c.brokerage", "c.ftax",
   "addcom", "brokerage", "ftax", "qty", "basis",
   "canal", "crewWar", "guards", "otherSec",
+  // Owner-side hire terms: read out of the recap, not observed in the market.
+  // These were simply absent, so nine of thirteen HireTerms leaves fell back to
+  // the section and could never teach — a pure omission, not a judgement.
+  "t.bonus", "t.acHire", "t.cve", "t.ilohc", "t.surveys", "t.insDay", "t.wxr",
+  "t.misc", "t.opexOwner",
+  "bonus", "acHire", "cve", "ilohc", "surveys", "insDay", "wxr", "opexOwner",
+  // Emissions inputs that are regulatory facts about the voyage, not prices.
+  // (`e.eua` and `e.eurUsd` are traded and stay in MARKET.)
+  "e.uplift", "e.ghgi", "e.ghgTarget", "e.fuelEuPool",
+  "uplift", "ghgi", "ghgTarget", "fuelEuPool",
 ]);
 
 /**

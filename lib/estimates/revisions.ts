@@ -274,6 +274,13 @@ export async function appendRevision(
     created_by: input.created_by ?? null,
     source: input.source ?? "ui_card",
     confirmed: input.confirmed === true,
+    // The stamp travels with the flag. The trigger requires it on UPDATE, but an
+    // INSERT bypasses that branch entirely — so a POST could write
+    // `confirmed = true, confirmed_at = NULL`, the "confirmation with no stamp"
+    // the trigger exists to forbid, created through the front door. `0025`'s
+    // CHECK now enforces the pair, which means omitting it here does not merely
+    // leave a gap, it makes `POST {confirmed:true}` fail outright.
+    confirmed_at: input.confirmed === true ? new Date().toISOString() : null,
   });
 
   return {
