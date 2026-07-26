@@ -17,9 +17,12 @@ export interface EvalStats {
   errors: string[];
 }
 
-/** Honest hit: realized inside the band, or miss. Never a shrug. */
+/** Honest hit: realized inside the band, or miss. Never a shrug. The tiny
+ * epsilon is a representational guard for binary doubles (|23.7−24.0| comes
+ * out 0.3000000000000007), NOT slack — it is ~1e-15 of the level's magnitude. */
 export function isHit(predictedLevel: number, band: number, realizedLevel: number): boolean {
-  return Math.abs(realizedLevel - predictedLevel) <= band;
+  const eps = Number.EPSILON * Math.max(1, Math.abs(predictedLevel), Math.abs(realizedLevel));
+  return Math.abs(realizedLevel - predictedLevel) <= band + eps;
 }
 
 const WINDOW_DAYS = 90;
