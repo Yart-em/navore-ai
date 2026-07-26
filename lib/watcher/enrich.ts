@@ -84,5 +84,7 @@ export function enrichProfile(fp: ProfileFootprint, ports: Map<string, PortInfo>
     lanes: fp.lanes.map((l) => ({ load: tokenRegion(l.load), disch: tokenRegion(l.disch) })),
     watchedPorts: fp.watchedPorts.map((p) => tokenName(p)).filter((p): p is string => !!p),
     activeInquiries: fp.activeInquiries.map((q) => ({ loadPort: tokenName(q.loadPort), dischPort: tokenName(q.dischPort) })),
+    // already basins — enrichment must not strip them (it would re-floor the tier)
+    inquiryRegions: fp.inquiryRegions,
   };
 }

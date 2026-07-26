@@ -117,7 +117,7 @@ test("enrichEvent gives cell moves their cell's lane basins", () => {
 // ---------- scoring, on ENRICHED events (the real seam) ----------
 
 const fp = (over: Partial<ProfileFootprint>): ProfileFootprint => ({
-  deskId: "d1", tenantId: "t1", lanes: [], watchedPorts: [], watchedCells: [], activeInquiries: [], ...over,
+  deskId: "d1", tenantId: "t1", lanes: [], watchedPorts: [], watchedCells: [], activeInquiries: [], inquiryRegions: [], ...over,
 });
 const alexCongestion = enrichEvent(
   detectPortContextChanges(pc({}), pc({ id: 2, congestion_days: 12, as_of: "2026-07-02T00:00:00Z" }))[0],
@@ -278,4 +278,41 @@ test("SEAM #2: F9 code-shaped profile reaches events after enrichProfile", () =>
   assert.equal(enriched.activeInquiries[0].loadPort, "Alexandria");
   // the Alexandria congestion event (enriched to name/Med) now scores as a hit
   assert.ok(relevance(alexCongestion, enriched) >= SEND_THRESHOLD, "code profile must reach the event post-enrich");
+});
+
+test("parseProfile reads F9's pre-resolved inquiry regions (load_region/disch_region)", () => {
+  const p = parseProfile({
+    desk_id: "d", tenant_id: "t",
+    lanes: [], watched_ports: [], watched_cells: [],
+    active_inquiries: [
+      { id: "q1", label: "BRSSZ→EGALY 50000mt", load_region: "ECSA", disch_region: "Med" },
+      { id: "q2", label: "no regions on this one" },
+      { id: "q3", load_region: "  ", disch_region: null }, // blank/null → nothing
+    ],
+  });
+  assert.deepEqual(p.inquiryRegions.sort(), ["ECSA", "Med"]);
+});
+
+test("pre-resolved inquiry basin alone reaches the 0.65 tier (no label parse needed)", () => {
+  // F9 row where ports never made it into structured form — only the regions.
+  // A Santos (ECSA) event must still reach this desk at the basin tier.
+  const santosCongestion = enrichEvent(
+    detectPortContextChanges(
+      pc({ port_unlocode: "BRSSZ" }),
+      pc({ id: 2, port_unlocode: "BRSSZ", congestion_days: 12, as_of: "2026-07-02T00:00:00Z" }),
+    )[0],
+    MAPS,
+  ); // Santos, region ECSA, magnitude 0.8
+  const desk = fp({ inquiryRegions: ["ECSA"] });
+  const s = relevance(santosCongestion, desk);
+  assert.ok(s >= SEND_THRESHOLD && s < 0.8, `basin tier must send (0.65 base), got ${s}`);
+});
+
+test("enrichProfile preserves inquiryRegions (the strip regression)", () => {
+  const raw = parseProfile({
+    desk_id: "d", tenant_id: "t", lanes: [], watched_ports: [], watched_cells: [],
+    active_inquiries: [{ id: "q1", load_region: "ECSA", disch_region: "Med" }],
+  });
+  const enriched = enrichProfile(raw, new Map());
+  assert.deepEqual(enriched.inquiryRegions.sort(), ["ECSA", "Med"]);
 });

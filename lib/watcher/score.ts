@@ -24,6 +24,9 @@ export interface ProfileFootprint {
   watchedCells: number[];
   /** active inquiries: port texts as the desk wrote them */
   activeInquiries: { loadPort: string | null; dischPort: string | null }[];
+  /** active inquiries: their BASINS, pre-resolved by the profile worker
+   *  (load_region/disch_region) — no label parse, no re-resolution. */
+  inquiryRegions: string[];
 }
 
 /** Split a "LOAD→DISCH" lane string into its two endpoints (either arrow form). */
@@ -65,10 +68,17 @@ export function parseProfile(row: {
     }
   }
   const inquiries: ProfileFootprint["activeInquiries"] = [];
+  const inquiryRegions = new Set<string>();
   if (Array.isArray(row.active_inquiries)) {
     for (const q of row.active_inquiries) {
       if (q && typeof q === "object") {
         const o = q as Record<string, unknown>;
+        // The profile worker pre-resolves the basins (load_region/disch_region)
+        // — read them, don't re-parse the label (the parse can go away).
+        for (const k of ["load_region", "disch_region"] as const) {
+          const r = o[k];
+          if (typeof r === "string" && r.trim()) inquiryRegions.add(r.trim());
+        }
         if (typeof o.load_port === "string" || typeof o.disch_port === "string") {
           inquiries.push({
             loadPort: typeof o.load_port === "string" ? o.load_port : null,
@@ -90,6 +100,7 @@ export function parseProfile(row: {
     watchedPorts: Array.isArray(row.watched_ports) ? row.watched_ports.filter((p): p is string => typeof p === "string") : [],
     watchedCells: Array.isArray(row.watched_cells) ? row.watched_cells.filter((c): c is number => typeof c === "number" && Number.isInteger(c)) : [],
     activeInquiries: inquiries,
+    inquiryRegions: [...inquiryRegions],
   };
 }
 
@@ -140,7 +151,9 @@ export function relevance(event: WatchEvent, fp: ProfileFootprint): number {
   else if (event.cellIds.some((c) => fp.watchedCells.includes(c))) base = 0.85;
   else if (fullLaneMatch(eventRegions, fp.lanes)) base = 0.8;
   else if (exactPortHit(event.portNames, fp.watchedPorts)) base = 0.75;
-  else if ([...basinsOf(inquiryPorts)].some((r) => eventRegions.has(r))) base = 0.65;
+  // basin tier: the profile worker's pre-resolved regions first (typed, no
+  // parse), with the raw-token re-resolution kept for rows that predate them
+  else if ([...fp.inquiryRegions, ...basinsOf(inquiryPorts)].some((r) => eventRegions.has(r))) base = 0.65;
 
   const mag = Number.isFinite(event.magnitude) ? Math.min(Math.max(event.magnitude, 0), 1) : 0;
   return Math.round(base * (0.6 + 0.4 * mag) * 1000) / 1000;

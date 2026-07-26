@@ -285,12 +285,24 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
       // proactive_updates(desk_id, event_key), so updating facts re-notifies
       // nobody; `ignoreDuplicates` was the freeze bug (bug-bounty MEDIUM).
       if (events.length) {
+        // X5.4 delivery contract: the F10 scorer reads port_names + regions
+        // off the ROW — empty on all three scores 0.05 forever (a detector
+        // that works perfectly and delivers nothing, found by [ui]).
+        // Resolve the voyage's ports to names + basins at construction.
+        const codes = [...new Set(events.flatMap((e) => e.ports))];
+        const { data: portRows, error: portErr } = codes.length
+          ? await db.from("ports").select("unlocode, name, region_id, regions(name)").in("unlocode", codes)
+          : { data: [], error: null };
+        if (portErr) stats.errors.push(`ports enrich voyage events: ${portErr.message}`);
+        const portName = new Map((portRows ?? []).map((p) => [p.unlocode, p.name as string]));
+        const portRegion = new Map((portRows ?? []).map((p) => [p.unlocode, ((p as { regions?: { name?: string } | null }).regions?.name ?? null) as string | null]));
+
         const rows = events.map((e) => ({
           event_key: e.eventKey,
           topic: e.topic,
           ports: e.ports,
-          port_names: [],
-          regions: [],
+          port_names: e.ports.map((c) => portName.get(c) ?? c), // unknown codes pass through loudly, never dropped
+          regions: [...new Set(e.ports.map((c) => portRegion.get(c)).filter((r): r is string => !!r))],
           cell_ids: e.cellIds,
           route_ids: e.routeIds,
           magnitude: e.magnitude,
