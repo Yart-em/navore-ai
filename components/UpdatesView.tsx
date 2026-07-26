@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
 import { Age, Empty, ErrorBanner, WrongTap, useToast } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
-import { WATCH_TOPICS } from "@/lib/watcher/detect";
+import { LIVE_WATCH_TOPICS, PENDING_WATCH_TOPICS } from "@/lib/watcher/detect";
 
 /**
  * F10 — what the watcher actually found.
@@ -220,8 +220,7 @@ export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
         <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>Updates</h1>
         <p className="sub">
           Route risk, port costs, congestion, war-risk levels and market moves that touch
-          the lanes, ports and cells your desk is working — plus voyage alerts on jobs in
-          progress. <b>Informational only.</b> Nothing here has been sent to anyone, and
+          the lanes, ports and cells your desk is working. <b>Informational only.</b> Nothing here has been sent to anyone, and
           any action still goes through the normal approval flow.
         </p>
 
@@ -263,9 +262,16 @@ export function UpdatesView({ onFlag }: { onFlag: (s: string) => void }) {
         </div>
 
         {/* Named so a desk can tell "we are not watching that" from "nothing
-            happened". The watcher only emits these nine. */}
+            happened" — and the two lists are kept apart because listing a topic
+            no detector emits would answer that question wrongly. */}
         <div className="note" style={{ marginTop: 22, color: "var(--ink-meta)", maxWidth: 820 }}>
-          Topics watched: {WATCH_TOPICS.map(topicLabel).join(" · ")}.
+          <div>Watching: {LIVE_WATCH_TOPICS.map(topicLabel).join(" · ")}.</div>
+          {PENDING_WATCH_TOPICS.length > 0 ? (
+            <div style={{ marginTop: 4 }}>
+              Not live yet: {PENDING_WATCH_TOPICS.map(topicLabel).join(" · ")} — the voyage
+              detectors are built but not yet running, so these will not fire.
+            </div>
+          ) : null}
         </div>
       </div>
       {toastNode}

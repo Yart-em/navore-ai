@@ -20,17 +20,38 @@
  * Deriving the type from the array means the next topic cannot repeat that:
  * add it here and every consumer sees it.
  */
-export const WATCH_TOPICS = [
+export const LIVE_WATCH_TOPICS = [
   "risk_event",         // new route_risk_events row
   "port_congestion",    // congestion_days moved materially
   "port_da",            // da_estimate_usd moved materially
   "port_restriction",   // restrictions/war_risk_level changed
   "cell_move",          // published index level moved >1σ vs its own trailing window
+] as const;
+
+/**
+ * Declared, detectable, and NOT YET EMITTED.
+ *
+ * `lib/voyage/detectors.ts` builds these four X5.4 events, and nothing in
+ * `lib/watcher/run.ts` calls it — grep it: the module has no importer. So a
+ * desk can be told about them, and will never receive one.
+ *
+ * They stay in `WatchTopic` because the throttle, the prefs allowlist and the
+ * persisted rows all have to accept them the moment the detector is wired. But
+ * a UI that lists "topics watched" must not present these as live, and the
+ * split is here rather than in the UI because this file is where the truth is.
+ *
+ * → whoever wires the voyage detectors into `detectAndPersist`: move these up
+ *   into LIVE_WATCH_TOPICS in the same commit.
+ */
+export const PENDING_WATCH_TOPICS = [
   "eta_slip",           // X5.4: voyage ETA moved past the slip threshold vs plan
   "laycan_at_risk",     // X5.4: forecast ETA past cancelling − buffer
   "awaiting_berth",     // X5.4: AIS idle at the destination anchorage ≥ N h (laytime accruing)
   "deviation",          // X5.4/X5.6: position off the corridor, or a contradicting position check
 ] as const;
+
+/** Everything the type system and the prefs allowlist must accept. */
+export const WATCH_TOPICS = [...LIVE_WATCH_TOPICS, ...PENDING_WATCH_TOPICS] as const;
 
 export type WatchTopic = (typeof WATCH_TOPICS)[number];        // X5.4/X5.6: position off the corridor, or a contradicting position check
 
