@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createThread, listThreads } from "@/lib/chat/store";
 import { authenticateRead } from "@/lib/read-auth";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
 import type { ThreadKind } from "@/lib/chat/types";
 
 export const runtime = "nodejs";
@@ -162,9 +164,42 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ status: "already private", thread_id: threadId });
     }
 
+    // Delegate each linked deal row through the SAME audited path
+    // `/api/market/private` uses. Writing those columns from here without an
+    // audit entry would leave two writers disagreeing, and the entry is the
+    // part a charterparty dispute actually asks for.
     const linked = (data.linked_refs ?? {}) as Record<string, unknown>;
-    const cascaded = ["negotiation_id", "cargo_order_id", "fixture_id"]
-      .filter((k) => typeof linked[k] === "string" && linked[k]);
+    const REF_TABLES: [string, string][] = [
+      ["negotiation_id", "negotiations"],
+      ["cargo_order_id", "cargo_orders"],
+      ["fixture_id", "fixtures"],
+    ];
+    const cascaded: string[] = [];
+    const cascadeWarnings: string[] = [];
+    for (const [key, table] of REF_TABLES) {
+      const id = linked[key];
+      if (typeof id !== "string" || !UUID_RE.test(id)) continue;
+      const { error: markErr } = await supabaseAdmin()
+        .from(table).update({ private: true })
+        .eq("id", id).eq("tenant_id", auth.tenantId);
+      if (markErr) {
+        cascadeWarnings.push(`${table} ${id} was not marked private — mark it directly via /api/market/private`);
+        continue;
+      }
+      cascaded.push(`${table}:${id}`);
+      try {
+        await appendAuditLog(supabaseAdmin(), "market:private_flag", {
+          tenant_id: auth.tenantId,
+          source_table: table,
+          source_id: id,
+          private: true,
+          reason: reason ?? `cascaded from thread ${threadId}`,
+          via: "chat_thread",
+        });
+      } catch {
+        cascadeWarnings.push(`${table} ${id} was marked private but the audit entry failed`);
+      }
+    }
 
     return NextResponse.json({
       status: "private",
@@ -172,13 +207,16 @@ export async function PATCH(req: NextRequest) {
       // Named, not implied: the desk should be able to see what its one lever
       // actually reached.
       cascaded_to: cascaded,
+      ...(cascadeWarnings.length > 0 ? { warnings: cascadeWarnings } : {}),
       note:
         "This thread and the deal rows it points at will not release to the market plane. " +
         "It does NOT retract anything already released — firm negotiation data is on a " +
-        "3-hour ladder and fixtures on 12 hours, so the flag has to precede them." +
+        "3-hour ladder and fixtures on 12 hours, so the flag has to precede them. " +
+        "The THREAD flag is one-way; an individual row can still be un-marked via " +
+        "POST /api/market/private while it is unreleased." +
         (cascaded.length === 0
-          ? " This thread has no linked deal rows yet; anything linked later inherits nothing " +
-            "automatically, so re-check after linking."
+          ? " This thread has no linked deal rows yet, and anything linked later inherits " +
+            "nothing automatically — mark it again after linking."
           : ""),
     });
   } catch (e) {

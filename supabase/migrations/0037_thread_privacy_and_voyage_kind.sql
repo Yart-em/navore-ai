@@ -37,52 +37,18 @@ alter table chat_threads add constraint chat_threads_kind_ck
 create index if not exists chat_threads_private_idx
   on chat_threads (tenant_id, id) where private;
 
-/**
- * Marking a thread private flags everything it points at.
+/*
+ * NO CASCADE TRIGGER HERE — deliberately, after finding one already built.
  *
- * `linked_refs` is the thread's own map of what it is about
- * ({vessel_imo, cargo_order_id, negotiation_id, fixture_id, …}), so the cascade
- * reads it rather than inventing a join. Only the ids present are touched, and
- * only ever in the private direction — this trigger can set `private`, never
- * clear it.
+ * `kimi` shipped `/api/market/private` for X8.2 with the parts that matter and
+ * that a trigger cannot have: an audit entry (`market:private_flag`) naming the
+ * actor, and a check against `market_contributions` for whether the row has
+ * already left. "When did this desk claim P&C on this fixture" is exactly the
+ * question a charterparty dispute asks, and a database trigger firing silently
+ * answers it with nothing.
  *
- * SECURITY DEFINER because the flag has to reach rows the calling desk may not
- * own a write grant on, and honouring a P&C clause cannot depend on which table
- * grants a tenant happens to hold. Every statement is tenant-scoped explicitly.
+ * A trigger would also have been a SECOND writer of those columns, disagreeing
+ * with the first about reversibility. So the thread carries the desk-facing
+ * flag and the route delegates each linked row to the audited path — one code
+ * path writes those columns, and it is the one that leaves a record.
  */
-create or replace function chat_threads_cascade_private()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  ref_negotiation uuid := nullif(new.linked_refs ->> 'negotiation_id', '')::uuid;
-  ref_cargo       uuid := nullif(new.linked_refs ->> 'cargo_order_id', '')::uuid;
-  ref_fixture     uuid := nullif(new.linked_refs ->> 'fixture_id', '')::uuid;
-begin
-  if new.private is not true or old.private is true then
-    return new;
-  end if;
-
-  if ref_negotiation is not null then
-    update negotiations set private = true
-      where id = ref_negotiation and tenant_id = new.tenant_id;
-  end if;
-  if ref_cargo is not null then
-    update cargo_orders set private = true
-      where id = ref_cargo and tenant_id = new.tenant_id;
-  end if;
-  if ref_fixture is not null then
-    update fixtures set private = true
-      where id = ref_fixture and tenant_id = new.tenant_id;
-  end if;
-
-  return new;
-end;
-$$;
-
-drop trigger if exists chat_threads_cascade_private_trg on chat_threads;
-create trigger chat_threads_cascade_private_trg
-  after update of private on chat_threads
-  for each row execute function chat_threads_cascade_private();
