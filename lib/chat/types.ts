@@ -134,6 +134,11 @@ export interface ThreadState {
    * drain the backlog while the unfoldable turns stay explicitly carried.
    */
   pinned_message_ids: string[];
+  /**
+   * Row version, for optimistic concurrency. Set by the DB trigger on every
+   * update; callers pass it back to prove they mutated the state they read.
+   */
+  updated_at?: string | null;
 }
 
 export function emptyThreadState(threadId: string): ThreadState {
@@ -149,6 +154,7 @@ export function emptyThreadState(threadId: string): ThreadState {
     open_questions: [],
     compacted_through_message_id: null,
     pinned_message_ids: [],
+    updated_at: null,
   };
 }
 
@@ -173,7 +179,14 @@ export interface ClientProfileDigest {
   desk_id: string | null;
   lanes: { lane: string; n: number }[];
   cargoes: string[];
-  active_inquiries: { id: string; label: string }[];
+  active_inquiries: {
+    id: string;
+    label: string;
+    load_port?: string | null;
+    disch_port?: string | null;
+    load_region?: string | null;
+    disch_region?: string | null;
+  }[];
   watched_ports: string[];
   vocabulary: Record<string, string>;
 }

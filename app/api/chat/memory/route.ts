@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
-import { loadState, saveState } from "@/lib/chat/store";
+import { getThread, loadState, saveStateIfUnchanged, StateConflictError } from "@/lib/chat/store";
 import { userSeat } from "@/lib/chat/seat";
 import type { ActingFor, StateItem, ThreadState } from "@/lib/chat/types";
 
@@ -23,6 +23,15 @@ export const runtime = "nodejs";
  *
  * Every correction is also written to `corrections`, which is what feeds golden
  * sets — a wrong tap is training data, not just a fix.
+ *
+ * BOTH handlers verify THREAD OWNERSHIP before touching state. loadState
+ * filtering on tenant_id is not sufficient on its own: for a thread this tenant
+ * does not own it returns an EMPTY state rather than an error, and the write
+ * that follows was then an INSERT carrying the attacker's tenant_id and the
+ * victim's thread_id — which satisfies both the RLS with-check and the FK. The
+ * victim's own reads (tenant-filtered) would then find nothing, and their next
+ * write would collide with the squatting row and fail on the immutability
+ * trigger, bricking the thread. An explicit ownership check is the fix.
  */
 
 const RETRACTABLE = ["constraints", "decisions", "commitments", "open_questions"] as const;
@@ -55,6 +64,10 @@ export async function GET(req: NextRequest) {
   if (!threadId) return NextResponse.json({ error: "thread_id is required" }, { status: 400 });
 
   try {
+    const thread = await getThread(auth.db, auth.tenantId, threadId);
+    if (!thread) {
+      return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
+    }
     const state = await loadState(auth.db, auth.tenantId, threadId);
     return NextResponse.json({
       thread_id: threadId,
@@ -92,7 +105,14 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    // Ownership first — see the note above on why loadState alone is not enough.
+    const thread = await getThread(auth.db, auth.tenantId, threadId);
+    if (!thread) {
+      return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
+    }
+
     const state = await loadState(auth.db, auth.tenantId, threadId);
+    const readVersion = state.updated_at ?? null;
     let next: ThreadState;
     let auditTarget: string;
     let oldValue: unknown = null;
@@ -145,7 +165,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "action must be retract|revive|set_seat" }, { status: 400 });
     }
 
-    await saveState(auth.db, auth.tenantId, next);
+    // Guarded on the version we read. Two taps racing — say, retracting two
+    // different constraints — would otherwise both load, both mutate, and the
+    // second write would silently discard the first. A desk that retracts a
+    // wrong constraint and watches it reappear will not trust the feature again.
+    try {
+      await saveStateIfUnchanged(auth.db, auth.tenantId, next, readVersion);
+    } catch (e) {
+      if (e instanceof StateConflictError) {
+        return NextResponse.json(
+          { error: e.message, retryable: true },
+          { status: 409 },
+        );
+      }
+      throw e;
+    }
 
     // A "this is wrong" tap is evidence, not just an edit — it is what turns
     // into a golden case. Failing to record it must not fail the correction,

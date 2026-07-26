@@ -24,6 +24,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
+import { resolveRegion } from "@/lib/market-cells";
 
 export const DERIVER_VERSION = "client-profile-v1.0";
 
@@ -121,6 +122,30 @@ export function vocabularyFromCorrections(
     if (Object.keys(vocab).length >= MAX_VOCAB) break;
   }
   return vocab;
+}
+
+/**
+ * Port-code lane keys → region-pair keys.
+ *
+ * Exported for tests because this is exactly where watched_cells silently
+ * broke: lanes are UN/LOCODE pairs ("EGALY→USNYC"), market_cells routes are
+ * region pairs ("Med→Continent"), and comparing the two directly matched
+ * nothing on any desk on any run. Unit tests passed on both sides of the join
+ * while the join itself was dead.
+ */
+export function laneRegionPairs(
+  lanes: { lane: string }[],
+  codeToRegion: Map<string, string>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const l of lanes) {
+    const [a, b] = l.lane.split("→");
+    const ra = codeToRegion.get(a);
+    const rb = codeToRegion.get(b);
+    // A lane with either end unmapped is skipped, never half-matched.
+    if (ra && rb) out.add(`${ra}→${rb}`);
+  }
+  return out;
 }
 
 export interface SideProfile {
@@ -257,7 +282,13 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
     if (truncated.length > 0) {
       stats.warnings.push(
         `tenant ${tenantId}: derivation read hit its cap (${truncated.join(", ")}) — ` +
-        `lanes and vocabulary reflect the most recent slice only`,
+        // cargo_orders has no created_at and its id is a uuid, so its slice is
+        // ARBITRARY, not recent. Estimates and corrections really are ordered by
+        // time. Calling all three "most recent" was provenance that read as more
+        // than it was.
+        `estimates/corrections are the most recent N; cargo_orders has no ` +
+        `created_at so its slice is arbitrary (ordered by uuid) — lanes may not ` +
+        `reflect current trading`,
       );
     }
 
@@ -287,6 +318,17 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
       .slice(0, 20)
       .map((o) => ({
         id: o.id as string,
+        // Structured fields alongside the label: the F10 watcher was parsing the
+        // leading "CODE→CODE" token back out of the display string to score
+        // relevance, which is a display format doing load-bearing work. Emitting
+        // them typed removes the parse; the label stays for humans.
+        load_port: (o.load_port as string | null) ?? null,
+        disch_port: (o.disch_port as string | null) ?? null,
+        load_region: o.load_port ? codeToRegion.get(String(o.load_port)) ?? null : null,
+        disch_region: o.disch_port ? codeToRegion.get(String(o.disch_port)) ?? null : null,
+        laycan_from: (o.laycan_from as string | null) ?? null,
+        laycan_to: (o.laycan_to as string | null) ?? null,
+        stem_qty: (o.stem_qty as number | null) ?? null,
         label: `${o.load_port ?? "?"}→${o.disch_port ?? "?"}` +
           `${o.stem_qty ? ` ${o.stem_qty}mt` : ""}` +
           `${o.laycan_from ? ` laycan ${String(o.laycan_from).slice(5)}` : ""}`,
@@ -312,7 +354,38 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
 
     const { data: regionRows } = await db.from("regions").select("id, name");
     const regionName = new Map((regionRows ?? []).map((r) => [r.id as number, String(r.name)]));
-    const lanePairs = new Set(lanes.map((l) => l.lane));
+
+    // The lane keys are UN/LOCODE pairs ("EGALY→USNYC"); market_cells routes are
+    // REGION pairs ("Med→Continent"). Comparing them directly matched nothing,
+    // so watched_cells came out empty for every desk on every run — and the F10
+    // watcher scores proactive updates against exactly this list. Resolve the
+    // codes to regions first, from ports.region_id (DB truth) with the shared
+    // alias resolver as fallback for codes the table has not mapped yet.
+    const laneCodes = [...new Set(lanes.flatMap((l) => l.lane.split("→")))].filter(Boolean);
+    const codeToRegion = new Map<string, string>();
+    if (laneCodes.length > 0) {
+      const { data: portRows, error: portErr } = await db
+        .from("ports")
+        .select("unlocode, name, region_id")
+        .in("unlocode", laneCodes);
+      if (portErr) stats.warnings.push(`ports ${tenantId}: ${portErr.message}`);
+      for (const p of portRows ?? []) {
+        const region = p.region_id != null ? regionName.get(p.region_id as number) : null;
+        const resolved = region ?? resolveRegion(String(p.name ?? "")) ?? null;
+        if (resolved) codeToRegion.set(String(p.unlocode), resolved);
+      }
+    }
+    const unmapped = laneCodes.filter((c) => !codeToRegion.has(c));
+    if (unmapped.length > 0) {
+      stats.warnings.push(
+        `tenant ${tenantId}: ${unmapped.length} lane port(s) have no region ` +
+        `(${unmapped.slice(0, 8).join(", ")}) — their cells cannot be watched. ` +
+        `Set ports.region_id for them.`,
+      );
+    }
+
+    // Lanes expressed as REGION pairs, which is the grain market_cells uses.
+    const lanePairs = laneRegionPairs(lanes, codeToRegion);
 
     const watchedCells: number[] = [];
     for (const c of cellRows ?? []) {

@@ -175,6 +175,7 @@ export async function loadState(db: Db, tenantId: string, threadId: string): Pro
     open_questions: data.open_questions ?? [],
     compacted_through_message_id: data.compacted_through_message_id ?? null,
     pinned_message_ids: data.pinned_message_ids ?? [],
+    updated_at: data.updated_at ?? null,
   };
 }
 
@@ -225,6 +226,69 @@ export async function saveState(db: Db, tenantId: string, state: ThreadState): P
     { onConflict: "thread_id" },
   );
   if (error) throw new Error(`saveState failed: ${error.message}`);
+}
+
+/** Raised when state changed underneath a read-modify-write. */
+export class StateConflictError extends Error {
+  constructor(threadId: string) {
+    super(`thread_state for ${threadId} changed since it was read — retry with fresh state`);
+    this.name = "StateConflictError";
+  }
+}
+
+/**
+ * Save state ONLY if nobody else has written since it was read.
+ *
+ * saveState is a blind upsert, which is correct for runTurn (its writes are
+ * append-only and idempotent, so a lost update simply re-derives next turn) but
+ * wrong for user-initiated edits: two concurrent taps both read, both mutate
+ * different items, and the second write silently discards the first. A desk
+ * that retracts a wrong constraint and sees it come back has no reason to trust
+ * the feature again.
+ *
+ * Guarded on `updated_at`, which the append-only trigger stamps on every write.
+ */
+export async function saveStateIfUnchanged(
+  db: Db,
+  tenantId: string,
+  state: ThreadState,
+  expectedUpdatedAt: string | null,
+): Promise<void> {
+  const payload = {
+    intent: state.intent,
+    acting_for: state.acting_for,
+    acting_for_provenance: state.acting_for_provenance,
+    entities: state.entities,
+    constraints: state.constraints,
+    decisions: state.decisions,
+    commitments: state.commitments,
+    open_questions: state.open_questions,
+    compacted_through_message_id: state.compacted_through_message_id,
+    pinned_message_ids: state.pinned_message_ids,
+  };
+
+  if (expectedUpdatedAt === null) {
+    // No row existed when we read. A plain insert makes the race visible: if
+    // someone created it meanwhile, this is a 23505 rather than a silent clobber.
+    const { error } = await db
+      .from("thread_state")
+      .insert({ thread_id: state.thread_id, tenant_id: tenantId, ...payload });
+    if (error) {
+      if (error.code === "23505") throw new StateConflictError(state.thread_id);
+      throw new Error(`saveStateIfUnchanged failed: ${error.message}`);
+    }
+    return;
+  }
+
+  const { data, error } = await db
+    .from("thread_state")
+    .update(payload)
+    .eq("thread_id", state.thread_id)
+    .eq("tenant_id", tenantId)
+    .eq("updated_at", expectedUpdatedAt)
+    .select("thread_id");
+  if (error) throw new Error(`saveStateIfUnchanged failed: ${error.message}`);
+  if (!data || data.length === 0) throw new StateConflictError(state.thread_id);
 }
 
 export async function recordOutcome(
