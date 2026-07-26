@@ -438,18 +438,23 @@ function haystackTokens(parts: string[]): Set<string> {
   const out = new Set<string>();
   for (const part of parts) {
     const text = normalize(part);
-    let seq: string[] = [];
+    // TWO RUNS, because the two kinds of adjacency have different boundaries.
+    //
+    // `seq` is continuous: a number and its unit are adjacent ACROSS punctuation,
+    // which is the whole point of the JSON-order bigram — `{"dwt": 56800}` puts
+    // `":` between them, and breaking there stopped `56800dwt` from ever forming,
+    // so a figure sitting in an artifact came back unaccounted.
+    //
+    // `phraseRun` is broken by punctuation, because a comma genuinely ends a
+    // name: "PACIFIC OCEAN, STAR PIONEER" must not yield `ocean star`.
+    const seq: string[] = [];
+    let phraseRun: string[] = [];
     let prevEnd = 0;
     for (const m of text.matchAll(HAY_TOKEN_RE)) {
       const start = m.index ?? 0;
-      // PUNCTUATION BREAKS THE RUN. Separating the parts stopped one ITEM from
-      // running into the next, but inside a part a comma is just as much a
-      // boundary: "we can only work PACIFIC OCEAN, STAR PIONEER" recorded the
-      // pair `ocean star` and conserved a turn about a ship nobody listed —
-      // the same fabrication, one boundary narrower.
       if (/[.,;:!?/|()[\]{}"]/.test(text.slice(prevEnd, start))) {
-        addAdjacency(out, seq);
-        seq = [];
+        addPhrases(out, phraseRun);
+        phraseRun = [];
       }
       prevEnd = start + m[0].length;
 
@@ -458,13 +463,15 @@ function haystackTokens(parts: string[]): Set<string> {
       out.add(t);
       if (/^\d/.test(t)) out.add(numKey(t));
       seq.push(t);
+      phraseRun.push(t);
     }
-    addAdjacency(out, seq);
+    addPhrases(out, phraseRun);
+    addUnitBigrams(out, seq);
   }
   return out;
 }
 
-function addAdjacency(out: Set<string>, seq: string[]): void {
+function addUnitBigrams(out: Set<string>, seq: string[]): void {
   for (let i = 0; i + 1 < seq.length; i++) {
     // chat order: "56,800 dwt"
     if (/^\d/.test(seq[i]) && UNIT_WORDS.has(seq[i + 1])) {
@@ -474,19 +481,23 @@ function addAdjacency(out: Set<string>, seq: string[]): void {
     if (UNIT_WORDS.has(seq[i]) && /^\d/.test(seq[i + 1])) {
       out.add(`${numKey(seq[i + 1])}${seq[i]}`);
     }
-    // ADJACENCY, RECORDED WHERE IT IS KNOWN.
-    //
-    // A multi-word entity — a vessel name — has to appear as a contiguous
-    // phrase, and an unordered token set cannot prove that. Joining the set and
-    // searching the join made the SEPARATOR look like adjacency, so "MORNING
-    // STAR" and "OCEAN BREEZE" conserved "OCEAN STAR"; requiring instead that
-    // one member contain the phrase made it constant-false, because these
-    // tokens never contain a space — so every two-word ship pinned its turn
-    // forever. Both were attempts to recover ordering after throwing it away.
-    // The scan already walks the text in order, so the pairs are recorded here
-    // and nothing has to be recovered.
-    out.add(`${seq[i]} ${seq[i + 1]}`);
-    if (i + 2 < seq.length) out.add(`${seq[i]} ${seq[i + 1]} ${seq[i + 2]}`);
+  }
+}
+
+/**
+ * Contiguous word pairs and triples, so a multi-word name can be PROVEN present.
+ *
+ * An unordered token set cannot show contiguity. Joining the set and searching
+ * the join made the separator look like adjacency ("MORNING STAR" + "OCEAN
+ * BREEZE" conserved "OCEAN STAR"); requiring one member to contain the phrase
+ * made it constant-false, because these tokens never hold a space, so every
+ * two-word ship pinned its turn forever. Both tried to recover ordering after
+ * throwing it away. The scan walks the text in order, so it is recorded here.
+ */
+function addPhrases(out: Set<string>, run: string[]): void {
+  for (let i = 0; i + 1 < run.length; i++) {
+    out.add(`${run[i]} ${run[i + 1]}`);
+    if (i + 2 < run.length) out.add(`${run[i]} ${run[i + 1]} ${run[i + 2]}`);
   }
 }
 
