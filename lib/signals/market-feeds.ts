@@ -58,13 +58,25 @@ export function seriesToFeed(symbol: string, name: string, series: { at: string;
 }
 
 export async function fetchOilFeed(symbol: "BZ=F" | "CL=F", name: string): Promise<OilFeed> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1mo`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(15_000), headers: { "user-agent": UA } });
-  if (!res.ok) throw new MarketFeedError(`yahoo chart ${res.status} for ${symbol}`);
-  const series = parseChartSeries(await res.json());
-  const feed = seriesToFeed(symbol, name, series);
-  if (!feed) throw new MarketFeedError(`no usable series for ${symbol} — feed returned no data`);
-  return feed;
+  const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1mo`;
+  const hosts = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"];
+  let lastErr = "";
+  for (const host of hosts) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch(`${host}${path}`, { signal: AbortSignal.timeout(15_000), headers: { "user-agent": UA } });
+      if (res.status === 429) {
+        lastErr = `yahoo chart 429 for ${symbol}`;
+        await new Promise((r) => setTimeout(r, 2500));
+        continue; // shared egress IPs get rate-limited — one retry per host
+      }
+      if (!res.ok) throw new MarketFeedError(`yahoo chart ${res.status} for ${symbol}`);
+      const series = parseChartSeries(await res.json());
+      const feed = seriesToFeed(symbol, name, series);
+      if (!feed) throw new MarketFeedError(`no usable series for ${symbol} — feed returned no data`);
+      return feed;
+    }
+  }
+  throw new MarketFeedError(lastErr || `no oil feed for ${symbol}`);
 }
 
 /** Both oil futures, or the honest failure of each independently. */
