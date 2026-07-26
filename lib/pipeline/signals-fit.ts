@@ -20,13 +20,12 @@ export interface FixtureRow {
   rate: { value?: number | null; unit?: string | null; currency?: string | null } | null;
   terms: { load_port?: string | null; disch_port?: string | null } | null;
   fixed_on: string | null;
-  vessel_class?: string | null;
+  imo?: number | null;
 }
 
 export interface QuoteRow {
-  payload: { value?: number | null; unit?: string | null; currency?: string | null; load_port?: string | null; disch_port?: string | null } | null;
+  payload: { value?: number | null; unit?: string | null; currency?: string | null; dwt?: number | null; load_port?: string | null; disch_port?: string | null } | null;
   observed_at: string;
-  vessel_class?: string | null;
 }
 
 /** A fixture row → observation, or null (lumpsum/day rates don't fit a $/mt pool). */
