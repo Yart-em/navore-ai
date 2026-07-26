@@ -143,7 +143,10 @@ export function PrecisionView() {
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
   const seq = useRef(0);
-  useEffect(() => () => { live.current = false; }, []);
+  /* Set true on mount as well: StrictMode double-mounts and PRESERVES refs, so
+     a cleanup-only guard latches false and every later response is discarded —
+     the panel renders blank forever in dev, silently. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async (d: number) => {
     const mine = ++seq.current;
@@ -160,7 +163,6 @@ export function PrecisionView() {
 
   useEffect(() => { void load(days); }, [load, days]);
 
-  const pct = (x: number | null) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 
   return (
     <div className="scrollarea">
@@ -173,10 +175,17 @@ export function PrecisionView() {
           nobody chased counts as a miss here.
         </p>
 
-        <div style={{ display: "flex", gap: 8, margin: "14px 0", flexWrap: "wrap" }}>
+        <div role="group" aria-label="Time window" style={{ display: "flex", gap: 8, margin: "14px 0", flexWrap: "wrap" }}>
           {WINDOWS.map((w) => (
-            <button key={w} className={days === w ? "chip copper" : "chip"} aria-pressed={days === w} onClick={() => setDays(w)}>
-              {w === 365 ? "1 year" : `${w} days`}
+            <button
+              key={w}
+              className={days === w ? "chip copper" : "chip"}
+              aria-pressed={days === w}
+              onClick={() => setDays(w)}
+              /* Not colour alone — see the same fix on the seat chips. */
+              style={days === w ? { fontWeight: 600 } : undefined}
+            >
+              {days === w ? "✓ " : ""}{w === 365 ? "1 year" : `${w} days`}
             </button>
           ))}
         </div>

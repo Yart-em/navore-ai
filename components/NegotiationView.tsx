@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
-import { Empty, WrongTap, useToast } from "@/components/Primitives";
+import { Empty, WrongTap } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
 
 /**
@@ -63,7 +63,10 @@ interface QuoteResult {
   quote: {
     id: string | null; value: number | null; unit: string | null; currency: string | null;
     firmness: string | null; quoted_by: string | null;
-    basis: string | null; basis_known: boolean; basis_gap: string | null; confidence: number | null;
+    /** A RateBasis OBJECT, not a string — rendering it as a React child throws
+     *  "Objects are not valid as a React child". `verification.basis_note` is
+     *  the human-readable form. Typed as unknown so nobody prints it again. */
+    basis: unknown; basis_known: boolean; basis_gap: string | null; confidence: number | null;
   };
   verification: Verification | null;
   leverage: Leverage;
@@ -79,7 +82,7 @@ const VERDICT: Record<Verification["verdict"], { label: string; chip: string; no
   thin: { label: "Thin", chip: "chip warn", note: "Above breakeven, but not by enough to absorb a surprise." },
   workable: { label: "Workable", chip: "chip", note: "Clears breakeven with room." },
   strong: { label: "Strong", chip: "chip good", note: "Well clear of breakeven and of the market read." },
-  unverifiable: { label: "Unverifiable", chip: "chip", note: "No engine run or no market read to check this against — the number is unjudged, not judged fine." },
+  unverifiable: { label: "Unverifiable", chip: "chip", note: "This rate could not be compared — either its unit differs from the engine's, or the seat has no side to judge from (an operator trades the spread). Unjudged, not judged fine." },
 };
 
 const OPTION_LABEL: Record<PricedOption["kind"], string> = {
@@ -100,6 +103,7 @@ const UNIT_LABEL: Record<string, string> = {
   usd_per_day: "$/day",
   usd_per_mt: "$/mt",
   usd_lumpsum: "$ lumpsum",
+  usd: "$",
   pct: "%",
 };
 const unitLabel = (u?: string | null) => (u ? UNIT_LABEL[u] ?? u.replace(/_/g, " ") : "");
@@ -116,7 +120,21 @@ const fmt = (n: number | null, unit?: string | null) =>
  * not. It also makes the panel renderable inside a thread later without
  * dragging the composer along.
  */
-export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onFlag: (s: string) => void }) {
+export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResult; seat: string; onFlag: (s: string) => void }) {
+  /**
+   * Which way a raw distance points FOR US.
+   *
+   * `verify.ts` never judges on the raw sign: it multiplies by the seat's sign,
+   * because a rate above breakeven is good for the owner and bad for the
+   * charterer. Printing a bare "+" therefore contradicted the verdict chip
+   * directly above it — broker convention reads a leading + as "in our favour".
+   * Words, not a glyph, and only when the seat has a side.
+   */
+  const side = seat === "owner" ? 1 : seat === "charterer" ? -1 : 0;
+  const favour = (n: number | null): string => {
+    if (n == null || side === 0) return "";
+    return n * side > 0 ? " in our favour" : " against us";
+  };
   const v = result.verification;
   return (
     <>
@@ -127,9 +145,10 @@ export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onF
                   <Icon name="tag" />
                   <span style={{ fontSize: 14, letterSpacing: "normal", textTransform: "none", color: "var(--bone)" }}>
                     Heard: {fmt(result.quote.value, result.quote.unit)}
-                    {/* Currency only when the unit does not already carry it —
-                        "18,750 $/day USD" says dollars twice. */}
-                    {result.quote.currency && !UNIT_LABEL[result.quote.unit ?? ""] ? ` ${result.quote.currency}` : ""}
+                    {/* Suppressed for USD only. Keying this on the UNIT meant a
+                        EUR quote in `usd_per_mt` printed a $ glyph and dropped
+                        the currency — the one case where it matters most. */}
+                    {result.quote.currency && result.quote.currency !== "USD" ? ` ${result.quote.currency}` : ""}
                   </span>
                   {result.quote.firmness ? <span className="chip">{result.quote.firmness}</span> : null}
                   {v ? <span className={VERDICT[v.verdict].chip}>{VERDICT[v.verdict].label}</span> : null}
@@ -148,7 +167,7 @@ export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onF
                   </div>
                 ) : (
                   <div className="note" style={{ marginTop: 10 }}>
-                    <b>Basis:</b> {result.quote.basis}
+                    <b>Basis:</b> {v?.basis_note ?? "read from the message"}
                   </div>
                 )}
 
@@ -158,14 +177,16 @@ export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onF
                     <div style={{ marginTop: 6 }}>
                       vs our breakeven:{" "}
                       <span className="num">
-                        {v.vs_breakeven == null ? "—" : `${v.vs_breakeven > 0 ? "+" : ""}${fmt(v.vs_breakeven)}`}
+                        {v.vs_breakeven == null ? "—" : fmt(Math.abs(v.vs_breakeven))}
                       </span>
-                      {v.vs_breakeven_pct != null ? ` (${v.vs_breakeven_pct > 0 ? "+" : ""}${v.vs_breakeven_pct.toFixed(1)}%)` : ""}
+                      {v.vs_breakeven_pct != null ? ` (${Math.abs(v.vs_breakeven_pct).toFixed(1)}%)` : ""}
+                      {favour(v.vs_breakeven)}
                       {v.vs_market != null ? (
                         <>
                           {" · vs market: "}
-                          <span className="num">{v.vs_market > 0 ? "+" : ""}{fmt(v.vs_market)}</span>
-                          {v.market_z != null ? ` (${v.market_z.toFixed(1)} spreads out)` : ""}
+                          <span className="num">{fmt(Math.abs(v.vs_market))}</span>
+                          {favour(v.vs_market)}
+                          {v.market_z != null ? ` (${v.market_z > 0 ? "+" : ""}${v.market_z} spreads from the cell)` : ""}
                         </>
                       ) : null}
                     </div>
@@ -175,11 +196,15 @@ export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onF
               </div>
 
               {/* ── Gaps: part of the answer ────────────────────────────── */}
-              {result.gaps.length > 0 || (v?.gaps.length ?? 0) > 0 ? (
+              {result.gaps.length > 0 ? (
                 <div className="banner err" role="note" style={{ borderRadius: 10, marginTop: 12, display: "block" }}>
                   <b style={{ color: "var(--bone)" }}>What could not be established</b>
                   <ul style={{ margin: "8px 0 0 18px", padding: 0 }}>
-                    {[...result.gaps, ...(v?.gaps ?? [])].map((g, i) => (
+                    {/* `result.gaps` is already the union — copilot.ts pushes
+                        verification.gaps and strategy.blocked into it, and
+                        de-duplicates `blocked` on purpose. Concatenating
+                        v.gaps here printed every gap twice. */}
+                    {result.gaps.map((g, i) => (
                       <li key={i} className="note" style={{ margin: "3px 0" }}>{g}</li>
                     ))}
                   </ul>
@@ -194,8 +219,9 @@ export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onF
                   <span className="chip">{result.strategy.direction.replace(/_/g, " ")}</span>
                 </div>
                 {result.strategy.blocked ? (
-                  <div className="note" style={{ marginTop: 10, color: "var(--ink-err)" }}>
-                    No priced options: {result.strategy.blocked}
+                  // Stated once. The same string is already in `gaps` above.
+                  <div className="note" style={{ marginTop: 10, color: "var(--ink-meta)" }}>
+                    No priced options — see &ldquo;what could not be established&rdquo;.
                   </div>
                 ) : (
                   result.strategy.options.map((o, i) => (
@@ -247,6 +273,12 @@ export function NegotiationResult({ result, onFlag }: { result: QuoteResult; onF
                 {result.leverage.factors.map((f) => (
                   <div key={f.id} className="note" style={{ marginTop: 8 }}>
                     <b>{f.label}</b>{" "}
+                    {/* Which way it points, not just that it exists. When the
+                        summary says CONTESTED, this is the only thing that
+                        tells a desk WHICH factors cancelled. */}
+                    <span className={f.direction === "us" ? "chip good" : f.direction === "counterparty" ? "chip warn" : "chip"}>
+                      {f.direction === "us" ? "favours us" : f.direction === "counterparty" ? "favours them" : "neutral"}
+                    </span>{" "}
                     <span className={f.known ? "pv src" : "pv asm"}>{f.known ? "known" : "unknown"}</span>
                     <div style={{ color: "var(--ink-meta)" }}>{f.evidence}</div>
                   </div>
@@ -272,8 +304,11 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
   const [result, setResult] = useState<QuoteResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { toast, node: toastNode } = useToast();
   const live = useRef(true);
+  /* Set true on mount as well as false on cleanup: React StrictMode preserves
+     refs across its simulated remount, so a cleanup-only guard latches false
+     forever and every later response is discarded. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const run = useCallback(async () => {
     const text = message.trim();
@@ -306,11 +341,29 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
         <div className="eyebrow">Negotiation</div>
         <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>Read a counter</h1>
         <p className="sub">
-          Paste what came back from the counterparty. You get the rate as extracted, checked
-          against our own voyage breakeven and the market cell, a leverage read, and priced
-          options. <b>Nothing is sent from here</b> — a counter you decide to send still goes
-          through the approval flow.
+          Paste what came back from the counterparty and get the rate as extracted, with its
+          basis. <b>Nothing is sent to anyone from here</b> — a counter you decide to send
+          still goes through the approval flow.
         </p>
+        {/* Said up front, because the alternative is a red "what could not be
+            established" banner on every single read, and an honesty affordance
+            that never stays quiet stops being read.
+
+            The verdict, the priced options and the leverage score all need a
+            linked deal: `loadAnchors` returns no engine anchor without an
+            estimate or negotiation id, and with no anchor `verification` is
+            null and the strategy is blocked. A bare message cannot reach any
+            of them, and promising otherwise in the intro was the biggest
+            untrue claim on this screen. */}
+        <div className="banner" role="note" style={{ marginBottom: 16, display: "block", maxWidth: 820 }}>
+          <b style={{ color: "var(--bone)" }}>A loose message reads the rate only.</b>{" "}
+          <span className="note">
+            Checking it against our breakeven, pricing options and reading leverage all need
+            the deal it belongs to — an estimate or a negotiation. Open this from the thread
+            for that deal and those fill in. Note that every read is recorded as a quote
+            indication against the counterparty, so this is not a scratchpad.
+          </span>
+        </div>
 
         <div style={{ maxWidth: 820 }}>
           <div className="composer" style={{ padding: 12 }}>
@@ -323,8 +376,12 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
             />
           </div>
 
-          <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}>
-            <span className="eyebrow">Acting for</span>
+          <div
+            role="group"
+            aria-label="Acting for"
+            style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}
+          >
+            <span className="eyebrow" aria-hidden="true">Acting for</span>
             {/* The seat is not cosmetic: it decides whether walk-away is a floor
                 or a ceiling, and which way the strategy pushes. There is no
                 neutral seat, so it is asked for up front rather than guessed. */}
@@ -334,8 +391,12 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
                 className={seat === s ? "chip copper" : "chip"}
                 aria-pressed={seat === s}
                 onClick={() => setSeat(s)}
+                /* Colour alone separated these by ~1.36:1, which a low-vision
+                   or deuteranopic user cannot see at all. A check mark and a
+                   weight change carry the state without it. */
+                style={seat === s ? { fontWeight: 600 } : undefined}
               >
-                {s}
+                {seat === s ? "✓ " : ""}{s}
               </button>
             ))}
             <span style={{ marginLeft: "auto" }} />
@@ -361,10 +422,9 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
             </div>
           ) : null}
 
-          {result ? <NegotiationResult result={result} onFlag={onFlag} /> : null}
+          {result ? <NegotiationResult result={result} seat={seat} onFlag={onFlag} /> : null}
         </div>
       </div>
-      {toastNode}
     </div>
   );
 }
