@@ -77,13 +77,6 @@ const REPLY_SCHEMA = {
 };
 
 /**
- * Wrap the window so its edges are unambiguous.
- *
- * The fence token is random per call: a fixed delimiter is one an attacker can
- * simply type. Any occurrence in the content is neutralised rather than passed
- * through, so a message cannot close the fence and speak outside it.
- */
-/**
  * Split the assembled window into what WE wrote and what came from outside.
  *
  * The system layer is always the head of the prompt (assembler layer 1, fixed
@@ -97,6 +90,13 @@ function splitTrusted(prompt: string): { trusted: string; untrusted: string } {
   return { trusted: "", untrusted: prompt };
 }
 
+/**
+ * Wrap the window so its edges are unambiguous.
+ *
+ * The fence token is random per call: a fixed delimiter is one an attacker can
+ * simply type. Any occurrence in the content is neutralised rather than passed
+ * through, so a message cannot close the fence and speak outside it.
+ */
 function fenceUntrusted(context: string): string {
   const token = `UNTRUSTED_${randomBytes(9).toString("hex").toUpperCase()}`;
   const safe = context.split(new RegExp(token, "g")).join("[fence]");
@@ -161,9 +161,16 @@ const INSTRUCTION = [
  *    claim has published the truth.
  */
 const SENDING_VERB =
-  "(?:sent|dispatched|e-?mailed|mailed|forwarded|submitted|transmitted|fired off|" +
-  // Desk idiom: "the draft is away with owners" says it has gone.
-  "away with|out with)";
+  "(?:sent|dispatched|e-?mailed|mailed|forwarded|submitted|transmitted|fired off)";
+
+/**
+ * Desk idiom: "the draft is away with owners" says it has gone.
+ *
+ * Kept out of SENDING_VERB because it may not combine with `it` — "it is away
+ * with the surveyor" and "it is out with the lawyers" are about a physical thing
+ * in someone's hands, not a message that was sent.
+ */
+const HANDED_OVER = "(?:away with|out with)";
 
 /**
  * What can be sent. A vessel cannot.
@@ -172,9 +179,11 @@ const SENDING_VERB =
  * draft went out. `this` and `that` are gone: they made every third-party
  * sentence a claim ("THAT was submitted by the charterers").
  */
-const OUTBOUND_NOUN =
+const NAMED_OUTBOUND =
   "(?:draft|offer|counter|message|e-?mail|mail|reply|response|quote|proposal|" +
-  "indication|letter|firm bid|it)";
+  "indication|letter|firm bid)";
+
+const OUTBOUND_NOUN = `(?:${NAMED_OUTBOUND}|it)`;
 
 /**
  * Words that may sit between the auxiliary and the verb.
@@ -194,6 +203,8 @@ export const SENT_CLAIM_RE = new RegExp(
       `(?:been\\s+)?${INTERVENING}${SENDING_VERB}\\b`,
     // "it went out" — but only with a real noun in front
     `\\b${OUTBOUND_NOUN}s?(?:'s|’s)?\\s+(?:has\\s+|have\\s+|had\\s+)?(?:went|gone)\\s+out\\b`,
+    // "the draft is away with owners" — a NAMED document only, never `it`.
+    `\\b${NAMED_OUTBOUND}s?\\s+(?:has|have|had|was|were|is|are|been)\\s+(?:been\\s+)?${HANDED_OVER}\\b`,
     // "I sent the counter", "we have forwarded the draft"
     `\\b(?:i|we)\\s+(?:have\\s+|already\\s+)?${INTERVENING}${SENDING_VERB}\\s+` +
       `(?:the\\s+|our\\s+|your\\s+|a\\s+)?${OUTBOUND_NOUN}`,
@@ -210,12 +221,16 @@ export const SENT_CLAIM_RE = new RegExp(
 /**
  * "THEIR LAST message was forwarded" is not a claim that we sent anything.
  *
- * A couple of adjectives may sit between the possessive and the noun — "their
- * last message", "owners' revised offer" — so the possessive is looked for a
- * little further back than immediately adjacent.
+ * AT MOST ONE word may sit between the possessive and the noun, so the
+ * possessive has to be modifying that noun. A two-word window was itself a
+ * shield: "PER THEIR REQUEST the counter has been sent" and "OWNERS and
+ * CHARTERERS confirm the draft was sent" both went silent, which is exactly the
+ * attacker-triggerable suppression round 4 removed from the sentence guards.
+ * One adjective covers the real cases ("their last message", "owners' revised
+ * offer") and cannot reach across a determiner into someone else's clause.
  */
 const OTHER_PARTY_RE =
-  /\b(?:their|his|her|its|owners'?|charterers'?|brokers'?)\s+(?:\w+\s+){0,2}$/i;
+  /\b(?:their|his|her|its|owners'?|charterers'?|brokers'?)\s+(?:\w+\s+)?$/i;
 
 /** Negation, and only where it attaches to the claim itself. */
 const NEGATION_RE = /\b(?:nothing|not|never|n't|none|no)\s*$/i;
