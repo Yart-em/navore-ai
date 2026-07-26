@@ -27,6 +27,32 @@ import { resolveCell, resolveRegion, dwtToClass, laneKey, type CellMaps } from "
 
 const MERGE_CONFIDENCE = 0.9;
 const DWT_REQUIRED_CONFIDENCE = 0.85; // without DWT corroboration → merge queue
+
+export interface AliasMergeInput {
+  registry_match: { imo: number; dwt: number | null | undefined };
+  stated_dwt: number | null | undefined;
+}
+export interface AliasMergeOutcome {
+  decision: "merge" | "queue";
+  confidence: number;
+  source: "registry-name+dwt" | "registry-name-only";
+}
+
+/**
+ * The alias merge rule, as a pure function (fix #15): exact name alone is NOT
+ * enough — two vessels share names. DWT corroboration within ±10% earns 0.9
+ * (auto-merge); without it the alias caps at 0.85 → merge queue. Exported so
+ * the eval harness scores THIS rule, never a re-implementation of it.
+ */
+export function aliasMergeDecision({ registry_match, stated_dwt }: AliasMergeInput): AliasMergeOutcome {
+  const dwtAgrees =
+    stated_dwt != null &&
+    registry_match.dwt != null &&
+    Math.abs(stated_dwt - registry_match.dwt) / registry_match.dwt <= 0.1;
+  return dwtAgrees
+    ? { decision: "merge", confidence: MERGE_CONFIDENCE, source: "registry-name+dwt" }
+    : { decision: "queue", confidence: DWT_REQUIRED_CONFIDENCE, source: "registry-name-only" };
+}
 const WINDOW_DAYS = 14;
 const TIER_WEIGHT: Record<number, number> = { 0: 0.4, 1: 1.0, 2: 0.7 };
 
@@ -202,14 +228,11 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     // fix #15: exact name alone is NOT enough (two vessels share names).
     // DWT corroboration (±10%) earns 0.9; without it cap at 0.85 → merge queue.
     const payloadDwt = statedDwt(unresolved, subject);
-    const dwtAgrees =
-      payloadDwt != null && match.dwt != null &&
-      Math.abs(payloadDwt - match.dwt) / match.dwt <= 0.1;
-    const confidence = dwtAgrees ? MERGE_CONFIDENCE : DWT_REQUIRED_CONFIDENCE;
+    const { confidence, source } = aliasMergeDecision({ registry_match: { imo: match.imo, dwt: match.dwt }, stated_dwt: payloadDwt });
     const outcome = await insertIgnoringDuplicate(
       db,
       "vessel_aliases",
-      { alias: subject, imo: match.imo, confidence, source: dwtAgrees ? "registry-name+dwt" : "registry-name-only" },
+      { alias: subject, imo: match.imo, confidence, source },
       stats,
       `alias "${subject}" → imo ${match.imo}`,
     );

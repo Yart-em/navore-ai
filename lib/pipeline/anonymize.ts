@@ -40,6 +40,28 @@ const REOPEN_BATCH = 2000;
 const SKIP_NO_CLASS = "no_vessel_class";
 const SKIP_NOT_NUMERIC = "not_numeric";
 
+export interface PublicationInput {
+  imo: number | null;
+  vessel_class: string | null;
+}
+export interface PublicationOutcome {
+  decision: "publish" | "park";
+  reason: string | null;
+}
+
+/**
+ * The class gate, as a pure function: a candidate PARKS (recoverable) only
+ * when it HAS an imo and the registry has no vessel_class. A row with no imo
+ * publishes with a null class — the gate is class-based, not identity-based.
+ * Exported so the eval harness scores THIS rule, never a re-implementation.
+ */
+export function publicationDecision({ imo, vessel_class }: PublicationInput): PublicationOutcome {
+  if (imo != null && !vessel_class) {
+    return { decision: "park", reason: SKIP_NO_CLASS };
+  }
+  return { decision: "publish", reason: null };
+}
+
 function dwtBucket(dwt: number | null | undefined): string | null {
   if (!dwt) return null;
   if (dwt < 40000) return "<40k";
@@ -152,11 +174,12 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
       continue;
     }
     const vessel = c.imo ? vesselByImo.get(c.imo) : null;
-    if (c.imo && !vessel?.vessel_class) {
+    const pubDecision = publicationDecision({ imo: c.imo, vessel_class: vessel?.vessel_class ?? null });
+    if (pubDecision.decision === "park") {
       // Park, do not abandon: the cursor advances so this row stops occupying a
       // slot in every future oldest-first batch, and the reason lets phase 0
       // bring it back the moment the vessel gains a class.
-      await closeCandidate(c.id, SKIP_NO_CLASS);
+      await closeCandidate(c.id, pubDecision.reason!);
       stats.skipped_no_class++;
       continue;
     }
