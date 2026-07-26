@@ -16,59 +16,136 @@
  * WHICH COLUMNS A WRITE CARRIES belong here, and that is what `writes` is for.
  */
 
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type FakeRows = Record<string, Record<string, unknown>[]>;
 
 /**
- * Columns each table is allowed to be asked for.
+ * Columns each table has, READ FROM THE MIGRATIONS.
  *
  * PostgREST rejects the WHOLE query when a select names a column the table does
  * not have, and that is one of the few production failures a stub like this can
- * actually reproduce — so it does. Without it, a test asserting "the seed reads
- * only columns `estimates` has" passed against a select with a bogus column in
- * it, because `.select()` was a no-op that returned the table verbatim. A test
- * that cannot fail is worse than no test: it reads as coverage.
+ * actually reproduce — so it does.
  *
- * Only tables under test need an entry. An unlisted table is unchecked, which
- * is honest — it says "nothing is asserted here" rather than pretending.
+ * The first version of this was a hand-copied list, and it was wrong in BOTH
+ * directions on the very first table: it carried `estimates.created_by`, which
+ * no migration ever creates, and omitted `estimates.desk_id`, which 0032 adds.
+ * So the mechanism built to catch a select that would 500 in production
+ * permitted one, and rejected one that was fine. A schema asserted by hand in a
+ * second place is a schema that drifts — that is the whole defect class this
+ * file exists to catch, reproduced inside the catcher.
+ *
+ * Parsing the DDL is not elegant, but it cannot disagree with the database:
+ * every `create table` body and every `alter table … add column` in
+ * `supabase/migrations`, comments stripped first so the prose in them cannot be
+ * read as a column. Tables no migration creates are UNCHECKED, which is honest —
+ * it says "nothing is asserted here" rather than pretending.
  */
-const KNOWN_COLUMNS: Record<string, string[]> = {
-  // 0001. Notably NO `graph_version` — the revision seed named it once and it
-  // would have 500'd the first POST for every estimate.
-  estimates: [
-    "id", "tenant_id", "cargo_order_id", "inputs", "outputs", "engine_version",
-    "created_by", "created_at",
-  ],
-  // 0001 + 0025.
-  estimate_revisions: [
-    "id", "tenant_id", "estimate_id", "parent_revision_id", "revision_no",
-    "inputs", "outputs", "edited_fields", "edit_classes", "engine_version",
-    "graph_version", "created_by", "source", "created_at",
-    "confirmed", "confirmed_at", "confirmed_by",
-    "retracted_at", "retracted_by", "retraction_reason",
-  ],
-  corrections: [
-    "id", "tenant_id", "target_ref", "field", "old_value", "new_value",
-    "source", "created_by", "created_at", "eval_case_ref",
-  ],
-};
+const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "supabase", "migrations");
+
+let cachedColumns: Record<string, Set<string>> | null = null;
+
+function knownColumns(): Record<string, Set<string>> {
+  if (cachedColumns) return cachedColumns;
+  const out: Record<string, Set<string>> = {};
+  const add = (t: string, c: string) => { (out[t] ??= new Set()).add(c.toLowerCase()); };
+
+  for (const file of readdirSync(MIGRATIONS_DIR).sort()) {
+    if (!file.endsWith(".sql")) continue;
+    // Block comments FIRST: 0025 documents its taxonomy inside `/** … */`, and
+    // reading that as DDL invented columns called `and`, `not` and `then`.
+    const sql = readFileSync(join(MIGRATIONS_DIR, file), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/--[^\n]*/g, "");
+
+    for (const m of sql.matchAll(
+      // The body ends at a close paren AT THE START OF A LINE — not at `);`.
+      // `evidence` closes with `) partition by range (extracted_at);`, so
+      // requiring the semicolon made the lazy match run on to the NEXT table's
+      // `);` and swallow `cargo_orders` whole. Its columns then did not exist
+      // as far as this stub was concerned, and the profile derivation failed on
+      // a select that is perfectly correct — the same false rejection the
+      // hand-copied list produced, from the other end.
+      /create\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?(\w+)\s*\(([\s\S]*?)\n\s*\)/gi,
+    )) {
+      const table = m[1].toLowerCase();
+      // Split on top-level commas only — `numeric(4,3)` and `references x(id)`
+      // both carry commas that are not column boundaries.
+      let depth = 0;
+      let cur = "";
+      const parts: string[] = [];
+      for (const ch of m[2]) {
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+        if (ch === "," && depth === 0) { parts.push(cur); cur = ""; continue; }
+        cur += ch;
+      }
+      parts.push(cur);
+      for (const part of parts) {
+        const t = part.trim();
+        if (!t || /^(primary|unique|foreign|constraint|check|exclude|like)\b/i.test(t)) continue;
+        const name = /^"?(\w+)"?/.exec(t)?.[1];
+        if (name) add(table, name);
+      }
+    }
+
+    for (const m of sql.matchAll(
+      /alter\s+table\s+(?:if\s+exists\s+)?(?:public\.)?(\w+)\s+add\s+column\s+(?:if\s+not\s+exists\s+)?"?(\w+)"?/gi,
+    )) {
+      add(m[1].toLowerCase(), m[2]);
+    }
+  }
+  cachedColumns = out;
+  return out;
+}
 
 /**
- * PostgREST's select grammar, reduced to what this codebase writes: a
- * comma-separated list, optionally with `table(col, col)` embeds and a
- * `count`/`head` options object handled by the caller. Embeds are skipped —
- * their columns belong to the other table.
+ * PostgREST's select grammar, reduced to what this codebase writes.
+ *
+ * Embeds (`routes(load_region_id)`) name the OTHER table's columns and are
+ * skipped; an alias (`rate:inputs`) names the column on the RIGHT; a JSON arrow
+ * (`inputs->>rate`) is a path into a column, so only the head is a column name.
+ * Getting any of those backwards fabricates a 42703 on a select that is fine,
+ * which is the same failure as missing one, pointed the other way.
  */
 function unknownColumns(table: string, cols: string): string[] {
-  const known = KNOWN_COLUMNS[table];
+  const known = knownColumns()[table];
   if (!known || cols.trim() === "*") return [];
-  const bare = cols.replace(/\w+\s*\([^)]*\)/g, "");
+  // AN EMBED IS `name(...)`, AND BOTH HALVES BELONG TO THE OTHER TABLE.
+  //
+  // Stripping only the parentheses left the embed's NAME behind as a bare token
+  // — `routes(load_region_id, …)` became `routes` — so every select carrying an
+  // embed was rejected for a column that was never claimed to be one. The name
+  // goes with its parens, and the scan is balanced so a nested embed cannot
+  // leave a stray `)` either.
+  let bare = "";
+  let depth = 0;
+  for (const ch of cols) {
+    if (ch === "(") {
+      if (depth === 0) bare = bare.replace(/[\w$.:]+\s*$/, "");
+      depth++;
+      continue;
+    }
+    if (ch === ")") { depth = Math.max(0, depth - 1); continue; }
+    if (depth === 0) bare += ch;
+  }
   return bare
     .split(",")
-    .map((c) => c.trim().split(/\s|:/)[0])
-    .filter((c) => c.length > 0 && c !== "*")
-    .filter((c) => !known.includes(c));
+    .map((c) => {
+      const t = c.trim();
+      if (t.length === 0 || t === "*") return "";
+      // `alias:column` — the column is on the right. An embed's alias is
+      // followed by nothing once its parens are stripped, so it drops out.
+      const afterAlias = t.includes(":") ? t.slice(t.lastIndexOf(":") + 1) : t;
+      // `col->>path` / `col->path` — only the head names a column.
+      return afterAlias.split(/->>?|\s/)[0].trim();
+    })
+    .filter((c) => c.length > 0)
+    .filter((c) => !known.has(c.toLowerCase()));
 }
 
 export interface FakeWrite {
@@ -92,6 +169,11 @@ export interface FakeOptions {
   /** Stubs for `db.rpc(name, params)`. An unstubbed rpc THROWS rather than lying. */
   rpc?: Record<string, (params?: unknown) => unknown>;
   /**
+   * Whether an `update` on a table matches a row. Defaults to "the table was
+   * seeded non-empty", which is what makes the ZERO-ROW case reachable at all.
+   */
+  updateMatches?: Record<string, boolean>;
+  /**
    * Per-table error, returned by every read and write on it. `{message, code}`
    * matches what the callers actually branch on — Supabase errors are VALUES,
    * not throws, which is its own recurring source of defects here.
@@ -99,11 +181,15 @@ export interface FakeOptions {
   errors?: Record<string, { message: string; code?: string }>;
 }
 
+/** Fixed clock for generated `created_at`s, so a run is reproducible. */
+const FAKE_EPOCH = Date.parse("2026-01-01T00:00:00.000Z");
+
 export function fakeSupabase(
   tables: FakeRows,
   opts: FakeOptions = {},
 ): FakeDb {
   const writes: FakeWrite[] = [];
+  let generated = 0;
   const rpcCalls: { name: string; params?: unknown }[] = [];
 
   const builder = (table: string) => {
@@ -149,14 +235,63 @@ export function fakeSupabase(
             }
           }
           if (prop === "insert" || prop === "upsert" || prop === "update" || prop === "delete") {
-            const row = args[0] as Record<string, unknown> | undefined;
+            let row = args[0] as Record<string, unknown> | undefined;
+            // SERVER DEFAULTS, for the columns Postgres would fill. An insert
+            // that reads its row back with `.select().single()` — which is how
+            // every append path here learns the id it just created — got a row
+            // with `id: undefined`, so any caller that used that id downstream
+            // silently operated on nothing. Deterministic (a counter, not a
+            // uuid) because a fake that is not reproducible is not a test.
+            if (prop === "insert" && row !== undefined && !Array.isArray(row)) {
+              const filled: Record<string, unknown> = { ...row };
+              if (filled.id === undefined) filled.id = `${table}_${++generated}`;
+              if (filled.created_at === undefined) {
+                filled.created_at = new Date(FAKE_EPOCH + generated * 1000).toISOString();
+              }
+              row = filled;
+            }
             writes.push({ table, op: prop, row });
             // An insert resolves to what it wrote; a delete to nothing. An
             // UPDATE resolves to a LIST, because `.update().select()` returns
             // `[]` on zero rows — the distinction several callers here branch on.
+            //
+            // AND AN UPDATE AGAINST AN EMPTY TABLE MATCHED NOTHING. Echoing the
+            // written row back regardless meant the zero-row case could not be
+            // produced at all, so the lost-race branch this fake was extended to
+            // cover stayed unreachable — a harness that cannot observe the thing
+            // it was extended for. `opts.updateMatches` overrides it where a
+            // test wants the row-found case on a table it did not seed.
+            const matched = opts.updateMatches?.[table]
+              ?? (tables[table] ?? []).length > 0;
             payload = prop === "delete" ? []
-              : prop === "update" ? (row === undefined ? [] : [row])
+              : prop === "update" ? (row !== undefined && matched ? [row] : [])
                 : (row ?? []);
+          }
+          // ORDER AND LIMIT ARE HONOURED, unlike every other filter here.
+          //
+          // Not for fidelity's sake — because callers BUILD ON them. Several
+          // reads in `store.ts` query newest-first and then `.reverse()` to get
+          // oldest-first, so a stub that ignored `order` handed back a list in
+          // exactly the wrong direction and every downstream slice took from
+          // the wrong end. That is not a missing assertion, it is a test
+          // asserting the opposite of production — the harness-cannot-observe
+          // failure with the sign flipped.
+          if (prop === "order" && typeof args[0] === "string") {
+            const col = args[0];
+            const asc = (args[1] as { ascending?: boolean } | undefined)?.ascending !== false;
+            if (Array.isArray(payload)) {
+              payload = [...payload].sort((a, b) => {
+                const av = (a as Record<string, unknown>)[col];
+                const bv = (b as Record<string, unknown>)[col];
+                if (av === bv) return 0;
+                if (av === undefined || av === null) return asc ? -1 : 1;
+                if (bv === undefined || bv === null) return asc ? 1 : -1;
+                return (av < bv ? -1 : 1) * (asc ? 1 : -1);
+              });
+            }
+          }
+          if (prop === "limit" && typeof args[0] === "number" && Array.isArray(payload)) {
+            payload = payload.slice(0, args[0]);
           }
           if (prop === "single" || prop === "maybeSingle") {
             expectOne = prop === "single";

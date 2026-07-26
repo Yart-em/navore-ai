@@ -673,7 +673,7 @@ test("a what-if declared INSIDE a section silences it, but not confidently", () 
   assert.equal(whole.confident, true);
 });
 
-test("a change the diff can only report as a whole subtree never teaches", () => {
+test("a recognised leaf deep inside a blob is a coincidence, not a field", () => {
   // `stable()`'s depth cap makes the diff report a whole subtree as one edit,
   // and the last segment of that path can be any word — including a recognised
   // one. `v.…k.dwt` matched `dwt`, classified vessel_correction with
@@ -690,13 +690,35 @@ test("a change the diff can only report as a whole subtree never teaches", () =>
     for (const seg of [...path].reverse()) v = { [seg]: v };
     return v;
   };
-  const deep = diffInputs({ v: at({ x: 1 }) }, { v: at({ x: 2 }) })
-    .map((e) => classifyEdit(e, {}));
-  assert.match(deep[0].field, /\.dwt$/, "the emitted path ends at the recognised leaf");
-  assert.equal(deep.length, 1, "the change is still reported, not silently dropped");
-  assert.equal(deep[0].confident, false, "but it is a guess about a whole structure");
-  assert.deepEqual(teachableEdits(deep, true), [], "so it cannot teach calibration");
-  assert.match(deep[0].reason, /whole structure/);
+  // BOTH VALUE SHAPES. The first guard for this tested whether the VALUE was an
+  // object, which is a different question — the same path with a SCALAR at the
+  // cap was confident again — and the test that shipped with it used only the
+  // shape the guard could see.
+  for (const [label, from, to] of [
+    ["object at the cap", { x: 1 }, { x: 2 }],
+    ["scalar at the cap", 56_800, 58_000],
+  ] as [string, unknown, unknown][]) {
+    const deep = diffInputs({ v: at(from) }, { v: at(to) }).map((e) => classifyEdit(e, {}));
+    assert.equal(deep.length, 1, `${label}: the change is still reported, not dropped`);
+    assert.match(deep[0].field, /\.dwt$/, `${label}: the path ends at the recognised leaf`);
+    assert.equal(deep[0].confident, false, `${label}: at that depth the match is a coincidence`);
+    assert.deepEqual(teachableEdits(deep, true), [], `${label}: so it cannot teach`);
+    assert.match(deep[0].reason, /levels deep/);
+  }
+
+  // AND THE OTHER DIRECTION. The value-type guard switched off first-time fills
+  // of legitimately object-valued leaves — two segments, perfectly narrow —
+  // which is a real slice of the learning loop, not an exotic case.
+  for (const [before, after] of [
+    [{ v: { rob: null } }, { v: { rob: { fo: 300, mgo: 60 } } }],
+    [{ v: { constants: null } }, { v: { constants: { a: 1 } } }],
+    [{ rows: [{ terms: null }] }, { rows: [{ terms: ["shinc"] }] }],
+  ] as [Record<string, unknown>, Record<string, unknown>][]) {
+    const filled = diffInputs(before, after).map((e) => classifyEdit(e, {}));
+    assert.equal(filled.length, 1);
+    assert.equal(filled[0].confident, true, `${filled[0].field}: a narrow first fill still teaches`);
+    assert.equal(teachableEdits(filled, true).length, 1);
+  }
 
   // An ordinary scalar leaf is unaffected and still teaches.
   const scalar = diffInputs({ t: { hire: 12_000 } }, { t: { hire: 13_500 } })

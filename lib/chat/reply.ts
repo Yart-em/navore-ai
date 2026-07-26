@@ -310,7 +310,15 @@ function unitAt(text: string, start: number, end: number): string | null {
     // reply's `day`, no shared dimension, and a correct hire rate came back as
     // the wrong KIND of number. `/` and `per` are the same connector written
     // two ways.
-    /^\s*(?:(%)|\/\s*([a-z]{1,6})\b|([a-z]{1,6})\b(?:\s*(?:\/|per|pr|a|each)\s*([a-z]{1,6})\b)?)/i,
+    //
+    // THE WORD CONNECTORS NEED WHITESPACE ON BOTH SIDES; the slash does not.
+    // Written as `\s*(?:\/|per|pr|a|each)\s*` the `a` matched the "a" INSIDE
+    // "at" — the commonest preposition in the trade — so "11,250 nm at 12.5 kn"
+    // captured `t`, which folds to `mt`, and the context figure became
+    // `nm/mt`. Any reply then shared a dimension with it and the unit check
+    // fell silent on exactly what it exists to catch: a distance quoted as
+    // money. One two-letter word wide, and that word is everywhere.
+    /^\s*(?:(%)|\/\s*([a-z]{1,6})\b|([a-z]{1,6})\b(?:(?:\s*\/\s*|\s+(?:per|pr|a|each)\s+)([a-z]{1,6})\b)?)/i,
   );
   const before = text.slice(Math.max(0, start - 24), start);
 
@@ -466,11 +474,24 @@ function figures(text: string): Figure[] {
     // A cue on EITHER side. "2011-built", "2011 blt" and "1998 built" are how a
     // recap writes a vessel's age, and reading only what precedes the digits
     // meant the commonest spelling in this trade was never recognised as a date.
-    const yearCueAfter = /^[-\u2010-\u2015\u2212\s]*(?:built|blt|bld|delivery|dely|dlv)\b/i;
+    // ONE WORD MAY SIT BETWEEN. "2011 Japanese built" and "2015 Korean built"
+    // are how a recap writes a vessel's age, and allowing only dashes and
+    // spaces meant the commonest spelling of all was read as a figure and
+    // reported as fabricated — with nothing to corroborate it, since the
+    // context no longer keeps its years either.
+    //
+    // Residual, stated: "the 2011 Imabari boat" carries no cue word at all and
+    // is still checked. Nothing lexical separates that from "counter at 2011".
+    const yearCueAfter =
+      /^[-\u2010-\u2015\u2212\s]*(?:[a-z]{3,12}\s+)?(?:built|blt|bld|delivery|dely|dlv)\b/i;
     if (!unit && scale === 1 && /^\d{4}$/.test(plain) &&
         Number(plain) >= 1900 && Number(plain) <= 2100 &&
         (yearCue.test(clean.slice(Math.max(0, start - 12), start)) ||
-         yearCueAfter.test(clean.slice(end, end + 12)))) {
+         // WIDE ENOUGH FOR THE WORD IT NOW ALLOWS. A 12-character window ends
+         // mid-"built" on "2011 Japanese built", so the pattern was widened and
+         // the slice it reads was not — the fix could not fire on the case it
+         // was written for.
+         yearCueAfter.test(clean.slice(end, end + 26)))) {
       continue;
     }
 

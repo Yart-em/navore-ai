@@ -186,6 +186,10 @@ const SECTION_NAMES = new Set([
 
 interface Candidates {
   names: string[];
+  /** The bare leaf, when one is usable. A match on it is only as good as the depth. */
+  leaf: string | null;
+  /** Dotted segments after index folding. The v2 schema is two deep; more is not it. */
+  depth: number;
 }
 
 function candidateNames(field: string): Candidates {
@@ -206,8 +210,21 @@ function candidateNames(field: string): Candidates {
   return {
     names: [...new Set([field, generic, twoDeep, usableLeaf, root])]
       .filter((n): n is string => Boolean(n)),
+    leaf: usableLeaf,
+    depth: parts.length,
   };
 }
+
+/**
+ * How deep a path may be before a BARE LEAF match on it is a coincidence.
+ *
+ * The v2 blob is two levels: `b.pFo`, `meta.vessel`, `rows[0].port` (folded to
+ * `rows.port`). Nothing legitimate is deeper. So a path of six or thirteen
+ * segments whose last word happens to be `dwt` is not the deadweight — it is an
+ * opaque blob that ended on a common word, and `stable()`'s depth cap makes
+ * exactly those paths reachable.
+ */
+const MAX_FIELD_PATH_DEPTH = 2;
 
 /**
  * The sets, in blast-radius order.
@@ -246,7 +263,7 @@ export function overlappingFieldNames(): Record<string, EditClass[]> {
 }
 
 export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): ClassifiedEdit {
-  const { names } = candidateNames(edit.field);
+  const { names, leaf, depth } = candidateNames(edit.field);
 
   // Matched against the SAME candidate names the classes use. Declaring
   // `b.pFo` a what-if while the diff emitted `b` meant the declaration silently
@@ -378,25 +395,22 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
       // that got there was `t.opexOwner` or a bare `b`.
       const guessedFromSection = SECTION_NAMES.has(name);
 
-      // A SUBTREE IS NOT A LEAF, whatever its path is called.
+      // A BARE LEAF DEEP IN A BLOB IS A COINCIDENCE, NOT A FIELD.
       //
-      // `stable()`'s depth cap makes the diff report a whole subtree as one
-      // edit, and the last segment of that path can be any word — including a
-      // recognised one. `v.a.b.…k.dwt` matched `dwt`, classified
-      // `vessel_correction, confident: true`, and went to calibration as a
-      // teachable fact whose `old_value`/`new_value` were OBJECTS. The comment
-      // on `stable()` asserted this could not happen because a deep field "is
-      // not in any field set"; the field sets are matched on the LEAF NAME, so
-      // depth never entered into it. The invariant is now maintained rather
-      // than described.
+      // `stable()`'s depth cap makes the diff emit paths of arbitrary length,
+      // and the last segment of one can be any word — including a recognised
+      // one. `v.a.b.…k.dwt` matched `dwt` and classified
+      // `vessel_correction, confident: true`, so an opaque blob that happened to
+      // end on a common word taught the vessel registry.
       //
-      // The rule is general and not depth-specific: if the diff could only say
-      // "this whole thing changed", naming a class for it is a guess by exactly
-      // the same argument as a section match.
-      const wholeSubtree =
-        (typeof edit.from === "object" && edit.from !== null) ||
-        (typeof edit.to === "object" && edit.to !== null);
-      const confident = !guessedFromSection && !wholeSubtree;
+      // The first attempt at this guard tested whether the VALUE was an object,
+      // which is a different question and answered neither half: the same path
+      // with a SCALAR at the cap was confident again, and a first-time fill of a
+      // legitimate object-valued leaf (`v.rob`, `v.constants`) — two segments,
+      // perfectly narrow — stopped teaching. Depth is what the defect was about,
+      // so depth is what is measured.
+      const guessedFromDeepLeaf = name === leaf && depth > MAX_FIELD_PATH_DEPTH;
+      const confident = !guessedFromSection && !guessedFromDeepLeaf;
 
       return {
         ...edit,
@@ -404,9 +418,10 @@ export function classifyEdit(edit: FieldEdit, opts: ClassifyOptions = {}): Class
         reason: guessedFromSection
           ? `"${edit.field}" is not a field we recognise; classified from its section ` +
             `"${name}" — ${reason(name)}. Confirm on the card before this teaches anything.`
-          : wholeSubtree
-            ? `"${edit.field}" changed as a whole structure, not a single value — ${reason(name)}. ` +
-              `The diff could not narrow it further, so confirm on the card before this teaches anything.`
+          : guessedFromDeepLeaf
+            ? `"${edit.field}" is ${depth} levels deep and only its last segment "${name}" is ` +
+              `recognised — ${reason(name)}. At that depth the match is a coincidence, so ` +
+              `confirm on the card before this teaches anything.`
             : reason(name),
         confident,
       };
