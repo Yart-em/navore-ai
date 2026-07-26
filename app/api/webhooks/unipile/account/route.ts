@@ -1,0 +1,99 @@
+import { NextRequest, NextResponse } from "next/server";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { authorizeIngest } from "@/lib/secret-compare";
+import { parseAccountStatus } from "@/lib/unipile-events";
+
+export const runtime = "nodejs";
+
+/**
+ * POST /api/webhooks/unipile/account — Unipile's "Account · status update" feed.
+ *
+ * Answers the question nothing else in the product can: did a broker's mailbox
+ * quietly die? An expired Google token looks exactly like a slow week — the only
+ * symptom is a traffic counter that stops moving, and nobody watches a number
+ * for absence.
+ *
+ * Deliberately NOT pointed at /api/ingest/unipile: that endpoint turns whatever
+ * it receives into a `messages` row, and a status event has no id and no body,
+ * so it would write an empty-bodied row that the extraction cron then pays a
+ * model call to read.
+ *
+ * Same auth as ingest, and for the same reason — Unipile's webhook UI accepts a
+ * URL and no custom headers, so the token rides in `?t=`.
+ */
+export async function POST(req: NextRequest) {
+  const auth = authorizeIngest(
+    req.headers.get("x-ingest-secret"),
+    req.nextUrl.searchParams.get("t"),
+  );
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
+
+  const ev = parseAccountStatus(await req.json().catch(() => null));
+  if (!ev) return NextResponse.json({ error: "no account id" }, { status: 400 });
+
+  const db = supabaseAdmin();
+
+  // Only accounts we already know. This endpoint can DISABLE a mailbox, so an
+  // unknown id must be a no-op rather than an insert — and the token lives in
+  // request logs, which is exactly why that matters.
+  const { data: account, error: readErr } = await db
+    .from("channel_accounts")
+    .select("id, tenant_id, status")
+    .eq("provider", "unipile")
+    .eq("provider_account_id", ev.accountId)
+    .maybeSingle();
+  if (readErr) return NextResponse.json({ error: "lookup failed" }, { status: 500 });
+  if (!account) return NextResponse.json({ error: "unknown account" }, { status: 404 });
+
+  if (!ev.status) {
+    /*
+     * An unrecognised status changes NOTHING. Guessing here would make this a
+     * remote kill switch: one unexpected string and a working desk stops
+     * ingesting with no explanation. The value is recorded instead, so the gap
+     * in our vocabulary is visible rather than inferred from silence.
+     */
+    await appendAuditLog(db, "channel_account.status_unknown", {
+      tenant_id: account.tenant_id,
+      provider_account_id: ev.accountId,
+      raw_status: ev.rawStatus,
+      current_status: account.status,
+    }).catch(() => {});
+    return NextResponse.json({ ok: true, changed: false, reason: "unrecognised status" });
+  }
+
+  if (ev.status === account.status) {
+    return NextResponse.json({ ok: true, changed: false, status: ev.status });
+  }
+
+  /*
+   * A revoked account is NOT revived by a status event. Disconnect is a
+   * deliberate human act; a vendor telling us the mailbox is healthy again does
+   * not undo it. Reconnecting goes through /connect, where a nonce authorises it.
+   */
+  if (account.status === "revoked" && ev.status === "active") {
+    await appendAuditLog(db, "channel_account.status_ignored_revoked", {
+      tenant_id: account.tenant_id,
+      provider_account_id: ev.accountId,
+      raw_status: ev.rawStatus,
+    }).catch(() => {});
+    return NextResponse.json({ ok: true, changed: false, reason: "revoked by the desk" });
+  }
+
+  const { error } = await db
+    .from("channel_accounts")
+    .update({ status: ev.status })
+    .eq("id", account.id)
+    .eq("tenant_id", account.tenant_id);
+  if (error) return NextResponse.json({ error: "update failed" }, { status: 500 });
+
+  await appendAuditLog(db, `channel_account.status_${ev.status}`, {
+    tenant_id: account.tenant_id,
+    provider_account_id: ev.accountId,
+    from: account.status,
+    to: ev.status,
+    raw_status: ev.rawStatus,
+  }).catch(() => {});
+
+  return NextResponse.json({ ok: true, changed: true, from: account.status, to: ev.status });
+}

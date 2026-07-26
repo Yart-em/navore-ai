@@ -1,0 +1,134 @@
+/**
+ * Unipile's OTHER two webhooks: account status, and mail tracking.
+ *
+ * They must not share `/api/ingest/unipile`. That endpoint normalises whatever
+ * it receives into a `messages` row, and neither of these carries a message: a
+ * status event has no id and no body, so `normalizeUnipileEvent` falls back to a
+ * content hash and writes an empty-bodied row, which the extraction cron then
+ * spends a model call reading. You would be paying to extract shipping facts
+ * from "account 12345 changed status".
+ *
+ * Both are still worth having, which is why they get endpoints of their own:
+ *
+ *   - **Account status** answers "did a broker's mailbox quietly die?". Without
+ *     it a expired Google token looks exactly like a slow week — the only
+ *     symptom is a traffic counter that stops moving, and nobody watches a
+ *     number for absence.
+ *   - **Mail tracking** answers "has the owner opened the proposal yet?", which
+ *     is the difference between a considered follow-up and a blind one.
+ */
+
+/** What Unipile says, reduced to what `channel_accounts.status` should become. */
+export type AccountStatus = "active" | "needs_reconnect" | "revoked";
+
+/**
+ * Unipile's account-status vocabulary → ours.
+ *
+ * Anything unrecognised maps to null and changes NOTHING. A status webhook that
+ * guessed would be a remote kill switch for a working mailbox: one unexpected
+ * string and a desk stops ingesting with no explanation. Silence is the safe
+ * default here, and the route records the unknown value so the gap is visible.
+ */
+export function mapAccountStatus(raw: string): AccountStatus | null {
+  const s = raw.trim().toUpperCase();
+  if (!s) return null;
+  // Healthy again — includes the reconnect case, which must restore ingestion.
+  if (["OK", "CONNECTED", "RECONNECTED", "CREATION_SUCCESS", "SYNC_SUCCESS"].includes(s)) {
+    return "active";
+  }
+  // The broker must re-authenticate. Not `revoked`: they did not ask to leave,
+  // and the row must come back to life on its own when they fix it.
+  if (["CREDENTIALS", "PERMISSIONS", "ERROR", "STOPPED", "EXPIRED"].includes(s)) {
+    return "needs_reconnect";
+  }
+  // Gone at the provider. `revoked` is the same terminal state the disconnect
+  // button writes, so one meaning, one value.
+  if (["DELETED", "REMOVED", "DISCONNECTED"].includes(s)) return "revoked";
+  return null;
+}
+
+export interface AccountStatusEvent {
+  accountId: string;
+  rawStatus: string;
+  status: AccountStatus | null;
+}
+
+export function parseAccountStatus(body: unknown): AccountStatusEvent | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const accountId = b.account_id ?? b.accountId;
+  if (typeof accountId !== "string" || !accountId) return null;
+  const raw = b.status ?? b.type ?? b.event ?? b.message;
+  const rawStatus = typeof raw === "string" ? raw : "";
+  return { accountId, rawStatus, status: mapAccountStatus(rawStatus) };
+}
+
+/* ───────────────────────────── mail tracking ───────────────────────────── */
+
+export type TrackingKind = "opened" | "clicked";
+
+export interface TrackingEvent {
+  kind: TrackingKind;
+  /** The id Unipile gave us when WE sent — how this joins to outreach_log. */
+  providerMessageId: string;
+  at: string;
+  url: string | null;
+}
+
+/**
+ * Tracking only ever describes mail Navore itself sent: an open is a pixel in a
+ * body we composed. Mail the broker sends from their own client is invisible to
+ * it, and so is every message we merely read. Worth stating because the obvious
+ * expectation — "now I can see who opened my emails" — is broader than what
+ * this can deliver.
+ */
+export function parseTracking(body: unknown): TrackingEvent | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const id = b.message_id ?? b.messageId ?? b.tracking_id ?? b.email_id;
+  if (typeof id !== "string" || !id) return null;
+
+  const rawKind = String(b.event ?? b.type ?? b.status ?? "").toLowerCase();
+  const kind: TrackingKind | null = rawKind.includes("click")
+    ? "clicked"
+    : rawKind.includes("open") || rawKind.includes("read")
+      ? "opened"
+      : null;
+  if (!kind) return null;
+
+  const at = typeof b.timestamp === "string" ? b.timestamp : typeof b.date === "string" ? b.date : null;
+  const parsed = at ? new Date(at) : null;
+  return {
+    kind,
+    providerMessageId: id,
+    at: parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString(),
+    url: typeof b.url === "string" ? b.url : null,
+  };
+}
+
+/**
+ * Fold a tracking event into an outreach row's `meta`.
+ *
+ * Counts and firsts, never a per-open log: "opened 4 times, first at 09:12" is
+ * what a broker acts on, and an array of timestamps in a jsonb column grows
+ * without bound. FIRST open is kept rather than last, because the question is
+ * "how long did they sit on it", and last-open answers a different one.
+ */
+export function applyTracking(
+  meta: Record<string, unknown> | null,
+  ev: TrackingEvent,
+): Record<string, unknown> {
+  const base = meta ?? {};
+  const t = (base.tracking ?? {}) as Record<string, unknown>;
+  const countKey = ev.kind === "opened" ? "opens" : "clicks";
+  const firstKey = ev.kind === "opened" ? "first_opened_at" : "first_clicked_at";
+  const prev = typeof t[countKey] === "number" ? (t[countKey] as number) : 0;
+  return {
+    ...base,
+    tracking: {
+      ...t,
+      [countKey]: prev + 1,
+      [firstKey]: (t[firstKey] as string | undefined) ?? ev.at,
+      last_event_at: ev.at,
+      ...(ev.kind === "clicked" && ev.url ? { last_url: ev.url } : {}),
+    },
+  };
+}

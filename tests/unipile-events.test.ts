@@ -1,0 +1,142 @@
+/**
+ * The two Unipile feeds that are NOT messages.
+ *
+ * Both exist because the alternative — pointing them at /api/ingest/unipile —
+ * writes an empty-bodied `messages` row that the extraction cron then pays a
+ * model call to read. And both can act on a live desk, so what they REFUSE to
+ * do matters more than what they do.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  applyTracking,
+  mapAccountStatus,
+  parseAccountStatus,
+  parseTracking,
+} from "../lib/unipile-events";
+
+/* ── account status ──────────────────────────────────────────────────────── */
+
+test("the status vocabulary maps to exactly three outcomes", () => {
+  for (const s of ["OK", "CONNECTED", "RECONNECTED", "CREATION_SUCCESS", "SYNC_SUCCESS", "ok"]) {
+    assert.equal(mapAccountStatus(s), "active", s);
+  }
+  // Needs the broker to sign in again — NOT revoked. They did not ask to leave,
+  // and the row must come back to life on its own when they fix it.
+  for (const s of ["CREDENTIALS", "PERMISSIONS", "ERROR", "STOPPED", "EXPIRED"]) {
+    assert.equal(mapAccountStatus(s), "needs_reconnect", s);
+  }
+  for (const s of ["DELETED", "REMOVED", "DISCONNECTED"]) {
+    assert.equal(mapAccountStatus(s), "revoked", s);
+  }
+});
+
+test("an unrecognised status changes nothing — this endpoint is not a kill switch", () => {
+  // Guessing would make one unexpected string stop a working desk ingesting,
+  // with no explanation anywhere. Null means "do not touch the row".
+  for (const s of ["", "   ", "SOMETHING_NEW", "connected_maybe", "42"]) {
+    assert.equal(mapAccountStatus(s), null, JSON.stringify(s));
+  }
+});
+
+test("a status event with no account id is refused", () => {
+  assert.equal(parseAccountStatus({ status: "CREDENTIALS" }), null);
+  assert.equal(parseAccountStatus({ account_id: "" }), null);
+  assert.equal(parseAccountStatus(null), null);
+  const ok = parseAccountStatus({ account_id: "acc-1", status: "CREDENTIALS" });
+  assert.deepEqual(ok, { accountId: "acc-1", rawStatus: "CREDENTIALS", status: "needs_reconnect" });
+});
+
+test("the raw status is carried even when we cannot map it", () => {
+  // So the audit log records the vocabulary gap instead of us inferring it
+  // later from a desk that mysteriously stopped.
+  const ev = parseAccountStatus({ account_id: "acc-1", status: "QUANTUM_FLUX" });
+  assert.equal(ev?.status, null);
+  assert.equal(ev?.rawStatus, "QUANTUM_FLUX");
+});
+
+test("the status route refuses unknown accounts and never revives a revoked one", () => {
+  const src = readFileSync(
+    new URL("../app/api/webhooks/unipile/account/route.ts", import.meta.url),
+    "utf8",
+  );
+  // It can DISABLE a mailbox, and its token lives in request logs — so an
+  // account we have never seen must be a no-op, not an insert.
+  assert.match(src, /if \(!account\) return NextResponse\.json\(\{ error: "unknown account" \}, \{ status: 404 \}\)/);
+  assert.doesNotMatch(src, /\.insert\(/, "a status feed must never create an account");
+  // Disconnect is a deliberate human act; a vendor saying "healthy" does not undo it.
+  assert.match(src, /account\.status === "revoked" && ev\.status === "active"/);
+  assert.match(src, /status_ignored_revoked/);
+  // Writes stay scoped to the owning tenant even though this is service-role.
+  assert.match(src, /\.eq\("tenant_id", account\.tenant_id\)/);
+});
+
+/* ── mail tracking ───────────────────────────────────────────────────────── */
+
+test("tracking reads opens and clicks, and ignores everything else", () => {
+  const open = parseTracking({ message_id: "m1", event: "mail_opened", timestamp: "2026-07-26T09:12:00Z" });
+  assert.equal(open?.kind, "opened");
+  assert.equal(open?.providerMessageId, "m1");
+  assert.equal(open?.at, "2026-07-26T09:12:00.000Z");
+
+  assert.equal(parseTracking({ message_id: "m1", event: "link_clicked", url: "https://x.test" })?.kind, "clicked");
+  assert.equal(parseTracking({ message_id: "m1", event: "delivered" }), null, "delivery is not an open");
+  assert.equal(parseTracking({ event: "mail_opened" }), null, "no id, nothing to join to");
+});
+
+test("an unparsable timestamp does not become an Invalid Date on the row", () => {
+  const ev = parseTracking({ message_id: "m1", event: "mail_opened", timestamp: "not-a-date" });
+  assert.ok(ev);
+  assert.ok(!Number.isNaN(Date.parse(ev.at)), "falls back to now, never NaN");
+});
+
+test("opens accumulate as counts, and the FIRST open is the one kept", () => {
+  // "How long did they sit on it" is the question a broker acts on; last-open
+  // answers a different one. And a per-open array in jsonb grows without bound.
+  let meta: Record<string, unknown> | null = { draft: { subject: "s" }, provider_message_id: "m1" };
+  meta = applyTracking(meta, { kind: "opened", providerMessageId: "m1", at: "2026-07-26T09:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "opened", providerMessageId: "m1", at: "2026-07-26T11:00:00.000Z", url: null });
+  const t = meta.tracking as Record<string, unknown>;
+  assert.equal(t.opens, 2);
+  assert.equal(t.first_opened_at, "2026-07-26T09:00:00.000Z");
+  assert.equal(t.last_event_at, "2026-07-26T11:00:00.000Z");
+  // The draft it was approved against survives — meta is merged, never replaced.
+  assert.deepEqual(meta.draft, { subject: "s" });
+  assert.equal(meta.provider_message_id, "m1");
+});
+
+test("clicks are counted separately from opens", () => {
+  let meta = applyTracking(null, { kind: "opened", providerMessageId: "m", at: "2026-07-26T09:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "clicked", providerMessageId: "m", at: "2026-07-26T09:05:00.000Z", url: "https://x.test" });
+  const t = meta.tracking as Record<string, unknown>;
+  assert.equal(t.opens, 1);
+  assert.equal(t.clicks, 1);
+  assert.equal(t.first_clicked_at, "2026-07-26T09:05:00.000Z");
+  assert.equal(t.last_url, "https://x.test");
+});
+
+test("tracking only claims what it can see, and says so", () => {
+  // The obvious expectation — "now I can see who opened my emails" — is broader
+  // than a pixel in a body we composed. If that caveat leaves the file, the
+  // feature starts quietly overpromising.
+  const src = readFileSync(
+    new URL("../app/api/webhooks/unipile/tracking/route.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /only ever describes mail Navore itself sent/i);
+  assert.match(src, /meta->>provider_message_id/, "joins on the id we got when we sent");
+  // A vendor payload we cannot read must not 500 into an endless retry loop.
+  assert.match(src, /recorded: false/);
+});
+
+test("both feeds use the same auth as ingest — Unipile cannot send headers", () => {
+  for (const f of ["account", "tracking"]) {
+    const src = readFileSync(
+      new URL(`../app/api/webhooks/unipile/${f}/route.ts`, import.meta.url),
+      "utf8",
+    );
+    assert.match(src, /authorizeIngest\(/, `${f} must be authenticated`);
+    assert.match(src, /searchParams\.get\("t"\)/, `${f} needs the query-token carrier`);
+  }
+});

@@ -255,6 +255,14 @@ export function ConnectView() {
   );
 
   const connected = accounts.filter((a) => a.status === "active");
+  /*
+   * Unipile tells us when a mailbox's credentials expire (the account-status
+   * webhook writes `needs_reconnect`). Surfacing that is the entire point of
+   * receiving it: an expired Google token is indistinguishable from a quiet
+   * week, and the only other symptom is a traffic figure that stops moving —
+   * which nobody watches for absence.
+   */
+  const stalled = accounts.filter((a) => a.status === "needs_reconnect");
 
   return (
     <div className={s.connect}>
@@ -275,6 +283,26 @@ export function ConnectView() {
         <p className={s.notice} role="status">
           {notice}
         </p>
+      ) : null}
+
+      {stalled.length > 0 ? (
+        <section className={s.stalled} role="alert">
+          <h2>Reconnection needed</h2>
+          <p>
+            {stalled.length === 1 ? "A mailbox has" : `${stalled.length} mailboxes have`} stopped
+            delivering — the provider is asking for sign-in again. Nothing is being read from{" "}
+            {stalled.length === 1 ? "it" : "them"} until you reconnect, and no mail is lost in the
+            meantime: it stays in the mailbox, and Navore resumes from the moment you do.
+          </p>
+          <ul>
+            {stalled.map((a) => (
+              <li key={a.id}>
+                {accountLabel(a)} <span className={s.mono}>({a.channel})</span> — last connected{" "}
+                <Age iso={a.connected_at} />
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <section className={s.grid}>

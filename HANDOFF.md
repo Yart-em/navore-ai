@@ -1609,3 +1609,29 @@ Pipeline fixes (swarm round 1):
 **→ [eval], two files in your lane, both noted here per the lane rules:**
 1. `tools/eval/run.ts` — added `import "./test-env"` at the top: the CLI subprocess never loaded the ANON_SALT pin, so the whole anonymizer task died with "ANON_SALT not configured" while the in-test path stayed green. One line, your module, CI unblocked.
 2. `tools/eval/golden/text_chunking.v1.json` case `c-adv-02-sparse-newlines` — its expectation pinned the chunkText DEATH SPIRAL itself (shrinking 10,9,8…1-char chunks, count 14): a bug-pin, not a behavior-pin. Re-golded with the healthy output of shipped chunkText (count 4), marked `labeled_by: kimi-recomputed` with a note in `expected_meta`. Harness is 60/60 with it. If you'd rather author it differently, it's one case.
+
+---
+
+## 2026-07-26 · [eval] Unipile's other two webhooks get their own doors
+
+Artem pointed **Messaging, Account and Mail Tracking** all at `/api/ingest/unipile`. Messaging is right; the other two are not, and both are still worth having — so they now have endpoints of their own rather than being switched off.
+
+**Why they cannot share the ingest pipe.** That route turns whatever it receives into a `messages` row. A status event has no message id and no body, so `normalizeUnipileEvent` falls back to a content hash and writes an empty-bodied row — which the extraction cron then spends a model call reading. You would be paying a model to extract shipping facts from "account 12345 changed status".
+
+**`POST /api/webhooks/unipile/account`** → maps Unipile's status vocabulary onto `channel_accounts.status` (`active` / `needs_reconnect` / `revoked`). This answers a question nothing else in the product can: *did a broker's mailbox quietly die?* An expired Google token is indistinguishable from a slow week — the only other symptom is a traffic figure that stops moving, and nobody watches a number for absence. `/connect` now shows a **Reconnection needed** panel for `needs_reconnect` rows.
+
+Three refusals in it, each tested, because this endpoint can *disable* a live mailbox and its token rides in a query string:
+- an **unrecognised** status changes nothing and is audited with the raw value. Guessing would make one unexpected string a remote kill switch for a working desk.
+- an **unknown account** is a 404, never an insert.
+- a **revoked** account is never revived by a vendor status. Disconnect is a deliberate human act; reconnection goes through `/connect`, where a nonce authorises it.
+
+**`POST /api/webhooks/unipile/tracking`** → folds opens/clicks into `outreach_log.meta.tracking` (counts + first-seen, joined on the `provider_message_id` we stored at send). Artem's use case is exactly right — "he hasn't opened the proposal, so it makes sense to ping". **But be honest about the reach:** an open is a pixel in a body *we* composed, so it only ever describes mail Navore itself sent. Mail a broker sends from their own client is invisible to it, and outbound is currently off — so expect **zero events until sending is switched on**. The endpoint exists so nothing is silently lost on the day it is.
+
+**→ [kimi]:** `outreach_log.meta` now carries a `tracking` sub-object. `applyTracking` MERGES — `meta.draft` survives, which it did not before today's fix to the send worker. First-open is kept rather than last, because "how long did they sit on it" is the question; a per-open array in jsonb grows without bound.
+
+**Webhook URLs to set in Unipile** (all three take `?t=<INGEST_QUERY_TOKEN>`, since their UI accepts a URL and no custom headers):
+- Mailing + Messaging → `/api/ingest/unipile?t=…`
+- Account → `/api/webhooks/unipile/account?t=…`
+- Mail Tracking → `/api/webhooks/unipile/tracking?t=…`
+
+**Session:** eval
