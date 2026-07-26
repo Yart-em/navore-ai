@@ -10,6 +10,8 @@ import { resolveLegs } from "./route";
 import type { ResolvedInput } from "./route";
 import { priceCanal, type CanalPackage } from "./canal-tariffs";
 import { priceWarRisk, type ApRow, type WarRiskResult } from "./insurance";
+import { FxError, type FxRate } from "./fx";
+export { FxError } from "./fx";
 
 const CANAL_VIAS: Record<string, "suez" | "panama" | "kiel"> = { suez: "suez", panama: "panama", kiel: "kiel" };
 
@@ -79,8 +81,25 @@ function applyWarRisk(
 
 export function estimate(
   st: EstimateInput,
-  opts?: { insurance?: { hull_usd: number; ap_table: ApRow[]; crew_war_per_day?: number } },
+  opts?: {
+    insurance?: { hull_usd: number; ap_table: ApRow[]; crew_war_per_day?: number };
+    /** Dated FX rate for non-USD inputs (SOW F6). Required whenever st.fx_ccy ≠ USD. */
+    fx?: FxRate;
+  },
 ) {
+  // F6 FX: money inputs are ccy-agnostic — the engine computes in the input
+  // currency; USD equivalents of the headlines are derived with the DATED
+  // rate and stamped. Missing rate = fail loud, never an invented one.
+  const ccy = st.fx_ccy ?? "USD";
+  let fxBlock: { currency: string; usd: Record<string, number>; rate: FxRate } | undefined;
+  if (ccy !== "USD") {
+    if (!opts?.fx) {
+      throw new FxError(`inputs are in ${ccy} but no dated FX rate was supplied — conversion must be dated and sourced, never assumed`);
+    }
+    if (opts.fx.from_ccy !== ccy || opts.fx.to_ccy !== "USD" || !(opts.fx.rate > 0)) {
+      throw new FxError(`supplied FX rate ${opts.fx.from_ccy}→${opts.fx.to_ccy} does not cover ${ccy}→USD`);
+    }
+  }
   const canalized = applyCanalTariffs(resolveLegs(st));
   const warRisked = applyWarRisk(canalized.input, opts?.insurance);
   const resolved = { input: warRisked.input, packages: canalized.packages, war_risk: warRisked.war_risk };
@@ -92,12 +111,28 @@ export function estimate(
     ladFo: resolved.input.m.ladFoF,
   };
   const runF = runMode(resolved.input, fullSpeed);
+  const best = m[m.best];
+  if (ccy !== "USD" && opts?.fx) {
+    const r = opts.fx.rate;
+    fxBlock = {
+      currency: ccy,
+      usd: {
+        tce: best.tce * r,
+        result: best.result * r,
+        voyage: best.voyage * r,
+        gross: best.gross * r,
+        all_in_per_mt: best.allIn * r,
+      },
+      rate: opts.fx,
+    };
+  }
   return {
     engine_version: ENGINE_VERSION,
     graph_version: resolved.input.route.graph_version,
     input: resolved.input,
     canal_packages: resolved.packages.length ? resolved.packages : undefined,
     war_risk: resolved.war_risk,
+    fx: fxBlock,
     modes: m,
     intake: intake(resolved.input),
     sweep: sweep(resolved.input),

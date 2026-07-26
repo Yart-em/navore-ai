@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { estimate } from "@/lib/engine/voyage-v2/compose";
+import { FxError, fetchFxRate } from "@/lib/engine/voyage-v2/fx";
 import { EstimateInputSchema } from "@/lib/engine/voyage-v2/schema";
 import { VoyageRouteError } from "@/lib/engine/voyage-v2/route";
 import { RoutingError } from "@/lib/engine/routing";
@@ -34,10 +35,13 @@ export async function POST(req: NextRequest) {
 
   try {
     const insurance = await fetchInsurancePrelude(parsed.data.v.dwt);
-    const result = estimate(parsed.data, { insurance });
+    // F6 FX: non-USD inputs convert with a dated, sourced rate (never assumed)
+    const ccy = parsed.data.fx_ccy ?? "USD";
+    const fx = ccy !== "USD" ? await fetchFxRate(ccy, "USD") : undefined;
+    const result = estimate(parsed.data, { insurance, fx });
     return NextResponse.json(result);
   } catch (e) {
-    if (e instanceof VoyageRouteError || e instanceof RoutingError) {
+    if (e instanceof VoyageRouteError || e instanceof RoutingError || e instanceof FxError) {
       // spec §5.5: a leg we cannot price is a loud, typed failure — never a guess
       return NextResponse.json({ error: e.message, type: e.name }, { status: 422 });
     }

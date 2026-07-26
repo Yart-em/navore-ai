@@ -103,5 +103,6 @@ export const EstimateInputSchema = z.object({
     ghgTarget: z.number().nonnegative(),
     fuelEuPool: z.number().min(0).max(100),
   }),
+  fx_ccy: z.string().length(3).optional(),
   flags: z.record(z.string(), z.object({ value: z.unknown(), source: z.enum(["sourced", "assumed", "user"]), note: z.string().optional() })).optional(),
 });

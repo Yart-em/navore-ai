@@ -175,6 +175,12 @@ export interface EstimateInput {
   t: HireTerms;
   x: TransitSecurity;
   e: Emissions;
+  /**
+   * Currency of ALL monetary inputs (SOW F6 FX): defaults to USD. When not
+   * USD, the estimate computes in that currency and reports USD equivalents
+   * of the headlines converted with a dated, sourced rate (never assumed).
+   */
+  fx_ccy?: string;
   /** Per-field-family provenance (spec §2: every field flagged). */
   flags?: Record<string, Flagged<unknown>>;
 }
