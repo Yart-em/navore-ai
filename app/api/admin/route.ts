@@ -22,6 +22,31 @@ async function actorRole(db: AuthDb, userId: string | null): Promise<{ role: Rol
  * owner-only, validated server-side; the actor's own role comes from the
  * users table, never from a claim they could write.
  */
+/**
+ * Resolve the humans behind `enabled_by`.
+ *
+ * `users` carries no email — the address lives in `auth.users`, reachable only
+ * through the service role. Without this the admin card prints "owner ·
+ * 3f2a1b9c", which nobody can resolve six months later without a database
+ * connection. That is the same failure as an unrecorded reason: the trail
+ * exists but cannot be read by the person it exists for.
+ *
+ * Bounded on purpose — one lookup per desk that has the layer ON, which is a
+ * handful per firm. `listUsers()` would page over every tenant on the platform
+ * to find them.
+ */
+async function resolveEnablers(ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const db = supabaseAdmin();
+  await Promise.all([...new Set(ids)].map(async (id) => {
+    try {
+      const { data } = await db.auth.admin.getUserById(id);
+      if (data.user?.email) out.set(id, data.user.email);
+    } catch { /* an unresolvable actor is shown as the raw id, never as blank */ }
+  }));
+  return out;
+}
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateRead(req.headers.get("authorization"));
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -36,10 +61,21 @@ export async function GET(req: NextRequest) {
   const { data: visibility } = await auth.db
     .from("desk_visibility")
     .select("desk_id, sibling_layer, min_rows, enabled_by, enabled_reason, updated_at");
+  // Only for an owner: a member sees just their own desk's row (0031), and
+  // enriching it would tell them which colleague opened their desk without
+  // adding anything they can act on.
+  const actor = await actorRole(auth.db as never, (await auth.db.auth.getUser()).data.user?.id ?? null);
+  const enablers = actor?.role === "owner"
+    ? await resolveEnablers((visibility ?? []).map((v) => v.enabled_by).filter((x): x is string => Boolean(x)))
+    : new Map<string, string>();
+
   return NextResponse.json({
     users: users ?? [],
     desks: desks ?? [],
-    desk_visibility: visibility ?? [],
+    desk_visibility: (visibility ?? []).map((v) => ({
+      ...v,
+      enabled_by_email: v.enabled_by ? enablers.get(v.enabled_by) ?? null : null,
+    })),
     visibility_note:
       "sibling_layer OFF unless explicitly enabled. When ON, this desk may see DE-IDENTIFIED " +
       "signals derived from other desks in the firm — coarsened, never quotable. Desks that are " +

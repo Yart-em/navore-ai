@@ -94,6 +94,13 @@ export function Shell({
         </nav>
 
         <div className="rail-foot">
+          {/* /admin was reachable only by typing the URL. It is deliberately
+              not a view in the rail — it is visited rarely and belongs nowhere
+              near a live negotiation — but it does need a door. */}
+          <a href="/admin" className="btn quiet" style={{ display: "inline-flex", gap: 6, padding: "6px 8px", marginBottom: 4 }}>
+            <Icon name="shield" />
+            <span>Desks &amp; access</span>
+          </a>
           <SessionBadge />
         </div>
       </aside>

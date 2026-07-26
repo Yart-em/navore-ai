@@ -160,7 +160,11 @@ body { overflow-x: hidden; }
   background: var(--carbon); border: 1px solid var(--graphite); border-radius: var(--r-card);
   padding: 16px 18px; margin-bottom: 12px;
 }
+/* wraps: the row carries an icon, a desk name, a state chip and a timestamp.
+   With no flex-wrap and .chip at white-space: nowrap, a long name clipped
+   rather than scrolled — invisible except in a narrow screenshot. */
 .card-t {
+  flex-wrap: wrap;
   display: flex; align-items: center; gap: 8px; font-size: 10px; font-weight: 600;
   letter-spacing: 0.13em; text-transform: uppercase; color: var(--ink-meta); margin: 0 0 12px;
 }
@@ -224,6 +228,12 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   font-size: 14px; line-height: 1.5; max-height: 180px; min-height: 22px; outline: none;
 }
 .composer textarea::placeholder { color: var(--ink-meta); }  /* placeholder is text: 5.06:1 */
+/* `.composer textarea { outline: none }` above is (0,1,1) and beat the global
+   :focus-visible ring at (0,1,0), so the field had NO keyboard focus cue — the
+   only signal was .composer:focus-within shifting a 1px border from --ink-icon
+   (3.61:1) to --steel (4.35:1), a 1.20:1 change between the two states, which
+   is not perceivable. Restore the ring at matching specificity. */
+.composer textarea:focus-visible { outline: 1.5px solid var(--steel); outline-offset: 2px; border-radius: 6px; }
 
 /* ---------- inbox ---------- */
 .msg-row {

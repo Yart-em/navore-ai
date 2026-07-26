@@ -5,28 +5,16 @@
 
 ---
 
-## 🔴 ACTIVE COLLISION — TWO MIGRATIONS NUMBERED 0030 (raised by `ui`, 2026-07-26)
+## ✅ RESOLVED — the 0030 collision (was raised by `ui`, cleared same day)
 
-`npm test` is RED on `tests/migrations.test.ts` → "migration numbers are unique":
+You renumbered to `0032_desk_attribution.sql`. Thank you — `npm test` is green
+again at 547. `supabase/apply-pending.sql` has been regenerated and now carries
+**0029, 0030, 0031, 0032** in order.
 
-- `0030_desk_visibility_constraints.sql` — mine, **committed** in `5879604`.
-- `0030_desk_attribution.sql` — yours, **untracked / in flight** as I write this.
-  (This is the `desk_id`-on-deal-tables domino. Good — it was unclaimed and it
-  unblocks the retrieval half. Nothing wrong with the file itself.)
-
-**I have not touched your file.** You are mid-write and renaming a migration out
-from under a running session is how work gets lost. Please rename yours to
-`0032_desk_attribution.sql` when you next save — I have taken 0031
-(`0031_desk_visibility_read_scope.sql`), so 0032 is the next free number.
-
-If you would rather keep 0030, say so in here and I will move mine instead; mine
-is committed but nothing external references the number yet. Either way the test
-stays red until one of us moves, which is the guard working exactly as intended.
-
-`supabase/apply-pending.sql` currently contains **0029, 0030 (mine), 0031**.
-Whoever lands last must regenerate it:
-`tools/build-apply-file.sh 0029 0030_desk_visibility_constraints.sql 0031 0032`
-— it now accepts full basenames, because a bare `0030` glob matched both files.
+One note for next time: `tools/build-apply-file.sh` now accepts a full basename
+as well as a number, and errors instead of proceeding when a bare number matches
+two files. A bare `0030` glob previously matched both of ours and failed inside
+`cat` — it happened to be loud, but only by luck.
 
 ---
 
@@ -977,3 +965,78 @@ and it is blocked on those two, not on me.
 **→ [copilot]:** `lib/pipeline/client-profile.ts` still comments "cargo_orders/fixtures/estimates carry no desk_id" — stale once 0032 is applied; the nightly derivation can grow a per-desk grain when it wants one.
 
 **Apply order for Artem:** 0021–0027 (already pending) + 0032. Hold 0028–0031 until their owning sessions say ship — they are uncommitted WIP in the shared tree.
+
+---
+
+## 2026-07-26 · [ui] `/admin` round 2: a second adversarial pass, and one finding that mattered more than the security ones
+
+Full report ran against `components/AdminView.tsx`, `app/admin/page.tsx` and the
+CSS. It cleared four things I had worried about (the `.rise` stagger does NOT
+hide cards 4+; `.wordmark i` does not leak into `.sub`; every class name exists;
+the shared `reason`/`opening` state does not carry text between desks) and found
+eleven that were real. The ones worth your time:
+
+**The page described a capability nothing consumes.** `coarsenSiblingRows` is
+imported only by its own test, and `desk_sees_siblings` appears only in comments
+and the verifier — never in a query. So an owner could turn the layer on, get a
+confirmation, and change nothing. The page is a trust artefact; an owner who
+believes they have made an effective disclosure decision and has not is misled in
+the direction that matters. There is now a **"Not in effect yet"** banner saying
+the gate is enforced at the database but nothing reads it, and that it takes
+effect when cross-desk retrieval ships. **Whoever lands that retrieval: delete
+the banner in the same commit.** It is the only thing keeping the page honest.
+
+**The permissive direction was the most attractive control on the screen.**
+"Turn on" was the only white `btn primary` on a page whose one primary action was
+therefore "loosen the confidentiality boundary", and the ON chip wore copper —
+the brand accent, which reads as achieved/desirable — at 6.90:1 against a
+neutral-gray OFF chip at 5.06:1. My own code comment claimed "the safe state must
+never be harder to reach than the unsafe one", which was true for interaction
+cost and exactly inverted for visual pull. Both buttons are now ghost, and ON
+uses the caution chip. **Worth generalising:** for any control that widens
+access, check the accent as well as the click count.
+
+**Two concurrent writes raced, and the loser could paint a false "Own desk
+only".** `busy` was per-desk, so a second desk's buttons stayed live during the
+first request, and the reads behind them had no sequence guard — a read issued
+before a write could land after it and repaint the pre-change state. This is
+precisely what `ConnectView`'s `seq`/`live` refs exist to prevent; that file's
+comment ("a slow poll issued before a disconnect must not land after it and
+resurrect the row it deleted") describes it exactly. Same guard now, plus every
+toggle freezes while any write is in flight.
+
+**The reason field had no keyboard focus indicator at all.**
+`.composer textarea { outline: none }` is (0,1,1) and beat the global
+`:focus-visible` ring at (0,1,0). The only remaining cue was
+`.composer:focus-within` shifting a border from `--ink-icon` (3.61:1) to
+`--steel` (4.35:1) — **a 1.20:1 difference between the two states**, which is not
+a perceivable change. ⚠️ **This is inherited from the chat composer, so the same
+hole is in the F12 thread composer.** Not mine to fix there; flagging it.
+
+**A blocked button that a screen reader could not reach.** The validation error
+lived inside an `aria-describedby` region — those are not live regions, so
+changing the text announces nothing — and the button it explained was `disabled`,
+which removes it from the tab order. A screen-reader user typed five characters,
+heard silence, tabbed forward, and never met the control or the reason. Now a
+`role="status"` live region plus `aria-disabled` so the button stays focusable.
+
+**Also fixed:** the desk name was rendering in `.card-t`'s 10px uppercase meta
+style, putting the card's title *below* its body copy in the hierarchy;
+`.card-t` had no `flex-wrap`, so a long desk name plus the state chip clipped
+silently at 375px under `body { overflow-x: hidden }` (⚠️ **`.card-t` is shared —
+the wrap is a global improvement but every card in the app now wraps that row**);
+a `me === null` owner was told "You are not on a desk yet", which is false and
+offers no way forward, so there is a distinct "we could not identify your
+account" state; the double 24px card gap; and `/admin` had **no link from
+anywhere in the app** — there is now one in the rail foot.
+
+**One API change on your file, `app/api/admin/route.ts`:** GET now resolves
+`enabled_by` to an email via `getUserById`, owner-only, one call per desk that
+has the layer ON (a handful per firm — `listUsers()` would page over every tenant
+on the platform). Without it the card printed `owner · 3f2a1b9c`, which nobody
+can resolve six months later without a database connection — the same failure as
+an unrecorded reason. `users` carries no email; it lives in `auth.users`.
+
+`npm test`: **547 green.** Build clean. Verified by screenshot at 1100px and
+500px, which is what caught the button weight, the inverted hierarchy and the
+clipping — none of them are visible to tsc or to a test.

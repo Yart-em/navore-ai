@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HARD_MIN_ROWS } from "../lib/desk/coarsen.ts";
+import { HARD_MIN_ROWS } from "../lib/desk/coarsen";
 
 /**
  * The desk-visibility gate, asserted where it actually lives.

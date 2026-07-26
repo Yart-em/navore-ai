@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, currentSession } from "@/lib/ui/client";
 import { Age, Empty, ErrorBanner, useToast } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
-import { HARD_MIN_ROWS } from "@/lib/desk/coarsen";
 import type { Role } from "@/lib/admin/roles";
 
 /**
@@ -29,6 +28,9 @@ export interface VisRow {
   sibling_layer: boolean;
   min_rows: number;
   enabled_by: string | null;
+  /** Resolved server-side for owners only. A user UUID nobody can resolve six
+   *  months later is the same failure as a reason nobody recorded. */
+  enabled_by_email?: string | null;
   enabled_reason: string | null;
   updated_at: string | null;
 }
@@ -61,18 +63,35 @@ export function AdminView() {
   const [busy, setBusy] = useState<string | null>(null);
   const { toast, node: toastNode } = useToast();
 
+  /**
+   * Monotonic sequence + liveness, the same guard ConnectView carries.
+   *
+   * Two writes in flight is not hypothetical here: `busy` is per-desk, so
+   * before this a second desk's button stayed live during the first request.
+   * The reads that follow each write then raced, and a read issued BEFORE a
+   * write could land after it — repainting the card with the pre-change state.
+   * The resurrected value is a confidentiality setting, so a stale "Own desk
+   * only" would be the UI asserting the boundary is shut when it is open.
+   */
+  const seq = useRef(0);
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
   const load = useCallback(async () => {
+    const mine = ++seq.current;
     try {
       const r = await api<AdminPayload>("/api/admin");
+      if (!live.current || mine !== seq.current) return;   // superseded
       setData(r);
       setError(null);
     } catch (e) {
+      if (!live.current || mine !== seq.current) return;
       setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));
     }
   }, []);
 
   useEffect(() => {
-    void currentSession().then((s) => setMeId(s?.user.id ?? null));
+    void currentSession().then((s) => { if (live.current) setMeId(s?.user.id ?? null); });
     void load();
   }, [load]);
 
@@ -87,6 +106,8 @@ export function AdminView() {
    * write. Hiding a button is a courtesy, not a boundary.
    */
   const isOwner = me?.role === "owner";
+  /** Signed in, but not in this firm's roster — distinct from "no desk yet". */
+  const unidentified = meId !== null && data !== null && me === null;
 
   const visByDesk = useMemo(() => {
     const m = new Map<string, VisRow>();
@@ -123,7 +144,7 @@ export function AdminView() {
       } catch (e) {
         toast(e instanceof ApiError ? `Could not save: ${e.status} — ${e.message}` : String(e));
       } finally {
-        setBusy(null);
+        if (live.current) setBusy(null);
       }
     },
     [load, nameById, toast],
@@ -142,6 +163,7 @@ export function AdminView() {
         visByDesk={visByDesk}
         isOwner={isOwner}
         myDeskId={me?.desk_id ?? null}
+        unidentified={unidentified}
         busy={busy}
         opening={opening}
         reason={reason}
@@ -155,7 +177,7 @@ export function AdminView() {
 }
 
 export function DeskVisibilityList({
-  desks, users, visByDesk, isOwner, myDeskId, busy, opening, reason,
+  desks, users, visByDesk, isOwner, myDeskId, unidentified, busy, opening, reason,
   onReason, onOpen, onSet,
 }: {
   desks: DeskRow[];
@@ -164,6 +186,9 @@ export function DeskVisibilityList({
   isOwner: boolean;
   /** The viewer's own desk. Non-owners see only this one — see below. */
   myDeskId: string | null;
+  /** Signed in, but absent from the roster: we know neither their desk nor
+   *  their role, so nothing on this page is safe to assert. */
+  unidentified: boolean;
   busy: string | null;
   opening: string | null;
   reason: string;
@@ -178,7 +203,12 @@ export function DeskVisibilityList({
    * would state, confidently, something it has no way to know. Show them the
    * one row they are entitled to and say plainly that the rest is not theirs.
    */
-  const shown = isOwner ? desks : desks.filter((d) => d.id === myDeskId);
+  const shown = unidentified ? [] : isOwner ? desks : desks.filter((d) => d.id === myDeskId);
+  /* The form appears below the button that opened it; without this a keyboard
+     user has to tab back through every preceding card to reach the field they
+     just asked for. */
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => { if (opening) fieldRef.current?.focus(); }, [opening]);
   const onCount = shown.filter((d) => visByDesk.get(d.id)?.sibling_layer).length;
 
   return (
@@ -192,13 +222,42 @@ export function DeskVisibilityList({
         <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>Desks</h1>
         <p className="sub">
           Desks inside one firm often compete for the same cargo. By default a desk sees
-          only its own book. Where that is not the intent, a desk can be given a
-          <i> sibling layer</i>: de-identified, coarsened signals derived from the firm&apos;s
-          other desks — used for reasoning and pointers, never quotable and never
-          attributed to a named desk, counterparty or fixture.
+          only its own book. Where that is not the intent, a desk can be given a{" "}
+          <b style={{ color: "var(--bone)", fontWeight: 500 }}>sibling layer</b>:
+          de-identified, coarsened signals derived from the firm&apos;s other desks —
+          used for reasoning and pointers, never quotable and never attributed to a
+          named desk, counterparty or fixture.
         </p>
 
-        {shown.length === 0 ? (
+        {/* An owner setting this today is recording an intention, not changing
+            what the assistant says: the gate and its rules are live, the
+            retrieval that consults them is not. Saying so is the whole point —
+            an owner who believes they have made an effective disclosure
+            decision, and has not, has been misled in the direction that
+            matters. Delete this banner when retrieval reads the gate. */}
+        <div className="banner" role="note" style={{ marginBottom: 16, display: "block", maxWidth: 760 }}>
+          <b style={{ color: "var(--bone)" }}>Not in effect yet.</b>{" "}
+          <span className="note">
+            The setting is recorded and enforced at the database, but nothing reads it
+            yet — no sibling signal reaches any answer today, on any desk, whichever way
+            this is set. Set it now if you want the intention on record; it takes effect
+            when cross-desk retrieval ships.
+          </span>
+        </div>
+
+        {unidentified ? (
+          /* `me` missing from the roster is NOT the same as "you have no desk".
+             An owner whose users row is absent (created outside the invite path,
+             or a tenant_id mismatch) would otherwise be told, falsely and with
+             no way forward, that nobody has assigned them a desk. */
+          <Empty title="We could not identify your account">
+            <span className="note">
+              You are signed in, but your user record is not in this firm&apos;s roster, so
+              we cannot tell which desk you are on or whether you own the firm. Nothing
+              here is safe to show until that is fixed — ask an owner to re-invite you.
+            </span>
+          </Empty>
+        ) : shown.length === 0 ? (
           <Empty title={isOwner ? "No desks yet" : "You are not on a desk yet"}>
             <span className="note">
               {isOwner
@@ -208,7 +267,7 @@ export function DeskVisibilityList({
           </Empty>
         ) : null}
 
-        {shown.length > 0 && isOwner ? (
+        {shown.length > 0 && isOwner && !unidentified ? (
           <div className="note" style={{ marginBottom: 14 }}>
             <b className="num">{onCount}</b> of <b className="num">{shown.length}</b>{" "}
             {shown.length === 1 ? "desk has" : "desks have"} the sibling layer on.
@@ -217,28 +276,41 @@ export function DeskVisibilityList({
             ) : null}
           </div>
         ) : null}
-        {!isOwner ? (
+        {!isOwner && !unidentified ? (
           <div className="note" style={{ marginBottom: 14 }}>
             This is your desk&apos;s setting. How the firm&apos;s other desks are configured
             is not shown to you — that is the same boundary, applied to this page.
           </div>
         ) : null}
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 760 }}>
+        <div style={{ maxWidth: 760 }}>
           {shown.map((d, i) => {
             const v = visByDesk.get(d.id);
             const on = Boolean(v?.sibling_layer);
             const enabler = v?.enabled_by ? users.find((u) => u.id === v.enabled_by) : null;
             const working = busy === d.id;
+            /* Any write freezes every control, not just its own card: two
+               concurrent changes to the same boundary is not a thing a user
+               means to do, and the reads behind them raced. */
+            const anyWrite = busy !== null;
             const formOpen = opening === d.id;
             const reasonOk = reason.trim().length >= MIN_REASON;
 
             return (
-              <div key={d.id} className={`card rise ${i < 3 ? `d${i + 1}` : ""}`}>
+              <div key={d.id} className={["card", "rise", i < 3 ? `d${i + 1}` : ""].filter(Boolean).join(" ")}>
                 <div className="card-t">
                   <Icon name="shield" />
-                  <span>{d.name}</span>
-                  <span className={`chip ${on ? "copper" : ""}`} style={{ marginLeft: 10 }}>
+                  {/* The desk name is what an owner scans for, so it is not left
+                      in `.card-t`'s 10px uppercase meta style — that slot is a
+                      section label, and using it here put the title BELOW the
+                      body copy in the visual hierarchy. */}
+                  <span style={{ fontSize: 14.5, letterSpacing: "normal", textTransform: "none", color: "var(--bone)", fontWeight: 400 }}>
+                    {d.name}
+                  </span>
+                  {/* ON is not an achievement, so it does not get the brand
+                      accent. Copper reads as the desirable/attained state; the
+                      state that wants an auditor's eye here is the open one. */}
+                  <span className={on ? "chip warn" : "chip"}>
                     {on ? "Sibling layer on" : "Own desk only"}
                   </span>
                   <span className="r">
@@ -246,14 +318,14 @@ export function DeskVisibilityList({
                   </span>
                 </div>
 
-                {on ? (
+                {on && v ? (
                   <div className="note" style={{ marginTop: 10 }}>
-                    <b>Reason given:</b> {v?.enabled_reason || <i>none recorded</i>}
+                    <b>Reason given:</b> {v.enabled_reason || <span style={{ color: "var(--ink-err)" }}>none recorded</span>}
                     <br />
                     <b>Turned on by:</b>{" "}
-                    {enabler ? `${enabler.role} · ${enabler.id.slice(0, 8)}` : v?.enabled_by ? v.enabled_by.slice(0, 8) : "unknown"}
+                    {v.enabled_by_email ?? (enabler ? `${enabler.role} · ${enabler.id.slice(0, 8)}` : v.enabled_by?.slice(0, 8) ?? "unknown")}
                     {" · "}
-                    <b>Withheld below</b> <span className="num">{v?.min_rows ?? HARD_MIN_ROWS}</span> underlying rows
+                    <b>Withheld below</b> <span className="num">{v.min_rows}</span> underlying rows
                   </div>
                 ) : (
                   <div className="note" style={{ marginTop: 10 }}>
@@ -269,7 +341,7 @@ export function DeskVisibilityList({
                     {on ? (
                       <button
                         className="btn ghost"
-                        disabled={working}
+                        disabled={anyWrite}
                         onClick={() => onSet(d.id, false)}
                       >
                         {working ? "Turning off…" : "Turn off"}
@@ -277,7 +349,7 @@ export function DeskVisibilityList({
                     ) : (
                       <button
                         className="btn ghost"
-                        disabled={working}
+                        disabled={anyWrite}
                         onClick={() => onOpen(d.id)}
                       >
                         Turn on sibling layer…
@@ -297,37 +369,54 @@ export function DeskVisibilityList({
                     </label>
                     <div className="composer" style={{ padding: 10 }}>
                       <textarea
+                        ref={fieldRef}
                         id={`reason-${d.id}`}
                         rows={2}
                         value={reason}
                         onChange={(e) => onReason(e.target.value)}
                         placeholder="e.g. Handysize and supramax desks share a book under one head — agreed with both desk heads 26 Jul"
-                        aria-describedby={`reason-help-${d.id}`}
+                        aria-describedby={`reason-help-${d.id} reason-err-${d.id}`}
                       />
                     </div>
                     <div id={`reason-help-${d.id}`} className="note" style={{ marginTop: 6 }}>
                       Recorded against the desk and the audit log. Six months from now this
                       is the only thing that distinguishes a decision from an accident.
-                      {reason.length > 0 && !reasonOk ? (
-                        <>
-                          {" "}
-                          <span style={{ color: "var(--ink-err)" }}>
-                            Say a little more — at least {MIN_REASON} characters.
-                          </span>
-                        </>
-                      ) : null}
+                    </div>
+                    {/* A live region, not part of aria-describedby's static text:
+                        changing the contents of a described-by element announces
+                        nothing, so a screen-reader user typing five characters
+                        heard silence and then met a button that `disabled` had
+                        removed from the tab order — no error, and no way to
+                        discover why they were stuck. */}
+                    <div
+                      id={`reason-err-${d.id}`}
+                      className="note"
+                      role="status"
+                      aria-live="polite"
+                      style={{ marginTop: 4, minHeight: "1.2em", color: "var(--ink-err)" }}
+                    >
+                      {reason.length > 0 && !reasonOk
+                        ? `Say a little more — at least ${MIN_REASON} characters.`
+                        : ""}
                     </div>
                     <div style={{ marginTop: 10, display: "flex", gap: 8 }}>
+                      {/* aria-disabled, not disabled: the button stays in the tab
+                          order so the reason it cannot be pressed is reachable.
+                          Also .btn ghost, not .btn primary — white is reserved
+                          for the one primary action on a screen, and the primary
+                          action of this screen is not "open the boundary". */}
                       <button
-                        className="btn primary"
-                        disabled={!reasonOk || working}
-                        onClick={() => onSet(d.id, true, reason.trim())}
+                        className="btn ghost"
+                        aria-disabled={!reasonOk || anyWrite}
+                        aria-describedby={`reason-err-${d.id}`}
+                        style={!reasonOk || anyWrite ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
+                        onClick={() => { if (reasonOk && !anyWrite) onSet(d.id, true, reason.trim()); }}
                       >
                         {working ? "Saving…" : "Turn on"}
                       </button>
                       <button
                         className="btn quiet"
-                        disabled={working}
+                        disabled={anyWrite}
                         onClick={() => onOpen(null)}
                       >
                         Cancel
