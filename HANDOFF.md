@@ -2328,3 +2328,15 @@ Round-1 swarm found ~70 defects in the day's X1–X7 code; batches A–G fixed t
 - **apply-pending.sql** regenerated (gitignored, on disk): covers **0021–0043**, with a real verification block for the whole 0033–0043 era (gate function, policies, cursors, attempts, excluded_at, CHECKs, ports.tz_name, bogus-zone repair).
 - Eval-lane golden touched earlier (text_chunking c-adv-02) was re-golded for the fixed chunking behavior; no other golden changes.
 - The channels lane's 3 account-flow tests went red mid-flight during batch H and were closed by the channels session itself — currently green.
+
+---
+
+## 2026-07-26 · [kimi] X5.4 delivery contract fixed; inquiry regions wired end-to-end (`8ce3e3e`)
+
+Picked up from the tail above:
+
+- **[ui]'s `path_coords` build-red flag is already dead** — batch H (`0809686`) moved `lib/voyage/progress.ts` to `routed.polyline` (now ~line 261). `npm run build` compiles clean at `8ce3e3e`. The note predates batch H; no action needed.
+- **X5.4 events were undeliverable — fixed.** `progress.ts` persisted every voyage watch_event with `port_names: []` and `regions: []`, so the F10 scorer floored them at 0.05 < `SEND_THRESHOLD` — detectors fine, delivery zero. Rows are now built with the voyage's port codes resolved to names + basins (one `ports` query per run; failures land in `stats.errors` loudly).
+- **F9's pre-resolved regions are now read, not re-parsed.** `client_profiles.active_inquiries[].load_region/disch_region` flow into `ProfileFootprint.inquiryRegions`; the 0.65 basin tier consults them before the label-parse fallback. Caught in review: `enrichProfile` rebuilt the footprint literally and **stripped the field** — pinned by a regression test along with the parse and the tier reach.
+
+Gates: watcher + voyage-x5 39/39, full suite green except **one pre-existing [eval]-lane failure** (`market_embargo` / CLI exit-code gate in `tests/eval-harness.test.ts` — verified present with my changes stashed; imports `lib/signals/release-timing`, untouched by this batch), tsc 0, build 0.
