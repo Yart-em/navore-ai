@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
 import { Age, Empty, ErrorBanner } from "@/components/Primitives";
+import { MARKET_TERMS_SUMMARY } from "@/lib/market/terms";
 import s from "@/components/ConnectView.module.css";
 
 /**
@@ -261,7 +262,10 @@ export function ConnectView() {
         <h1>Connect a channel</h1>
         <p>
           Navore reads the traffic you connect and turns it into positions, cargoes and fixtures.
-          It drafts replies — <strong>Navore never sends anything on its own</strong>. Outbound stays switched off until you ask us to turn it on for your desk.
+          It drafts replies — <strong>Navore never sends anything on its own</strong>. Outbound stays
+          switched off until you ask us to turn it on for your desk. Connecting an inbox also makes
+          your desk a contributor to the shared market view, on the terms below — read them before
+          you connect, not after.
         </p>
       </header>
 
@@ -381,9 +385,13 @@ export function ConnectView() {
             a mailbox cannot cause a message to leave it.
           </li>
           <li>
-            <strong>Your data stays yours.</strong> Anything that reaches the shared market index is
-            anonymised first: the vessel becomes a class, your identity becomes a salted hash, and
-            nothing publishes until at least three separate desks have seen the same thing.
+            {/* The canonical sentence, imported rather than paraphrased. This page
+                and the participation agreement must never describe the deal
+                differently — a consent record is worth nothing if the page that
+                led to it said something else. */}
+            <strong>What your inbox contributes.</strong> {MARKET_TERMS_SUMMARY} The full embargo
+            ladder — what releases immediately, what waits 3 hours, what waits 12 — is in the
+            participation agreement you accept before the market view opens.
           </li>
           <li>
             <strong>Historical import is off.</strong> Reading your archive only switches on once

@@ -581,3 +581,26 @@ test("a Unipile host that cannot be reached names the variable, not 'fetch faile
     else process.env.UNIPILE_API_KEY = prevKey;
   }
 });
+
+test("the connect page states the market deal in the same words tenants sign", () => {
+  /*
+   * Market-Execution-SOW X8.1. This page is where a broker decides to attach
+   * the mailbox their business runs on, and X1.7 makes that act the entitlement
+   * to the market view — so it is a consent surface, not marketing.
+   *
+   * It must not paraphrase the ladder. The page said "the vessel becomes a
+   * class ... nothing publishes until three desks have seen it", which was true
+   * under the two-plane model and is the OPPOSITE of the approved direction:
+   * vessel and cargo identity stay intact, and contributor anonymity is the only
+   * retained secrecy. A consent record is worth nothing if the page that led to
+   * it described a different bargain.
+   */
+  const view = readFileSync(new URL("../components/ConnectView.tsx", import.meta.url), "utf8");
+  assert.match(view, /MARKET_TERMS_SUMMARY/, "quote the canonical sentence, do not restate it");
+  assert.match(view, /from "@\/lib\/market\/terms"/);
+
+  // The superseded promises must not come back.
+  assert.doesNotMatch(view, /vessel becomes a class/i);
+  assert.doesNotMatch(view, /three separate desks/i);
+  assert.doesNotMatch(view, /anonymised first/i);
+});

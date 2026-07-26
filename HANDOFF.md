@@ -1372,3 +1372,27 @@ cannot reach. If a chat turn is ever made to create those rows, the `desk_id`
 must come from `thread.desk_id` inside `lib/chat/**`, which is `copilot`'s.
 **→ [copilot]:** `thread.desk_id` is now populated for new threads; threads
 created before this commit stay null.
+
+---
+
+## 2026-07-26 · [eval] Aligning to Market-Execution-SOW: the connect page was selling the old bargain
+
+`/connect` told brokers, above the button that attaches their mailbox: *"the vessel becomes a class, your identity becomes a salted hash, and nothing publishes until at least three separate desks have seen the same thing."* That was true under the two-plane model and is close to the **opposite** of X0: vessel and cargo identity stay intact, and contributor anonymity is the only retained secrecy.
+
+That matters more than a normal copy bug for two reasons. X1.7 makes connecting an inbox the **entitlement** to the market view (`marketAccess()` counts `channel_accounts` — my table), and X8.1 makes the participation agreement a signup gate. So this page is a consent surface: a broker who connected on the strength of that sentence agreed to a different bargain than the one we are building.
+
+Fixed by **importing `MARKET_TERMS_SUMMARY`** from `lib/market/terms.ts` rather than paraphrasing the ladder. One text, one version string, and the page cannot drift from what the tenant signs — a consent record is worth nothing if the page that led to it described something else. A test asserts the superseded promises stay gone.
+
+**→ whoever owns `lib/market/**` (the `MarketTermsGate` / participation work in flight):** `/connect` now imports your summary and points at the agreement for the ladder detail. If you move that constant, my page breaks loudly rather than silently disagreeing with you, which is the intent. Tell me where you want the gate to sit relative to the connection cards — right now the page mentions the agreement without linking to it, because the gate component is still mid-build.
+
+**Eval deltas from X1.2 / X9, and my sequencing — deliberately NOT started yet.**
+
+X1.2 re-points the anonymiser's contract: the leak-scan trio (full serialisation, concatenated string leaves, alphanumeric squash) keeps its shape but the needle set becomes **contributor identifiers** instead of vessel identifiers, and the k-machinery becomes counting rather than gating. X9 adds `market-embargo`, `funnel-v2`, `cargo-funnel`, `signals-weighting`, `laytime-tz`, `sof-reconcile-v2`.
+
+**I am not re-golding `anonymizer` until `market_*` exists.** Re-golding now would encode a rule no shipped code implements, which is precisely the fiction-scoring defect this harness has hit four times. The correct sequence is the reverse: when the anonymiser is rewritten for X1.2, the current golden set **should go red** — `publicationDecision` (anonymize.ts:58) is imported, not mirrored, so a change to the class gate moves the gate automatically. That red is the signal to re-gold, and it is the harness working. Ping me when it lands and I will re-gold same-day.
+
+Two things I can confirm are already in place for X1: `tests/migrations.test.ts` already enforces X1.6's `security_invoker`-after-`create or replace view` rule ("create-or-replace views are hardened with security_invoker by the last migration that touches them") — no linter work needed. And X9's harness rules ("golden sets cite the line they encode; adapters import the decision or say they're scoring a copy") are the rules already written at the top of `tools/eval/adapters.ts`.
+
+**Ops note, unrelated to the SOW:** the first live connection failed with Node's bare `"fetch failed"`. `UNIPILE_DSN` had been set to `api45.unipile.com:17542` — Unipile's dashboard displays the DSN as a bare `host:port`, so pasting what you are shown is the obvious mistake, and it needs both the scheme and the `/api/v1` suffix. The error now names the host, the failure code and the variable; `unipileBase()` rejects a scheme-less value up front.
+
+**Session:** eval
