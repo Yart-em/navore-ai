@@ -17,13 +17,25 @@ import { persistRun } from "./store";
 import { mcnemar } from "./metrics";
 import { TASKS, type Adapter, type CaseResult, type EvalRun, type Task } from "./types";
 
-/** Tasks whose system under test is deterministic code we can call directly. */
-export const REFERENCE_TASKS: Task[] = ["entity_resolution", "fact_corroboration", "anonymizer"];
-const REFERENCE_ADAPTERS: Partial<Record<Task, Adapter>> = {
+/**
+ * Tasks whose system under test is deterministic code we can call directly.
+ *
+ * REFERENCE_TASKS is DERIVED from this map, never declared alongside it: two
+ * independent lists drift, and the drift direction that matters is silent —
+ * adding an adapter without adding the task shrinks the CI gate with no error.
+ */
+const REFERENCE_ADAPTERS = {
   entity_resolution: resolutionAdapter,
   fact_corroboration: corroborationAdapter,
   anonymizer: anonymizerAdapter,
-};
+} satisfies Partial<Record<Task, Adapter>>;
+
+export const REFERENCE_TASKS = Object.keys(REFERENCE_ADAPTERS) as Task[];
+
+/** Typed lookup — the map is narrowed to its own keys, Task is the wider union. */
+function referenceAdapterFor(task: Task): Adapter | undefined {
+  return (REFERENCE_ADAPTERS as Partial<Record<Task, Adapter>>)[task];
+}
 
 export interface RunOptions {
   task: Task;
@@ -193,14 +205,27 @@ async function main() {
     return;
   }
 
+  // --reference-only runs exactly the tasks whose system under test is shipped
+  // code. It is the CI gate: no model, no network, no spend, and nothing can be
+  // skipped. Deliberately derived from REFERENCE_TASKS rather than listed in the
+  // workflow file, so a task that gains a reference adapter is gated the day it
+  // lands instead of the day someone remembers to edit CI.
+  const referenceOnly = has("reference-only");
   const only = arg("task") as Task | undefined;
+  if (referenceOnly && only && !REFERENCE_TASKS.includes(only)) {
+    console.error(
+      `\n--reference-only cannot run '${only}': it has no reference adapter. ` +
+        `Reference tasks are ${REFERENCE_TASKS.join(", ")}.`,
+    );
+    process.exit(2);
+  }
   if (only && !TASKS.includes(only)) {
     console.error(`\nunknown task '${only}'. Known tasks: ${TASKS.join(", ")}`);
     process.exit(2);
   }
   const recordedPath = arg("recorded");
   const recorded = recordedPath ? JSON.parse(readFileSync(recordedPath, "utf8")) : null;
-  const tasks = only ? [only] : [...TASKS];
+  const tasks: Task[] = only ? [only] : referenceOnly ? [...REFERENCE_TASKS] : [...TASKS];
 
   let failures = 0;
   let ran = 0;
@@ -221,7 +246,7 @@ async function main() {
     // --recorded supplies MODEL output; it must never stand in for a task whose
     // system under test is shipped code. Replaying a JSON file while CI believes
     // it exercised resolve.ts/anonymize.ts is a false green.
-    const reference = REFERENCE_ADAPTERS[task];
+    const reference = referenceAdapterFor(task);
     const adapter = reference ?? (recorded ? replayAdapter(recorded) : undefined);
     if (!adapter) {
       console.log(
@@ -257,6 +282,11 @@ async function main() {
     if (!run.passed) failures++;
   }
   console.log(`\n${ran} task(s) run, ${failures} failing, ${skipped.length} skipped.`);
+  if (referenceOnly && skipped.length) {
+    // Unreachable by construction; if it ever fires, the gate has silently
+    // stopped covering something and that is worse than a red build.
+    console.error("  --reference-only skipped a task, which should be impossible — treating as failure");
+  }
   if (skipped.length) {
     // A skip is an untested task. CI asking for a task and getting silence must
     // not exit 0 — that is indistinguishable from a passing run.

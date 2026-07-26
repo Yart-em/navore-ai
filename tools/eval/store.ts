@@ -65,8 +65,41 @@ export async function persistRun(run: EvalRun, loaded: LoadedSet): Promise<Persi
       ran_at: run.ran_at,
     }) + "\n",
   );
+  // Eval-Suite-Design §2.1: "tenant-private cases never leave the tenant scope."
+  // This artifact is uploaded by CI and downloadable by anyone with repo read
+  // access, so a tenant-scoped case must not carry its model output or raw
+  // response into it. Pass/fail and the field NAMES are kept — enough to answer
+  // "which cases flipped" — while the content stays inside the tenant.
+  //
+  // Every shipped case is synthetic today; this exists so that the first
+  // tenant-private case added does not silently publish itself.
+  const tenantScoped = new Set(
+    loaded.set.cases.filter((c) => c.tenant_id != null).map((c) => c.id),
+  );
+  let redacted = 0;
   for (const r of run.case_results) {
-    appendFileSync(artifact, JSON.stringify({ kind: "case_result", ...r }) + "\n");
+    let line: Record<string, unknown> = { kind: "case_result", ...r };
+    if (tenantScoped.has(r.case_id)) {
+      redacted++;
+      line = {
+        ...line,
+        output: null,
+        raw: null,
+        notes: ["redacted: tenant-scoped case (design §2.1)"],
+        field_scores: r.field_scores.map((f) => ({
+          field: f.field, strict: f.strict, correct: f.correct,
+          expected: "[redacted]", actual: "[redacted]",
+        })),
+        tenant_scoped: true,
+      };
+    }
+    appendFileSync(artifact, JSON.stringify(line) + "\n");
+  }
+  if (redacted) {
+    appendFileSync(
+      artifact,
+      JSON.stringify({ kind: "redaction_notice", tenant_scoped_cases: redacted }) + "\n",
+    );
   }
   // Prune AFTER writing, or the new artifact is not counted and the directory
   // settles at retention+1.

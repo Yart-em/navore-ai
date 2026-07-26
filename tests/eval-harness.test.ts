@@ -7,6 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, rmSync } from "node:fs";
 
 // Must be the FIRST import: contributorHashHex fails closed without a salt, and
 // an inline `process.env.X ??=` here would be hoisted below the other imports.
@@ -803,4 +804,71 @@ test("#19 injection recall counts cases whose LABEL demands quarantine, not stre
   const m = aggregate("injection_screen", results);
   assert.equal(m.task_metrics.adversarial_n, 1, "only the case whose label demands quarantine counts");
   assert.equal(m.task_metrics.injection_recall, 0, "the missed injection is not offset by an ambiguous pass");
+});
+
+test("--reference-only gates exactly the tasks backed by shipped code", async () => {
+  // The CI gate derives its task list from REFERENCE_TASKS, so a new reference
+  // adapter is covered the day it lands. If these drift apart, CI silently
+  // stops gating something.
+  const { REFERENCE_TASKS } = await import("../tools/eval/run");
+  const reference = new Set(REFERENCE_TASKS);
+  for (const task of ["entity_resolution", "fact_corroboration", "anonymizer"] as const) {
+    assert.ok(reference.has(task), `${task} must be in the CI gate`);
+  }
+  // and every gated task must actually run offline, with no skips
+  for (const task of REFERENCE_TASKS) {
+    const run = await runTask({
+      task,
+      adapter: (await import("../tools/eval/adapters"))[
+        ({ entity_resolution: "resolutionAdapter", fact_corroboration: "corroborationAdapter",
+           anonymizer: "anonymizerAdapter" } as Record<string, string>)[task] as never
+      ] as never,
+      modelId: `${task}-reference`,
+    });
+    assert.ok(run.metrics.overall.n > 0, `${task} scored nothing`);
+    assert.equal(run.passed, true, `${task} must be green against shipped code`);
+  }
+});
+
+test("the CLI's exit code is the CI gate contract", () => {
+  // CI reads nothing but the exit code, so it is pinned here. Spawned rather
+  // than called in-process because process.exit() is the thing under test.
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  const run = (args: string[], env: Record<string, string> = {}) =>
+    spawnSync("npx", ["tsx", "tools/eval/run.ts", ...args], {
+      cwd: process.cwd(),
+      env: { ...process.env, ANON_SALT: "test", ...env },
+      encoding: "utf8",
+    }).status;
+
+  assert.equal(run(["--reference-only"]), 0, "deterministic tasks must pass offline");
+  assert.equal(run([]), 1, "a skipped LLM task is untested, not passed");
+  assert.equal(run(["--task", "not-a-task"]), 2, "an unknown task must not look like a skip");
+});
+
+test("a tenant-scoped case never carries its content into a CI artifact", async () => {
+  // §2.1: tenant-private cases never leave the tenant scope. The artifact is
+  // uploaded by CI and downloadable by anyone with repo read access, so this is
+  // a confidentiality boundary, not tidiness. Every shipped case is synthetic
+  // today — this guards the first private one added.
+  const { persistRun } = await import("../tools/eval/store");
+  const loaded = loadSet("anonymizer");
+  const priv = {
+    ...loaded,
+    set: {
+      ...loaded.set,
+      cases: loaded.set.cases.map((c, i) => (i === 0 ? { ...c, tenant_id: "acme-tenant-uuid" } : c)),
+    },
+  };
+  const run = await runTask({ task: "anonymizer", adapter: anonymizerAdapter, modelId: "ref" });
+  const res = await persistRun(run, priv);
+  const lines = readFileSync(res.artifact, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const target = lines.find((l) => l.case_id === priv.set.cases[0].id)!;
+  assert.equal(target.tenant_scoped, true);
+  assert.equal(target.output, null, "model output must not reach the artifact");
+  assert.equal(target.raw, null);
+  assert.ok(target.field_scores.every((f: { expected: string }) => f.expected === "[redacted]"));
+  assert.equal(typeof target.passed, "boolean", "pass/fail is still recorded — flips stay answerable");
+  assert.ok(lines.some((l) => l.kind === "redaction_notice"), "redaction is disclosed, not silent");
+  rmSync(res.artifact, { force: true });
 });
