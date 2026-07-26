@@ -12,7 +12,7 @@ import { readFileSync } from "fs";
 // The env pin must load BEFORE any adapter touches contributorHashHex —
 // without it the whole anonymizer task dies with "ANON_SALT not configured"
 // while the in-test path (which imports this) stays green. Same module, one pin.
-import "./test-env";
+import { SALT_IS_PINNED } from "./test-env";
 import { aggregate, canaryTokenLeak, gate } from "./aggregate";
 import { gatingCases, loadSet } from "./loader";
 import { SCORERS } from "./scorers";
@@ -258,6 +258,15 @@ async function main() {
   // skipped. Deliberately derived from REFERENCE_TASKS rather than listed in the
   // workflow file, so a task that gains a reference adapter is gated the day it
   // lands instead of the day someone remembers to edit CI.
+  // Say which salt regime this run used. A run that silently borrowed the test
+  // salt would hash contributors to values matching nothing in production, and
+  // its report would be indistinguishable from a good one.
+  console.log(
+    SALT_IS_PINNED
+      ? "ANON_SALT: not set — using the pinned test salt (fine for reference runs, wrong for production hashes)"
+      : "ANON_SALT: from the environment",
+  );
+
   const referenceOnly = has("reference-only");
   const live = has("live");
   if (referenceOnly && live) {
