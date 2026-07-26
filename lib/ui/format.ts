@@ -92,8 +92,9 @@ export interface CommsThread {
 export function threadTitle(t: Pick<CommsThread, "thread_key">): string {
   const k = (t.thread_key ?? "").trim();
   if (!k) return "Untitled thread";
-  if (k.length <= 48) return k;
-  return `${k.slice(0, 45)}…`;
+  const chars = Array.from(k);           // code points, not UTF-16 units
+  if (chars.length <= 48) return k;
+  return `${chars.slice(0, 45).join("")}…`;
 }
 
 /** One-tap taxonomy labels offered on Unassigned messages (feeds golden sets). */

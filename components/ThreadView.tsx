@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { Empty, ErrorBanner, Figure } from "./Primitives";
 import { api, ApiError } from "@/lib/ui/client";
@@ -46,27 +46,37 @@ export function ThreadView({ threadId, title, onFlag }: { threadId: string | nul
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  /** Alive only while THIS mount is on screen — see the guard in send(). */
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   async function send() {
     const text = draft.trim();
     if (!text || !threadId || busy) return;
     setBusy(true); setErr(null);
-    const localId = `local-${turns.length}-${text.length}`;
+    // A collision-free id. The old `local-${turns.length}-${text.length}` could
+    // repeat once turns are reset or non-user turns appear, and two turns
+    // sharing a React key silently staple one turn's card to another's text.
+    const localId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `local-${Date.now()}-${Math.random()}`;
+    // Pin the thread this send belongs to: a reply that lands after the user
+    // has moved on must not attach its numbers to a different thread.
+    const sentFor = threadId;
     setTurns((t) => [...t, { id: localId, role: "user", text }]);
     setDraft("");
     try {
       const result = await api<TurnResult>("/api/chat/turn", {
         method: "POST",
-        body: JSON.stringify({ thread_id: threadId, message: text }),
+        body: JSON.stringify({ thread_id: sentFor, message: text }),
       });
+      if (!mounted.current || sentFor !== threadId) return;
       setTurns((t) => t.map((x) => (x.id === localId ? { ...x, result } : x)));
     } catch (e) {
+      if (!mounted.current || sentFor !== threadId) return;
       const msg = e instanceof ApiError ? `${e.status} — ${e.message}` : String(e);
       setTurns((t) => t.map((x) => (x.id === localId ? { ...x, error: msg } : x)));
       setErr(msg);
     } finally {
-      setBusy(false);
-      taRef.current?.focus();
+      if (mounted.current) { setBusy(false); taRef.current?.focus(); }
     }
   }
 
@@ -99,9 +109,14 @@ export function ThreadView({ threadId, title, onFlag }: { threadId: string | nul
       <div className="scrollarea">
         <div className="stream">
           {turns.length === 0 ? (
-            <Empty title="Nothing said yet">
+            <Empty title="No turns in this session">
               Ask for an estimate, a candidate list, or a market read. Every number that comes
               back carries its source and a one-tap “this is wrong”.
+              <div className="note" style={{ marginTop: 10 }}>
+                Earlier turns in this thread are persisted but not shown — the read endpoint for
+                thread history is not built yet, so this pane only lists what you sent in this
+                session. It is not a claim that the thread is empty.
+              </div>
             </Empty>
           ) : (
             turns.map((t) => (
@@ -136,6 +151,9 @@ export function ThreadView({ threadId, title, onFlag }: { threadId: string | nul
               e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
             }}
             onKeyDown={(e) => {
+              // An IME commit also fires Enter — sending here would ship a
+              // half-composed CJK buffer.
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); }
             }}
           />
@@ -179,7 +197,7 @@ function AssemblyCard({ result, onFlag }: { result: TurnResult; onFlag: (s: stri
           />{" "}
           tokens
         </span>
-        <span className="conf" title={`${Math.round(pctUsed * 100)}% of budget`}>
+        <span className="meter" title={`${Math.round(pctUsed * 100)}% of budget`} aria-hidden="true">
           <span className="track"><span className="fill" style={{ width: `${Math.min(pctUsed, 1) * 100}%` }} /></span>
         </span>
         {over ? <span className="chip warn">over budget</span> : null}
@@ -209,7 +227,7 @@ function AssemblyCard({ result, onFlag }: { result: TurnResult; onFlag: (s: stri
       </button>
 
       {open ? (
-        <table className="tbl" style={{ marginTop: 8 }}>
+        <table className="tbl" id="ctx-layers" style={{ marginTop: 8 }}>
           <thead>
             <tr><th>Layer</th><th>Admitted</th><th>Elided</th><th>Used</th><th>Cap</th></tr>
           </thead>

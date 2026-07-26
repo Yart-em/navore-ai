@@ -16,6 +16,8 @@ export const runtime = "nodejs";
  * `open_tonnage_current` is security_invoker per 0009) — not by a query
  * filter this route could forget. The service-role client is not used here.
  */
+const LIMIT = 500;
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateRead(req.headers.get("authorization"));
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -23,13 +25,19 @@ export async function GET(req: NextRequest) {
   const { data, error } = await auth.db
     .from("open_tonnage_current")
     .select("*")
-    .order("current_score", { ascending: false });
+    .order("current_score", { ascending: false })
+    // Bounded: every row renders a correction button, so an unbounded board is
+    // both a slow render and a very long keyboard journey. The count below says
+    // when the view is truncated rather than quietly showing a subset.
+    .limit(LIMIT);
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({
     tenant_id: auth.tenantId,
     grain_note: "corroborated private-plane facets; n_logical_sources counts distinct roots after dedup",
     count: data?.length ?? 0,
+    truncated: (data?.length ?? 0) >= LIMIT,
+    limit: LIMIT,
     rows: data ?? [],
   });
 }

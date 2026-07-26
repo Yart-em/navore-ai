@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { freshnessStep, shortAge, fmtPct, isThin } from "@/lib/ui/format";
 
@@ -64,12 +64,32 @@ export function Figure({
   );
 }
 
+/**
+ * A clock that ticks once a minute, shared by every Age on the page. Without it
+ * a board left open for an hour still reads "3m" at the freshest ramp step —
+ * and on a screen whose whole thesis is "the ramp IS the age signal", a frozen
+ * ramp is an honesty defect, not a cosmetic one.
+ */
+function useMinuteTick(enabled: boolean): number {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") setTick((t) => t + 1); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearInterval(id); document.removeEventListener("visibilitychange", onVisible); };
+  }, [enabled]);
+  return tick;
+}
+
 /** Age that fades down the gray ramp as it gets older (the ramp IS the signal). */
 export function Age({ iso, now }: { iso: string | null | undefined; now?: Date }) {
-  const step = freshnessStep(iso, now);
+  useMinuteTick(!now);                 // a pinned `now` (tests/SSR) must stay pinned
+  const at = now ?? new Date();
+  const step = freshnessStep(iso, at);
   return (
     <span className={`num fresh-${step}`} title={iso ?? "no timestamp"}>
-      {shortAge(iso, now)}
+      {shortAge(iso, at)}
     </span>
   );
 }
@@ -112,10 +132,15 @@ export function ErrorBanner({ error }: { error: string }) {
 /** Small toast for actions that produce no page change (flag raised, copied). */
 export function useToast() {
   const [msg, setMsg] = useState<string | null>(null);
-  const toast = (m: string) => {
+  const timer = useRef<number | null>(null);
+  // Stable identity: an inline closure invalidated every useCallback that
+  // depends on it, making those memos no-ops.
+  const toast = useCallback((m: string) => {
     setMsg(m);
-    window.setTimeout(() => setMsg((cur) => (cur === m ? null : cur)), 2600);
-  };
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => { setMsg(null); timer.current = null; }, 2600);
+  }, []);
+  useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   const node = msg ? <div className="toast" role="status">{msg}</div> : null;
   return { toast, node };
 }

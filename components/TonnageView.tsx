@@ -26,7 +26,7 @@ export interface TonnageRow {
   window_from: string | null;
   last_seen_at: string | null;
 }
-export interface TonnageResponse { grain_note?: string; count: number; rows: TonnageRow[] }
+export interface TonnageResponse { grain_note?: string; count: number; rows: TonnageRow[]; truncated?: boolean; limit?: number }
 
 export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; initial?: TonnageResponse }) {
   const [data, setData] = useState<TonnageResponse | null>(initial ?? null);
@@ -57,6 +57,11 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
         <span className="eyebrow">Tonnage</span>
         <span className="spacer" />
         {data ? <span className="chip">{fmtNum(data.count)} positions</span> : null}
+        {data?.truncated ? (
+          <span className="chip warn" title="the board is capped; refine rather than assume this is everything">
+            showing first {fmtNum(data.limit)} — truncated
+          </span>
+        ) : null}
       </div>
 
       {err ? <ErrorBanner error={err} /> : null}
@@ -71,7 +76,7 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
           </p>
 
           {loading ? (
-            <div className="empty">Loading…</div>
+            <div className="empty" role="status" aria-live="polite">Loading…</div>
           ) : rows.length === 0 ? (
             <Empty title="No corroborated positions yet">
               Positions appear once extraction and the resolver have agreed on them. If the desk’s
@@ -86,10 +91,13 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
               </div>
               <div style={{ overflowX: "auto" }}>
                 <table className="tbl">
+                  <caption className="note" style={{ captionSide: "top", textAlign: "left", paddingBottom: 8 }}>
+                    Corroborated open positions, most-believed first
+                  </caption>
                   <thead>
                     <tr>
-                      <th>Vessel</th><th>Class</th><th>Dwt</th>
-                      <th>Confidence</th><th>Sources</th><th>Evidence</th><th>Last seen</th>
+                      <th scope="col">Vessel</th><th scope="col">Class</th><th scope="col">Dwt</th>
+                      <th scope="col">Decayed score</th><th scope="col">Sources</th><th scope="col">Evidence</th><th scope="col">Last seen</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -100,13 +108,25 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
                           <td style={{ color: "inherit" }}>
                             <Figure
                               value={r.vessel_name ?? r.subject_key}
-                              pv={r.imo ? "src" : "asm"}
+                              // Provenance is about EVIDENCE, not identity: a name read off a
+                              // circular is sourced even when the resolver has not matched an
+                              // IMO yet. Saying "assumed — no source behind this" there would
+                              // be false. Unresolved identity gets its own chip instead.
+                              pv={(r.n_evidence ?? 0) > 0 ? "src" : "asm"}
                               subject={`vessel ${r.vessel_name ?? r.subject_key}`}
                               onFlag={onFlag}
                             />
+                            {!r.imo ? <span className="chip" style={{ marginLeft: 6 }} title="no IMO matched — identity unresolved">no IMO</span> : null}
                           </td>
                           <td style={{ color: "var(--fog)" }}>{r.vessel_class ?? "—"}</td>
-                          <td>{fmtNum(r.dwt)}</td>
+                          <td>
+                            <Figure
+                              value={fmtNum(r.dwt)}
+                              pv={r.dwt != null ? "src" : "asm"}
+                              subject={`dwt for ${r.vessel_name ?? r.subject_key}`}
+                              onFlag={onFlag}
+                            />
+                          </td>
                           <td>
                             <Confidence score={r.current_score} nSources={r.n_logical_sources} />
                           </td>
@@ -120,7 +140,8 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
                 </table>
               </div>
               <p className="note" style={{ marginTop: 12 }}>
-                <b>Sources</b> counts distinct logical sources after common-root dedup — five brokers
+                <b>Decayed score</b> is the combined confidence after age decay — not the raw
+                corroboration figure. <b>Sources</b> counts distinct logical sources after common-root dedup — five brokers
                 forwarding one circular is <b>one</b> source, not five. Rows fade down the gray ramp
                 as they age; a single-source row says so rather than wearing a confident number.
               </p>

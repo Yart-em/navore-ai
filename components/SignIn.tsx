@@ -52,19 +52,21 @@ export function SignIn() {
         ) : null}
 
         <form onSubmit={submit} className="card">
-          <label className="eyebrow" htmlFor="email">Email</label>
+          <label className="eyebrow" htmlFor="email" style={{ display: "block" }}>Email</label>
           <input
             id="email" type="email" autoComplete="email" required value={email}
+            aria-invalid={Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
             onChange={(e) => setEmail(e.target.value)} disabled={!configured || busy}
             style={inputStyle}
           />
           <label className="eyebrow" htmlFor="pw" style={{ marginTop: 12, display: "block" }}>Password</label>
           <input
             id="pw" type="password" autoComplete="current-password" required value={password}
+            aria-invalid={Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
             onChange={(e) => setPassword(e.target.value)} disabled={!configured || busy}
             style={inputStyle}
           />
-          {err ? <div className="note" style={{ color: "var(--ink-err)", marginTop: 10 }}>{err}</div> : null}
+          {err ? <div id="signin-err" className="note" role="alert" style={{ color: "var(--ink-err)", marginTop: 10 }}>{err}</div> : null}
           <button className="btn primary" type="submit" disabled={!configured || busy} style={{ width: "100%", marginTop: 16 }}>
             {busy ? "Signing in…" : "Sign in"}
           </button>
@@ -84,5 +86,5 @@ export function SignIn() {
 const inputStyle: React.CSSProperties = {
   width: "100%", marginTop: 5, padding: "9px 11px", fontSize: 14,
   background: "var(--onyx)", color: "var(--bone)",
-  border: "1px solid var(--slate)", borderRadius: 8, outline: "none",
+  border: "1px solid var(--ink-icon)", borderRadius: 8, outline: "none",
 };

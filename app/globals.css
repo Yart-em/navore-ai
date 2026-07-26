@@ -7,7 +7,9 @@
  *     evidence literally sits lower on the ramp. Never fake freshness with it.
  *   - White is reserved for the ONE primary action per screen.
  *   - Copper is the only accent; provenance chips are copper editorial links.
- *   - The gilded gradient appears on CHART STROKES ONLY.
+ *   - The gilded gradient is for DATA VISUALISATION only (chart strokes and the
+ *     single-value confidence fill). Never for progress/status meters — those
+ *     use --slate so a UI affordance can't masquerade as a data reading.
  *   - The didone serif is DISPLAY-ONLY: h1 and the wordmark. Never body.
  *   - No monospace except provenance chips (a deliberate ledger signature).
  */
@@ -40,8 +42,13 @@
   --ink-icon: #6a6d7b;
   --ink-err: #c2685d;
 
-  --serif: "Ivy Presto Display", "Playfair Display", Didot, "Bodoni 72", Georgia, serif;
-  --sans: Inter, -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  /* next/font self-hosts these and exposes the two variables below. */
+  /* next/font self-hosts these and sets the two variables on <html>. The inner
+     fallbacks matter: an undefined var() inside a font-family list invalidates
+     the WHOLE declaration, so a missing variable would silently drop the UI to
+     the browser default serif rather than to the next font in the stack. */
+  --serif: "Ivy Presto Display", var(--font-playfair, "Playfair Display"), Didot, "Bodoni 72", Georgia, serif;
+  --sans: var(--font-inter, Inter), -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 
   --r-card: 10px; --r-pill: 9999px;
@@ -93,10 +100,14 @@ h1 em { font-style: italic; }
 /* ---------- shell ---------- */
 .shell { display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); min-height: 100vh; }
 @media (max-width: 900px) { .shell { grid-template-columns: 1fr; } .rail { display: none; } }
+/* The rail is the ONLY navigation, so when it is hidden the topbar must carry
+   a replacement or the app becomes a dead end on a narrow window. */
+.mobile-nav { display: none; gap: 6px; }
+@media (max-width: 900px) { .mobile-nav { display: inline-flex; } }
 
 .rail {
   border-right: 1px solid var(--graphite); background: var(--onyx);
-  display: flex; flex-direction: column; height: 100vh; position: sticky; top: 0;
+  display: flex; flex-direction: column; height: 100dvh; position: sticky; top: 0;
 }
 .rail-head { padding: 16px 18px 12px; display: flex; align-items: center; gap: 9px; }
 .rail-scroll { overflow-y: auto; flex: 1; padding: 4px 10px 16px; }
@@ -115,7 +126,7 @@ h1 em { font-style: italic; }
 @media (hover: hover) { .nav-item:hover { background: var(--carbon); color: var(--bone); } }
 .nav-item .count { margin-left: auto; font-size: 10.5px; color: var(--ink-meta); font-variant-numeric: tabular-nums; }
 
-.main { min-width: 0; display: flex; flex-direction: column; height: 100vh; }
+.main { min-width: 0; display: flex; flex-direction: column; height: 100dvh; }
 .topbar {
   display: flex; align-items: center; gap: 12px; padding: 13px 24px; flex-wrap: wrap;
   border-bottom: 1px solid var(--graphite); background: rgba(8, 8, 10, 0.86);
@@ -135,7 +146,7 @@ h1 em { font-style: italic; }
 .btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.primary { background: var(--white); color: var(--onyx); }   /* ONE per screen */
-.btn.ghost { background: transparent; color: var(--silver); border-color: var(--smoke); }
+.btn.ghost { background: transparent; color: var(--silver); border-color: var(--ink-icon); }
 .btn.quiet { background: none; color: var(--ink-meta); padding: 8px 10px; }
 @media (hover: hover) and (pointer: fine) {
   .btn.primary:hover { background: var(--bone); }
@@ -189,7 +200,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 .fresh-2 { color: var(--mist); }    /* < 2d   */
 .fresh-3 { color: var(--fog); }     /* < 4d   */
 .fresh-4 { color: var(--steel); }   /* < 7d   */
-.fresh-5 { color: var(--ash); }     /* older  */
+.fresh-5 { color: var(--ink-meta); } /* older — still legible: stale data misleads most */
 
 /* ---------- chat ---------- */
 .stream { display: flex; flex-direction: column; gap: 18px; padding: 24px 24px 8px; max-width: 860px; }
@@ -252,7 +263,11 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 .conf { display: inline-flex; align-items: center; gap: 7px; }
 .conf .track { width: 46px; height: 4px; border-radius: 3px; background: var(--onyx); overflow: hidden; display: block; }
 .conf .fill { display: block; height: 100%; border-radius: 3px; background: linear-gradient(103deg, var(--gild-a), var(--gild-b)); }
-.conf.thin .fill { background: var(--smoke); }
+.conf.thin .fill { background: var(--ink-icon); }   /* 3.6:1 — a thin bar must still be visible */
+
+/* Progress/status meter: deliberately NOT the gilded data gradient. */
+.meter .track { display: block; width: 46px; height: 4px; border-radius: 3px; background: var(--onyx); overflow: hidden; }
+.meter .fill { display: block; height: 100%; border-radius: 3px; background: var(--slate); }
 
 /* ---------- states ---------- */
 .empty { padding: 40px 8px; color: var(--fog); font-size: 13px; font-weight: 300; max-width: 62ch; }

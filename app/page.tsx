@@ -7,7 +7,7 @@ import { InboxView } from "@/components/InboxView";
 import { TonnageView } from "@/components/TonnageView";
 import { SignIn } from "@/components/SignIn";
 import { useToast } from "@/components/Primitives";
-import { api, ApiError, currentSession, isConfigured } from "@/lib/ui/client";
+import { api, ApiError, currentSession, isConfigured, supabaseBrowser } from "@/lib/ui/client";
 
 /**
  * F12 product surface. Chat-first: threads lead the rail, and matching /
@@ -39,6 +39,15 @@ export default function App() {
    * honestly as not-yet-routed rather than silently swallowed — the one thing a
    * correction affordance must never do is look like it worked when it did not.
    */
+  /** An expired token must send the user back to the gate, not strand them
+   *  behind a permanent red banner with no way out. */
+  useEffect(() => {
+    const db = supabaseBrowser();
+    if (!db) return;
+    const { data } = db.auth.onAuthStateChange((_e, session) => setSignedIn(Boolean(session)));
+    return () => data.subscription.unsubscribe();
+  }, []);
+
   const onFlag = useCallback((subject: string) => {
     toast(`Flagged: ${subject} — correction queue lands with the supersede endpoint`);
   }, [toast]);
@@ -72,7 +81,9 @@ export default function App() {
         onThread={setActive}
         onNewThread={() => void newThread()}
       >
-        {view === "threads" ? <ThreadView threadId={active} title={activeTitle} onFlag={onFlag} /> : null}
+        {/* key={active}: a thread switch REMOUNTS the view, so one thread's turns,
+            draft and errors can never render under another thread's title. */}
+        {view === "threads" ? <ThreadView key={active ?? "none"} threadId={active} title={activeTitle} onFlag={onFlag} /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
       </Shell>

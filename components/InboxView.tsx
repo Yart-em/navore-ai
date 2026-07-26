@@ -20,6 +20,13 @@ const CHANNEL_ICON: Record<string, IconName> = { email: "mail", whatsapp: "wa", 
 
 interface InboxResponse { grain_note?: string; threads: CommsThread[]; unassigned: CommsThread[] }
 
+/**
+ * Read markers do not exist yet (the API stamps read_at: null on every row), so
+ * `unread` is currently a count of INBOUND messages, not of unread ones.
+ * Labelling it "new" would invent a fact the ledger does not hold.
+ */
+const INBOUND_NOT_UNREAD = true;
+
 export function InboxView({ onFlag, initial }: { onFlag: (s: string) => void; initial?: InboxResponse }) {
   const [data, setData] = useState<InboxResponse | null>(initial ?? null);
   const [err, setErr] = useState<string | null>(null);
@@ -50,6 +57,7 @@ export function InboxView({ onFlag, initial }: { onFlag: (s: string) => void; in
         <span className="eyebrow">Inbox</span>
         <span className="spacer" />
         {data ? <span className="chip">{threads.length} threads · {unassigned.length} unassigned</span> : null}
+        {data?.grain_note ? <span className="note" style={{ fontSize: 11 }}>{data.grain_note}</span> : null}
       </div>
 
       {err ? <ErrorBanner error={err} /> : null}
@@ -64,7 +72,7 @@ export function InboxView({ onFlag, initial }: { onFlag: (s: string) => void; in
           </p>
 
           {loading ? (
-            <div className="empty">Loading…</div>
+            <div className="empty" role="status" aria-live="polite">Loading…</div>
           ) : threads.length === 0 && unassigned.length === 0 ? (
             <Empty title="No messages yet">
               Connect a mailbox or WhatsApp account and the desk’s traffic lands here — the
@@ -79,7 +87,7 @@ export function InboxView({ onFlag, initial }: { onFlag: (s: string) => void; in
                 <div className="card" style={{ marginTop: 18 }}>
                   <div className="card-t">
                     <Icon name="tag" /> Unassigned
-                    <span className="r">one tap files it and teaches the classifier</span>
+                    <span className="r">one tap queues a label (filing endpoint pending)</span>
                   </div>
                   {unassigned.map((t) => <ThreadRow key={t.thread_key} t={t} unassigned onFlag={onFlag} />)}
                 </div>
@@ -95,10 +103,10 @@ export function InboxView({ onFlag, initial }: { onFlag: (s: string) => void; in
 function ThreadRow({ t, unassigned, onFlag }: { t: CommsThread; unassigned?: boolean; onFlag: (s: string) => void }) {
   const [labelled, setLabelled] = useState<string | null>(null);
   return (
-    <div className={`msg-row${t.unread > 0 ? " unread" : ""}`}>
+    <div className="msg-row">
       <span className="who">
         {t.channels.map((c) => (
-          <span key={c} title={channelLabel(c)} style={{ marginRight: 4 }}>
+          <span key={c} style={{ marginRight: 4 }}>
             <Icon name={CHANNEL_ICON[c] ?? "mail"} label={channelLabel(c)} />
           </span>
         ))}
@@ -109,9 +117,11 @@ function ThreadRow({ t, unassigned, onFlag }: { t: CommsThread; unassigned?: boo
         {unassigned ? (
           <span style={{ marginLeft: 10, display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
             {labelled ? (
-              <span className="chip good"><Icon name="check" /> {labelled}</span>
+              <span className="chip" title="queued in this session — the filing endpoint is not built yet">
+                <Icon name="clock" /> {labelled} · not filed
+              </span>
             ) : (
-              TAXONOMY_LABELS.slice(0, 4).map((l) => (
+              TAXONOMY_LABELS.map((l) => (
                 <button
                   key={l}
                   className="chip"
@@ -127,7 +137,11 @@ function ThreadRow({ t, unassigned, onFlag }: { t: CommsThread; unassigned?: boo
       </span>
 
       <span className="when" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        {t.unread > 0 ? <span className="chip copper">{t.unread} new</span> : null}
+        {t.unread > 0 ? (
+          <span className="chip copper" title={INBOUND_NOT_UNREAD ? "inbound messages — read state is not tracked yet" : "unread"}>
+            {t.unread} inbound
+          </span>
+        ) : null}
         <span className="num" style={{ color: "var(--ink-meta)" }}>{t.n_messages} msg</span>
         <Age iso={t.last_at} />
       </span>

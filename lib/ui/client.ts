@@ -43,6 +43,11 @@ export class ApiError extends Error {
 
 /** Fetch a JSON API with the caller's bearer token. Errors carry their status. */
 export async function api<T>(path: string, init?: RequestInit & { token?: string }): Promise<T> {
+  // The tenant's access token rides this request. Refuse anything that could
+  // send it off-origin — a protocol-relative "//evil.example/x" would.
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new ApiError(0, "api() takes a same-origin path beginning with a single '/'");
+  }
   const token = init?.token ?? (await currentSession())?.access_token;
   if (!token) throw new ApiError(401, "not signed in");
   const res = await fetch(path, {

@@ -38,12 +38,12 @@ export function Shell({
 }) {
   return (
     <div className="shell">
-      <aside className="rail">
+      <aside className="rail" aria-label="Navigation">
         <div className="rail-head">
           <span className="wordmark">Navore<i>.</i></span>
         </div>
 
-        <div className="rail-scroll">
+        <nav className="rail-scroll" aria-label="Threads and views">
           <button className="nav-item" onClick={onNewThread} style={{ color: "var(--bone)" }}>
             <Icon name="plus" /> New thread
           </button>
@@ -81,14 +81,22 @@ export function Shell({
               <Icon name="ship" /> Tonnage board
             </button>
           </div>
-        </div>
+        </nav>
 
         <div className="rail-foot">
           <SessionBadge />
         </div>
       </aside>
 
-      <main className="main">{children}</main>
+      <main className="main">
+        <nav className="mobile-nav" aria-label="Views" style={{ padding: "10px 16px 0" }}>
+          <button className={`chip${view === "threads" ? " copper" : ""}`} onClick={() => onView("threads")}>Threads</button>
+          <button className={`chip${view === "inbox" ? " copper" : ""}`} onClick={() => onView("inbox")}>Inbox</button>
+          <button className={`chip${view === "tonnage" ? " copper" : ""}`} onClick={() => onView("tonnage")}>Tonnage</button>
+          <button className="chip" onClick={onNewThread}>+ New</button>
+        </nav>
+        {children}
+      </main>
     </div>
   );
 }
