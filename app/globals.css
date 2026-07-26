@@ -132,8 +132,6 @@ h1 em { font-style: italic; }
 .scrollarea { overflow-y: auto; flex: 1; }
 .pad { padding: 22px 24px 80px; max-width: 1180px; }
 
-
-}
 /* Nothing may scroll the page sideways; wide content scrolls inside its own box. */
 body { overflow-x: hidden; }
 
@@ -323,3 +321,4 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   .topbar { padding: 10px 16px; gap: 8px; }
   .topbar .spacer { margin-left: 0; }
   .turn-user { max-width: 88%; }
+}
