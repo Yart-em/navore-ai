@@ -51,7 +51,7 @@ export function Shell({
           <div className="nav-group">
             <div className="eyebrow" style={{ padding: "10px 9px 6px" }}>Threads</div>
             {threads.length === 0 ? (
-              <div style={{ padding: "4px 9px 8px", fontSize: 12, color: "var(--smoke)" }}>
+              <div style={{ padding: "4px 9px 8px", fontSize: 12, color: "var(--ink-meta)" }}>
                 No threads yet.
               </div>
             ) : (
@@ -102,12 +102,12 @@ function SessionBadge() {
   }, []);
 
   if (!isConfigured()) {
-    return <div style={{ fontSize: 11, color: "var(--ash)" }}>Supabase not configured</div>;
+    return <div style={{ fontSize: 11, color: "var(--ink-meta)" }}>Supabase not configured</div>;
   }
-  if (!email) return <div style={{ fontSize: 11, color: "var(--ash)" }}>Not signed in</div>;
+  if (!email) return <div style={{ fontSize: 11, color: "var(--ink-meta)" }}>Not signed in</div>;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-      <span style={{ fontSize: 11, color: "var(--steel)", overflow: "hidden", textOverflow: "ellipsis" }}>{email}</span>
+      <span style={{ fontSize: 11, color: "var(--ink-meta)", overflow: "hidden", textOverflow: "ellipsis" }}>{email}</span>
       <button
         className="btn quiet"
         style={{ marginLeft: "auto", fontSize: 11 }}

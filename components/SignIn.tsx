@@ -64,7 +64,7 @@ export function SignIn() {
             onChange={(e) => setPassword(e.target.value)} disabled={!configured || busy}
             style={inputStyle}
           />
-          {err ? <div className="note" style={{ color: "var(--ember)", marginTop: 10 }}>{err}</div> : null}
+          {err ? <div className="note" style={{ color: "var(--ink-err)", marginTop: 10 }}>{err}</div> : null}
           <button className="btn primary" type="submit" disabled={!configured || busy} style={{ width: "100%", marginTop: 16 }}>
             {busy ? "Signing in…" : "Sign in"}
           </button>

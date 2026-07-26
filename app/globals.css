@@ -22,8 +22,23 @@
   /* accent + semantics */
   --copper: #cc9166;
   --gild-a: rgb(174, 147, 87); --gild-b: rgb(255, 240, 204);
-  --ember: #b0574d;
+  --ember: #b0574d;          /* borders/marks only — 3.8:1, below AA for text */
   --sage: #6b8f71;
+
+  /*
+   * READABLE FLOORS (measured against --carbon #121317, the worst surface).
+   * The 8-step ramp above is the design system and the freshness fade, and its
+   * darkest steps are deliberately dim — but dim decoration is not dim TEXT.
+   * Anything a desk has to actually read uses these instead:
+   *   --ink-meta  #828593  5.06:1  small meta text (labels, th, timestamps)
+   *   --ink-icon  #6a6d7b  3.61:1  icon strokes (UI components need 3:1)
+   *   --ink-err   #c2685d  4.80:1  error TEXT (plain --ember fails AA at 3.8)
+   * The ramp still drives the fade, where the age is ALSO printed as text — so
+   * freshness is never conveyed by colour alone.
+   */
+  --ink-meta: #828593;
+  --ink-icon: #6a6d7b;
+  --ink-err: #c2685d;
 
   --serif: "Ivy Presto Display", "Playfair Display", Didot, "Bodoni 72", Georgia, serif;
   --sans: Inter, -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
@@ -70,7 +85,7 @@ h1 em { font-style: italic; }
 }
 .eyebrow {
   font-size: 10px; font-weight: 600; letter-spacing: 0.13em; text-transform: uppercase;
-  color: var(--steel);
+  color: var(--ink-meta);
 }
 .sub { color: var(--fog); font-size: 13px; font-weight: 300; margin: 0 0 18px; max-width: 72ch; line-height: 1.6; }
 .num { font-variant-numeric: tabular-nums; }
@@ -94,11 +109,11 @@ h1 em { font-style: italic; }
   width: 100%; text-align: left; background: none;
   transition: background-color 0.16s ease, color 0.16s ease;
 }
-.nav-item .ic { color: var(--smoke); flex: none; }
+.nav-item .ic { color: var(--ink-icon); flex: none; }
 .nav-item.on { background: var(--carbon); color: var(--bone); border-color: var(--graphite); }
 .nav-item.on .ic { color: var(--copper); }
 @media (hover: hover) { .nav-item:hover { background: var(--carbon); color: var(--bone); } }
-.nav-item .count { margin-left: auto; font-size: 10.5px; color: var(--ash); font-variant-numeric: tabular-nums; }
+.nav-item .count { margin-left: auto; font-size: 10.5px; color: var(--ink-meta); font-variant-numeric: tabular-nums; }
 
 .main { min-width: 0; display: flex; flex-direction: column; height: 100vh; }
 .topbar {
@@ -121,7 +136,7 @@ h1 em { font-style: italic; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.primary { background: var(--white); color: var(--onyx); }   /* ONE per screen */
 .btn.ghost { background: transparent; color: var(--silver); border-color: var(--smoke); }
-.btn.quiet { background: none; color: var(--steel); padding: 8px 10px; }
+.btn.quiet { background: none; color: var(--ink-meta); padding: 8px 10px; }
 @media (hover: hover) and (pointer: fine) {
   .btn.primary:hover { background: var(--bone); }
   .btn.ghost:hover { border-color: var(--steel); color: var(--bone); }
@@ -135,13 +150,13 @@ h1 em { font-style: italic; }
 }
 .card-t {
   display: flex; align-items: center; gap: 8px; font-size: 10px; font-weight: 600;
-  letter-spacing: 0.13em; text-transform: uppercase; color: var(--steel); margin: 0 0 12px;
+  letter-spacing: 0.13em; text-transform: uppercase; color: var(--ink-meta); margin: 0 0 12px;
 }
-.card-t .ic { color: var(--smoke); }
-.card-t .r { margin-left: auto; font-size: 9.5px; letter-spacing: 0.02em; text-transform: none; color: var(--ash); font-weight: 400; }
+.card-t .ic { color: var(--ink-icon); }
+.card-t .r { margin-left: auto; font-size: 9.5px; letter-spacing: 0.02em; text-transform: none; color: var(--ink-meta); font-weight: 400; }
 
 .chip {
-  font-size: 10.5px; color: var(--steel); border: 1px solid var(--graphite);
+  font-size: 10.5px; color: var(--ink-meta); border: 1px solid var(--graphite);
   border-radius: var(--r-pill); padding: 3px 9px; white-space: nowrap; display: inline-flex;
   align-items: center; gap: 5px;
   /* chips are also rendered as <button> (the one-tap taxonomy labels). Without
@@ -162,7 +177,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   border: 1px solid; line-height: 1.5; cursor: default;
 }
 .pv.src { color: var(--copper); border-color: rgba(204, 145, 102, 0.4); }
-.pv.asm { color: var(--ash); border-color: var(--graphite); }
+.pv.asm { color: var(--ink-meta); border-color: var(--graphite); }
 .pv.you { color: var(--onyx); background: var(--bone); border-color: var(--bone); }
 
 .note { font-size: 11.5px; color: var(--fog); font-weight: 300; line-height: 1.55; }
@@ -196,7 +211,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   flex: 1; background: none; border: none; resize: none; color: var(--bone); font: inherit;
   font-size: 14px; line-height: 1.5; max-height: 180px; min-height: 22px; outline: none;
 }
-.composer textarea::placeholder { color: var(--smoke); }
+.composer textarea::placeholder { color: var(--ink-icon); }
 
 /* ---------- inbox ---------- */
 .group-head {
@@ -209,9 +224,9 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   padding: 8px 10px; border-radius: 8px; border: 1px solid transparent; font-size: 13px;
 }
 @media (hover: hover) { .msg-row:hover { background: var(--carbon); border-color: var(--graphite); } }
-.msg-row .who { color: var(--steel); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-row .who { color: var(--ink-meta); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-row .body { color: var(--mist); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.msg-row .when { color: var(--ash); font-size: 11px; font-variant-numeric: tabular-nums; }
+.msg-row .when { color: var(--ink-meta); font-size: 11px; font-variant-numeric: tabular-nums; }
 .msg-row.unread .body { color: var(--bone); }
 .msg-row.unread .who::before {
   content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%;
@@ -222,7 +237,7 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
 .tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .tbl th {
   font-size: 9px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase;
-  color: var(--ash); text-align: right; padding: 6px 8px; white-space: nowrap;
+  color: var(--ink-meta); text-align: right; padding: 6px 8px; white-space: nowrap;
   border-bottom: 1px solid var(--graphite);
 }
 .tbl th:nth-child(-n + 2) { text-align: left; }
@@ -247,14 +262,14 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   border-bottom: 1px solid rgba(204, 145, 102, 0.25); color: var(--gild-b);
   background: linear-gradient(103deg, rgba(174, 147, 87, 0.1), rgba(255, 240, 204, 0.04));
 }
-.banner.err { color: var(--ember); border-color: rgba(176, 87, 77, 0.3); background: rgba(176, 87, 77, 0.07); }
+.banner.err { color: var(--ink-err); border-color: rgba(176, 87, 77, 0.3); background: rgba(176, 87, 77, 0.07); }
 
 .ic { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .ic.lg { width: 16px; height: 16px; }
 
 /* "this is wrong" — present on every number, quiet until hover/focus */
 .wrong {
-  border: none; background: none; padding: 0 0 0 5px; cursor: pointer; color: var(--smoke);
+  border: none; background: none; padding: 0 0 0 5px; cursor: pointer; color: var(--ink-icon);
   opacity: 0; transition: opacity 0.16s ease, color 0.16s ease; vertical-align: middle;
 }
 .wrong:focus-visible { opacity: 1; }

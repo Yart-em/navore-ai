@@ -111,7 +111,7 @@ export function TonnageView({ onFlag, initial }: { onFlag: (s: string) => void; 
                             <Confidence score={r.current_score} nSources={r.n_logical_sources} />
                           </td>
                           <td>{fmtNum(r.n_logical_sources)}</td>
-                          <td style={{ color: "var(--ash)" }}>{fmtNum(r.n_evidence)}</td>
+                          <td style={{ color: "var(--ink-meta)" }}>{fmtNum(r.n_evidence)}</td>
                           <td><Age iso={r.last_seen_at} /></td>
                         </tr>
                       );

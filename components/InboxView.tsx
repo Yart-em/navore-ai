@@ -128,7 +128,7 @@ function ThreadRow({ t, unassigned, onFlag }: { t: CommsThread; unassigned?: boo
 
       <span className="when" style={{ display: "flex", alignItems: "center", gap: 8 }}>
         {t.unread > 0 ? <span className="chip copper">{t.unread} new</span> : null}
-        <span className="num" style={{ color: "var(--ash)" }}>{t.n_messages} msg</span>
+        <span className="num" style={{ color: "var(--ink-meta)" }}>{t.n_messages} msg</span>
         <Age iso={t.last_at} />
       </span>
     </div>

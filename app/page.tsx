@@ -57,7 +57,7 @@ export default function App() {
     }
   }, [toast]);
 
-  if (!ready) return <div style={{ padding: 40, color: "var(--ash)" }}>Loading…</div>;
+  if (!ready) return <div style={{ padding: 40, color: "var(--ink-meta)" }}>Loading…</div>;
   if (!isConfigured() || !signedIn) return <SignIn />;
 
   const activeTitle = threads.find((t) => t.id === active)?.title ?? "New thread";

@@ -114,7 +114,7 @@ export function ThreadView({ threadId, title, onFlag }: { threadId: string | nul
                 ) : t.result ? (
                   <AssemblyCard result={t.result} onFlag={onFlag} />
                 ) : (
-                  <div className="turn-ai" style={{ color: "var(--smoke)" }}>assembling context…</div>
+                  <div className="turn-ai" style={{ color: "var(--ink-meta)" }}>assembling context…</div>
                 )}
               </div>
             ))
@@ -196,7 +196,7 @@ function AssemblyCard({ result, onFlag }: { result: TurnResult; onFlag: (s: stri
       </div>
 
       {result.warnings.length > 0 ? (
-        <div className="note" style={{ marginTop: 10, color: "var(--ember)" }}>
+        <div className="note" style={{ marginTop: 10, color: "var(--ink-err)" }}>
           {result.warnings.join(" · ")}
         </div>
       ) : null}
