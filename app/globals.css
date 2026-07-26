@@ -300,6 +300,10 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
   transition: opacity 0.18s ease, transform 0.3s var(--out);
 }
 
+/* /admin — the back link's chevron points the way it travels. Rotating the
+   one chevron beats a second icon that exists only to face left. */
+.back-chev { transform: rotate(180deg); }
+
 /* ==========================================================================
    RESPONSIVE — LAST IN THE FILE, DELIBERATELY.
    These overrides carry the same specificity as the base rules they modify, so

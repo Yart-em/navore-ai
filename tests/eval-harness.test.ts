@@ -877,7 +877,7 @@ test("the constants this harness duplicates still match the pipeline", () => {
   const drift = pipelineConstantsInSync();
   assert.deepEqual(
     drift.map((d) => d.name).sort(),
-    ["K_MIN", "NO_MATCH_CONFIDENCE", "TIER_WEIGHT"],
+    ["K_MIN", "TIER_WEIGHT"],
     "the copied-constant list changed — add the check, or delete the entry only because the value is now imported",
   );
   for (const d of drift) {

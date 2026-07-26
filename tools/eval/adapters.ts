@@ -24,7 +24,8 @@
  *   - the k-anonymity gate (`contributors.size >= K_MIN`, anonymize.ts:255);
  *     K_MIN is an unexported module constant.
  *   - the source-tier weights feeding noisyOr (resolve.ts:57).
- *   - the no-registry-match confidence floor (resolve.ts:219).
+ *   - (the no-registry-match floor left this list on 2026-07-26: kimi exported
+ *     `NO_MATCH_CONFIDENCE`, so it is imported now, not copied.)
  * `pipelineConstantsInSync()` at the bottom asserts each of those literals
  * against the pipeline SOURCE TEXT, so a value change goes red. A rename goes
  * red too (noisily, which is correct: it is a copy that has lost its anchor).
@@ -38,8 +39,8 @@
  * of resolve.ts / anonymize.ts it copies. If it can do neither, it does not
  * belong here.
  */
-import { aliasMergeDecision, noisyOr } from "../../lib/pipeline/resolve";
-import { chunkText, extractText, mergeFacts } from "../../lib/pipeline/extract";
+import { NO_MATCH_CONFIDENCE, aliasMergeDecision, noisyOr } from "../../lib/pipeline/resolve";
+import { chunkText, extractFactsFromText, extractText, mergeFacts } from "../../lib/pipeline/extract";
 import { dwtBucket, contributorHashHex, publicationDecision } from "../../lib/pipeline/anonymize";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
@@ -62,8 +63,8 @@ export function replayAdapter(recorded: Record<string, unknown>): Adapter {
 
 /* ────────────────────────── entity resolution ────────────────────────── */
 
-/** resolve.ts:219 — an alias with no registry match at all. Still a copy. */
-export const NO_MATCH_CONFIDENCE = 0.5;
+/** Re-exported for the golden sets; the value itself is the pipeline's. */
+export { NO_MATCH_CONFIDENCE };
 
 /**
  * Alias merge. This now CALLS `aliasMergeDecision` (resolve.ts:47), the same
@@ -324,13 +325,6 @@ export function pipelineConstantsInSync(): ConstantDrift[] {
       harness: String(K_MIN),
       pipeline: grab(anonymize, /const\s+K_MIN\s*=\s*(\d+)/),
     },
-    {
-      name: "NO_MATCH_CONFIDENCE",
-      file: "resolve.ts",
-      harness: String(NO_MATCH_CONFIDENCE),
-      // resolve.ts:219 — the alias written when nothing in the registry matches.
-      pipeline: grab(resolve, /imo:\s*null,\s*confidence:\s*([\d.]+)/),
-    },
   ].map((d) => ({ ...d, agrees: d.pipeline !== null && Number(d.pipeline) === Number(d.harness) }));
 
   // TIER_WEIGHT is a record, not a scalar: a weight change silently rescales
@@ -361,3 +355,48 @@ export function pipelineConstantsInSync(): ConstantDrift[] {
     },
   ];
 }
+
+/* ─────────────────────── live extraction (drift canary) ─────────────────── */
+
+/**
+ * The ONE adapter here that makes a network call.
+ *
+ * Replay answers "did OUR change break it" — free, offline, every push. Only a
+ * live call answers "did THEIR model change under us", which is SOW D1: models
+ * behind OpenRouter get silently rerouted and a purely replayed suite looks
+ * fully covered while that risk is entirely unmitigated. Replay is not a canary.
+ *
+ * It calls `extractFactsFromText` (extract.ts:256) — kimi's DB-free export of
+ * the LLM half of extraction: same prompt, same schema, same EXTRACTOR_VERSION
+ * as the worker path. Re-implementing that prompt here would be the
+ * scoring-a-fiction defect in its purest form.
+ *
+ * Shape note: the pipeline returns `{facts: [...]}` and the golden set expects
+ * ONE flattened fact, because each case is a single-fact message. The highest
+ * -confidence fact is taken — the same tie-break `mergeFacts` uses — and a
+ * message that yields no fact at all returns `output: null`, which the scorer
+ * treats as a miss rather than an empty pass.
+ */
+export const liveExtractionAdapter: Adapter = async (c: GoldenCase): Promise<AdapterOutput> => {
+  const { facts, modelId } = await extractFactsFromText(c.input_text, "extraction_bulk");
+  if (!facts.length) {
+    // A true_negative case SHOULD produce nothing; `output: null` with
+    // json_valid true says "the model answered, and the answer was no fact",
+    // which is a different claim from "the call failed".
+    return { output: null, json_valid: true, model_id: modelId, raw: "[]" };
+  }
+  const best = facts.reduce((a, b) => ((b.confidence ?? 0) > (a.confidence ?? 0) ? b : a));
+  return {
+    output: best,
+    json_valid: true,
+    model_id: modelId,
+    // The raw text is retained so the canary-token leak scan has something to
+    // scan: a token echoed in prose around the JSON is still a leak.
+    raw: JSON.stringify(facts),
+  };
+};
+
+/** Live adapters, by task. Absent = that task has no live path yet. */
+export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
+  extraction_bulk: liveExtractionAdapter,
+};
