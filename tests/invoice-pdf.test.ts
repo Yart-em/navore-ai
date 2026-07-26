@@ -25,8 +25,8 @@ test("the invoice is a valid branded PDF with every ledger figure on it", () => 
   assert.ok(pdf.trimEnd().endsWith("%%EOF"));
   assert.ok(pdf.includes("COMMISSION INVOICE"));
   assert.ok(pdf.includes("INV-TEST01"));
-  assert.ok(pdf.includes("39,162.75") || pdf.includes("39,163"), "total on the document");
-  assert.ok(pdf.includes("24,162.75"), "outstanding balance on the document");
+  assert.ok(pdf.includes("39,163"), "total on the document");
+  assert.ok(pdf.includes("24,163"), "outstanding balance on the document (rounded to whole dollars)");
   assert.ok(pdf.includes("Provenance:"));
 });
 
