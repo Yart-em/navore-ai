@@ -124,7 +124,11 @@ function PrivacyControl({
       // Warnings carry "could not check whether it had already released" and
       // "<table> <id> was not marked". Dropping them let the clean sentence
       // print over a row nobody verified.
-      const warn = Array.isArray(r.warnings) && r.warnings.length > 0 ? ` ${r.warnings.join(" ")}` : "";
+      // Fragments like "actor could not be established" arrive lowercase and
+      // unpunctuated; pasted onto a finished sentence they read as corruption.
+      const warn = Array.isArray(r.warnings) && r.warnings.length > 0
+        ? ` Note: ${r.warnings.map((w) => w.replace(/[.\s]+$/, "")).join("; ")}.`
+        : "";
       onNote(
         (leaked > 0
           ? `Marked private — ${n} linked record${n === 1 ? "" : "s"} withheld from here on. ${leaked} had already released and cannot be recalled.`
@@ -374,7 +378,7 @@ export function ThreadView({
             ))
           ) : null}
 
-          {turns.length === 0 && (!history || history.length === 0) ? (
+          {turns.length === 0 && (!history || history.length === 0) && !err ? (
             <Empty title="No turns in this session">
               Ask for an estimate, a candidate list, or a market read. Every number that comes
               back carries its source and a one-tap “this is wrong”.

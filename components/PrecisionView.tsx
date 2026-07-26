@@ -193,6 +193,10 @@ export function PrecisionView() {
 
         {error ? <ErrorBanner error={error} /> : null}
 
+        {!data && !error ? (
+          <div className="note" style={{ color: "var(--ink-meta)" }}>Loading…</div>
+        ) : null}
+
         {data && data.proposed === 0 ? (
           <Empty title="No candidates proposed in this window">
             <span className="note">

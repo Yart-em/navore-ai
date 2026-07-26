@@ -237,6 +237,10 @@ export function UpdatesView({ onFlag, onCountChanged }: {
       // a desk to "change it back in firm settings" pointed at a screen that
       // does not exist, which is worse than admitting the gap.
       toast(`Muted “${topicLabel(topic)}” for this desk. There is no un-mute in the app yet — ask support to clear it.`);
+      // The mute only affects FUTURE deliveries, so the rows already on screen
+      // stay — say that rather than leaving the desk to wonder why nothing
+      // moved. (A reload would not remove them either.)
+      toast(`Updates already delivered stay in this list.`);
     } catch (e) {
       toast(e instanceof ApiError ? `Could not mute: ${e.status} — ${e.message}` : String(e));
     }

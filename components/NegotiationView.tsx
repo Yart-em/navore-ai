@@ -77,6 +77,9 @@ interface QuoteResult {
 
 const SEATS = ["charterer", "owner", "operator"] as const;
 
+/** `lib/negotiation/leverage.ts`'s own band: inside it there is no read. */
+const LEVERAGE_DEADBAND = 0.15;
+
 const VERDICT: Record<Verification["verdict"], { label: string; chip: string; note: string }> = {
   below_breakeven: { label: "Below breakeven", chip: "chip warn", note: "Accepting this loses money against our own engine run." },
   thin: { label: "Thin", chip: "chip warn", note: "Above breakeven, but not by enough to absorb a surprise." },
@@ -108,6 +111,10 @@ const UNIT_LABEL: Record<string, string> = {
 };
 const unitLabel = (u?: string | null) => (u ? UNIT_LABEL[u] ?? u.replace(/_/g, " ") : "");
 
+/** `verify.ts` only compares when quote.unit === engine.unit, and the engine
+ *  anchor is seeded as usd_per_day — so a null unit still has one. */
+const deltaUnit = (u: string | null | undefined) => u ?? "usd_per_day";
+
 const fmt = (n: number | null, unit?: string | null) =>
   n == null ? "—" : `${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}${unit ? ` ${unitLabel(unit)}` : ""}`;
 
@@ -135,6 +142,15 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
     if (n == null || side === 0) return "";
     if (n === 0) return "";           // exactly at the anchor: neither way
     return n * side > 0 ? " in our favour" : " against us";
+  };
+  /**
+   * With no side, "in our favour" is unanswerable — but the magnitude alone is
+   * WORSE than the raw number, because a bare "1,250" reads as above when the
+   * value is below. An operator gets the plain direction instead.
+   */
+  const plain = (n: number | null): string => {
+    if (n == null || side !== 0) return "";
+    return n > 0 ? " above" : n < 0 ? " below" : "";
   };
   const v = result.verification;
   return (
@@ -181,15 +197,15 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
                     <div style={{ marginTop: 6 }}>
                       vs our breakeven:{" "}
                       <span className="num">
-                        {v.vs_breakeven == null ? "—" : fmt(Math.abs(v.vs_breakeven), result.quote.unit)}
+                        {v.vs_breakeven == null ? "—" : fmt(Math.abs(v.vs_breakeven), deltaUnit(result.quote.unit))}
                       </span>
                       {v.vs_breakeven_pct != null ? ` (${Math.abs(v.vs_breakeven_pct).toFixed(1)}%)` : ""}
-                      {favour(v.vs_breakeven)}
+                      {favour(v.vs_breakeven)}{plain(v.vs_breakeven)}
                       {v.vs_market != null ? (
                         <>
                           {" · vs market: "}
-                          <span className="num">{fmt(Math.abs(v.vs_market), result.quote.unit)}</span>
-                          {favour(v.vs_market)}
+                          <span className="num">{fmt(Math.abs(v.vs_market), deltaUnit(result.quote.unit))}</span>
+                          {favour(v.vs_market)}{plain(v.vs_market)}
                           {v.market_z != null ? ` (${Math.abs(v.market_z)} spreads from the cell)` : ""}
                         </>
                       ) : null}
@@ -266,12 +282,20 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
                   <Icon name="anchor" />
                   <span>Leverage</span>
                   {result.leverage.score != null ? (
-                    // Three-way. Zero is not "ours": leverage.ts documents it as
-                    // the commonest shape in a quiet week — two strong opposing
-                    // factors cancelling — and `summarise` calls it CONTESTED.
-                    <span className={result.leverage.score > 0 ? "chip good" : result.leverage.score < 0 ? "chip warn" : "chip"}>
-                      {result.leverage.score > 0 ? "ours" : result.leverage.score < 0 ? "theirs" : "even"}{" "}
-                      {Math.abs(result.leverage.score).toFixed(2)}
+                    /* The engine's own deadband, not zero. `leverage.ts` treats
+                       |score| <= 0.15 as no read at all and flags it CONTESTED,
+                       so splitting at 0 painted a green "ours 0.05" directly
+                       above a summary saying the factors cancel. Inside the
+                       band this says "too close to call" rather than naming a
+                       winner — a desk pricing off "balanced" is pricing off a
+                       coin that landed on its edge. */
+                    <span className={
+                      result.leverage.score > LEVERAGE_DEADBAND ? "chip good"
+                      : result.leverage.score < -LEVERAGE_DEADBAND ? "chip warn" : "chip"
+                    }>
+                      {result.leverage.score > LEVERAGE_DEADBAND ? `ours ${result.leverage.score.toFixed(2)}`
+                        : result.leverage.score < -LEVERAGE_DEADBAND ? `theirs ${Math.abs(result.leverage.score).toFixed(2)}`
+                        : "too close to call"}
                     </span>
                   ) : (
                     <span className="chip">unknown</span>
@@ -334,6 +358,9 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
       if (live.current) setResult({ data: r, seat });
     } catch (e) {
       if (live.current) {
+        // Drop the previous read. A stale verdict sitting under a fresh error,
+        // beside a different message, is the worst layout this screen has.
+        setResult(null);
         setError(
           e instanceof ApiError && e.status === 413
             ? "That message is too long to read in one turn — paste the part carrying the rate."

@@ -57,9 +57,16 @@ export async function POST(req: NextRequest) {
   // A full-row upsert with hardcoded defaults would un-mute a desk on the next
   // unrelated change — the "derived write clobbers user intent" class this
   // codebase avoids elsewhere.
-  const { data: existing } = await auth.db
+  const { data: existing, error: readErr } = await auth.db
     .from("watch_prefs").select("muted, cooldown_hours, daily_cap, quiet_from, quiet_to, tz")
     .eq("desk_id", b.desk_id).eq("topic", b.topic).maybeSingle();
+  // FAIL, do not default. Swallowing this made `existing` undefined on any
+  // transient error, and the merge below then wrote DEFAULT_PREFS over the
+  // desk's real cooldown, cap and quiet hours — silently, on a one-tap mute.
+  if (readErr) {
+    console.error(`[updates:prefs] read desk=${b.desk_id} topic=${b.topic}`, readErr);
+    return NextResponse.json({ error: "could not read the current preference — nothing was changed" }, { status: 503 });
+  }
   // ALL of it derived. Half-deriving left the same drift path open for the
   // three hardcoded fields that closed for the other two.
   const base = existing ?? {
@@ -68,6 +75,8 @@ export async function POST(req: NextRequest) {
     daily_cap: DEFAULT_PREFS.dailyCap,
     quiet_from: DEFAULT_PREFS.quietFrom,
     quiet_to: DEFAULT_PREFS.quietTo,
+    // Not derivable: DEFAULT_PREFS carries no tz, because score.ts resolves the
+    // desk's zone separately. Stated so the comment above does not overclaim.
     tz: "UTC",
   };
 

@@ -20,10 +20,13 @@ export async function GET(req: NextRequest) {
      switch. `head: true` sends none of it. */
   if (url.searchParams.get("count_only") === "1") {
     let c = auth.db.from("proactive_updates").select("id", { count: "exact", head: true });
-    if (unreadOnly) c = c.is("read_at", null);
+    if (unreadOnly) c = c.is("read_at", null).select("id");
     const { count, error: cErr } = await c;
     if (cErr) return NextResponse.json({ error: "could not count updates" }, { status: 500 });
-    return NextResponse.json({ count: count ?? 0, rows: [] });
+    // `total`, not just `count`: in the normal branch `count` means "rows
+    // returned (<= limit)", and one field name promising two things is how a
+    // caller ends up reporting a page size as a population.
+    return NextResponse.json({ count: count ?? 0, total: count ?? 0, rows: [] });
   }
 
   let q = auth.db
@@ -31,7 +34,7 @@ export async function GET(req: NextRequest) {
     .select("id, desk_id, topic, event_key, title, body, severity, corroboration, relevance, impact, source_refs, created_at, read_at")
     .order("created_at", { ascending: false })
     .limit(limit);
-  if (unreadOnly) q = q.is("read_at", null);
+  if (unreadOnly) q = q.is("read_at", null).select("id");
 
   const { data, error } = await q;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -61,11 +64,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `too many ids (${allIds.length}); max ${MAX_IDS} per request` }, { status: 400 });
   }
 
-  const { error } = await auth.db
+  // `.select("id")` so `marked` is what was AFFECTED, not what was asked for.
+  // Ids already read, or outside this tenant's RLS scope, are silently no-ops,
+  // and returning the request size told a caller it had read rows it had not.
+  const { data: affected, error } = await auth.db
     .from("proactive_updates")
     .update({ read_at: new Date().toISOString() })
     .in("id", allIds)
-    .is("read_at", null);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ status: "ok", marked: allIds.length });
+    .is("read_at", null)
+    .select("id");
+  if (error) {
+    console.error("[updates:markRead]", error);
+    return NextResponse.json({ error: "could not mark those updates read" }, { status: 500 });
+  }
+  return NextResponse.json({ status: "ok", marked: affected?.length ?? 0, requested: allIds.length });
 }
