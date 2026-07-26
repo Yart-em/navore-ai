@@ -55,6 +55,14 @@ export const VERBATIM_TAIL = VERBATIM_TAIL_EXCHANGES * 2;
  */
 export const STATE_PRESSURE_THRESHOLD = 120;
 
+/**
+ * Shortest assistant reply that may be matched by content alone.
+ *
+ * Below this a match is coincidence — "Ok" appears inside "Okay" — and the
+ * subtraction would remove text the model never wrote.
+ */
+const MIN_SELF_MATCH_CHARS = 60;
+
 
 /**
  * Pinned-turn count past which the thread needs human attention.
@@ -397,14 +405,23 @@ export async function runTurn(
     const assistantTurns = verbatim.filter((t) => t.role === "assistant");
     const selfAuthored = assistantTurns.map((t) => `ASSISTANT: ${t.content}`);
 
-    // Retrieval can re-import the model's own prose. Units are caller-supplied
-    // and a retrieval path that indexes `chat_messages` would render an old
-    // assistant reply into the window under a different heading — reopening the
-    // self-certification hole from the other side. Matched by content, so only
-    // a unit that genuinely carries the reply is subtracted.
-    for (const unit of input.retrieved ?? []) {
-      if (assistantTurns.some((t) => t.content.length > 0 && unit.text.includes(t.content))) {
-        selfAuthored.push(unit.text);
+    // Retrieval can re-import the model's own prose: a retrieval path indexing
+    // `chat_messages` would render an old assistant reply into the window under
+    // a different heading, reopening self-certification from the other side.
+    //
+    // Subtract the REPLY, never the unit that carried it, and only when the
+    // reply is long enough to identify. Pushing the whole unit deleted entire
+    // retrieved documents from the verifiable context — an assistant turn of
+    // "Noted." quoted inside a market report erased the report, and every
+    // correctly-sourced figure in it was then reported to the desk as
+    // fabricated. The length floor is what makes a bare content match safe:
+    // a desk turn does not reproduce 60 characters of the model's prose by
+    // coincidence, which is the collision the `ASSISTANT: ` prefix guards
+    // against for the tail.
+    for (const t of assistantTurns) {
+      if (t.content.length < MIN_SELF_MATCH_CHARS) continue;
+      if ((input.retrieved ?? []).some((u) => u.text.includes(t.content))) {
+        selfAuthored.push(t.content);
       }
     }
     const outcome = await generateReply(context.prompt, { selfAuthored });

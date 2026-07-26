@@ -9,8 +9,15 @@ export const maxDuration = 60;
 /** Max retrieval units accepted per turn; the assembler caps tokens, not count. */
 const MAX_RETRIEVED = 50;
 
-/** Below this the assembler cannot fit the contractual layers; see assembler.ts. */
-const MIN_BUDGET_TOKENS = 1200;
+/**
+ * Below this the assembler cannot fit the contractual layers; see assembler.ts.
+ *
+ * 1200 was measured against an empty profile and was therefore data-dependent:
+ * the system layer is 547 tokens and a full profile digest can reach 692, so a
+ * request that succeeded for a thin desk returned a 500 for a rich one. The real
+ * floor is 547 + 692 + 192 markers = 1431; this sits above it.
+ */
+const MIN_BUDGET_TOKENS = 1600;
 
 function parseRetrieved(
   raw: unknown,

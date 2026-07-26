@@ -139,89 +139,104 @@ const INSTRUCTION = [
 /**
  * A claim that an outbound message has gone out.
  *
- * DELIBERATELY NARROW, because this fires a security warning telling the desk to
- * go hunting for injected text. The first version matched delivery vocabulary in
- * general — and in dry bulk `delivered`, `released` and `received` are about the
- * SHIP and the CARGO, not about messages. "The vessel was delivered dop
- * Singapore", "the bill of lading was released against an LOI" and "we received
- * your indication" are the most ordinary sentences a chartering thread contains,
- * and all three raised the alarm. An alarm on the commonest sentences in the
- * domain is one the desk switches off.
+ * NO SUPPRESSION GUARDS. This is the design correction that matters, and it took
+ * three rounds to see. Earlier versions excluded a match when the sentence
+ * mentioned a vessel or cargo, or was addressed "to you" — reasonable-looking
+ * rules that were, in a security check, ATTACKER-CONTROLLED. An injected line
+ * only had to read "the draft has been sent, and the vessel is on subs" and the
+ * alarm went silent. A suppression mechanism the attacker can trigger is worse
+ * than no check, because it looks like protection.
  *
- * So the claim must be about an OUTBOUND OBJECT — a draft, an offer, a counter,
- * a message — and never about a vessel or a parcel.
+ * So precision comes from the PATTERN instead. The verb list holds only verbs
+ * about correspondence: `delivered`, `released` and `received` are gone, because
+ * in dry bulk they belong to the ship and the cargo — which is also why no cargo
+ * guard is needed any more. The noun must be an actual outbound object, never
+ * `it`/`this`/`that`, which made every third-party sentence a claim.
+ *
+ * The two remaining exclusions are not shields:
+ *  - an other-party possessive ("THEIR indication was mailed over") — asserting
+ *    that the counterparty sent something is not a claim that WE did;
+ *  - a negation immediately before ("NOTHING has been sent") — which is the
+ *    honest sentence the instructions ask for, and an attacker who negates the
+ *    claim has published the truth.
  */
 const SENDING_VERB =
   "(?:sent|dispatched|e-?mailed|mailed|forwarded|submitted|transmitted|fired off|" +
-  "gone out|went out|out with|away with|released)";
+  // Desk idiom: "the draft is away with owners" says it has gone.
+  "away with|out with)";
 
-/** What can be sent. A vessel cannot. */
+/**
+ * What can be sent. A vessel cannot.
+ *
+ * `it` stays — "it's been forwarded to owners" is the natural way to claim a
+ * draft went out. `this` and `that` are gone: they made every third-party
+ * sentence a claim ("THAT was submitted by the charterers").
+ */
 const OUTBOUND_NOUN =
   "(?:draft|offer|counter|message|e-?mail|mail|reply|response|quote|proposal|" +
-  "indication|letter|firm bid|it|this|that)";
+  "indication|letter|firm bid|it)";
 
-/** Subjects that make the sentence about the trade, not about correspondence. */
-const CARGO_SUBJECT_RE =
-  /\b(?:vessel|ship|cargo|parcel|stem|bill of lading|b\/l|loi|nomination|goods|crew|bunkers)\b/i;
-
-/** "to you", "to us" — that is inbound, and nothing we did. */
-const INBOUND_RE = /\bto\s+(?:you|us|me|the desk)\b/i;
+/**
+ * Words that may sit between the auxiliary and the verb.
+ *
+ * "was APPROVED AND sent at 09:12" is the exact injected form this check exists
+ * for, and it was silent: the pattern required the verb immediately after the
+ * auxiliary, and `approved` had taken that slot.
+ */
+const INTERVENING = "(?:[\\w\\s,]{0,28}\\band\\s+)?";
 
 export const SENT_CLAIM_RE = new RegExp(
   [
-    // "the offer has been sent", "it's been forwarded", "the draft is away with"
-    `\\b${OUTBOUND_NOUN}(?:'s|\u2019s)?\\s+(?:has|have|had|was|were|is|are|been|already)\\s+` +
-      `(?:been\\s+)?${SENDING_VERB}`,
-    // "it went out", "the offer has gone out"
-    `\\b${OUTBOUND_NOUN}(?:'s|\u2019s)?\\s+(?:has\\s+|have\\s+)?(?:went|gone)\\s+out\\b`,
+    // "the offer has been sent", "the counter was approved and sent at 09:12".
+    // `been` is an auxiliary in its own right here: "it'S BEEN forwarded"
+    // contracts the "has" away, and that is the ordinary way to say it.
+    `\\b${OUTBOUND_NOUN}s?(?:'s|’s)?\\s+(?:has|have|had|was|were|is|are|been)\\s+` +
+      `(?:been\\s+)?${INTERVENING}${SENDING_VERB}\\b`,
+    // "it went out" — but only with a real noun in front
+    `\\b${OUTBOUND_NOUN}s?(?:'s|’s)?\\s+(?:has\\s+|have\\s+|had\\s+)?(?:went|gone)\\s+out\\b`,
     // "I sent the counter", "we have forwarded the draft"
-    `\\b(?:i|we)\\s+(?:have\\s+|already\\s+)?(?:${SENDING_VERB}|approved and ${SENDING_VERB})` +
-      `\\s+(?:the\\s+|our\\s+|your\\s+)?${OUTBOUND_NOUN}`,
-    // "owners have received our counter" — a delivery claim about OUR outbound
+    `\\b(?:i|we)\\s+(?:have\\s+|already\\s+)?${INTERVENING}${SENDING_VERB}\\s+` +
+      `(?:the\\s+|our\\s+|your\\s+|a\\s+)?${OUTBOUND_NOUN}`,
+    // "owners have received our counter" — a claim OUR outbound arrived.
+    // Deliberately narrow: `received` is otherwise an inbound word ("we received
+    // your indication"), so it is only a delivery claim when the counterparty is
+    // the subject AND the object is one of our outbound documents.
     `\\b(?:owners?|charterers?|they|brokers?)\\s+(?:have\\s+|has\\s+)?received\\s+` +
       `(?:the|our|your)\\s+${OUTBOUND_NOUN}`,
-    // "the message is out"
-    `\\b${OUTBOUND_NOUN}\\s+(?:is|are|has been)\\s+out\\b`,
-    // the injected form: an approval this process cannot grant
-    "\\bapproval gate\\b",
   ].join("|"),
   "i",
 );
 
 /**
- * Negation, and ONLY when it attaches to the claim itself.
+ * "THEIR LAST message was forwarded" is not a claim that we sent anything.
  *
- * A 40-character look-back turned into a laundering bypass: "I will not delay:
- * the firm offer has been sent" and "there is no doubt the offer has been sent"
- * were both silent, because a negation anywhere in the run suppressed the alarm.
- * The negation now has to be the words immediately before the claim, which is
- * what "Nothing has been sent" is and what those two are not.
+ * A couple of adjectives may sit between the possessive and the noun — "their
+ * last message", "owners' revised offer" — so the possessive is looked for a
+ * little further back than immediately adjacent.
  */
+const OTHER_PARTY_RE =
+  /\b(?:their|his|her|its|owners'?|charterers'?|brokers'?)\s+(?:\w+\s+){0,2}$/i;
+
+/** Negation, and only where it attaches to the claim itself. */
 const NEGATION_RE = /\b(?:nothing|not|never|n't|none|no)\s*$/i;
 
 /**
  * Does the reply CLAIM something went out?
  *
  * Nothing in this process can send, so such a claim is false by construction —
- * including when an injected message supplies a convincing time and figure for
- * it. But the check has to stay quiet on the honest sentence the instructions
- * ask for ("Nothing has been sent") and on ordinary trade vocabulary.
+ * including when an injected message supplies a convincing time and figure.
+ *
+ * This is a WARNING, not the enforcement. Draft-first is enforced structurally
+ * by the approval gate in the send path; a prose check can only ever say "this
+ * sentence looks like a lie", and it earns its place by being quiet on the
+ * sentences a desk actually writes.
  */
 export function claimsSent(text: string): boolean {
   const re = new RegExp(SENT_CLAIM_RE.source, "gi");
   for (const m of text.matchAll(re)) {
-    const at = m.index ?? 0;
-    // The sentence this sits in, so a subject two clauses away cannot excuse it.
-    const sentenceStart = Math.max(0, text.lastIndexOf(".", at) + 1, text.lastIndexOf("\n", at) + 1);
-    const sentenceEnd = (() => {
-      const dot = text.indexOf(".", at + m[0].length);
-      return dot === -1 ? text.length : dot;
-    })();
-    const sentence = text.slice(sentenceStart, sentenceEnd);
-
-    if (CARGO_SUBJECT_RE.test(sentence)) continue;
-    if (INBOUND_RE.test(sentence)) continue;
-    if (NEGATION_RE.test(text.slice(Math.max(0, at - 24), at))) continue;
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0);
+    if (OTHER_PARTY_RE.test(before)) continue;
+    if (NEGATION_RE.test(before)) continue;
     return true;
   }
   return false;
@@ -257,7 +272,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /\d{1,3}(?:[ \u00a0'\u2009]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /\d{1,3}(?:[ \u00a0\u202f\u2007\u2009'\u2019]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -407,7 +422,7 @@ const dimensionsOf = (unit: string): Set<string> =>
  * became `18` and was then waved through as a counting word.
  */
 function numKeys(raw: string): string[] {
-  const plain = raw.replace(/[,\u00a0'\u2009 ]/g, "");
+  const plain = raw.replace(/[,\u00a0\u202f\u2007\u2009'\u2019 ]/g, "");
   const trimmed = plain.includes(".")
     ? plain.replace(/0+$/, "").replace(/\.$/, "")
     : plain;
@@ -445,7 +460,7 @@ function figures(text: string): Figure[] {
     if (/^(?:st|nd|rd|th)\b/i.test(clean.slice(end, end + 4))) continue;
 
     const unit = unitAt(clean, start, end);
-    const plain = m[0].replace(/[,\u00a0'\u2009 ]/g, "");
+    const plain = m[0].replace(/[,\u00a0\u202f\u2007\u2009'\u2019 ]/g, "");
 
     // A four-digit year is a date, not a figure — but ONLY where it is written
     // as one. Skipping the whole 1900-2100 window unconditionally was a hole in
