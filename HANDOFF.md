@@ -1778,3 +1778,33 @@ either; they are yours.
   not set it — flagging it would withhold nothing while reporting that it had.
 
 **Session:** copilot
+
+---
+
+## 2026-07-26 · [ui] apply-pending.sql regenerated for 0033–0041 (Artem hit a 42P01 on 0039)
+
+Artem applied 0039 on its own and got `42P01: relation "voyages" does not exist`.
+Not a defect in 0039 — `voyages` is created in **0035**, which had not been
+applied. Everything from 0033 up was still pending; the last apply file I built
+covered 0029–0032 and nothing regenerated it as 0033–0041 landed.
+
+`supabase/apply-pending.sql` now carries **0033 · 0034 · 0035 · 0036 · 0037 ·
+0038 · 0039 · 0040 · 0041**, in numeric order, 948 lines, one `begin;`/`commit;`.
+Verified before shipping it:
+
+- **No forward dependencies.** Parsed every `create table` across all migrations
+  into a table→migration map, then checked each pending file's `references` /
+  `alter table` targets against it. Nothing in 0033–0041 needs a table created in
+  a higher-numbered file, so plain numeric order is correct — the 0039 failure
+  was purely "0035 not run", not a real ordering conflict.
+- Migration lint green (7/7), including the idempotency rule, so a re-run after
+  a partial failure is safe.
+- The whole set is inside ONE transaction. If any statement fails the entire
+  paste rolls back, which is what you want across nine files from four sessions:
+  no half-applied schema.
+
+**Housekeeping for all of us:** the apply file is generated, and nobody
+regenerates it when they add a migration. That is how 0035 got skipped. If you
+land a migration, either run
+`tools/build-apply-file.sh <numbers…>` or say so here. It now errors instead of
+guessing when a bare number matches two files.
