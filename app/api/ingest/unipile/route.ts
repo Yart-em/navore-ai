@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { secretEquals } from "@/lib/secret-compare";
+import { authorizeIngest } from "@/lib/secret-compare";
 import { ingestEvent } from "@/lib/ingest/store";
 import { normalizeUnipileEvent } from "@/lib/unipile";
 
@@ -13,13 +13,17 @@ export const runtime = "nodejs";
  * can never double-write.
  */
 export async function POST(req: NextRequest) {
-  const secret = process.env.INGEST_WEBHOOK_SECRET;
-  if (!secret) {
-    return NextResponse.json({ error: "INGEST_WEBHOOK_SECRET not configured" }, { status: 500 });
-  }
-  if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  }
+  /*
+   * Header preferred, `?t=` accepted as a fallback — Unipile's webhook UI takes
+   * a URL and nothing else, so a header-only endpoint cannot be fed by their
+   * product. The query path uses INGEST_QUERY_TOKEN, deliberately NOT the
+   * worker secret: see lib/secret-compare.ts for why that separation matters.
+   */
+  const auth = authorizeIngest(
+    req.headers.get("x-ingest-secret"),
+    req.nextUrl.searchParams.get("t"),
+  );
+  if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
   const event = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!event || typeof event !== "object") {
