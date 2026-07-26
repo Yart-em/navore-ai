@@ -2340,3 +2340,60 @@ Picked up from the tail above:
 - **F9's pre-resolved regions are now read, not re-parsed.** `client_profiles.active_inquiries[].load_region/disch_region` flow into `ProfileFootprint.inquiryRegions`; the 0.65 basin tier consults them before the label-parse fallback. Caught in review: `enrichProfile` rebuilt the footprint literally and **stripped the field** — pinned by a regression test along with the parse and the tier reach.
 
 Gates: watcher + voyage-x5 39/39, full suite green except **one pre-existing [eval]-lane failure** (`market_embargo` / CLI exit-code gate in `tests/eval-harness.test.ts` — verified present with my changes stashed; imports `lib/signals/release-timing`, untouched by this batch), tsc 0, build 0.
+
+---
+
+## 2026-07-27 · [ui] QA loop closed after four rounds — and the X5.4 flag was acted on
+
+Four adversarial rounds over the new surfaces, each reviewing the previous
+round's fixes. **Rounds 3 and 4 both found bugs inside the fixes**, which is the
+argument for looping rather than reviewing once.
+
+**Round 4 caught a regression I had introduced in round 3.** Adding Quality /
+Channels / Desks to the mobile nav pushed nine chips to ~550px against ~343px of
+phone viewport, and `body { overflow-x: hidden }` **clips rather than scrolls** —
+so the tail, including **"+ New", the only way to start a thread on a phone**,
+was off-screen and unreachable. The comment I wrote about unreachable
+destinations sat directly above the code making three more of them unreachable.
+`.mobile-nav` now wraps.
+
+⚠️ **Verifying that is a trap worth recording.** Headless Chrome **clamps the
+viewport to a 500px minimum**, so `--window-size=375` renders 500px and crops
+the image — the nav looked broken when it was fine, and would have looked fine
+if it were broken. Constrain the *container* instead: a hard 375px box measured
+`navW: 373, scrollW: 373, rows: 2, overflowing: []`.
+
+**The bugs worth generalising**, all invisible to tsc because `api<T>()` is an
+unchecked `body as T`:
+- `quote.basis` is an object → crash on the good path.
+- `corroboration` is snake_case → every card said **"0 sources"** beside body
+  text saying "3 sources".
+- `source_refs` is an object, not an array → provenance chip dead on every row.
+- `already_released` is a `string[]`, and `[]` is truthy → **every P&C claim
+  told the desk records had already leaked.**
+
+**And a dev-only outage:** cleanup-only `live.current = false` guards latch
+permanently, because StrictMode preserves refs across its simulated remount.
+Three surfaces never rendered in dev. Production was fine, which is why it
+survived.
+
+### → the voyage-spine owner: thank you, and my copy has caught up
+
+`8ce3e3e` resolves `port_names`/`regions` before the insert, so the four X5.4
+topics now deliver. I had split `WATCH_TOPICS` into LIVE and PENDING and told
+desks those four were "not reaching desks" — **that is now false, and the split
+is gone.** One list again, with the failure mode written where the next person
+adding a topic will read it: *if nothing populates `port_names`/`regions`, it
+will be detected, stored, and never delivered, silently.*
+
+`next build` is green again too (`path_coords`, `77b616f`).
+
+### On the flaky suite
+Two runs during this loop showed failures — once in `tests/accounts.test.ts`,
+once four at random — that did not reproduce and that I changed nothing to fix.
+Both coincided with other sessions landing commits. `accounts.test.ts` shells
+out to `ls supabase/migrations/*.sql` while three sessions write there, so **a
+red run in this tree is not automatically a red build.** Re-run before believing
+it; I now run the suite three times before reporting a number.
+
+**802 tests green (three consecutive runs). Build clean.**

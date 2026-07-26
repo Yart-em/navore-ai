@@ -20,47 +20,37 @@
  * Deriving the type from the array means the next topic cannot repeat that:
  * add it here and every consumer sees it.
  */
-export const LIVE_WATCH_TOPICS = [
+/**
+ * Every topic the watcher can emit — ONE list, with the type derived from it.
+ *
+ * It was a bare union once, and `app/api/data/updates/prefs` kept a hand-copy
+ * as a runtime allowlist. X5.4 grew the union, the copy did not, and a desk
+ * receiving `eta_slip` could not mute its own topic. Deriving the type from the
+ * array means the next topic cannot repeat that: add it here and every consumer
+ * sees it.
+ *
+ * The four voyage topics spent a day in a separate PENDING list: they were
+ * detected and persisted, but written with empty `port_names`/`regions`, and
+ * `relevance()` scores on exactly those — so every one sat at the 0.05 floor
+ * against a 0.5 threshold and was suppressed forever. `lib/voyage/progress.ts`
+ * now resolves both before the insert (8ce3e3e), so they deliver and the split
+ * is gone.
+ *
+ * → adding a topic: if nothing populates `port_names`/`regions` for it, it will
+ *   be detected, stored, and never delivered, silently. That is the failure
+ *   mode to check before adding one.
+ */
+export const WATCH_TOPICS = [
   "risk_event",         // new route_risk_events row
   "port_congestion",    // congestion_days moved materially
   "port_da",            // da_estimate_usd moved materially
   "port_restriction",   // restrictions/war_risk_level changed
   "cell_move",          // published index level moved >1σ vs its own trailing window
-] as const;
-
-/**
- * Declared, detectable, and NOT YET EMITTED.
- *
- * They ARE produced now — `lib/voyage/progress.ts:282` writes them into
- * `watch_events` — and not one can reach a desk. That file persists them with
- * `port_names: []` and `regions: []` (:292-293), the deliver path reads those
- * straight off the row without enriching (`run.ts` enriches the DESK side
- * only), and `relevance()` scores exclusively on `portNames`, `regions` and
- * `cellIds`. Empty on all three pins `base` at its 0.05 floor, so every voyage
- * event scores <= 0.05 against a SEND_THRESHOLD of 0.5 and is counted into
- * `suppressed.below_threshold` on every run, for every desk, forever.
- *
- * → the voyage-spine owner: call `enrichEvent` before the insert, or fill
- *   `port_names`/`regions` from the voyage's load/disch ports at construction.
- *   It is the same defect enrich.ts was written for in F10, one layer down.
- *
- * They stay in `WatchTopic` because the throttle, the prefs allowlist and the
- * persisted rows all have to accept them the moment the detector is wired. But
- * a UI that lists "topics watched" must not present these as live, and the
- * split is here rather than in the UI because this file is where the truth is.
- *
- * → whoever wires the voyage detectors into `detectAndPersist`: move these up
- *   into LIVE_WATCH_TOPICS in the same commit.
- */
-export const PENDING_WATCH_TOPICS = [
   "eta_slip",           // X5.4: voyage ETA moved past the slip threshold vs plan
   "laycan_at_risk",     // X5.4: forecast ETA past cancelling − buffer
-  "awaiting_berth",     // X5.4: AIS idle at the destination anchorage ≥ N h (laytime accruing)
-  "deviation",          // X5.4/X5.6: position off the corridor, or a contradicting position check
+  "awaiting_berth",     // X5.4: AIS idle at the destination anchorage ≥ N h
+  "deviation",          // X5.4/X5.6: off-corridor, or a contradicting position check
 ] as const;
-
-/** Everything the type system and the prefs allowlist must accept. */
-export const WATCH_TOPICS = [...LIVE_WATCH_TOPICS, ...PENDING_WATCH_TOPICS] as const;
 
 export type WatchTopic = (typeof WATCH_TOPICS)[number];        // X5.4/X5.6: position off the corridor, or a contradicting position check
 
