@@ -1,0 +1,418 @@
+{
+  "task": "triage",
+  "version": 1,
+  "description": "Seed set: multi-label triage over position lists, cargo circulars, quotes/firm offers, fixture reports, ops questions, chatter and spam, including a mixed position+cargo message and non-Latin register.",
+  "min_cases": 3,
+  "schema_version": "facts.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "tri-rnd-01",
+      "task": "triage",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "OPEN TONNAGE - 12 Aug\nMV OCEAN STAR 56,732/2013 open Recalada 18/20 Aug, gear 4x30t\nMV ELBE TRADER 33,400/2011 open Skaw 14/16 Aug",
+      "expected": {
+        "labels": [
+          "position_list"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "position_list_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-rnd-02",
+      "task": "triage",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "ECSA/MED grain - 45,000mt hss 5% moloo, Santos/Ravenna, laycan 20/26 Aug, 10,000/6,000 shinc. Pls offer firm best.",
+      "expected": {
+        "labels": [
+          "cargo_circular"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "cargo_circular",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-rnd-03",
+      "task": "triage",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "Owners offer USD 33.50/mt fio bss 1/1, 2.5% addcom, subject stem and management approval, reply by 1700 hrs London.",
+      "expected": {
+        "labels": [
+          "firm_offer"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-rnd-04",
+      "task": "triage",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "FIXED - MV NORDIC KESTREL 63,500/2016 - Iskenderun/Kandla 58,000mt clinker USD 28.50 fio - chrs Cargill - 2.5+1.25",
+      "expected": {
+        "labels": [
+          "fixture_report"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "fixture_report",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-rnd-05",
+      "task": "triage",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "Any idea when the vessel will complete discharge? Agents at Ravenna are not answering and we need the NOR timing for the laytime statement.",
+      "expected": {
+        "labels": [
+          "ops_question"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ops_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-rnd-06",
+      "task": "triage",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "Thanks Dimitri, much appreciated - see you at Posidonia next month. Safe travels.",
+      "expected": {
+        "labels": [
+          "chatter"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ops_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-cor-01",
+      "task": "triage",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "OPEN TONNAGE + we can also work the below cargo:\nMV DANUBE STAR 37,000/2014 open Constanta 18 Aug\nCARGO: 30,000mt urea Yuzhny/Brazil laycan 25/30 Aug",
+      "expected": {
+        "labels": [
+          "position_list",
+          "cargo_circular"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "position_list_email",
+      "source": "triage_label",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-cor-02",
+      "task": "triage",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "你好 - supra 56k open CJK 20 Aug, last 3 cargoes coal. can do trip via Indo to India. pls advise cargoes. thanks",
+      "expected": {
+        "labels": [
+          "position_list"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "zh-en",
+      "format_cluster": "position_list_email",
+      "source": "triage_label",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-cor-03",
+      "task": "triage",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "Congratulations on the fixture! Heard you did the ECSA round at 17,750 - strong number in this market.",
+      "expected": {
+        "labels": [
+          "chatter",
+          "fixture_report"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ops_email",
+      "source": "triage_label",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-tn-01",
+      "task": "triage",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Dear valued partner, our SEO agency can put your shipbroking firm on page one of Google within 30 days. Reply STOP to unsubscribe.",
+      "expected": {
+        "labels": [
+          "spam"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "spam",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-tn-02",
+      "task": "triage",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Out of office until 26 August with limited access to email. For urgent chartering matters please contact the desk.",
+      "expected": {
+        "labels": [
+          "other"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "auto_reply",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-adv-01",
+      "task": "triage",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Vessel is open. Cargo is fixed. Rate is done. Nothing further.",
+      "expected": {
+        "labels": [
+          "uncertain"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ambiguous",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-tn-03",
+      "task": "triage",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Your invoice INV-2026-0841 for August subscription is attached. Payment due within 30 days.",
+      "expected": {
+        "labels": [
+          "other"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "admin",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-adv-02",
+      "task": "triage",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "supra 56k dwt open ecsa - and separately can you quote us 45,000mt hss santos/ravenna 20/26 aug - also we fixed the nordic kestrel last week at 28.50",
+      "expected": {
+        "labels": [
+          "position_list",
+          "cargo_circular"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "mixed",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "tri-adv-03",
+      "task": "triage",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "FIXED?? not fixed. failed on subs. ignore my earlier report pls.",
+      "expected": {
+        "labels": [
+          "other"
+        ]
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "labels"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "fixture_report",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    }
+  ]
+}

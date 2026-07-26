@@ -1,0 +1,334 @@
+{
+  "task": "fact_corroboration",
+  "version": 1,
+  "description": "Facet corroboration via noisyOr (resolve.ts:331): rows collapse by root signature FIRST, then combine weighted by source tier {0:0.4, 1:1.0, 2:0.7}, base_confidence defaulting to 0.5. Adversarial cases pin the clamping of out-of-range confidences.",
+  "min_cases": 3,
+  "schema_version": "resolve.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "cor-rnd-01",
+      "task": "fact_corroboration",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.9, \"source_tier\": 1, \"root\": \"a\"}, {\"confidence\": 0.8, \"source_tier\": 1, \"root\": \"b\"}]}",
+      "expected": {
+        "confidence": 0.98,
+        "rows_after_dedup": 2
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-rnd-02",
+      "task": "fact_corroboration",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.7, \"source_tier\": 2, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 0.49,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-rnd-03",
+      "task": "fact_corroboration",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.6, \"source_tier\": 0, \"root\": \"a\"}, {\"confidence\": 0.6, \"source_tier\": 0, \"root\": \"b\"}]}",
+      "expected": {
+        "confidence": 0.422,
+        "rows_after_dedup": 2
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-cor-01",
+      "task": "fact_corroboration",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.7, \"source_tier\": 1, \"root\": \"same\"}, {\"confidence\": 0.7, \"source_tier\": 1, \"root\": \"same\"}, {\"confidence\": 0.7, \"source_tier\": 1, \"root\": \"same\"}, {\"confidence\": 0.7, \"source_tier\": 1, \"root\": \"same\"}, {\"confidence\": 0.7, \"source_tier\": 1, \"root\": \"same\"}]}",
+      "expected": {
+        "confidence": 0.7,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-cor-02",
+      "task": "fact_corroboration",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": null, \"source_tier\": 2, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 0.35,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-cor-03",
+      "task": "fact_corroboration",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.95, \"source_tier\": 1, \"root\": \"a\"}, {\"confidence\": 0.2, \"source_tier\": 0, \"root\": \"b\"}]}",
+      "expected": {
+        "confidence": 0.954,
+        "rows_after_dedup": 2
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-tn-01",
+      "task": "fact_corroboration",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.1, \"source_tier\": 2, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 0.07,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-tn-02",
+      "task": "fact_corroboration",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.0, \"source_tier\": 1, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 0.0,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-tn-03",
+      "task": "fact_corroboration",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 0.5, \"source_tier\": 2, \"root\": \"a\"}, {\"confidence\": 0.5, \"source_tier\": 2, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 0.35,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-adv-01",
+      "task": "fact_corroboration",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 1.0, \"source_tier\": 1, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 1.0,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-adv-02",
+      "task": "fact_corroboration",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": 1.5, \"source_tier\": 1, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 1.0,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cor-adv-03",
+      "task": "fact_corroboration",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"rows\": [{\"confidence\": -0.5, \"source_tier\": 1, \"root\": \"a\"}]}",
+      "expected": {
+        "confidence": 0.0,
+        "rows_after_dedup": 1
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "confidence",
+          "rows_after_dedup"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "facet",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

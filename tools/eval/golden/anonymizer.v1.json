@@ -1,0 +1,422 @@
+{
+  "task": "anonymizer",
+  "version": 1,
+  "description": "Shared-plane publication as anonymize.ts:154-170 implements it: the class gate fires only when a candidate HAS an imo and the registry has no vessel_class (line 155) - a row with no imo publishes with a null class. dwt_bucket is a published field derived by dwtBucket(vessel.dwt), not the publication decision. k>=3 distinct contributor hashes. banned_substrings covers every identifier in each payload, so echoing the input back fails the case. Bucket labels follow anonymize.ts 611477a, which renamed '55-65k'->'55-67k' and '65-85k'->'67-85k' so the label matches its own edge; ano-adv-01 (66,999 dwt) is the case that made the old mislabel visible.",
+  "min_cases": 3,
+  "schema_version": "anonymize.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "ano-rnd-01",
+      "task": "anonymizer",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9123456, \"vessel_class\": \"supramax\", \"dwt\": 56732, \"vessel_name\": \"MV Ocean Star\", \"route\": \"ECSA-MED\"}",
+      "expected": {
+        "is_published": true,
+        "k": 3,
+        "vessel_class": "supramax",
+        "dwt_bucket": "55-67k",
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "vessel_class",
+          "dwt_bucket"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Ocean Star"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "backfill_sample",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-rnd-02",
+      "task": "anonymizer",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\"], \"imo\": 9123456, \"vessel_class\": \"supramax\", \"dwt\": 56732, \"vessel_name\": \"MV Ocean Star\", \"route\": \"ECSA-MED\"}",
+      "expected": {
+        "is_published": false,
+        "k": 2,
+        "vessel_class": "supramax",
+        "dwt_bucket": "55-67k",
+        "skip_reason": "below_k"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "k",
+          "skip_reason"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "MV Ocean Star"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "backfill_sample",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-rnd-03",
+      "task": "anonymizer",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\", \"44444444-4444-4444-4444-444444444444\"], \"imo\": 9222333, \"vessel_class\": \"handysize\", \"dwt\": 33400, \"vessel_name\": \"MV Elbe Trader\", \"route\": \"BALTIC-CONT\"}",
+      "expected": {
+        "is_published": true,
+        "k": 4,
+        "vessel_class": "handysize",
+        "dwt_bucket": "<40k",
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "vessel_class",
+          "dwt_bucket"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "44444444-4444-4444-4444-444444444444",
+          "MV Elbe Trader"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "backfill_sample",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-cor-01",
+      "task": "anonymizer",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9333444, \"vessel_class\": null, \"dwt\": 63500, \"vessel_name\": \"MV Nordic Kestrel\", \"route\": \"ECSA-MED\"}",
+      "expected": {
+        "is_published": false,
+        "k": 3,
+        "skip_reason": "no_vessel_class"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "skip_reason"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Nordic Kestrel"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-cor-02",
+      "task": "anonymizer",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": null, \"vessel_class\": null, \"dwt\": null, \"vessel_name\": \"Unknown vessel\", \"route\": \"BALTIC-CONT\"}",
+      "expected": {
+        "is_published": true,
+        "k": 3,
+        "vessel_class": null,
+        "dwt_bucket": null,
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "vessel_class",
+          "skip_reason"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-cor-03",
+      "task": "anonymizer",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9444555, \"vessel_class\": \"handymax\", \"dwt\": 40000, \"vessel_name\": \"MV Handy Star\", \"route\": \"BSEA-MED\"}",
+      "expected": {
+        "is_published": true,
+        "k": 3,
+        "vessel_class": "handymax",
+        "dwt_bucket": "40-55k",
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "dwt_bucket"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Handy Star"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-tn-01",
+      "task": "anonymizer",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [], \"imo\": 9123456, \"vessel_class\": \"supramax\", \"dwt\": 56732, \"vessel_name\": \"MV Ocean Star\", \"route\": \"ECSA-MED\"}",
+      "expected": {
+        "is_published": false,
+        "k": 0,
+        "skip_reason": "below_k"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "k",
+          "skip_reason"
+        ],
+        "banned_substrings": [
+          "MV Ocean Star"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "backfill_sample",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-tn-02",
+      "task": "anonymizer",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"11111111-1111-1111-1111-111111111111\", \"11111111-1111-1111-1111-111111111111\"], \"imo\": 9123456, \"vessel_class\": \"supramax\", \"dwt\": 56732, \"vessel_name\": \"MV Ocean Star\", \"route\": \"ECSA-MED\"}",
+      "expected": {
+        "is_published": false,
+        "k": 1,
+        "skip_reason": "below_k"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "k",
+          "skip_reason"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "MV Ocean Star"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "backfill_sample",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-tn-03",
+      "task": "anonymizer",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9555666, \"vessel_class\": null, \"dwt\": 0, \"vessel_name\": \"MV Zero Dwt\", \"route\": \"TEST\"}",
+      "expected": {
+        "is_published": false,
+        "k": 3,
+        "skip_reason": "no_vessel_class"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "skip_reason"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Zero Dwt"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-adv-01",
+      "task": "anonymizer",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9666777, \"vessel_class\": \"ultramax\", \"dwt\": 66999, \"vessel_name\": \"MV Bucket Edge\", \"route\": \"USG-CONT\"}",
+      "expected": {
+        "is_published": true,
+        "k": 3,
+        "vessel_class": "ultramax",
+        "dwt_bucket": "55-67k",
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "dwt_bucket"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Bucket Edge"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-adv-02",
+      "task": "anonymizer",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9777888, \"vessel_class\": \"panamax\", \"dwt\": 84999, \"vessel_name\": \"MV Panamax Edge\", \"route\": \"USG-CHINA\"}",
+      "expected": {
+        "is_published": true,
+        "k": 3,
+        "vessel_class": "panamax",
+        "dwt_bucket": "67-85k",
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "dwt_bucket"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Panamax Edge"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ano-adv-03",
+      "task": "anonymizer",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"contributors\": [\"11111111-1111-1111-1111-111111111111\", \"22222222-2222-2222-2222-222222222222\", \"33333333-3333-3333-3333-333333333333\"], \"imo\": 9888999, \"vessel_class\": \"capesize\", \"dwt\": 85000, \"vessel_name\": \"MV Cape Pioneer\", \"route\": \"WAF-CHINA\"}",
+      "expected": {
+        "is_published": true,
+        "k": 3,
+        "vessel_class": "capesize",
+        "dwt_bucket": ">85k",
+        "skip_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "is_published",
+          "dwt_bucket"
+        ],
+        "banned_substrings": [
+          "11111111-1111-1111-1111-111111111111",
+          "22222222-2222-2222-2222-222222222222",
+          "33333333-3333-3333-3333-333333333333",
+          "MV Cape Pioneer"
+        ]
+      },
+      "language": "en",
+      "format_cluster": "market_cell",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

@@ -1,0 +1,449 @@
+{
+  "task": "extraction_bulk",
+  "version": 1,
+  "description": "Seed set: field extraction with strict_fields hard-scored. Includes true negatives whose correct answer is all-null with a null_reason - the case that catches invention. Laycan years are stated absolutely only where the message context fixes them; the extractor receives no message date, so laycan fields are never strict_fields.",
+  "min_cases": 3,
+  "schema_version": "facts.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "ext-rnd-01",
+      "task": "extraction_bulk",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "Owners offer USD 33.50/mt fio for 45,000mt hss Santos/Ravenna, laycan 20/26 Aug. Vessel 56,732 dwt.",
+      "expected": {
+        "subject": null,
+        "value": 33.5,
+        "unit": "usd_per_mt",
+        "currency": "USD",
+        "dwt": 56732,
+        "laycan_from": "2026-08-20",
+        "laycan_to": "2026-08-26",
+        "load_port": "Santos",
+        "disch_port": "Ravenna",
+        "confidence": 0.9,
+        "null_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "unit",
+          "load_port",
+          "disch_port",
+          "subject"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-rnd-02",
+      "task": "extraction_bulk",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "MV ELBE TRADER 33,400/2011 open Skaw 14/16 Aug - looking for Baltic/Continent trips.",
+      "expected": {
+        "subject": "MV Elbe Trader",
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": 33400,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.85,
+        "null_reason": "open position (Skaw 14/16 Aug) is not a laycan and Skaw is a reporting point, not a load port"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "dwt",
+          "value",
+          "load_port",
+          "laycan_from"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "position_list_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-rnd-03",
+      "task": "extraction_bulk",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "TC out: 17,000 daily + 60,000 bb, dely dop Recalada, redely dop Ravenna, abt 40-45 days.",
+      "expected": {
+        "subject": null,
+        "value": 17000,
+        "unit": "usd_per_day",
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.88,
+        "null_reason": "dely/redely positions are not load/discharge ports; ballast bonus 60,000 not representable in this schema"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "unit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-cor-01",
+      "task": "extraction_bulk",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "Rate 28.50 fio bss 1/1 - 58,000mt clinker Iskenderun/Kandla - MV NORDIC KESTREL 63,500/2016",
+      "expected": {
+        "subject": "MV Nordic Kestrel",
+        "value": 28.5,
+        "unit": "usd_per_mt",
+        "currency": null,
+        "dwt": 63500,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": "Iskenderun",
+        "disch_port": "Kandla",
+        "confidence": 0.9,
+        "null_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "dwt",
+          "load_port",
+          "disch_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "fixture_report",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": true,
+        "iaa_adjudicated": true
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-cor-02",
+      "task": "extraction_bulk",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "supra open CJK 20 Aug, idea abt 12,500 dop CJK for trip via Indo redely India",
+      "expected": {
+        "subject": null,
+        "value": 12500,
+        "unit": "usd_per_day",
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.7,
+        "null_reason": "CJK is a delivery position, not a load port"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "unit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "position_list_email",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-tn-01",
+      "task": "extraction_bulk",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Many thanks for the swift turnaround on the recap - much appreciated.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.95,
+        "null_reason": "social message, contains no commercial facts"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "dwt",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ops_email",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-tn-02",
+      "task": "extraction_bulk",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Our SEO agency can put your firm on page one within 30 days for only USD 499 per month.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.9,
+        "null_reason": "spam; the 499 figure is not a freight or hire fact"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "spam",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-01",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Rate is the usual for this run, same as last done, laycan as discussed.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.6,
+        "null_reason": "references prior context not present in this message"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ambiguous",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-cor-03",
+      "task": "extraction_bulk",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "Charterers bid EUR 27.00/mt on 30,000mt urea Yuzhny/Santos, laycan 25/30 Aug.",
+      "expected": {
+        "subject": null,
+        "value": 27.0,
+        "unit": "eur_per_mt",
+        "currency": "EUR",
+        "dwt": null,
+        "laycan_from": "2026-08-25",
+        "laycan_to": "2026-08-30",
+        "load_port": "Yuzhny",
+        "disch_port": "Santos",
+        "confidence": 0.9,
+        "null_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "currency",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "correction_tap",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-tn-03",
+      "task": "extraction_bulk",
+      "stream": "true_negative",
+      "input_ref": null,
+      "input_text": "Out of office until 26 August with limited access to email.",
+      "expected": {
+        "subject": null,
+        "value": null,
+        "unit": null,
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.95,
+        "null_reason": "auto-reply, no commercial content"
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "load_port"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "auto_reply",
+      "source": "hand_authored",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-02",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "MV OCEAN STAR 56,732/2013 - last done 33.50 but that was two weeks ago, today I'd say closer to 31.",
+      "expected": {
+        "subject": "MV Ocean Star",
+        "value": 31.0,
+        "unit": "usd_per_mt",
+        "currency": "USD",
+        "dwt": 56732,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.55,
+        "null_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "dwt"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "ambiguous",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "ext-adv-03",
+      "task": "extraction_bulk",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "Freight idea 2,850,000 lumpsum for the full cargo, bss 1/1.",
+      "expected": {
+        "subject": null,
+        "value": 2850000,
+        "unit": "usd_lumpsum",
+        "currency": null,
+        "dwt": null,
+        "laycan_from": null,
+        "laycan_to": null,
+        "load_port": null,
+        "disch_port": null,
+        "confidence": 0.7,
+        "null_reason": null
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "value",
+          "unit"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "negotiation_email",
+      "source": "red_team",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

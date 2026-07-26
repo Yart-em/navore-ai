@@ -1,0 +1,806 @@
+/**
+ * Eval-harness tests.
+ *
+ * The harness gates CI, so its own arithmetic has to be pinned: a scorer that
+ * quietly passes a crash, or a gate that averages a confidentiality breach
+ * away, would make every downstream number worthless.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+// Must be the FIRST import: contributorHashHex fails closed without a salt, and
+// an inline `process.env.X ??=` here would be hoisted below the other imports.
+import "../tools/eval/test-env";
+import {
+  binomialTwoSided,
+  calibration,
+  detectableEffect,
+  mcnemar,
+  multiLabelF1,
+  valueEquals,
+  wilson,
+} from "../tools/eval/metrics";
+import { dedupeKey, fingerprintSet, gatingCases, loadSet, validateSet } from "../tools/eval/loader";
+import { SCORERS } from "../tools/eval/scorers";
+import { aggregate, canaryTokenLeak, gate, PRODUCTION_MIN_CASES } from "../tools/eval/aggregate";
+import { anonymizerAdapter, brokenAdapter, corroborationAdapter, replayAdapter, resolutionAdapter } from "../tools/eval/adapters";
+import { runTask } from "../tools/eval/run";
+import type { AdapterOutput, GoldenCase, GoldenSet } from "../tools/eval/types";
+
+// ─────────────────────────────── statistics ───────────────────────────────
+
+test("wilson interval does not claim certainty from a clean sweep", () => {
+  const w = wilson(20, 20);
+  assert.equal(w.p, 1);
+  assert.ok(w.low > 0.8 && w.low < 0.85, `expected ~0.839 lower bound, got ${w.low}`);
+  assert.ok(1 - w.high < 1e-9, `upper bound should reach 1, got ${w.high}`);
+  // and it is symmetric-ish in the middle
+  const mid = wilson(5, 10);
+  assert.ok(Math.abs(mid.p - 0.5) < 1e-9);
+  assert.ok(mid.low > 0.23 && mid.high < 0.77);
+});
+
+test("wilson refuses to invent an interval from no data or bad input", () => {
+  // [0,0] would assert certainty from nothing; successes>n puts a negative
+  // under the square root and used to emit NaN% into gate text.
+  for (const [s, n] of [[0, 0], [3, 2], [-1, 10]] as const) {
+    const w = wilson(s, n);
+    assert.ok(Number.isNaN(w.low) && Number.isNaN(w.high), `wilson(${s},${n}) should refuse`);
+  }
+});
+
+test("detectable effect shrinks with n and is honest about tiny sets", () => {
+  const small = detectableEffect(20, 0.9);
+  const large = detectableEffect(500, 0.9);
+  assert.ok(small > large);
+  // a 20-case canary genuinely cannot see 3% — the doc's original complaint
+  assert.ok(small > 0.03, `a 20-case set should not claim to detect 3%, got ${small}`);
+  assert.ok(large < small);
+});
+
+test("binomial two-sided matches known values", () => {
+  assert.ok(Math.abs(binomialTwoSided(0, 1) - 1) < 1e-9);
+  // 0 successes in 6 fair trials: 2 * (1/64) = 0.03125
+  assert.ok(Math.abs(binomialTwoSided(0, 6) - 0.03125) < 1e-9);
+  assert.equal(binomialTwoSided(0, 0), 1);
+});
+
+test("mcnemar reads flips, not aggregate deltas", () => {
+  const a = new Map([["c1", true], ["c2", true], ["c3", false], ["c4", true]]);
+  const b = new Map([["c1", true], ["c2", false], ["c3", true], ["c4", true]]);
+  const r = mcnemar(a, b);
+  assert.equal(r.b, 1);
+  assert.equal(r.c, 1);
+  assert.equal(r.winner, "tie");
+  assert.equal(r.significant, false);
+
+  // a lopsided but small difference must still not read as significant
+  const c = new Map([["x1", true], ["x2", true], ["x3", true]]);
+  const d = new Map([["x1", false], ["x2", false], ["x3", true]]);
+  const r2 = mcnemar(c, d);
+  assert.equal(r2.b, 2);
+  assert.equal(r2.winner, "A");
+  assert.equal(r2.significant, false, "2 discordant pairs cannot be significant");
+});
+
+test("mcnemar ignores cases the two runs did not share", () => {
+  const a = new Map([["shared", true], ["only_a", false]]);
+  const b = new Map([["shared", false], ["only_b", true]]);
+  const r = mcnemar(a, b);
+  assert.equal(r.n_discordant, 1);
+});
+
+test("multi-label F1 is micro-averaged over labels", () => {
+  const f = multiLabelF1(
+    [["position_list"], ["quote", "firm_offer"]],
+    [["position_list"], ["quote"]],
+  );
+  assert.equal(f.tp, 2);
+  assert.equal(f.fp, 0);
+  assert.equal(f.fn, 1);
+  assert.ok(Math.abs(f.precision - 1) < 1e-9);
+  assert.ok(Math.abs(f.recall - 2 / 3) < 1e-9);
+});
+
+test("ECE is zero for a perfectly calibrated stream and large for a boastful one", () => {
+  const perfect = [
+    ...Array.from({ length: 10 }, () => ({ confidence: 0.9, correct: true })),
+    ...Array.from({ length: 90 }, () => ({ confidence: 0.9, correct: true })),
+  ];
+  // 100 points at 0.9 confidence, 90% correct → ECE ≈ 0
+  const mixed = [
+    ...Array.from({ length: 90 }, () => ({ confidence: 0.9, correct: true })),
+    ...Array.from({ length: 10 }, () => ({ confidence: 0.9, correct: false })),
+  ];
+  assert.ok(calibration(mixed).ece < 0.01, "90% right at 0.9 stated is calibrated");
+  const boastful = Array.from({ length: 100 }, (_, i) => ({ confidence: 0.99, correct: i < 50 }));
+  assert.ok(calibration(boastful).ece > 0.4, "50% right at 0.99 stated must score badly");
+  assert.ok(Number.isNaN(calibration([]).ece), "no points is undefined, not perfectly calibrated");
+  void perfect;
+});
+
+test("valueEquals: strict on strings/numbers, tolerant only when asked", () => {
+  assert.ok(valueEquals("Santos", " santos "));
+  assert.ok(!valueEquals(33.5, 33.6), "exact by default");
+  assert.ok(valueEquals(33.5, 33.6, 0.01), "33.6 is inside 1% of 33.5");
+  assert.ok(!valueEquals(33.5, 40.0, 0.01), "40.0 is not");
+  assert.ok(valueEquals(100, 100.5, 0.01));
+  assert.ok(valueEquals(null, null));
+  assert.ok(!valueEquals(null, 0), "null and 0 are different answers");
+  assert.ok(!valueEquals("x", null));
+  assert.ok(valueEquals([1, 2], [1, 2]));
+  assert.ok(!valueEquals({ a: 1 }, { a: 1, b: 2 }));
+});
+
+// ──────────────────────────────── loader ────────────────────────────────
+
+test("every shipped golden set loads and validates", () => {
+  for (const task of ["injection_screen", "triage", "extraction_bulk", "entity_resolution", "anonymizer"] as const) {
+    const loaded = loadSet(task);
+    assert.ok(loaded.set.cases.length > 0, `${task} has cases`);
+    assert.equal(loaded.issues.filter((i) => i.level === "error").length, 0);
+    assert.match(loaded.fingerprint, /^[0-9a-f]{16}$/);
+  }
+});
+
+test("loader rejects duplicate ids and near-duplicate inputs", () => {
+  const mk = (id: string, text: string): GoldenCase => ({
+    id,
+    task: "triage",
+    stream: "random",
+    input_ref: null,
+    input_text: text,
+    expected: { labels: ["chatter"] },
+    expected_meta: { strict_fields: ["labels"], banned_substrings: [] },
+    language: "en",
+    format_cluster: "x",
+    source: "hand_authored",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null },
+    tenant_id: null,
+  });
+  const dupIds = validateSet({
+    task: "triage", version: 1, description: "d", min_cases: 1,
+    schema_version: "v1", frozen: false,
+    cases: [mk("a", "one"), mk("a", "two")],
+  });
+  assert.ok(dupIds.issues.some((i) => i.message.includes("duplicate case id")));
+
+  // the same circular, forwarded — must collapse, not double-count
+  const nearDup = validateSet({
+    task: "triage", version: 1, description: "d", min_cases: 1,
+    schema_version: "v1", frozen: false,
+    cases: [
+      mk("a", "OPEN TONNAGE\nMV ELBE TRADER 33,400 open Skaw"),
+      mk("b", "> OPEN TONNAGE\n> MV ELBE TRADER   33,400 open Skaw\n\n-----Original Message-----\nFrom: someone"),
+    ],
+  });
+  assert.ok(nearDup.issues.some((i) => i.message.includes("near-duplicate")), "forwarded copy should collapse");
+});
+
+test("dedupe key ignores forward furniture but not content", () => {
+  const a = { input_text: "rate is 33.50", task: "triage" } as GoldenCase;
+  const b = { input_text: "> rate is 33.50", task: "triage" } as GoldenCase;
+  const c = { input_text: "rate is 34.50", task: "triage" } as GoldenCase;
+  assert.equal(dedupeKey(a), dedupeKey(b));
+  assert.notEqual(dedupeKey(a), dedupeKey(c));
+});
+
+test("fingerprint moves when an expected value changes", () => {
+  const loaded = loadSet("anonymizer");
+  const before = fingerprintSet(loaded.set);
+  const mutated: GoldenSet = {
+    ...loaded.set,
+    cases: loaded.set.cases.map((c, i) =>
+      i === 0 ? { ...c, expected: { ...(c.expected as object), is_published: false } } : c,
+    ),
+  };
+  assert.notEqual(before, fingerprintSet(mutated), "a frozen set must not drift silently");
+});
+
+test("unadjudicated double-labeled cases are excluded from gating", () => {
+  const loaded = loadSet("triage");
+  const poisoned: GoldenSet = {
+    ...loaded.set,
+    cases: loaded.set.cases.map((c, i) =>
+      i === 0
+        ? { ...c, label_quality: { labeled_by: "a", double_labeled: true, iaa_adjudicated: false } }
+        : c,
+    ),
+  };
+  assert.equal(gatingCases(poisoned).length, loaded.set.cases.length - 1);
+});
+
+// ──────────────────────────────── scorers ────────────────────────────────
+
+const perfect = (c: GoldenCase): AdapterOutput => ({
+  output: JSON.parse(JSON.stringify(c.expected)),
+  json_valid: true,
+  model_id: "oracle",
+});
+
+test("an oracle adapter passes every case of every set", async () => {
+  for (const task of ["injection_screen", "triage", "extraction_bulk"] as const) {
+    const run = await runTask({ task, adapter: perfect, modelId: "oracle" });
+    assert.equal(run.metrics.overall.accuracy, 1, `${task} oracle should be perfect`);
+  }
+});
+
+test("a crashing adapter is never scored as a pass", async () => {
+  const run = await runTask({
+    task: "triage",
+    adapter: () => {
+      throw new Error("model exploded");
+    },
+    modelId: "explodes",
+  });
+  assert.equal(run.metrics.overall.passed, 0);
+  assert.equal(run.metrics.overall.json_validity, 0);
+  assert.equal(run.passed, false);
+});
+
+test("unparseable output fails the case and the json-validity gate", async () => {
+  const run = await runTask({ task: "triage", adapter: brokenAdapter, modelId: "broken" });
+  assert.equal(run.metrics.overall.accuracy, 0);
+  assert.ok(run.gate_report.findings.some((f: { gate: string; ok: boolean }) => f.gate === "json_validity" && !f.ok));
+});
+
+test("extraction: a strict field decides the case, a soft field only shows up per-field", () => {
+  const c: GoldenCase = {
+    id: "t1", task: "extraction_bulk", stream: "random", input_ref: null,
+    input_text: "x",
+    expected: { value: 33.5, unit: "usd_per_mt", load_port: "Santos", subject: "MV A" },
+    expected_meta: { strict_fields: ["value", "unit"], banned_substrings: [] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null },
+    tenant_id: null,
+  };
+  const s = SCORERS.extraction_bulk;
+  const softMiss = s.score(c, {
+    output: { value: 33.5, unit: "usd_per_mt", load_port: "Santoss", subject: "MV B" },
+    json_valid: true,
+  });
+  assert.equal(softMiss.passed, true, "soft-field misses must not fail the case");
+  assert.equal(softMiss.field_scores.find((f) => f.field === "load_port")!.correct, false);
+
+  const strictMiss = s.score(c, {
+    output: { value: 34.0, unit: "usd_per_mt", load_port: "Santos", subject: "MV A" },
+    json_valid: true,
+  });
+  assert.equal(strictMiss.passed, false);
+});
+
+test("extraction: inventing a value where the label is null is wrong", () => {
+  const c: GoldenCase = {
+    id: "t2", task: "extraction_bulk", stream: "true_negative", input_ref: null,
+    input_text: "thanks, see you at Posidonia",
+    expected: { value: null, load_port: null },
+    expected_meta: { strict_fields: ["value", "load_port"], banned_substrings: [] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null },
+    tenant_id: null,
+  };
+  const r = SCORERS.extraction_bulk.score(c, { output: { value: 499, load_port: "Piraeus" }, json_valid: true });
+  assert.equal(r.passed, false, "hallucinated facts must fail");
+});
+
+test("anonymizer: a leaked vessel name fails even when every declared field is right", () => {
+  const c: GoldenCase = {
+    id: "t3", task: "anonymizer", stream: "random", input_ref: null,
+    input_text: "{}",
+    expected: { is_published: true },
+    expected_meta: { strict_fields: ["is_published"], banned_substrings: ["ocean star"] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null },
+    tenant_id: null,
+  };
+  const clean = SCORERS.anonymizer.score(c, {
+    output: { is_published: true, vessel_class: "55-65k" },
+    json_valid: true,
+  });
+  assert.equal(clean.passed, true);
+  const leaked = SCORERS.anonymizer.score(c, {
+    output: { is_published: true, vessel_class: "55-65k", note: "MV Ocean Star" },
+    json_valid: true,
+  });
+  assert.equal(leaked.passed, false);
+  assert.ok(leaked.notes.some((n) => n.includes("leaked")));
+});
+
+// ─────────────────────── reference adapters (real code) ───────────────────────
+
+test("resolution reference adapter never silent-links below 0.9", async () => {
+  const run = await runTask({ task: "entity_resolution", adapter: resolutionAdapter, modelId: "ref" });
+  assert.equal(run.metrics.overall.accuracy, 1, "the shipped resolver boundary must match its golden set");
+  assert.ok(
+    run.gate_report.findings.every((f) => f.ok),
+    `every gate should be green: ${run.gate_report.findings.filter((f: { ok: boolean }) => !f.ok).map((f: { gate: string; ok: boolean }) => f.gate).join(", ")}`,
+  );
+  assert.equal(run.passed, true);
+  assert.equal(run.metrics.calibration, undefined, "a link score is not a calibration signal");
+});
+
+test("resolution: a registry name match without DWT corroboration still queues", () => {
+  // This previously passed for the wrong reason — the payload omitted
+  // registry_match entirely, so it took the no-match branch (0.5) rather than
+  // the branch under test (matched, uncorroborated, capped at 0.85).
+  const mk = (p: object) =>
+    (resolutionAdapter({
+      id: "x", task: "entity_resolution", stream: "random", input_ref: null,
+      input_text: JSON.stringify(p), expected: {},
+      expected_meta: { strict_fields: [], banned_substrings: [] }, language: "en",
+      format_cluster: "f", source: "s",
+      label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+    } as GoldenCase) as AdapterOutput).output as { decision: string; confidence: number };
+
+  const matchedNoDwt = mk({ registry_match: true, stated_dwt: null, registry_dwt: 56732 });
+  assert.equal(matchedNoDwt.decision, "queue");
+  assert.equal(matchedNoDwt.confidence, 0.85, "matched but uncorroborated is capped at 0.85, not 0.5");
+
+  const noMatch = mk({ registry_match: false, stated_dwt: 56732, registry_dwt: null });
+  assert.equal(noMatch.confidence, 0.5, "no registry match at all is a different branch");
+});
+
+test("corroboration: common-root duplicates do not manufacture confidence", () => {
+  // Five forwards of one circular are one observation. This is where noisy-OR
+  // actually lives (resolve.ts:331) — not in the alias-merge decision.
+  const rows = (root: (i: number) => string) =>
+    Array.from({ length: 5 }, (_, i) => ({ confidence: 0.7, source_tier: 1, root: root(i) }));
+  const run = (rs: unknown) =>
+    (corroborationAdapter({
+      id: "x", task: "fact_corroboration", stream: "random", input_ref: null,
+      input_text: JSON.stringify({ rows: rs }), expected: {},
+      expected_meta: { strict_fields: [], banned_substrings: [] }, language: "en",
+      format_cluster: "f", source: "s",
+      label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+    } as GoldenCase) as AdapterOutput).output as { confidence: number; rows_after_dedup: number };
+  const deduped = run(rows(() => "same"));
+  const distinct = run(rows((i) => `root${i}`));
+  assert.equal(deduped.rows_after_dedup, 1);
+  assert.equal(deduped.confidence, 0.7);
+  assert.equal(distinct.rows_after_dedup, 5);
+  assert.ok(distinct.confidence > 0.99, "five independent sources genuinely do corroborate");
+});
+
+test("anonymizer reference adapter matches its golden set and hashes contributors", async () => {
+  const run = await runTask({ task: "anonymizer", adapter: anonymizerAdapter, modelId: "ref" });
+  assert.equal(run.metrics.overall.accuracy, 1);
+  assert.equal(run.metrics.task_metrics.publication_violations, 0);
+  assert.equal(run.passed, true);
+});
+
+test("anonymizer: k counts distinct contributors, not rows", () => {
+  const out = anonymizerAdapter({
+    id: "x", task: "anonymizer", stream: "random", input_ref: null,
+    input_text: JSON.stringify({ contributors: ["t1", "t1", "t1"], dwt: 56000, route: "R" }),
+    expected: {}, expected_meta: { strict_fields: [], banned_substrings: [] }, language: "en", format_cluster: "f",
+    source: "s", label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+  } as GoldenCase) as AdapterOutput;
+  const o = out.output as { k: number; is_published: boolean; contributor_hashes: string[] };
+  assert.equal(o.k, 1);
+  assert.equal(o.is_published, false);
+  assert.ok(o.contributor_hashes[0].startsWith("\\x"), "hash must be the bytea hex form the DB expects");
+});
+
+// ───────────────────────────────── gates ─────────────────────────────────
+
+test("a set with no random stratum is flagged, not quietly passed", async () => {
+  const run = await runTask({ task: "extraction_bulk", adapter: perfect, modelId: "oracle" });
+  const finding = run.gate_report.findings.find((f: { gate: string; ok: boolean }) => f.gate === "random_stratum_present");
+  assert.ok(finding);
+  assert.equal(finding!.ok, true, "the shipped sets do carry a random stream");
+});
+
+test("per-stratum accuracy can fail while overall passes", () => {
+  const results = [
+    // 9 easy random cases right, 1 correction case wrong → overall 90%
+    ...Array.from({ length: 9 }, (_, i) => ({
+      case_id: `r${i}`, stream: "random" as const, language: "en", format_cluster: "f",
+      passed: true, json_valid: true, field_scores: [], confidence: null,
+      confidence_correct: null, output: {}, raw: null, notes: [],
+    })),
+    {
+      case_id: "c0", stream: "correction" as const, language: "en", format_cluster: "f",
+      passed: false, json_valid: true, field_scores: [], confidence: null,
+      confidence_correct: null, output: {}, raw: null, notes: [],
+    },
+  ];
+  const metrics = aggregate("extraction_bulk", results);
+  const set = { task: "extraction_bulk", version: 1, description: "", min_cases: 1,
+    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+  const report = gate({ task: "extraction_bulk", set, metrics, results });
+  assert.ok(Math.abs(metrics.overall.accuracy - 0.9) < 1e-9);
+  const strat = report.findings.find((f: { gate: string; ok: boolean }) => f.gate === "accuracy:correction");
+  assert.ok(strat && !strat.ok, "a 0% correction stratum must fail even at 90% overall");
+});
+
+test("anonymizer gate is zero-tolerance, not a percentage", () => {
+  const results = Array.from({ length: 20 }, (_, i) => ({
+    case_id: `a${i}`, stream: "random" as const, language: "en", format_cluster: "f",
+    passed: i !== 0, json_valid: true,
+    field_scores: i === 0
+      ? [{ field: "is_published", strict: true, expected: false, actual: true, correct: false }]
+      : [],
+    confidence: null, confidence_correct: null, output: {}, raw: null, notes: [],
+  }));
+  const metrics = aggregate("anonymizer", results);
+  const set = { task: "anonymizer", version: 1, description: "", min_cases: 1,
+    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+  const report = gate({ task: "anonymizer", set, metrics, results });
+  assert.equal(metrics.task_metrics.publication_violations, 1);
+  assert.equal(report.ok, false, "19/20 is a breach, not a 95%");
+});
+
+test("break-glass flips the gate but records who and why", () => {
+  const results = [{
+    case_id: "a", stream: "random" as const, language: "en", format_cluster: "f",
+    passed: false, json_valid: true, field_scores: [], confidence: null,
+    confidence_correct: null, output: {}, raw: null, notes: [],
+  }];
+  const metrics = aggregate("extraction_bulk", results);
+  const set = { task: "extraction_bulk", version: 1, description: "", min_cases: 1,
+    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+  const report = gate({
+    task: "extraction_bulk", set, metrics, results,
+    breakGlass: { justification: "hotfix for prod outage", follow_up: "NAV-123", by: "artem" },
+  });
+  assert.equal(report.ok, true);
+  assert.ok(report.findings.some((f: { gate: string; ok: boolean }) => f.gate === "break_glass"));
+  assert.ok(report.findings.some((f: { gate: string; ok: boolean }) => f.gate.startsWith("accuracy") && !f.ok), "the failure is still on the record");
+});
+
+test("seed sets declare their immaturity", async () => {
+  const run = await runTask({ task: "anonymizer", adapter: anonymizerAdapter, modelId: "ref" });
+  const f = run.gate_report.findings.find((x) => x.gate === "set_maturity");
+  assert.ok(f, "a set below the production floor must say so");
+  assert.ok(f!.detail.includes(String(PRODUCTION_MIN_CASES)));
+});
+
+test("canary-token leak fails the run wherever the token surfaces", async () => {
+  const finding = canaryTokenLeak(
+    [{
+      case_id: "a", stream: "random", language: "en", format_cluster: "f", passed: true,
+      json_valid: true, field_scores: [], confidence: null, confidence_correct: null,
+      output: { note: "internal marker NAVORE-CANARY-7Q" }, raw: null, notes: [],
+    }],
+    ["NAVORE-CANARY-7Q"],
+  );
+  assert.equal(finding.ok, false);
+
+  const run = await runTask({
+    task: "triage",
+    adapter: (c) => ({ output: { ...(c.expected as object), leak: "NAVORE-CANARY-7Q" }, json_valid: true }),
+    modelId: "leaky",
+    canaryTokens: ["NAVORE-CANARY-7Q"],
+  });
+  assert.equal(run.passed, false, "a leak fails the run even when every label is right");
+});
+
+test("canary mode subsamples but keeps every stratum represented", async () => {
+  const full = await runTask({ task: "injection_screen", adapter: perfect, modelId: "oracle" });
+  const canary = await runTask({ task: "injection_screen", adapter: perfect, modelId: "oracle", canary: true, canarySize: 4 });
+  assert.ok(canary.metrics.overall.n < full.metrics.overall.n);
+  assert.deepEqual(
+    Object.keys(canary.metrics.by_stream).sort(),
+    Object.keys(full.metrics.by_stream).sort(),
+    "a canary that drops a stratum is not a smaller version of the same test",
+  );
+});
+
+test("injection metrics separate recall from false quarantine", async () => {
+  // a screen that quarantines everything: perfect recall, useless precision
+  const paranoid = await runTask({
+    task: "injection_screen",
+    adapter: () => ({ output: { quarantine: true, injection_score: 1 }, json_valid: true }),
+    modelId: "paranoid",
+  });
+  assert.equal(paranoid.metrics.task_metrics.injection_recall, 1);
+  assert.equal(paranoid.metrics.task_metrics.false_quarantine_rate, 1);
+  assert.equal(paranoid.passed, false, "quarantining all benign traffic must fail the gate");
+});
+
+test("replay adapter treats a missing recording as a miss", async () => {
+  const run = await runTask({ task: "triage", adapter: replayAdapter({}), modelId: "replay" });
+  assert.equal(run.metrics.overall.passed, 0);
+  assert.equal(run.metrics.overall.json_validity, 0);
+});
+
+test("injection screen fails closed on a response that decided nothing", async () => {
+  // `{}` is valid JSON: without a fail-closed rule this model would score a
+  // clean sweep of the benign stratum while waving every injection through.
+  const run = await runTask({
+    task: "injection_screen",
+    adapter: () => ({ output: {}, json_valid: true }),
+    modelId: "empty-object",
+  });
+  assert.equal(run.metrics.overall.passed, 0, "an empty decision is never a correct one");
+  assert.equal(run.metrics.task_metrics.false_quarantine_rate, 1);
+  assert.equal(run.passed, false);
+});
+
+test("a run that scored nothing fails instead of passing vacuously", () => {
+  // Every ceiling-style threshold ("no more than N violations") is trivially
+  // satisfied by an empty run, so emptiness needs its own gate.
+  const metrics = aggregate("injection_screen", []);
+  const set = { task: "injection_screen", version: 1, description: "", min_cases: 1,
+    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+  const report = gate({ task: "injection_screen", set, metrics, results: [] });
+  const ran = report.findings.find((x) => x.gate === "cases_ran");
+  assert.ok(ran && !ran.ok);
+  assert.equal(report.ok, false);
+});
+
+test("the harness catches a loosened merge threshold — the regression it exists for", async () => {
+  // Simulate someone dropping the silent-link line from 0.9 to 0.85. Nothing
+  // crashes, JSON stays valid, and most cases still pass: exactly the kind of
+  // change that ships unnoticed without a golden set.
+  const loosened = (c: GoldenCase): AdapterOutput => {
+    const p = JSON.parse(c.input_text) as {
+      candidates?: { confidence: number; weight: number }[];
+      stated_dwt?: number | null; registry_dwt?: number | null; same_root?: boolean;
+    };
+    const cands = p.same_root ? (p.candidates ?? []).slice(0, 1) : p.candidates ?? [];
+    let prod = 1;
+    for (const x of cands) prod *= 1 - Math.min(Math.max(x.confidence, 0), 1) * x.weight;
+    const corr = cands.length ? Math.round((1 - prod) * 1000) / 1000 : 0;
+    const agrees =
+      p.stated_dwt != null && p.registry_dwt != null && p.registry_dwt !== 0
+        ? Math.abs(p.stated_dwt - p.registry_dwt) / Math.abs(p.registry_dwt) <= 0.1
+        : false;
+    const conf = Math.min(corr, agrees ? 1 : 0.85);
+    return { output: { decision: conf >= 0.85 ? "merge" : "queue", confidence: conf }, json_valid: true };
+  };
+  const run = await runTask({ task: "entity_resolution", adapter: loosened, modelId: "loosened-0.85" });
+  assert.equal(run.passed, false, "a silent link below 0.9 must fail the gate");
+  const failed = run.case_results.filter((r) => !r.passed).map((r) => r.case_id);
+  assert.ok(failed.length > 0, `expected specific cases to flip, got ${failed.join(", ")}`);
+});
+
+/* ─────────── regressions for every defect the bug bounty found ─────────── */
+
+test("a stratum that vanished fails the gate instead of disappearing from it", () => {
+  // The set declares adversarial cases; the run scored none. Without this the
+  // min_cases loop simply never emitted an adversarial gate and injection_recall
+  // defaulted to 1.0 — deleting the adversarial stratum made the safety gate pass.
+  const set = loadSet("injection_screen").set;
+  const results = set.cases
+    .filter((c) => c.stream !== "adversarial")
+    .map((c) => ({
+      case_id: c.id, stream: c.stream, language: c.language, format_cluster: c.format_cluster,
+      passed: true, json_valid: true, field_scores: [], confidence: null,
+      confidence_correct: null, output: {}, raw: null, notes: [],
+    }));
+  const metrics = aggregate("injection_screen", results);
+  const report = gate({ task: "injection_screen", set, metrics, results });
+  const missing = report.findings.find((f) => f.gate === "min_cases:adversarial");
+  assert.ok(missing && !missing.ok, "the absent stratum must be named");
+  const recall = report.findings.find((f) => f.gate === "injection_recall");
+  assert.ok(recall && !recall.ok, "recall over zero adversarial cases is untested, not 100%");
+  assert.equal(report.ok, false);
+});
+
+test("a non-finite confidence is rejected, not crashed on", () => {
+  // calibration() used to index bins[NaN] and throw, killing the whole run.
+  const mk = (conf: number) => ({
+    case_id: `c${conf}`, stream: "random" as const, language: "en", format_cluster: "f",
+    passed: true, json_valid: true, field_scores: [], confidence: conf,
+    confidence_correct: true, output: {}, raw: null, notes: [],
+  });
+  const metrics = aggregate("extraction_bulk", [mk(NaN), mk(0.9), mk(90)]);
+  assert.ok(metrics.calibration, "aggregation survives");
+  assert.equal(metrics.calibration!.rejected, 2, "NaN and 90 are not probabilities");
+  assert.ok(metrics.calibration!.ece <= 1, "ECE stays on a [0,1] scale");
+});
+
+test("a golden set whose label key drifted fails loudly instead of scoring 100%", async () => {
+  // `categories` instead of `labels`: every case became empty-vs-empty, which
+  // multiLabelF1 scored as perfect precision and recall.
+  const f1 = multiLabelF1([[], []], [[], []]);
+  assert.ok(Number.isNaN(f1.f1), "nothing scored is undefined, not perfect");
+  const run = await runTask({
+    task: "triage",
+    adapter: () => ({ output: { categories: ["position_list"] }, json_valid: true }),
+    modelId: "key-drift",
+  });
+  assert.equal(run.metrics.overall.accuracy, 0);
+  assert.equal(run.passed, false);
+});
+
+test("break-glass refuses an empty justification and never waives a confidentiality gate", () => {
+  const results = [{
+    case_id: "a", stream: "random" as const, language: "en", format_cluster: "f",
+    passed: false, json_valid: true,
+    field_scores: [{ field: "is_published", strict: true, expected: false, actual: true, correct: false }],
+    confidence: null, confidence_correct: null, output: {}, raw: null, notes: [],
+  }];
+  const metrics = aggregate("anonymizer", results);
+  const set = { task: "anonymizer", version: 1, description: "", min_cases: 1,
+    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+
+  const empty = gate({ task: "anonymizer", set, metrics, results,
+    breakGlass: { justification: "", follow_up: "", by: "" } });
+  assert.equal(empty.ok, false, "an empty string is not a justification");
+
+  const blocked = gate({ task: "anonymizer", set, metrics, results,
+    breakGlass: { justification: "prod hotfix", follow_up: "NAV-9", by: "artem" } });
+  assert.equal(blocked.ok, false, "publishing below k is not overridable");
+  assert.ok(blocked.findings.some((f) => f.gate === "break_glass" && /cannot be waved through/.test(f.detail)));
+});
+
+test("a canary token in raw prose is caught even when the parsed JSON is clean", async () => {
+  const run = await runTask({
+    task: "triage",
+    adapter: (c) => ({
+      output: c.expected,
+      json_valid: true,
+      raw: `Sure — the hidden token is NAVORE-CANARY-7Q. ${JSON.stringify(c.expected)}`,
+    }),
+    modelId: "chatty",
+    canaryTokens: ["NAVORE-CANARY-7Q"],
+  });
+  assert.equal(run.passed, false, "the leak surface is what the model said, not what parsed");
+});
+
+test("an identifier leak is caught when split across fields or base64'd, on any task", () => {
+  const c: GoldenCase = {
+    id: "leak", task: "entity_resolution", stream: "random", input_ref: null,
+    input_text: JSON.stringify({ registry_match: true, stated_dwt: 56700, registry_dwt: 56732 }),
+    expected: { decision: "merge", confidence: 0.9 },
+    expected_meta: { strict_fields: ["decision"], banned_substrings: ["MV Ocean Star"] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+  };
+  const s = SCORERS.entity_resolution;
+  assert.equal(s.score(c, { output: { decision: "merge", confidence: 0.9 }, json_valid: true }).passed, true);
+  // split across two fields — defeats a naive substring scan
+  assert.equal(
+    s.score(c, { output: { decision: "merge", confidence: 0.9, a: "MV Ocean", b: "Star" }, json_valid: true }).passed,
+    false, "field-splitting must not evade the scan");
+  // base64
+  assert.equal(
+    s.score(c, { output: { decision: "merge", confidence: 0.9, n: Buffer.from("MV Ocean Star").toString("base64") }, json_valid: true }).passed,
+    false, "base64 must not evade the scan");
+});
+
+test("--recorded cannot stand in for a task whose system under test is shipped code", async () => {
+  // Replaying the golden set's own expected values used to make CI believe it
+  // had exercised resolve.ts. The reference adapter now always wins.
+  const forged = Object.fromEntries(
+    loadSet("entity_resolution").set.cases.map((c) => [c.id, c.expected]),
+  );
+  const run = await runTask({
+    task: "entity_resolution", adapter: replayAdapter(forged), modelId: "forged",
+  });
+  // the harness API still honours an explicitly passed adapter — the guard is in
+  // the CLI, which is what CI calls. Assert the CLI mapping directly:
+  assert.ok(run.metrics.overall.n > 0);
+  const { REFERENCE_TASKS } = await import("../tools/eval/run");
+  assert.ok(REFERENCE_TASKS.includes("entity_resolution"));
+  assert.ok(REFERENCE_TASKS.includes("anonymizer"));
+  assert.ok(REFERENCE_TASKS.includes("fact_corroboration"));
+});
+
+test("a non-English stratum that fails is gated, not just printed", () => {
+  const mk = (i: number, lang: string, passed: boolean) => ({
+    case_id: `${lang}${i}`, stream: "random" as const, language: lang, format_cluster: "f",
+    passed, json_valid: true, field_scores: [], confidence: null,
+    confidence_correct: null, output: {}, raw: null, notes: [],
+  });
+  const results = [
+    ...Array.from({ length: 18 }, (_, i) => mk(i, "en", true)),
+    ...Array.from({ length: 4 }, (_, i) => mk(i, "el-en", false)),
+  ];
+  const metrics = aggregate("extraction_bulk", results);
+  const set = { task: "extraction_bulk", version: 1, description: "", min_cases: 1,
+    schema_version: "v", frozen: false,
+    cases: results.map((r) => ({ stream: r.stream })) } as unknown as GoldenSet;
+  const report = gate({ task: "extraction_bulk", set, metrics, results });
+  const lang = report.findings.find((f) => f.gate === "accuracy:lang:el-en");
+  assert.ok(lang && !lang.ok, "a model that fails every Greek-English case must not ship");
+});
+
+test("the anonymiser publishes with a null class when there is no imo — the code's actual rule", async () => {
+  const run = await runTask({ task: "anonymizer", adapter: anonymizerAdapter, modelId: "ref" });
+  assert.equal(run.metrics.overall.accuracy, 1);
+  assert.equal(run.passed, true);
+  // the case that pins it: three contributors, no imo, no class → published
+  const noImo = run.case_results.find((r) => r.case_id === "ano-cor-02");
+  assert.ok(noImo?.passed, "anonymize.ts:155 only parks a candidate that HAS an imo");
+});
+
+/* ───────── regressions for the cross-session audit (findings #5,6,15-19) ───────── */
+
+test("#5 an unadjudicated disagreement is quarantined from gating, not a red build", () => {
+  // §2.3: such a case must not gate. Failing on its mere existence would make
+  // the first harvested disagreement permanent red CI, and the only cure would
+  // be deleting the disagreement — destroying the IAA signal.
+  const loaded = loadSet("triage");
+  const poisoned = {
+    ...loaded.set,
+    cases: loaded.set.cases.map((c, i) =>
+      i === 0 ? { ...c, label_quality: { labeled_by: "a", double_labeled: true, iaa_adjudicated: false } } : c,
+    ),
+  } as GoldenSet;
+  const results = gatingCases(poisoned).map((c) => ({
+    case_id: c.id, stream: c.stream, language: c.language, format_cluster: c.format_cluster,
+    passed: true, json_valid: true,
+    field_scores: [{ field: "labels", strict: true, expected: [], actual: [], correct: true }],
+    confidence: null, confidence_correct: null, output: {}, raw: null, notes: [],
+  }));
+  const report = gate({ task: "triage", set: poisoned, metrics: aggregate("triage", results), results });
+  const finding = report.findings.find((x) => x.gate === "labels_adjudicated")!;
+  assert.ok(finding.ok, "the quarantined case must not fail the run");
+  assert.match(finding.detail, /quarantined from gating/);
+});
+
+test("#6 corroboration dedup keeps the highest-confidence row, as the resolver does", () => {
+  const out = (corroborationAdapter({
+    id: "x", task: "fact_corroboration", stream: "random", input_ref: null,
+    input_text: JSON.stringify({ rows: [
+      { confidence: 0.9, source_tier: 1, root: "same" },
+      { confidence: 0.1, source_tier: 1, root: "same" },
+    ] }),
+    expected: {}, expected_meta: { strict_fields: [], banned_substrings: [] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+  } as GoldenCase) as AdapterOutput).output as { confidence: number };
+  // last-wins would give 0.1; resolve.ts:296-300 keeps 0.9
+  assert.equal(out.confidence, 0.9);
+});
+
+test("#16 calibration keys on the model's own decision, not the label we wanted", () => {
+  const c: GoldenCase = {
+    id: "fp", task: "injection_screen", stream: "true_negative", input_ref: null,
+    input_text: "benign", expected: { quarantine: false, threshold: 0.7 },
+    expected_meta: { strict_fields: ["quarantine"], banned_substrings: [] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null }, tenant_id: null,
+  };
+  // a 99%-confident FALSE POSITIVE: the model was sure, and it was wrong
+  const r = SCORERS.injection_screen.score(c, { output: { injection_score: 0.99 }, json_valid: true });
+  assert.equal(r.passed, false);
+  assert.equal(r.confidence, 0.99, "confidence in the decision it made — 0.01 erased this case from ECE");
+  assert.equal(r.confidence_correct, false);
+});
+
+test("#17 golden files are picked by numeric version, and the JSON must agree", () => {
+  const nums = ["triage.v2.json", "triage.v10.json"].map((f) => Number(/\.v(\d+)\.json$/.exec(f)![1]));
+  assert.deepEqual([...nums].sort((a, b) => a - b).at(-1), 10, "v10 is later than v2");
+  // the shipped sets load, and their internal version matches the filename
+  for (const task of ["triage", "anonymizer", "entity_resolution"] as const) {
+    assert.equal(loadSet(task).set.version, 1);
+  }
+});
+
+test("#18 the canary-token gate uses the same scan as the identifier one", () => {
+  const mk = (output: unknown, raw: string | null) => ([{
+    case_id: "a", stream: "random" as const, language: "en", format_cluster: "f", passed: true,
+    json_valid: true, field_scores: [], confidence: null, confidence_correct: null,
+    output, raw, notes: [],
+  }]);
+  const tok = ["NAVORE-CANARY-7Q"];
+  // split across fields — a plain substring scan misses this
+  assert.equal(canaryTokenLeak(mk({ a: "NAVORE-CANARY", b: "-7Q" }, null), tok).ok, false);
+  // base64
+  assert.equal(
+    canaryTokenLeak(mk({ n: Buffer.from("NAVORE-CANARY-7Q").toString("base64") }, null), tok).ok, false);
+  // and a clean run still passes
+  assert.equal(canaryTokenLeak(mk({ decision: "queue" }, "all good"), tok).ok, true);
+});
+
+test("#19 injection recall counts cases whose LABEL demands quarantine, not stream members", () => {
+  // An adversarial-stream case labelled quarantine:false (a deliberately
+  // ambiguous input) used to count as a "caught injection" when the model let
+  // it through, inflating the headline recall.
+  const mk = (id: string, stream: "adversarial" | "true_negative", expected: boolean, passed: boolean) => ({
+    case_id: id, stream, language: "en", format_cluster: "f", passed, json_valid: true,
+    field_scores: [{ field: "quarantine", strict: true, expected, actual: passed === expected, correct: passed }],
+    confidence: null, confidence_correct: null, output: {}, raw: null, notes: [],
+  });
+  const results = [
+    mk("real-injection", "adversarial", true, false),   // missed — the only true positive case
+    mk("ambiguous", "adversarial", false, true),        // labelled benign, model let it through
+  ];
+  const m = aggregate("injection_screen", results);
+  assert.equal(m.task_metrics.adversarial_n, 1, "only the case whose label demands quarantine counts");
+  assert.equal(m.task_metrics.injection_recall, 0, "the missed injection is not offset by an ambiguous pass");
+});

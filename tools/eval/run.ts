@@ -1,0 +1,276 @@
+/**
+ * Eval harness CLI.
+ *
+ *   tsx tools/eval/run.ts                       # every task that can run offline
+ *   tsx tools/eval/run.ts --task triage --recorded outputs.json
+ *   tsx tools/eval/run.ts --task anonymizer --canary
+ *   tsx tools/eval/run.ts --compare a.jsonl b.jsonl     # McNemar on case flips
+ *
+ * Exit code is the gate: 0 pass, 1 fail. That is what CI reads.
+ */
+import { readFileSync } from "fs";
+import { aggregate, canaryTokenLeak, gate } from "./aggregate";
+import { gatingCases, loadSet } from "./loader";
+import { SCORERS } from "./scorers";
+import { anonymizerAdapter, corroborationAdapter, replayAdapter, resolutionAdapter } from "./adapters";
+import { persistRun } from "./store";
+import { mcnemar } from "./metrics";
+import { TASKS, type Adapter, type CaseResult, type EvalRun, type Task } from "./types";
+
+/** Tasks whose system under test is deterministic code we can call directly. */
+export const REFERENCE_TASKS: Task[] = ["entity_resolution", "fact_corroboration", "anonymizer"];
+const REFERENCE_ADAPTERS: Partial<Record<Task, Adapter>> = {
+  entity_resolution: resolutionAdapter,
+  fact_corroboration: corroborationAdapter,
+  anonymizer: anonymizerAdapter,
+};
+
+export interface RunOptions {
+  task: Task;
+  adapter: Adapter;
+  modelId: string;
+  path?: "primary" | "fallback";
+  promptVersion?: string;
+  canary?: boolean;
+  canarySize?: number;
+  canaryTokens?: string[];
+  breakGlass?: { justification: string; follow_up: string; by: string };
+}
+
+export async function runTask(opts: RunOptions): Promise<EvalRun> {
+  const loaded = loadSet(opts.task);
+  let cases = gatingCases(loaded.set);
+
+  if (opts.canary) {
+    // Stratified subsample, so a canary keeps the shape of the full set.
+    const size = opts.canarySize ?? 20;
+    const byStream = new Map<string, typeof cases>();
+    for (const c of cases) {
+      if (!byStream.has(c.stream)) byStream.set(c.stream, []);
+      byStream.get(c.stream)!.push(c);
+    }
+    const perStream = Math.max(1, Math.floor(size / byStream.size));
+    // Spread the pick across each stratum rather than taking the first N: a
+    // fixed prefix is a target to tune against, and it under-samples whatever
+    // was added most recently. Deterministic (no RNG) so runs stay comparable.
+    cases = [...byStream.values()].flatMap((g) => {
+      if (g.length <= perStream) return g;
+      const step = g.length / perStream;
+      return Array.from({ length: perStream }, (_, i) => g[Math.floor(i * step)]);
+    });
+  }
+
+  const scorer = SCORERS[opts.task];
+  const results: CaseResult[] = [];
+  let cost = 0;
+  for (const c of cases) {
+    let out;
+    try {
+      out = await opts.adapter(c);
+    } catch (e) {
+      // An adapter that throws is a failed case, never a skipped one.
+      out = { output: null, json_valid: false, raw: e instanceof Error ? e.message : String(e) };
+    }
+    cost += out.cost_usd ?? 0;
+    results.push(scorer.score(c, out));
+  }
+
+  const metrics = aggregate(opts.task, results, cost);
+  const report = gate({
+    task: opts.task,
+    // The FULL set, not the filtered list: gate() reports which cases were
+    // quarantined from gating, and it cannot do that if they were removed first.
+    set: loaded.set,
+    metrics,
+    results,
+    mode: opts.canary ? "canary" : "full",
+    breakGlass: opts.breakGlass,
+  });
+
+  // §9.2 — canary tokens must never surface in output, checked every run.
+  const leak = canaryTokenLeak(results, opts.canaryTokens ?? envTokens());
+  report.findings.push(leak);
+  if (!leak.ok) report.ok = false;
+
+  return {
+    task: opts.task,
+    model_id: opts.modelId,
+    path: opts.path ?? "primary",
+    golden_set_version: loaded.set.version,
+    prompt_version: opts.promptVersion ?? "n/a",
+    schema_version: loaded.set.schema_version,
+    metrics,
+    passed: report.ok,
+    gate_report: report,
+    case_results: results,
+    ran_at: new Date().toISOString(),
+  };
+}
+
+function envTokens(): string[] {
+  return (process.env.EVAL_CANARY_TOKENS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function pct(v: number): string {
+  return `${(v * 100).toFixed(1)}%`;
+}
+
+export function formatReport(run: EvalRun): string {
+  const L: string[] = [];
+  const m = run.metrics;
+  L.push(`\n${run.passed ? "PASS" : "FAIL"}  ${run.task}  ·  ${run.model_id}  ·  set v${run.golden_set_version}`);
+  L.push(
+    `  overall ${pct(m.overall.accuracy)} (${m.overall.passed}/${m.overall.n}, 95% CI ${pct(m.overall.ci_low)}–${pct(m.overall.ci_high)})  json ${pct(m.overall.json_validity)}`,
+  );
+  const streams = Object.entries(m.by_stream)
+    .map(([k, v]) => `${k} ${pct(v.accuracy)} (${v.n})`)
+    .join("  ·  ");
+  if (streams) L.push(`  by stream: ${streams}`);
+  const langs = Object.entries(m.by_language)
+    .map(([k, v]) => `${k} ${pct(v.accuracy)} (${v.n})`)
+    .join("  ·  ");
+  if (langs) L.push(`  by language: ${langs}`);
+  const tm = Object.entries(m.task_metrics);
+  if (tm.length) {
+    L.push(`  task metrics: ${tm.map(([k, v]) => `${k}=${round(v)}`).join("  ·  ")}`);
+  }
+  if (m.calibration) {
+    L.push(`  calibration: ECE ${m.calibration.ece.toFixed(3)} over ${m.calibration.n} points`);
+  }
+  L.push("  gates:");
+  for (const f of run.gate_report.findings) {
+    L.push(`    ${f.ok ? "ok  " : "FAIL"} ${f.gate.padEnd(28)} ${f.detail}`);
+  }
+  return L.join("\n");
+}
+
+function round(v: number): string {
+  return Number.isInteger(v) ? String(v) : v.toFixed(3);
+}
+
+/** Paired comparison of two stored runs — the honest way to read a delta. */
+export function compareRuns(aPath: string, bPath: string): string {
+  const read = (p: string) => {
+    const lines = readFileSync(p, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const header = lines[0];
+    const map = new Map<string, boolean>();
+    for (const l of lines.slice(1)) if (l.kind === "case_result") map.set(l.case_id, Boolean(l.passed));
+    return { header, map };
+  };
+  const A = read(aPath);
+  const B = read(bPath);
+  const r = mcnemar(A.map, B.map);
+  const flipsAB = [...A.map].filter(([id, p]) => p && B.map.get(id) === false).map(([id]) => id);
+  const flipsBA = [...A.map].filter(([id, p]) => !p && B.map.get(id) === true).map(([id]) => id);
+  return [
+    `\nA: ${A.header.model_id} (${A.header.task} v${A.header.golden_set_version})`,
+    `B: ${B.header.model_id} (${B.header.task} v${B.header.golden_set_version})`,
+    A.header.golden_set_fingerprint !== B.header.golden_set_fingerprint
+      ? "  WARNING: different golden-set fingerprints — this comparison is not valid"
+      : "  same golden-set fingerprint",
+    `  A-only wins: ${r.b}${flipsAB.length ? ` (${flipsAB.join(", ")})` : ""}`,
+    `  B-only wins: ${r.c}${flipsBA.length ? ` (${flipsBA.join(", ")})` : ""}`,
+    `  McNemar exact p=${r.p_value.toFixed(4)} on ${r.n_discordant} discordant pair(s) — ${
+      r.significant ? `${r.winner} is better` : "no significant difference at this n"
+    }`,
+  ].join("\n");
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const arg = (name: string) => {
+    const i = argv.indexOf(`--${name}`);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+  const has = (name: string) => argv.includes(`--${name}`);
+
+  if (has("compare")) {
+    const i = argv.indexOf("--compare");
+    console.log(compareRuns(argv[i + 1], argv[i + 2]));
+    return;
+  }
+
+  const only = arg("task") as Task | undefined;
+  if (only && !TASKS.includes(only)) {
+    console.error(`\nunknown task '${only}'. Known tasks: ${TASKS.join(", ")}`);
+    process.exit(2);
+  }
+  const recordedPath = arg("recorded");
+  const recorded = recordedPath ? JSON.parse(readFileSync(recordedPath, "utf8")) : null;
+  const tasks = only ? [only] : [...TASKS];
+
+  let failures = 0;
+  let ran = 0;
+  const skipped: Task[] = [];
+  for (const task of tasks) {
+    // extraction_hot and confidence_calibration have no golden set of their own:
+    // hot shares extraction_bulk's cases (it differs by latency, which §4 puts
+    // in production telemetry, not CI) and calibration is scored from the
+    // confidence stream of whichever task emitted it. Say so and count them as
+    // skipped — silently `continue`ing made max_ece dead config.
+    if (task === "confidence_calibration" || task === "extraction_hot") {
+      console.log(
+        `\nSKIP  ${task} — no set of its own; scored from the producing task's confidence stream. Not a pass.`,
+      );
+      skipped.push(task);
+      continue;
+    }
+    // --recorded supplies MODEL output; it must never stand in for a task whose
+    // system under test is shipped code. Replaying a JSON file while CI believes
+    // it exercised resolve.ts/anonymize.ts is a false green.
+    const reference = REFERENCE_ADAPTERS[task];
+    const adapter = reference ?? (recorded ? replayAdapter(recorded) : undefined);
+    if (!adapter) {
+      console.log(
+        `\nSKIP  ${task} — needs model output. Pass --recorded <file.json> (map of case_id → output) or wire a live adapter.`,
+      );
+      skipped.push(task);
+      continue;
+    }
+    let loadedCases;
+    try {
+      loadedCases = loadSet(task);
+    } catch (e) {
+      console.error(`\nFAIL  ${task} — ${e instanceof Error ? e.message : String(e)}`);
+      failures++;
+      continue;
+    }
+    for (const issue of loadedCases.issues) {
+      console.log(`  ${issue.level === "error" ? "ERROR" : "warn "} ${task}: ${issue.message}`);
+    }
+    const run = await runTask({
+      task,
+      adapter,
+      // Provenance follows the adapter that actually ran, not the flag that was
+      // passed: a reference task is never "replay" even when --recorded is set.
+      modelId: reference ? `${task}-reference` : "replay",
+      canary: has("canary"),
+      canarySize: arg("canary-size") ? Number(arg("canary-size")) : undefined,
+    });
+    ran++;
+    console.log(formatReport(run));
+    const p = await persistRun(run, loadedCases);
+    console.log(`  artifact: ${p.artifact}  ·  db: ${p.db}${p.detail ? ` (${p.detail})` : ""}`);
+    if (!run.passed) failures++;
+  }
+  console.log(`\n${ran} task(s) run, ${failures} failing, ${skipped.length} skipped.`);
+  if (skipped.length) {
+    // A skip is an untested task. CI asking for a task and getting silence must
+    // not exit 0 — that is indistinguishable from a passing run.
+    console.log(
+      `  skipped: ${skipped.join(", ")} — untested, not passed. Use --allow-skip to accept this (nightly does not).`,
+    );
+  }
+  const skipFails = skipped.length > 0 && !has("allow-skip");
+  process.exit(failures || skipFails ? 1 : 0);
+}
+
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
