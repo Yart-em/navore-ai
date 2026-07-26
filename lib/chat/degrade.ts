@@ -31,8 +31,21 @@ export function stableJson(value: unknown): string {
   // guess is wrong in both directions, because `[14,500](link)` in markdown and
   // `we can work,14,500 dop` in an email are indistinguishable from an array.
   //
-  // `\s` is not valid inside a JSON string, so this cannot touch content.
-  return JSON.stringify(sortKeys(value), null, 1).replace(/\n\s*/g, "");
+  // The pass is string-aware, so a comma inside a value ("a,b") is untouched.
+  return spaceSeparators(JSON.stringify(sortKeys(value)));
+}
+
+/** Insert a space after every STRUCTURAL comma. Commas inside strings stay. */
+function spaceSeparators(json: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < json.length; i++) {
+    const c = json[i];
+    out += c;
+    if (c === '"' && (i === 0 || json[i - 1] !== "\\")) inString = !inString;
+    else if (c === "," && !inString) out += " ";
+  }
+  return out;
 }
 
 function sortKeys(value: unknown): unknown {

@@ -205,7 +205,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /\d{1,3}(?:[ \u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /\d{1,3}(?:[,\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -374,18 +374,6 @@ interface Figure {
   sign: number;
 }
 
-/** One figure, read at a known span. Used when a list group is split apart. */
-function figureAt(text: string, start: number, end: number, raw: string): Figure {
-  const unit = unitAt(text, start, end);
-  return {
-    raw,
-    keys: numKeys(raw),
-    unit,
-    marked: unit !== null || /[.]/.test(raw),
-    sign: 1,
-  };
-}
-
 function figures(text: string): Figure[] {
   const clean = maskIds(normaliseDigits(text));
   const out: Figure[] = [];
@@ -403,39 +391,6 @@ function figures(text: string): Figure[] {
 
     // An ordinal is a position, not a quantity: "revert by the 21st".
     if (/^(?:st|nd|rd|th)\b/i.test(clean.slice(end, end + 4))) continue;
-
-    // A COMMA IS ONLY A THOUSANDS MARK IN PROSE.
-    //
-    // `{"legs":[14,500]}` renders two numbers, and reading them as one
-    // manufactured the key `14500` — so "counter at 14,500 usd/day" verified
-    // against a figure nobody ever computed. That is precisely the fabrication
-    // this file exists to catch, and it was reachable from any numeric array in
-    // a payload: leg distances, a consumption curve, a rate ladder. A CSV row
-    // (`Rotterdam,12,750,none`) does the same.
-    //
-    // The tell is what sits immediately before: prose writes "at 14,500", while
-    // a list writes "[14,500" or ",12,750". When the group is list-punctuated,
-    // each part is emitted as its own figure instead.
-    // The optional `-` matters: `[-14,500]` is a negative first element, and
-    // without it the leading minus hid the list punctuation and the pair was
-    // read as one number again.
-    const lead = clean.slice(Math.max(0, start - 2), start);
-    const listPunctuated = m[0].includes(",") && /[[,]-?$/.test(lead);
-    if (listPunctuated) {
-      const negativeFirst = lead.endsWith("-");
-      let offset = start;
-      const parts = m[0].split(",");
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        if (part.length > 0) {
-          const f = figureAt(clean, offset, offset + part.length, part);
-          // Only the first element carries the sign that preceded the group.
-          out.push(i === 0 && negativeFirst ? { ...f, raw: `-${f.raw}`, sign: -1 } : f);
-        }
-        offset += part.length + 1;
-      }
-      continue;
-    }
 
     const unit = unitAt(clean, start, end);
     const plain = m[0].replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc ]/g, "");
@@ -460,15 +415,20 @@ function figures(text: string): Figure[] {
       continue;
     }
 
-    // An explicit minus only.
+    // An explicit minus — after whitespace OR after JSON punctuation.
     //
-    // The accountant's parenthesis was also read as a negative, and in prose a
-    // parenthesis is overwhelmingly a parenthetical: "the rate (14,500) is
-    // workable" was reported as a sign mismatch against a context holding
-    // exactly 14,500. Artifacts render negatives as `-21000`, so the notation
-    // this covered barely occurs here while the false-positive class it created
-    // is ordinary English.
-    const signed = /(?:^|[\s(])-$/.test(clean.slice(Math.max(0, start - 2), start));
+    // Requiring whitespace made the rule INERT on exactly the artifacts that
+    // justify it: a rendered payload writes `"tce_usd_day":-21000`, where the
+    // character before the minus is `:`, `[` or `,` and never a space. So "a
+    // profit of USD 21,000 per day" got a clean bill against an engine-computed
+    // LOSS of the same magnitude — and whether it was caught depended on which
+    // rung of the degrade ladder the budget happened to pick, because the
+    // one-line form does put a space there.
+    //
+    // A parenthesis is still NOT a minus: in prose it is overwhelmingly a
+    // parenthetical, and reading "the rate (14,500) is workable" as negative
+    // flagged a figure the context held exactly.
+    const signed = /(?:^|[\s:[,])-$/.test(clean.slice(Math.max(0, start - 2), start));
     const written = m[0] + (suffix ? suffix[1] : "");
     out.push({
       raw: (signed ? "-" : "") + written,
