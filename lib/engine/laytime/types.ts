@@ -63,6 +63,8 @@ export interface SoFEvent {
   at: string; // ISO timestamp
   type: SoFEventType;
   note?: string;
+  /** X6.2: which berth/port window this event belongs to (multi-berth SoFs). */
+  berth_seq?: number | null;
 }
 
 export interface LaytimeInput {
@@ -93,6 +95,9 @@ export interface LaytimeResult {
   despatch_usd: number | null;
   /** Per-line audit trail — the calculation IS the claim. */
   audit: string[];
+  /** X6.2: per-berth windows when the SoF carries berth_seq (visibility into
+   *  the split — the headline math is unchanged; reversible accounting is X7.3). */
+  per_berth?: { seq: number | null; berth_at: string; window_hours: number }[];
 }
 
 export class LaytimeError extends Error {

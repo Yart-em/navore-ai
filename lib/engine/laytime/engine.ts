@@ -161,6 +161,24 @@ export function computeLaytime(input: LaytimeInput): LaytimeResult {
   if (demUsd != null && demH > 0) audit.push(`demurrage ${demH.toFixed(2)} h × $${terms.demurrage_per_day}/day = $${demUsd.toFixed(2)}`);
   if (desUsd != null && desH > 0) audit.push(`despatch ${desH.toFixed(2)} h × $${terms.despatch_per_day}/day = $${desUsd.toFixed(2)}`);
 
+  // X6.2: per-berth windows when the SoF carries berth_seq. Visibility into
+  // the split — the headline math above is unchanged; reversible accounting
+  // across ports is X7.3.
+  const berthedSeqs = events.filter((e) => e.type === "berthed" && e.berth_seq != null);
+  let perBerth: { seq: number | null; berth_at: string; window_hours: number }[] | undefined;
+  if (berthedSeqs.length > 0) {
+    perBerth = berthedSeqs.map((b) => {
+      const berthAt = parseTs(b.at, "berthing");
+      const later = events
+        .filter((e) => e.berth_seq != null && e.berth_seq !== b.berth_seq && parseTs(e.at, "event") > berthAt && (e.type === "berthed" || e.type === "completed"))
+        .map((e) => parseTs(e.at, "event"));
+      const windowEnd = later.length ? Math.min(...later) : end;
+      const windowHours = Math.max(0, windowEnd - berthAt) / HOUR;
+      audit.push(`berth ${b.berth_seq}: window ${windowHours.toFixed(2)} h from ${new Date(berthAt).toISOString()}`);
+      return { seq: b.berth_seq ?? null, berth_at: b.at, window_hours: round2(windowHours) };
+    });
+  }
+
   return {
     allowed_hours: round2(allowedHours),
     used_hours: round2(usedH),
@@ -174,6 +192,7 @@ export function computeLaytime(input: LaytimeInput): LaytimeResult {
     demurrage_usd: demUsd != null ? round2(demUsd) : null,
     despatch_usd: desUsd != null ? round2(desUsd) : null,
     audit,
+    ...(perBerth ? { per_berth: perBerth } : {}),
   };
 }
 

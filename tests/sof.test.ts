@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { reconcileReads, toLaytimeEvents, type SoFEventWithRegion } from "../lib/pipeline/sof";
 
 const ev = (at: string, type: SoFEventWithRegion["type"], note: string | null = null): SoFEventWithRegion => ({
-  at, type, note, region: [0.1, 0.2, 0.5, 0.3],
+  at, type, note, region: [0.1, 0.2, 0.5, 0.3], berth_seq: null,
 });
 
 test("events both models agree on are confirmed, in order", () => {
@@ -44,6 +44,7 @@ test("regions survive reconciliation into laytime handoff", () => {
   const { confirmed } = reconcileReads(a, b);
   assert.deepEqual(confirmed[0].region, [0.1, 0.2, 0.5, 0.3]);
   const lay = toLaytimeEvents(confirmed);
-  assert.equal(lay[0].note, "NOR by VHF");
-  assert.equal(lay[0].type, "nor_tendered");
+  assert.equal(lay.events[0].note, "NOR by VHF");
+  assert.equal(lay.events[0].type, "nor_tendered");
+  assert.equal(lay.dropped.length, 0);
 });

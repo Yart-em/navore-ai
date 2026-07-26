@@ -1,16 +1,23 @@
 import { computeLaytime } from "./engine";
 import type { CPTerms, LaytimeResult, SoFEvent } from "./types";
+import type { SoFEventWithRegion } from "@/lib/pipeline/sof";
 
 /** bbox of a source image region, [x0, y0, x1, y1] normalized 0..1 (zod-checked at parse time). */
 export type Region = number[];
 
-/** The SoF event shape the claim consumes (event + its image region). */
-export interface SoFEventRegion {
-  at: string;
-  type: SoFEvent["type"];
-  note: string | null;
-  region: Region | null;
-}
+/**
+ * The SoF event shape the claim consumes (event + its image region). Alias of
+ * the parser's widened vocabulary (X6.1): typed events the engine cannot
+ * compute are shown in the claim and called out in the audit — never silently
+ * absent, never silently deducted.
+ */
+export type SoFEventRegion = SoFEventWithRegion;
+
+/** The types laytime-v1 computes on (the rest ride along, loudly). */
+const ENGINE_COMPUTABLE_TYPES = new Set<string>([
+  "nor_tendered", "berthed", "commenced", "completed",
+  "interruption_start", "interruption_end", "docs_onboard",
+]);
 
 /**
  * Demurrage claim assembly (SOW F11 endgame): SoF → laytime → a claim where
@@ -81,6 +88,16 @@ export function assembleClaim(
     cargo_qty_mt: cargoQtyMt,
     events: events as SoFEvent[],
   });
+  // X6.1: typed events laytime-v1 cannot compute are shown in the claim AND
+  // called out in the audit — visible, never silently deducted (their
+  // consumption, e.g. rain under WWD, lands with the X7.2 work-evidence grammar).
+  for (const e of events) {
+    if (!ENGINE_COMPUTABLE_TYPES.has(e.type)) {
+      laytime.audit.push(
+        `${e.type} at ${e.at} — shown, not deducted (laytime-v1 cannot compute it; X6.1 typed vocabulary, consumption lands in X7.2)`,
+      );
+    }
+  }
   const basisLabel: Record<string, string> = {
     shinc: "SHINC", shex: "SHEX", shexfs: "SHEX (Fri/Sat)", satpm: "SATPM SHEX", fhinc: "FHINC",
   };

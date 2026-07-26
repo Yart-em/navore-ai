@@ -34,6 +34,7 @@ const Body = z.object({
     type: z.enum(["nor_tendered", "berthed", "commenced", "completed", "interruption_start", "interruption_end", "docs_onboard"]),
     note: z.string().nullable().optional(),
     region: z.array(z.number()).length(4).nullable().optional(),
+    berth_seq: z.number().nullable().optional(),
   })).optional(),
   terms: Terms,
   cargo_qty_mt: z.number().positive().optional(),
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
       const { confirmed } = reconcileReads(reads.a?.events ?? [], reads.b?.events ?? []);
       events = confirmed;
     } else if (b.events?.length) {
-      events = b.events.map((e) => ({ ...e, note: e.note ?? null, region: e.region ?? null }));
+      events = b.events.map((e) => ({ ...e, note: e.note ?? null, region: e.region ?? null, berth_seq: e.berth_seq ?? null }));
     }
     if (!events.length) return NextResponse.json({ error: "no events to build a claim from" }, { status: 400 });
 

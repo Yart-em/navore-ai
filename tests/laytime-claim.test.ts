@@ -10,7 +10,7 @@ import { buildClaimPdf } from "../lib/pdf/claim-pdf";
 import type { SoFEventWithRegion } from "../lib/pipeline/sof";
 
 const ev = (at: string, type: SoFEventWithRegion["type"], note: string | null = null): SoFEventWithRegion => ({
-  at, type, note, region: [0.1, 0.2, 0.4, 0.3],
+  at, type, note, region: [0.1, 0.2, 0.4, 0.3], berth_seq: null,
 });
 
 const TERMS = {

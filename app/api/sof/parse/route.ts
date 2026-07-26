@@ -57,11 +57,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "cargo quantity needed for laytime (not read from the SoF)" }, { status: 400 });
       }
       try {
+        // X6.1: types the engine cannot compute on are surfaced, never dropped
+        const mapped = toLaytimeEvents(sof.confirmed);
         laytime = computeLaytime({
           terms: parsed.data.terms,
           cargo_qty_mt: qty,
-          events: toLaytimeEvents(sof.confirmed),
+          events: mapped.events,
         });
+        if (mapped.dropped.length) {
+          (laytime as unknown as Record<string, unknown>).dropped_events_uncomputed = mapped.dropped;
+        }
       } catch (e) {
         if (e instanceof LaytimeError) {
           return NextResponse.json({ sof, laytime_error: { message: e.message, type: e.name } }, { status: 422 });
