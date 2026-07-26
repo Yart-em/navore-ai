@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRead } from "@/lib/read-auth";
 import { getThread, loadState, saveStateIfUnchanged, StateConflictError } from "@/lib/chat/store";
 import { userSeat } from "@/lib/chat/seat";
+import { resolveActor } from "@/lib/actor";
 import type { ActingFor, StateItem, ThreadState } from "@/lib/chat/types";
 
 export const runtime = "nodejs";
@@ -131,6 +132,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
     }
 
+    // WHO, not WHICH FIRM. `retracted_by` was the TENANT id — every desk in a
+    // brokerage shares one, so "who said this constraint was wrong" was
+    // unanswerable for exactly the taps that become golden cases. The sibling
+    // thread route argues this in capitals and `resolveActor` makes it one call.
+    //
+    // Two ids, used differently: `thread_state` is jsonb and wants the truth
+    // (the token holder, roster or not), while `corrections.created_by`
+    // references `users(id)` and a non-roster id there raises 23503 and takes
+    // the insert with it. Never throws — an unnameable actor is a gap in the
+    // record, not a reason to refuse a desk's correction.
+    const actor = await resolveActor(auth.db, auth.tenantId);
+
     const state = await loadState(auth.db, auth.tenantId, threadId);
     const readVersion = state.updated_at ?? null;
     let next: ThreadState;
@@ -155,7 +168,7 @@ export async function POST(req: NextRequest) {
           ? {
               ...found,
               retracted_at: new Date().toISOString(),
-              retracted_by: auth.tenantId,
+              retracted_by: actor.authId,
               retraction_reason: reason,
             }
           : { ...found, retracted_at: null, retracted_by: null, retraction_reason: null };
@@ -211,6 +224,9 @@ export async function POST(req: NextRequest) {
       old_value: oldValue,
       new_value: newValue,
       source: "ui_tap",
+      // The ROSTER id: this column references users(id), so a valid JWT for
+      // someone an admin has not added would raise 23503 and lose the tap.
+      created_by: actor.rosterId,
     });
 
     return NextResponse.json({

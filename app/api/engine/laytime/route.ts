@@ -10,8 +10,19 @@ export const maxDuration = 30;
 
 const Event = z.object({
   at: z.string(),
-  type: z.enum(["nor_tendered", "berthed", "commenced", "completed", "interruption_start", "interruption_end", "docs_onboard"]),
+  // the full X6.1 document vocabulary — the engine computes on the computable
+  // subset and calls the rest out loudly (a 400 would push callers to drop
+  // "unsupported" events and silently get the EIU answer on a UU charter)
+  type: z.enum([
+    "nor_tendered", "berthed", "commenced", "completed",
+    "interruption_start", "interruption_end", "docs_onboard",
+    "shifting", "anchored", "anchor_aweigh", "pilot_on", "pilot_off",
+    "hoses_connected", "hoses_disconnected", "draft_survey",
+    "awaiting_cargo", "awaiting_documents", "awaiting_berth",
+    "rain_stop", "other",
+  ]),
   note: z.string().optional(),
+  berth_seq: z.number().nullable().optional(),
 });
 
 const Body = z.object({
@@ -19,6 +30,8 @@ const Body = z.object({
     form: z.enum(["gencon", "synacomex"]),
     basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc", "shex_eiu", "shex_uu"]),
     port_tz: z.string().optional(), // X7.1: IANA zone; required for wall bases, rejected otherwise
+    port_country: z.string().length(2).optional(), // holidays lane (was silently stripped — config loss)
+    custom_holidays: z.array(z.string()).optional(), // the movable-feast lane
     rate_mt_day: z.number().positive(),
     turn_time_hours: z.number().nonnegative(),
     nor_tendered_at: z.string(),

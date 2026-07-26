@@ -297,13 +297,6 @@ export async function appendRevision(
     created_by: input.created_by ?? null,
     source: input.source ?? "ui_card",
     confirmed: input.confirmed === true,
-    // The stamp travels with the flag. The trigger requires it on UPDATE, but an
-    // INSERT bypasses that branch entirely — so a POST could write
-    // `confirmed = true, confirmed_at = NULL`, the "confirmation with no stamp"
-    // the trigger exists to forbid, created through the front door. `0025`'s
-    // CHECK now enforces the pair, which means omitting it here does not merely
-    // leave a gap, it makes `POST {confirmed:true}` fail outright.
-    confirmed_at: input.confirmed === true ? new Date().toISOString() : null,
   });
 
   return {
@@ -317,13 +310,41 @@ export async function appendRevision(
   };
 }
 
-/** The one insert path, so revision 0 and every later revision agree on shape. */
+/**
+ * The one insert path, so revision 0 and every later revision agree on shape.
+ *
+ * THE CONFIRMATION TRIO IS DERIVED HERE, not passed in. It was assembled at the
+ * call site, and the two call sites disagreed: the seed wrote `confirmed: false`
+ * and simply omitted the other two, while the desk's append wrote a stamp but no
+ * confirmer. That second gap was permanent — `0025`'s CHECK ties `confirmed` to
+ * `confirmed_at` and says nothing about `confirmed_by`, so a confirmed revision
+ * with no confirmer inserted cleanly, and nothing could fill it afterwards: the
+ * immutability trigger's confirm branch requires `old.confirmed = false`, so no
+ * UPDATE reaches the column, and `PATCH {action:"confirm"}` short-circuits on
+ * `already_confirmed` without touching the row.
+ *
+ * A comment claiming one insert path while two callers built different column
+ * sets is the shape this codebase keeps finding. So the three columns move to
+ * where the claim is made, and the claim becomes true.
+ *
+ * The poster of a confirmed revision IS the confirmer — one act, one request —
+ * so the confirmer is the same ROSTER id `created_by` carries, for the same FK
+ * reason: these columns reference `users(id)`, and a raw auth id raises 23503.
+ */
 async function insertRevision(
   db: SupabaseClient,
   row: Record<string, unknown>,
 ): Promise<RevisionRow> {
+  const confirmed = row.confirmed === true;
   const { data, error } = await db
-    .from("estimate_revisions").insert(row).select("*").single();
+    .from("estimate_revisions")
+    .insert({
+      ...row,
+      confirmed,
+      confirmed_at: confirmed ? new Date().toISOString() : null,
+      confirmed_by: confirmed ? ((row.created_by as string | null) ?? null) : null,
+    })
+    .select("*").single();
   if (error) {
     // The unique (estimate_id, revision_no) lost a race — someone appended
     // between our read and our write. Same conflict, different detector.

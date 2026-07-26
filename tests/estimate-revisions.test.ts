@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import {
   classifyEdit, diffInputs, overlappingFieldNames, teachableEdits,
 } from "../lib/estimates/classify";
-import { parseRevisionAction } from "../lib/estimates/revisions";
+import { appendRevision, parseRevisionAction } from "../lib/estimates/revisions";
+import { fakeSupabase } from "./fake-supabase";
 import { verifyNumbers } from "../lib/chat/reply";
 
 // ---------------------------------------------------------------------------
@@ -494,4 +495,93 @@ test("a retraction_reason on its own still retracts, and nothing else is inferre
   assert.equal(parseRevisionAction(null, "wrong bunker price"), "retract");
   assert.equal(parseRevisionAction(undefined, ""), null, "an empty body decides nothing");
   assert.equal(parseRevisionAction(undefined, "   "), null, "nor does a blank reason");
+});
+
+// ---------------------------------------------------------------------------
+// appendRevision — the columns a write actually carries
+// ---------------------------------------------------------------------------
+
+const EST = "33333333-3333-4333-8333-333333333333";
+const TENANT_ID = "11111111-1111-4111-8111-111111111111";
+const ACTOR = "44444444-4444-4444-8444-444444444444";
+
+const seeded = () => ({
+  estimates: [{ inputs: { t: { hire: 12_000 } }, outputs: { tce: 11_000 }, engine_version: "e1" }],
+  estimate_revisions: [] as Record<string, unknown>[],
+});
+
+test("a revision posted as confirmed records WHO confirmed it", async () => {
+  // `confirmed_by` was never written on the append path, and the CHECK only
+  // ties `confirmed` to `confirmed_at`, so the insert passed with a confirmed
+  // revision that names no confirmer. It could not be filled afterwards: the
+  // immutability trigger's confirm branch requires `old.confirmed = false`, so
+  // no UPDATE reaches the column, and PATCH short-circuits on
+  // `already_confirmed` without touching the row. The id was in scope on the
+  // same call and simply not passed.
+  const fake = fakeSupabase(seeded());
+  await appendRevision(fake.db, {
+    tenant_id: TENANT_ID,
+    estimate_id: EST,
+    inputs: { t: { hire: 13_500 } },
+    outputs: { tce: 12_000 },
+    created_by: ACTOR,
+    confirmed: true,
+    based_on_revision_no: 0,
+  });
+
+  const inserts = fake.to("estimate_revisions");
+  assert.equal(inserts.length, 2, "revision 0 is seeded from the estimate, then the desk's edit");
+
+  const seed = inserts[0].row as Record<string, unknown>;
+  assert.equal(seed.revision_no, 0);
+  assert.equal(seed.confirmed, false);
+  assert.equal(seed.confirmed_at, null);
+  assert.equal(seed.created_by, null, "revision 0 is what the engine produced, not what a desk typed");
+
+  const edit = inserts[1].row as Record<string, unknown>;
+  assert.equal(edit.confirmed, true);
+  assert.equal(edit.created_by, ACTOR);
+  assert.equal(edit.confirmed_by, ACTOR, "the poster of a confirmed revision IS the confirmer");
+  assert.ok(typeof edit.confirmed_at === "string", "and the stamp travels with the flag");
+});
+
+test("an unconfirmed revision names no confirmer and carries no stamp", async () => {
+  // The CHECK is `confirmed = (confirmed_at is not null)`, so writing either
+  // half alone is a hard 500 on every POST. And a `confirmed_by` on a row that
+  // is not confirmed would be a confirmation that never happened.
+  const fake = fakeSupabase(seeded());
+  await appendRevision(fake.db, {
+    tenant_id: TENANT_ID,
+    estimate_id: EST,
+    inputs: { t: { hire: 13_500 } },
+    outputs: { tce: 12_000 },
+    created_by: ACTOR,
+    based_on_revision_no: 0,
+  });
+
+  const edit = fake.to("estimate_revisions")[1].row as Record<string, unknown>;
+  assert.equal(edit.confirmed, false);
+  assert.equal(edit.confirmed_at, null);
+  assert.equal(edit.confirmed_by, null);
+  assert.equal(edit.created_by, ACTOR, "who made the edit is still recorded");
+});
+
+test("the seed reads only columns `estimates` has", async () => {
+  // A PostgREST select naming a column the table lacks rejects the WHOLE query,
+  // so `graph_version` in this list would have 500'd the first POST for every
+  // estimate — the feature dead on arrival. Nothing but running it catches that
+  // shape, which is why this assertion is on the write rather than the read.
+  const fake = fakeSupabase(seeded());
+  await appendRevision(fake.db, {
+    tenant_id: TENANT_ID,
+    estimate_id: EST,
+    inputs: { t: { hire: 13_500 } },
+    outputs: { tce: 12_000 },
+    based_on_revision_no: 0,
+  });
+
+  const seed = fake.to("estimate_revisions")[0].row as Record<string, unknown>;
+  assert.equal(seed.engine_version, "e1", "carried from the estimate");
+  assert.equal(seed.graph_version, null, "the estimate row does not record one");
+  assert.deepEqual(seed.inputs, { t: { hire: 12_000 } }, "the AI's original, not the desk's edit");
 });

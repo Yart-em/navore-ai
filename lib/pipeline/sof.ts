@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { resolveStampDeskId } from "@/lib/desk/attribute";
 import { getRawObject } from "@/lib/r2";
 import { appendAuditLog } from "@/lib/audit";
+import { hasExplicitOffset, interpretInZone } from "@/lib/engine/laytime/tz";
 import type { SoFEvent } from "@/lib/engine/laytime";
 
 /**
@@ -54,53 +55,61 @@ export type SoFEventWithRegion = z.infer<typeof EventSchema>;
 
 export interface SoFConflict {
   index: number;
-  a: SoFEventWithRegion;
+  a: SoFEventWithRegion | null;
   b: SoFEventWithRegion | null;
-  kind: "missing_in_b" | "time_mismatch" | "type_mismatch";
+  kind: "missing_in_b" | "missing_in_a" | "time_mismatch" | "type_mismatch" | "berth_mismatch";
 }
 
 /**
  * Align two independent reads. An event confirmed by both families is ground
  * truth; everything else goes to the conflict lane with both reads attached.
  *
- * X6.3: alignment is TIME-WINDOW FIRST. The old order (type first, then time)
- * made type_mismatch structurally unreachable — a type disagreement surfaced
- * as two "missing" ghosts and the one-tap lane never saw the actual pair.
- * Now: the nearest unused B event inside the tolerance aligns; same type →
- * confirmed, different type → ONE type_mismatch conflict carrying BOTH reads.
- * Only when no time-aligned partner exists do we look for a same-type partner
- * at any distance (the preserved time_mismatch case).
+ * X6.3: alignment is TIME-WINDOW first, and within the window a SAME-TYPE
+ * partner always wins (a different-type neighbor is only a type_mismatch when
+ * no in-window same-type exists). The greedy any-type-nearest order that
+ * preceded this stole same-type partners from dense berthed→hoses→commenced
+ * sequences and turned agreed events into phantom conflicts — which the claim
+ * lane then silently lost. A is processed in timestamp order for determinism.
+ * A berth_seq disagreement between the reads is a berth_mismatch, never a
+ * confirmation (two physically distinct windows must not merge).
  */
 export function reconcileReads(a: SoFEventWithRegion[], b: SoFEventWithRegion[], toleranceMs = 3600_000): {
   confirmed: SoFEventWithRegion[];
   conflicts: SoFConflict[];
-} {
-  const used = new Set<number>();
+} {  const used = new Set<number>();
   const confirmed: SoFEventWithRegion[] = [];
   const conflicts: SoFConflict[] = [];
-  for (let i = 0; i < a.length; i++) {
-    const ea = a[i];
-    // 1. time-first: nearest unused B event, any type
-    let best = -1;
-    let bestDt = Infinity;
+  const berthClash = (ea: SoFEventWithRegion, eb: SoFEventWithRegion): boolean =>
+    ea.berth_seq != null && eb.berth_seq != null && ea.berth_seq !== eb.berth_seq;
+  const aSorted = [...a].sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+  for (let i = 0; i < aSorted.length; i++) {
+    const ea = aSorted[i];
+    // 1. in-tolerance: SAME TYPE wins over any-type (steal nothing)
+    let bestSame = -1, bestSameDt = Infinity;
+    let bestAny = -1, bestAnyDt = Infinity;
     for (let j = 0; j < b.length; j++) {
       if (used.has(j)) continue;
       const dt = Math.abs(Date.parse(b[j].at) - Date.parse(ea.at));
-      if (dt < bestDt) {
-        bestDt = dt;
-        best = j;
-      }
+      if (dt > toleranceMs) continue;
+      if (b[j].type === ea.type) {
+        if (dt < bestSameDt) { bestSameDt = dt; bestSame = j; }
+      } else if (dt < bestAnyDt) { bestAnyDt = dt; bestAny = j; }
     }
-    if (best >= 0 && bestDt <= toleranceMs) {
-      used.add(best);
-      if (b[best].type === ea.type) {
-        confirmed.push({ ...ea, region: ea.region ?? b[best].region });
+    if (bestSame >= 0) {
+      used.add(bestSame);
+      if (berthClash(ea, b[bestSame])) {
+        conflicts.push({ index: i, a: ea, b: b[bestSame], kind: "berth_mismatch" });
       } else {
-        conflicts.push({ index: i, a: ea, b: b[best], kind: "type_mismatch" });
+        confirmed.push({ ...ea, region: ea.region ?? b[bestSame].region });
       }
       continue;
     }
-    // 2. no time-aligned partner: same-type at any distance → time_mismatch;
+    if (bestAny >= 0) {
+      used.add(bestAny);
+      conflicts.push({ index: i, a: ea, b: b[bestAny], kind: berthClash(ea, b[bestAny]) ? "berth_mismatch" : "type_mismatch" });
+      continue;
+    }
+    // 2. no in-window partner: same-type at any distance → time_mismatch;
     //    otherwise truly missing in B.
     let sameType = -1;
     let sameDt = Infinity;
@@ -119,11 +128,28 @@ export function reconcileReads(a: SoFEventWithRegion[], b: SoFEventWithRegion[],
       conflicts.push({ index: i, a: ea, b: null, kind: "missing_in_b" });
     }
   }
+  // B-only leftovers are missing in A — with the B read in ITS slot, not
+  // inverted into A's (provenance is the whole point of the conflict lane).
   b.forEach((e, j) => {
-    if (!used.has(j)) conflicts.push({ index: -1, a: e, b: null, kind: "missing_in_b" });
+    if (!used.has(j)) conflicts.push({ index: -1, a: null, b: e, kind: "missing_in_a" });
   });
   confirmed.sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
   return { confirmed, conflicts };
+}
+
+/**
+ * X6.4 → X7.1: printed wall-clock times become INSTANTS. SoF times are zone-
+ * less by nature ("as printed"), and Date.parse(zone-less) is server-local —
+ * money that depends on the deployment machine. When the read captured a
+ * tz_name, zone-less event times are interpreted in that zone and returned as
+ * offset-bearing ISO instants. Explicit offsets pass through untouched.
+ */
+export function localizeSofEvents(events: SoFEventWithRegion[], tzName: string | null): SoFEventWithRegion[] {
+  if (!tzName) return events;
+  return events.map((e) => {
+    if (!e.at || hasExplicitOffset(e.at)) return e;
+    return { ...e, at: new Date(interpretInZone(e.at, tzName)).toISOString() };
+  });
 }
 
 const ENGINE_EVENT_TYPES = new Set([
@@ -269,7 +295,10 @@ export async function parseSofDocument(
   const mime = raw.mime ?? raw.content_type ?? "image/jpeg";
 
   const [ra, rb] = await Promise.all([readSofImage(modelA, b64, mime), readSofImage(modelB, b64, mime)]);
-  const { confirmed, conflicts } = reconcileReads(ra.data.events, rb.data.events);
+  const { confirmed: confirmedRaw, conflicts } = reconcileReads(ra.data.events, rb.data.events);
+  const tzName = ra.data.tz_name ?? rb.data.tz_name ?? null;
+  // X6.4: confirmed events are localized to instants when the zone was read
+  const confirmed = localizeSofEvents(confirmedRaw, tzName);
 
   const db = supabaseAdmin();
   const { data: doc, error } = await db
@@ -298,7 +327,7 @@ export async function parseSofDocument(
     vessel_name: ra.data.vessel_name ?? rb.data.vessel_name,
     port: ra.data.port ?? rb.data.port,
     cargo_qty_mt: ra.data.cargo_qty_mt ?? rb.data.cargo_qty_mt,
-    tz_name: ra.data.tz_name ?? rb.data.tz_name ?? null,
+    tz_name: tzName,
     reads: { a: ra.modelId, b: rb.modelId },
   };
 }

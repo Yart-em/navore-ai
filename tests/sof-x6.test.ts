@@ -95,7 +95,7 @@ test("X6.3 pin: a same-time type disagreement is ONE type_mismatch carrying BOTH
   assert.equal(confirmed.length, 0);
   assert.equal(conflicts.length, 1, "one conflict, not a ghost pair");
   assert.equal(conflicts[0].kind, "type_mismatch");
-  assert.equal(conflicts[0].a.type, "berthed");
+  assert.equal(conflicts[0].a!.type, "berthed");
   assert.equal(conflicts[0].b!.type, "commenced", "the disagreeing read rides along for the one-tap lane");
 });
 
@@ -116,4 +116,54 @@ test("X6.4: tz_name parses and rides the read (feeds X7.1's port-local calendars
   assert.equal(r.tz_name, "Asia/Singapore");
   const noTz = SoFRead.parse({ events: [], vessel_name: null, port: null, cargo_qty_mt: null, tz_name: null, notes: null });
   assert.equal(noTz.tz_name, null, "unstated zone stays null — X7.1 rejects guessing");
+});
+
+test("X6.3 steal-proof: dense adjacent sequences keep their same-type partners (agreement is not a phantom conflict)", () => {
+  // Both models AGREE on the sequence with ±30min jitter crossing adjacent
+  // events — greedy any-type-nearest stole partners here; same-type-in-window
+  // must always win.
+  const a = [
+    ev("2026-07-20T10:00:00Z", "berthed"),
+    ev("2026-07-20T10:30:00Z", "hoses_connected"),
+    ev("2026-07-20T11:00:00Z", "commenced"),
+  ];
+  const b = [
+    ev("2026-07-20T10:05:00Z", "berthed"),
+    ev("2026-07-20T10:35:00Z", "hoses_connected"),
+    ev("2026-07-20T11:05:00Z", "commenced"),
+  ];
+  const { confirmed, conflicts } = reconcileReads(a, b);
+  assert.equal(confirmed.length, 3, `all three agreed events confirm, got ${conflicts.map((c) => c.kind).join(",")}`);
+  assert.equal(conflicts.length, 0);
+});
+
+test("X6.3: a B-only event is missing_in_a with the B read in the B slot (provenance is not inverted)", () => {
+  const a = [ev("2026-07-20T08:00:00Z", "nor_tendered")];
+  const b = [ev("2026-07-20T08:10:00Z", "nor_tendered"), ev("2026-07-20T10:00:00Z", "commenced")];
+  const { conflicts } = reconcileReads(a, b);
+  const leftover = conflicts.find((c) => c.kind === "missing_in_a")!;
+  assert.ok(leftover, "a B-only event reports as missing_in_a");
+  assert.equal(leftover.a, null);
+  assert.equal(leftover.b!.type, "commenced");
+});
+
+test("X6.2: a berth_seq disagreement is a berth_mismatch, never a confirmation (two windows must not merge)", () => {
+  const a = [ev("2026-07-20T10:00:00Z", "berthed", { berth_seq: 1 })];
+  const b = [ev("2026-07-20T10:05:00Z", "berthed", { berth_seq: 2 })];
+  const { confirmed, conflicts } = reconcileReads(a, b);
+  assert.equal(confirmed.length, 0);
+  assert.equal(conflicts[0].kind, "berth_mismatch");
+});
+
+test("X6.4: zone-less printed times localize to offset-bearing instants; explicit offsets pass through", () => {
+  const { localizeSofEvents } = require("../lib/pipeline/sof") as typeof import("../lib/pipeline/sof");
+  const [zoned, passthrough] = localizeSofEvents(
+    [
+      ev("2026-07-17T20:00:00", "commenced"),
+      ev("2026-07-17T20:00:00Z", "berthed"),
+    ],
+    "Asia/Singapore",
+  );
+  assert.equal(zoned.at, "2026-07-17T12:00:00.000Z", "printed 20:00 SGT becomes 12:00Z — never server-local");
+  assert.equal(passthrough.at, "2026-07-17T20:00:00Z", "explicit offsets are untouched");
 });

@@ -13,10 +13,12 @@ export type Region = number[];
  */
 export type SoFEventRegion = SoFEventWithRegion;
 
-/** The types laytime-v1 computes on (the rest ride along, loudly). */
+/** The types laytime-v1 computes on (the rest ride along, loudly). docs_onboard
+ *  is deliberately NOT here: the engine never reads it, so it belongs with the
+ *  types that get the "shown, not deducted" audit callout. */
 const ENGINE_COMPUTABLE_TYPES = new Set<string>([
   "nor_tendered", "berthed", "commenced", "completed",
-  "interruption_start", "interruption_end", "docs_onboard",
+  "interruption_start", "interruption_end",
 ]);
 
 /**

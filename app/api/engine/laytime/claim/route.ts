@@ -16,6 +16,8 @@ const Terms = z.object({
   form: z.enum(["gencon", "synacomex"]),
   basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc", "shex_eiu", "shex_uu"]),
   port_tz: z.string().optional(), // X7.1: IANA zone; resolved from the port when omitted
+  port_country: z.string().length(2).optional(), // holidays lane (was silently stripped)
+  custom_holidays: z.array(z.string()).optional(),
   rate_mt_day: z.number().positive(),
   turn_time_hours: z.number().nonnegative(),
   nor_tendered_at: z.string(),
@@ -32,7 +34,14 @@ const Body = z.object({
   document_id: z.string().uuid().optional(),
   events: z.array(z.object({
     at: z.string(),
-    type: z.enum(["nor_tendered", "berthed", "commenced", "completed", "interruption_start", "interruption_end", "docs_onboard"]),
+    type: z.enum([
+      "nor_tendered", "berthed", "commenced", "completed",
+      "interruption_start", "interruption_end", "docs_onboard",
+      "shifting", "anchored", "anchor_aweigh", "pilot_on", "pilot_off",
+      "hoses_connected", "hoses_disconnected", "draft_survey",
+      "awaiting_cargo", "awaiting_documents", "awaiting_berth",
+      "rain_stop", "other",
+    ]),
     note: z.string().nullable().optional(),
     region: z.array(z.number()).length(4).nullable().optional(),
     berth_seq: z.number().nullable().optional(),
@@ -68,18 +77,21 @@ export async function POST(req: NextRequest) {
     let vessel = b.vessel ?? null;
     let port = b.port ?? null;
     let cargo = b.cargo_qty_mt ?? null;
+    let claimConflicts: import("@/lib/pipeline/sof").SoFConflict[] = [];
 
     if (b.document_id) {
       const db = supabaseAdmin();
       const { data: doc, error } = await db.from("sof_documents").select("ocr_reads").eq("id", b.document_id).single();
       if (error || !doc) return NextResponse.json({ error: "sof document not found" }, { status: 404 });
       const reads = doc.ocr_reads as { a?: { events?: SoFEventWithRegion[] }; b?: { events?: SoFEventWithRegion[] } };
-      const { confirmed } = reconcileReads(reads.a?.events ?? [], reads.b?.events ?? []);
+      const { confirmed, conflicts } = reconcileReads(reads.a?.events ?? [], reads.b?.events ?? []);
       events = confirmed;
+      claimConflicts = conflicts;
     } else if (b.events?.length) {
       events = b.events.map((e) => ({ ...e, note: e.note ?? null, region: e.region ?? null, berth_seq: e.berth_seq ?? null }));
     }
     if (!events.length) return NextResponse.json({ error: "no events to build a claim from" }, { status: 400 });
+    if (!cargo) return NextResponse.json({ error: "cargo_qty_mt required" }, { status: 400 }); // before any engine call — the 422 was unreachable
 
     // weather corroboration for WWD terms, when the port resolves
     const weather: { interruption: string; records: Awaited<ReturnType<typeof fetchWeatherRecords>> }[] = [];
@@ -108,8 +120,18 @@ export async function POST(req: NextRequest) {
       portTz = (portRow?.tz_name as string | null) ?? null;
     }
 
-    const claim = assembleClaim({ ...b.terms, port_tz: b.terms.port_tz ?? portTz ?? undefined }, cargo ?? 0, events, { vessel, port }, weather);
-    if (!cargo) return NextResponse.json({ error: "cargo_qty_mt required" }, { status: 400 });
+    const claim = assembleClaim({ ...b.terms, port_tz: b.terms.port_tz ?? portTz ?? undefined }, cargo, events, { vessel, port }, weather);
+    // X6.3 honesty: reconciliation conflicts ride the claim — a disputed
+    // document must never read as a clean one (the disputed lines in a claim
+    // are exactly the exotic ones)
+    if (b.document_id && claimConflicts.length > 0) {
+      (claim as unknown as Record<string, unknown>).conflicts_summary = {
+        n: claimConflicts.length,
+        kinds: [...new Set(claimConflicts.map((c) => c.kind))],
+        note: "built from the CONFIRMED events; unresolved disagreements are listed, never silently discarded",
+        conflicts: claimConflicts,
+      };
+    }
 
     // F11: every claim persists its calc + audit trail (the claim IS the claim)
     try {
@@ -128,8 +150,10 @@ export async function POST(req: NextRequest) {
         .select("id")
         .single();
       if (fixtureRow?.id) (claim as unknown as Record<string, unknown>).calc_id = fixtureRow.id;
-    } catch {
-      /* persistence is logged, never load-bearing for the claim itself */
+    } catch (persistErr) {
+      // persistence is not load-bearing for the claim itself — but a silent
+      // failure is a lie ("logged" was a comment, not a log line)
+      console.error(`[laytime:claim] PERSIST FAILED tenant=${b.tenant_id} doc=${b.document_id ?? "n/a"}:`, persistErr);
     }
 
     if (b.format === "pdf") {

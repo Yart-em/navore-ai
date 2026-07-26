@@ -178,7 +178,13 @@ export async function PATCH(req: NextRequest) {
       { status: 400 },
     );
   }
-  const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : null;
+  // A BLANK REASON IS NO REASON. `.trim()` on "   " yields "", which is a
+  // string, so the ternary kept it and `reason ?? …` below then preserved the
+  // empty string instead of falling back — the audit entry recorded a P&C claim
+  // with its reason field blanked. `||` is correct here precisely because "" is
+  // the value being rejected.
+  const reason =
+    (typeof body.reason === "string" ? body.reason.trim().slice(0, 500) : "") || null;
 
   try {
     // NOT a 401 when the actor cannot be named. The caller already passed
@@ -192,29 +198,46 @@ export async function PATCH(req: NextRequest) {
     const actor = await resolveActor(auth.db, auth.tenantId);
     const actorId = actor.authId;
 
-    const { data, error } = await auth.db
-      .from("chat_threads")
-      .update({
-        private: true,
-        private_set_at: new Date().toISOString(),
-        private_reason: reason,
-      })
-      .eq("id", threadId).eq("tenant_id", auth.tenantId).eq("private", false)
-      .select("id, kind, private, private_set_at, linked_refs")
-      .maybeSingle();
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    // READ FIRST, SO AN ALREADY-PRIVATE THREAD STILL CASCADES.
+    //
+    // This used to be an `.eq("private", false)` update that returned early on
+    // zero rows, which put the cascade loop below out of reach for any thread
+    // already marked — while this handler's own note tells the desk "anything
+    // linked later inherits nothing automatically, so mark it again after
+    // linking". Following that instruction did nothing at all: no row marked,
+    // no warning, and a desk believing a contractual P&C obligation was honoured
+    // because the API answered 200.
+    //
+    // The thread flag is one-way and idempotent; the CASCADE is the part that
+    // has to be re-runnable, because `linked_refs` grows after the flag is set.
+    const { data: existing, error: readErr } = await auth.db
+      .from("chat_threads").select("id, kind, private, private_set_at, linked_refs")
+      .eq("id", threadId).eq("tenant_id", auth.tenantId).maybeSingle();
+    if (readErr) return NextResponse.json({ error: readErr.message }, { status: 500 });
+    if (!existing) {
+      // Tenant-scoped, so this is a real 404 and not an existence oracle.
+      return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
+    }
 
-    if (!data) {
-      // Either it does not exist for this tenant, or it is already private.
-      // Idempotent on the second, 404 on the first — and the two are told apart
-      // without an existence oracle, because both queries are tenant-scoped.
-      const { data: existing } = await auth.db
-        .from("chat_threads").select("id, private")
-        .eq("id", threadId).eq("tenant_id", auth.tenantId).maybeSingle();
-      if (!existing) {
-        return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
-      }
-      return NextResponse.json({ status: "already private", thread_id: threadId });
+    const alreadyPrivate = existing.private === true;
+    let data = existing;
+    if (!alreadyPrivate) {
+      const { data: updated, error } = await auth.db
+        .from("chat_threads")
+        .update({
+          private: true,
+          private_set_at: new Date().toISOString(),
+          private_reason: reason,
+        })
+        .eq("id", threadId).eq("tenant_id", auth.tenantId).eq("private", false)
+        .select("id, kind, private, private_set_at, linked_refs")
+        .maybeSingle();
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      // Zero rows means a concurrent PATCH won the race and set it first. That
+      // is the same outcome this request wanted, so it is not a failure — the
+      // cascade below still runs, which is the half that is not idempotent by
+      // virtue of the flag alone.
+      if (updated) data = updated;
     }
 
     // Delegate each linked deal row through the SAME audited path
@@ -236,6 +259,8 @@ export async function PATCH(req: NextRequest) {
     const REF_TABLES = PRIVATE_CASCADE;
     const cascaded: string[] = [];
     const cascadeWarnings: string[] = [];
+    /** Rows whose contribution had already left. Withheld from here, not recalled. */
+    const releasedBefore: string[] = [];
     for (const [key, table] of REF_TABLES) {
       const id = linked[key];
       if (typeof id !== "string") continue;
@@ -261,6 +286,31 @@ export async function PATCH(req: NextRequest) {
         continue;
       }
       cascaded.push(`${table}:${id}`);
+
+      // `already_released`, because the OTHER half of this action records it and
+      // a dispute reads both halves together. `market_contributions` is
+      // service-role only (0033), so the flag cannot be derived client-side —
+      // and a query like `where (tool_call->>'already_released')::boolean =
+      // false` returns SQL NULL for a row that omits the key, which silently
+      // drops every thread-cascaded claim from exactly the question the entry
+      // exists to answer. Two entry shapes for one act is the same defect as two
+      // writers for one column.
+      //
+      // It is also the honest answer to the desk: a row whose contribution has
+      // already left is withheld from here on, but the past is not recallable.
+      let alreadyReleased: boolean | null = null;
+      try {
+        const { data: released } = await supabaseAdmin()
+          .from("market_contributions").select("id")
+          .eq("source_table", table).eq("source_id", id).eq("is_released", true).limit(1);
+        alreadyReleased = Boolean(released && released.length > 0);
+      } catch {
+        // Unknown is recorded as unknown. Writing `false` here would assert
+        // nothing had released, which is the one claim this must never fake.
+        cascadeWarnings.push(`${table} ${id}: could not check whether it had already released`);
+      }
+      if (alreadyReleased) releasedBefore.push(`${table}:${id}`);
+
       try {
         await appendAuditLog(supabaseAdmin(), "market:private_flag", {
           tenant_id: auth.tenantId,
@@ -275,8 +325,16 @@ export async function PATCH(req: NextRequest) {
           source_table: table,
           source_id: id,
           private: true,
-          reason: reason ?? `cascaded from thread ${threadId}`,
+          // The DESK'S reason, or null — the same field with the same meaning as
+          // the sibling entry. It used to substitute "cascaded from thread …",
+          // which is not a reason and made a null (the desk gave none) and a
+          // synthetic string (the desk gave none, via this route) indis-
+          // tinguishable in the record. The provenance it was smuggling belongs
+          // in its own field, below.
+          reason,
+          already_released: alreadyReleased,
           via: "chat_thread",
+          via_thread_id: threadId,
         });
       } catch {
         cascadeWarnings.push(`${table} ${id} was marked private but the audit entry failed`);
@@ -285,10 +343,18 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({
       status: "private",
+      // The flag was already set before this request; the CASCADE still ran.
+      // Saying so matters, because a desk re-marking after linking a fixture
+      // needs to distinguish "nothing to do" from "the new row is now covered".
+      already_private: alreadyPrivate,
       thread: data,
       // Named, not implied: the desk should be able to see what its one lever
       // actually reached.
       cascaded_to: cascaded,
+      // Withheld from here on, NOT recalled. The same field the row-level route
+      // returns, for the same reason: an unqualified "private" would overstate
+      // what the flag achieved.
+      already_released: releasedBefore,
       ...(cascadeWarnings.length > 0 || actor.reason
         ? { warnings: [...cascadeWarnings, ...(actor.reason ? [actor.reason] : [])] }
         : {}),
@@ -302,7 +368,12 @@ export async function PATCH(req: NextRequest) {
         "is not fully covered — mark those directly." +
         (cascaded.length === 0
           ? " This thread has no linked deal rows yet, and anything linked later inherits " +
-            "nothing automatically — mark it again after linking."
+            "nothing automatically — PATCH it again after linking, which re-runs the " +
+            "cascade over whatever `linked_refs` holds by then."
+          : "") +
+        (releasedBefore.length > 0
+          ? ` ${releasedBefore.length} of these had already contributed a released row — ` +
+            "those are withheld from here on, but what other firms already hold cannot be recalled."
           : ""),
     });
   } catch (e) {
