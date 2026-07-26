@@ -17,7 +17,14 @@ export const maxDuration = 60;
 async function runAll() {
   const stats = await runSignalsFit();
   // feed snapshots (dated, sourced — a stance says "as of <date>")
-  const feeds = [...(await cellTrendFeeds()), ...(await insuranceTrendFeeds()), ...(await cargoTonnageFeeds())];
+  const { pressureFeeds, negoLeadFeeds } = await import("@/lib/signals/market-plane-feeds");
+  const feeds = [
+    ...(await cellTrendFeeds()),
+    ...(await insuranceTrendFeeds()),
+    ...(await cargoTonnageFeeds()),
+    ...(await pressureFeeds()),   // X4.3: per-lane, market-wide counts
+    ...(await negoLeadFeeds()),   // X4.2: the forward signal the 3h embargo buys
+  ];
   const { feeds: oil, errors: oilErrors } = await oilFeeds();
   for (const o of oil) {
     feeds.push({

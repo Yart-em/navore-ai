@@ -1,20 +1,29 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { resolveRegion } from "@/lib/market-cells";
-import { partialPool, DEFAULT_POOL, type RateObservation, type PooledEstimate } from "@/lib/engine/signals/model";
+import { partialPool, DEFAULT_POOL, timeDecayWeight, type RateObservation, type PooledEstimate } from "@/lib/engine/signals/model";
 
 /**
- * Sensitivity fit worker (SOW F7): the monthly partial-pool fit per market
- * cell, from the firm's own ledger. Fixtures are ground truth (concluded
- * deals); quotes are evidence (weight 0.5). A cell below the fitted-n floor
- * inherits the basin and says so — no fabricated levels anywhere.
+ * Sensitivity fit worker (SOW F7, Market-Execution X4.1): the partial-pool
+ * fit per market cell, from the firm's own ledger. Fixtures are ground truth
+ * (concluded deals); quotes are evidence (weight 0.5). A cell below the
+ * fitted-n floor inherits the basin and says so — no fabricated levels.
+ *
+ * v0.2: TIME-WEIGHTED pooling. Each observation's weight is multiplied by
+ * exp(−ln2·age/τ) with τ per cell from effective_half_life_hours — the SQL
+ * function is THE definition (war-risk events shrink τ), read via rpc, never
+ * re-implemented here. A 90-day-old fixture no longer weighs the same as
+ * yesterday's. Runs weekly (was monthly) plus event-triggered (≥3 released
+ * fixtures in a lane — the release worker calls in directly).
  *
  * Pure in spirit: observation-building is exported and unit-tested without
  * the DB; the worker only gathers and persists.
  */
 
-export const SIGNALS_FIT_VERSION = "signals-fit-v0.1";
+export const SIGNALS_FIT_VERSION = "signals-fit-v0.2";
 const QUOTE_WEIGHT = 0.5;
+/** Matches the coalesce(...,96) default the views use when a cell has no row. */
+const DEFAULT_TAU_HOURS = 96;
 
 export interface FixtureRow {
   rate: { value?: number | null; unit?: string | null; currency?: string | null } | null;
@@ -67,12 +76,13 @@ export interface FitStats {
   cells_fitted: number;
   cells_basin_basis: number;
   cells_below_floor: number;
+  trigger: string;
   errors: string[];
 }
 
-export async function runSignalsFit(): Promise<FitStats> {
+export async function runSignalsFit(trigger: "scheduled" | "event" = "scheduled", triggerLanes: string[] = []): Promise<FitStats> {
   const db = supabaseAdmin();
-  const stats: FitStats = { fixtures_seen: 0, quotes_seen: 0, observations: 0, cells_fitted: 0, cells_basin_basis: 0, cells_below_floor: 0, errors: [] };
+  const stats: FitStats = { fixtures_seen: 0, quotes_seen: 0, observations: 0, cells_fitted: 0, cells_basin_basis: 0, cells_below_floor: 0, trigger: trigger === "event" ? `event (${triggerLanes.length} lanes hot)` : "scheduled", errors: [] };
 
   // lane → market cell map (from the 0009 view)
   const { data: lanes, error: laneErr } = await db.from("market_cell_lanes").select("market_cell_id, vessel_class, load_region, disch_region");
@@ -137,6 +147,28 @@ export async function runSignalsFit(): Promise<FitStats> {
     }
   }
   stats.observations = observations.length;
+
+  // X4.1: τ per cell from effective_half_life_hours — THE definition lives in
+  // SQL (war-risk events shrink τ); read via rpc, never re-implemented. A cell
+  // without a row falls back to the same 96h the views coalesce to.
+  const now = new Date();
+  const tauByCellId = new Map<string, number>();
+  const obsCellIds = [...new Set(observations.map((o) => o.cell_id))];
+  await Promise.all(
+    obsCellIds.map(async (cellId) => {
+      const { data, error } = await db.rpc("effective_half_life_hours", { p_market_cell_id: Number(cellId) });
+      if (error) {
+        stats.errors.push(`tau rpc cell ${cellId}: ${error.message} (fell back to ${DEFAULT_TAU_HOURS}h)`);
+        tauByCellId.set(cellId, DEFAULT_TAU_HOURS);
+      } else {
+        const tau = Number(data);
+        tauByCellId.set(cellId, Number.isFinite(tau) && tau > 0 ? tau : DEFAULT_TAU_HOURS);
+      }
+    }),
+  );
+  for (const o of observations) {
+    o.weight = (o.weight ?? 1) * timeDecayWeight(o.at, now, tauByCellId.get(o.cell_id) ?? DEFAULT_TAU_HOURS);
+  }
 
   // fit each seeded cell (and any cell that gained observations)
   const cellIds = new Set([...laneMap.values().map((m) => m.cellId), ...observations.map((o) => o.cell_id)]);

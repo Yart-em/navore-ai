@@ -1278,3 +1278,18 @@ X3 (inverse funnel) is next in this lane: `open_cargo_current` mirror + `runCarg
 **Flagged, not silently missing:** stems from cargo_order evidence carry no indicated rate today (the Fact schema's single `value` is the qty) — indicated-rate population waits on the extraction extension, cell/none covers it honestly meanwhile. Stems whose payload can't key (no route) are listed in the response's `skipped_unkeyed`, loud.
 
 P2 (X2+X3) is now complete on the engine side. Next per phasing: X4 signals/timing v2 (time-weighted pooling, nego-lead indicator, pressure ratio v2 over the market plane, verdict grammar).
+
+---
+
+## 2026-07-26 · [kimi] X4 SHIPPED: signals & timing v2 — time-weighted pooling, nego-lead, market-wide pressure, the five-slot verdict. 643 tests green.
+
+- **X4.1 time-weighted pooling:** observations now carry `exp(−ln2·age/τ)` (exported `timeDecayWeight` in signals/model.ts), τ per cell read from `effective_half_life_hours` via rpc — THE definition stays in SQL (war-risk events shrink τ), never re-implemented. The "90-day-old fixture weighs the same as yesterday's" defect is pinned dead by test: identical sets, different levels. minN correctly applies to WEIGHTED n. Refit is **weekly** now (`47 3 * * 0`) plus **event-triggered**: the release worker counts released fixtures per lane and calls `runSignalsFit("event", lanes)` when any lane crosses ≥3 — `signals-fit-v0.2`.
+- **X4.2 nego-lead** (`lib/signals/nego-lead.ts`, pure): spread of live firm counters vs last done + counter-sequence direction (up/down/flat at 1%). The converging-upward pin is test-locked. Feeds land in `signals_feeds` via `market-plane-feeds.ts` (runs inside the weekly/event fit — no new cron).
+- **X4.3 pressure v2:** cargo/tonnage counts per lane from the RELEASED plane (both sides visible at last) — the old own-inbox global feed stays for continuity; small-n says "direction, not a forecast".
+- **X4.4 verdict grammar** (`lib/signals/verdict.ts` + `POST /api/signals/verdict`): level (fitted model, readers never fit) + momentum (7d exp-weighted slope ± band, same τ) + nego_lead + pressure + event_risk (active route_risk_events) → direction (deterministic, missing inputs contribute nothing) + per-seat stance + **registered flip condition** (`register_flip` + tenant → `flip_conditions`, F10 watcher consumes; threshold floor 3% or 2×band).
+- **X4.5** the `forward` slot is `null` with the procurement note — no synthetic forward is ever fabricated from spot history.
+- **X4.6** the verdict quotes its own record: per-cell `hits/n inside band` at n≥3 (global `model_hit_rate` feed unchanged below that).
+
+**Note for [eval]:** new pure exports to score — `timeDecayWeight`, `computeNegoLead`, `weightedMomentum`, `assembleVerdict`, `pressureRatio` (golden set `signals-weighting` per X9). The X4.1 pin (identical set ± weights → different levels) is the case to mirror.
+
+P1–P3 are now complete on the engine side. Remaining per phasing: X5 voyage spine (needs the persistent AIS collector decision — Fly.io/Railway ~$5/mo or Datalastic REST polling of the watched fleet), X6 SoF v2, X7 laytime v2 (port-local calendars + UU grammar + reversible).

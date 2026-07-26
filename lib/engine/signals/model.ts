@@ -19,9 +19,24 @@ export interface RateObservation {
   basin_id: string;
   /** Fixture rate, $/mt. */
   rate: number;
-  /** ISO date — callers sort/weight upstream; v0 treats observations equally. */
+  /** ISO date — the fit weights by recency from this (X4.1). */
   at: string;
   weight?: number;
+}
+
+/**
+ * X4.1: time-weighted pooling — weight = exp(−ln2 · age / τ), the same
+ * half-life semantics the SQL decayed_score uses, with τ per cell from
+ * effective_half_life_hours (war-risk events shrink τ — fresh data dominates
+ * exactly when the market is moving). The audited defect this kills:
+ * "a 90-day-old fixture weighs the same as yesterday's".
+ * Pure, exported — the eval harness scores THIS, never a copy.
+ */
+export function timeDecayWeight(at: string, now: Date, halfLifeHours: number): number {
+  const ageH = (now.getTime() - Date.parse(at)) / 3_600_000;
+  if (!Number.isFinite(ageH) || ageH < 0) return 1; // future-dated or unparsable: full weight, never negative
+  if (!(halfLifeHours > 0)) return 1;
+  return Math.exp(-Math.LN2 * (ageH / halfLifeHours));
 }
 
 export interface PoolParams {

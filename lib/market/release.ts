@@ -16,6 +16,8 @@ import {
 } from "@/lib/market/identity";
 import { assertNoContributorFields } from "@/lib/market/contributor";
 import { encryptAccountName, decryptAccountName } from "@/lib/market/account-crypto";
+import { resolveRegion } from "@/lib/market-cells";
+import { runSignalsFit } from "@/lib/pipeline/signals-fit";
 
 /**
  * The release worker (Market-Execution-SOW X1.1, cron :13 — :07 is taken by
@@ -194,6 +196,16 @@ export function nextSubsStatus(current: string | null, incoming: string | null):
 export async function runReleaseWorker(): Promise<ReleaseStats> {
   const db = supabaseAdmin();
   const now = new Date();
+  /** X4.1: released fixtures per lane this run — the event trigger for refits. */
+  const laneReleased = new Map<string, number>();
+  const countLane = (vesselClass: unknown, load: unknown, disch: unknown) => {
+    const cls = typeof vesselClass === "string" && vesselClass ? vesselClass.toLowerCase() : null;
+    const lr = resolveRegion(typeof load === "string" ? load : null);
+    const dr = resolveRegion(typeof disch === "string" ? disch : null);
+    if (!cls || !lr || !dr) return;
+    const k = `${cls}|${lr}|${dr}`;
+    laneReleased.set(k, (laneReleased.get(k) ?? 0) + 1);
+  };
   const stats: ReleaseStats = {
     evidence_scanned: 0, fixtures_scanned: 0, rounds_scanned: 0,
     rows_written: { market_tonnage: 0, market_cargoes: 0, market_negos: 0, market_fixtures: 0 },
@@ -404,7 +416,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
         }
         continue;
       }
-      await contribute("market_fixtures", "fixture", mapped.key, mapped.fields, {
+      const rowId = await contribute("market_fixtures", "fixture", mapped.key, mapped.fields, {
         table: "fixtures",
         id: f.id,
         tenantId: f.tenant_id,
@@ -412,6 +424,10 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
         extractorVersion: f.detector_version,
         modelId: f.model_id,
       }, { claim: mapped.claim, sanctionsFlag: vessel?.sanctions_status === "flagged" });
+      // X4.1: a fixture released at write time counts toward the lane's refit trigger.
+      if (rowId && now.getTime() >= releaseAt("fixture", eventTime).getTime()) {
+        countLane(mapped.fields.vessel_class, mapped.fields.load_port, mapped.fields.disch_port);
+      }
     }
   }
 
@@ -495,13 +511,27 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
 
   // ── Phase B: flip due rows (P&C re-check at flip time, X8.2) ──
   for (const table of MARKET_TABLES) {
-    const { data: pending } = await db
-      .from(table)
-      .select("id")
-      .eq("is_released", false)
-      .lte("release_at", now.toISOString())
-      .limit(EVIDENCE_BATCH);
-    const pendingIds = (pending ?? []).map((r) => r.id as string);
+    // literal select strings (supabase types parse them); lane fields only on fixtures
+    const pendingRows = (
+      table === "market_fixtures"
+        ? (
+            await db
+              .from(table)
+              .select("id, load_port, disch_port, vessel_class")
+              .eq("is_released", false)
+              .lte("release_at", now.toISOString())
+              .limit(EVIDENCE_BATCH)
+          ).data
+        : (
+            await db
+              .from(table)
+              .select("id")
+              .eq("is_released", false)
+              .lte("release_at", now.toISOString())
+              .limit(EVIDENCE_BATCH)
+          ).data
+    ) as { id: string; load_port?: string; disch_port?: string; vessel_class?: string }[] | null;
+    const pendingIds = (pendingRows ?? []).map((r) => r.id);
     if (!pendingIds.length) continue;
 
     const { data: contribs } = await db
@@ -538,7 +568,13 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
         .update({ is_released: true, released_at: releaseBucket(now).toISOString() })
         .eq("id", rowId);
       if (fErr) stats.errors.push(`flip ${table} ${rowId}: ${fErr.message}`);
-      else stats.released++;
+      else {
+        stats.released++;
+        if (table === "market_fixtures") {
+          const row = (pendingRows ?? []).find((r) => r.id === rowId);
+          if (row) countLane(row.vessel_class, row.load_port, row.disch_port);
+        }
+      }
     }
   }
 
@@ -572,5 +608,17 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
   }
 
   await appendAuditLog(db, "worker:release", { stats });
+
+  // X4.1 event-triggered refit: ≥3 released fixtures in a lane this run → the
+  // cell's model is stale NOW, not at the next scheduled fit.
+  const hotLanes = [...laneReleased.entries()].filter(([, n]) => n >= 3).map(([k]) => k);
+  if (hotLanes.length > 0) {
+    try {
+      const fit = await runSignalsFit("event", hotLanes);
+      stats.warnings.push(`event-triggered refit (${hotLanes.join(", ")}): ${fit.cells_fitted} cells, trigger=${fit.trigger}`);
+    } catch (e) {
+      stats.errors.push(`event-triggered refit failed: ${(e as Error).message}`);
+    }
+  }
   return stats;
 }
