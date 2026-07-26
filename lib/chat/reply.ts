@@ -205,7 +205,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /\d{1,3}(?:[ \u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u00b7\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /\d{1,3}(?:[ \u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d[\d,]*(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -355,7 +355,7 @@ const dimensionsOf = (unit: string): Set<string> =>
  * became `18` and was then waved through as a counting word.
  */
 function numKeys(raw: string): string[] {
-  const plain = raw.replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u00b7\u066c'\u2019\u02bc ]/g, "");
+  const plain = raw.replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u066c'\u2019\u02bc ]/g, "");
   const trimmed = plain.includes(".")
     ? plain.replace(/0+$/, "").replace(/\.$/, "")
     : plain;
@@ -393,7 +393,7 @@ function figures(text: string): Figure[] {
     if (/^(?:st|nd|rd|th)\b/i.test(clean.slice(end, end + 4))) continue;
 
     const unit = unitAt(clean, start, end);
-    const plain = m[0].replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u00b7\u066c'\u2019\u02bc ]/g, "");
+    const plain = m[0].replace(/[,\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u200b\u2060\u066c'\u2019\u02bc ]/g, "");
 
     // A four-digit year is a date, not a figure — but ONLY where it is written
     // as one. Skipping the whole 1900-2100 window unconditionally was a hole in

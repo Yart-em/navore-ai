@@ -412,9 +412,19 @@ export async function runTurn(
     // The residual is stated rather than papered over: a retrieval path that
     // renders assistant prose under some OTHER id is not caught here. That is a
     // miss, not a false alarm, and it is the direction to fail in.
-    const assistantIds = new Set(assistantTurns.map((t) => t.id));
+    // Id AND content. The id says which message this claims to be; the
+    // containment check says it really is that message. Retrieval units are
+    // caller-supplied, so an id alone would let a caller subtract ARBITRARY text
+    // from the verifiable context by labelling it with an assistant message id —
+    // erasing real sources and having their figures reported as fabricated.
+    // (It could only ever add flags, never remove them, so it is noise rather
+    // than a way through; it is still not something a caller should control.)
+    const byId = new Map(assistantTurns.map((t) => [t.id, t.content]));
     for (const unit of input.retrieved ?? []) {
-      if (assistantIds.has(unit.id)) selfAuthored.push(unit.text);
+      const content = byId.get(unit.id);
+      if (content !== undefined && content.length > 0 && unit.text.includes(content)) {
+        selfAuthored.push(unit.text);
+      }
     }
 
     const outcome = await generateReply(context.prompt, { selfAuthored });

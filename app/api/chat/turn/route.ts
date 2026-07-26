@@ -131,6 +131,13 @@ export async function POST(req: NextRequest) {
             // number — a distance quoted as a day rate. Computed and stored, it
             // previously reached the desk only as prose inside `warnings`.
             unit_mismatched_numbers: result.reply.unit_mismatched_numbers,
+            // Always true, and it has to REACH the desk to be worth anything.
+            // There is no transport in this process, so whatever the prose says,
+            // nothing has gone out; every outbound passes the human approval
+            // gate in the send path. This replaced a prose detector that was
+            // shieldable, noisy and leaky — and a replacement the caller never
+            // receives is not a replacement.
+            nothing_sent: result.reply.nothing_sent,
           }
         : null,
       assistant_message_id: result.assistant_message_id,
