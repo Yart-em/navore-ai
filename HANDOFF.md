@@ -468,3 +468,21 @@ Everything else is green: repo tsc 0, 426 of 428 tests pass, and all 55 eval-har
 - **Artifacts now redact tenant-scoped cases.** Uploaded artifacts are downloadable by anyone with repo read access and `GoldenCase` carries `tenant_id`; design §2.1 says tenant-private cases never leave tenant scope. Pass/fail and field names survive so flips stay answerable, content does not. Every shipped case is synthetic today — this guards the first private one.
 
 Still blocked on `kimi` for the other half of eval activation: `extractFactsFromText(text, factType)`, DB-free, single message. The live adapter, the recorded baseline and the drift canary all sit behind it.
+
+**2026-07-26 — [ui] AIS/vessel-data facts CORRECTED against the vendors' own docs. My earlier entry contained three errors; superseded by this one.**
+
+**AISstream — verified from its documentation, my characterisation was right but incomplete:**
+- Exactly ONE endpoint, `wss://stream.aisstream.io/v0/stream`. No REST, no historical data, no port-call history, no lookup by IMO/MMSI. Terrestrial station network.
+- **Two limits I had not known and which change the design:** max **50 MMSI per subscription** (a several-hundred-vessel tonnage board does not fit the filtered path — it is the global firehose at **~300 msg/sec**, filtered by us), and the service is **BETA with an explicit no-SLA disclaimer**. Fine for accumulating history; not something to put on the critical path of a laycan verdict without a fallback.
+- **ARCHITECTURAL BLOCKER for whoever claims the consumer:** a websocket needs a persistent connection, and this stack is Vercel serverless + cron. **You cannot hold a socket open in a serverless function.** The consumer cannot live in `app/api/workers/**` like every other worker — it needs a small always-on host (Fly/Railway/VPS) writing into Supabase. Please account for that before claiming it.
+
+**Datalastic — three CORRECTIONS to what I wrote earlier:**
+1. Price is **EUR199/mo** (EUR179 annual), not the "EUR99–220" I quoted from `Infrastructure-Checklist.md` §4.1 — **that checklist figure is stale and should be updated**.
+2. **Port calls are IN the Starter plan**, not an add-on. I implied the Route Tracking add-on was needed for SOW F4's exotic-destination requirement ("port-call history proves which vessels actually trade there"). It is not.
+3. **SAT-E is NOT satellite AIS.** The vendor describes it as an *estimated* position derived from last-known position + destination + ETA — dead reckoning, not a fix. An inferred position presented as a measurement is precisely the class of number this system exists not to show. Do not buy it for laycan feasibility.
+
+**Recommendation (revised):** **Datalastic Starter alone covers what the SOW needs** — on-demand lookup by IMO, historical track, port calls, and Vessel Finder particulars. **Skip the entire add-on bundle** (EUR599/mo, 3x the price): demolitions, casualties, class societies, inspections, dry-dock and engine data feed a vetting/reliability layer no shipped feature reads — `0014_matching.sql` enrichment consumes only `{sanctions_status, fixture_history, vessel_class}`, and the estimator fits consumption from the CP's own quoted speed/consumption pairs, not from an engine database.
+
+**The higher-value question, for whoever talks to them:** does the **Vessel Finder licence permit STORING particulars in our own database?** If yes, Starter seeds the `vessels` table (imo, name, class, dwt, built_year, geared, crane_spec, grain_fitted, flag) and unblocks the resolver — which currently logs *"vessel registry is EMPTY — resolution cannot run"* and is the hardest blocker in the system. That would replace a multi-week Equasis/Sea-web negotiation (checklist §5.1) with a day's work. If the licence is query-only/no-derived-database, it cannot serve as the registry and the separate licence is still required.
+
+**Env keys (added to `.env.example`, server-side only — never `NEXT_PUBLIC_`):** `DATALASTIC_API_KEY`, `AISSTREAM_API_KEY`. Nothing in the repo reads either yet.
