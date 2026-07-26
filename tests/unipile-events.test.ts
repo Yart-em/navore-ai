@@ -62,9 +62,14 @@ test("the status route refuses unknown accounts and never revives a revoked one"
     "utf8",
   );
   // It can DISABLE a mailbox, and its token lives in request logs — so an
-  // account we have never seen must be a no-op, not an insert.
-  assert.match(src, /if \(!account\) return NextResponse\.json\(\{ error: "unknown account" \}, \{ status: 404 \}\)/);
+  // account we have never seen must be a no-op, and never an insert.
   assert.doesNotMatch(src, /\.insert\(/, "a status feed must never create an account");
+  // …and the no-op answers 2xx, not 4xx. Before any mailbox is connected EVERY
+  // delivery is for an unknown account, and vendors disable endpoints that keep
+  // returning errors — a 404 here switches the feed off precisely when it is
+  // about to start mattering.
+  assert.match(src, /reason: "unknown account"/);
+  assert.doesNotMatch(src, /status: 404/, "an untracked account is ignored, not rejected");
   // Disconnect is a deliberate human act; a vendor saying "healthy" does not undo it.
   assert.match(src, /account\.status === "revoked" && ev\.status === "active"/);
   assert.match(src, /status_ignored_revoked/);

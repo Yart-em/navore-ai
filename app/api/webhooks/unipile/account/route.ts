@@ -44,7 +44,23 @@ export async function POST(req: NextRequest) {
     .eq("provider_account_id", ev.accountId)
     .maybeSingle();
   if (readErr) return NextResponse.json({ error: "lookup failed" }, { status: 500 });
-  if (!account) return NextResponse.json({ error: "unknown account" }, { status: 404 });
+  if (!account) {
+    /*
+     * 200, not 404. A status event about an account we do not track is received
+     * and ignored, not malformed — and a webhook receiver's 4xx is a signal to
+     * the vendor that the request was wrong. Unipile disables endpoints that
+     * keep failing, and until a mailbox is connected EVERY delivery here is for
+     * an unknown account, so a 404 would switch the feed off exactly when it is
+     * about to start mattering. Same shape as the tracking endpoint.
+     *
+     * Still no insert: this route may only ever narrow an existing row.
+     */
+    await appendAuditLog(db, "channel_account.status_unknown_account", {
+      provider_account_id: ev.accountId,
+      raw_status: ev.rawStatus,
+    }).catch(() => {});
+    return NextResponse.json({ ok: true, changed: false, reason: "unknown account" });
+  }
 
   if (!ev.status) {
     /*
