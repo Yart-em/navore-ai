@@ -17,7 +17,8 @@ const Event = z.object({
 const Body = z.object({
   terms: z.object({
     form: z.enum(["gencon", "synacomex"]),
-    basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc"]),
+    basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc", "shex_eiu", "shex_uu"]),
+    port_tz: z.string().optional(), // X7.1: IANA zone; required for wall bases, rejected otherwise
     rate_mt_day: z.number().positive(),
     turn_time_hours: z.number().nonnegative(),
     nor_tendered_at: z.string(),

@@ -14,7 +14,8 @@ export const maxDuration = 60;
 
 const Terms = z.object({
   form: z.enum(["gencon", "synacomex"]),
-  basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc"]),
+  basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc", "shex_eiu", "shex_uu"]),
+  port_tz: z.string().optional(), // X7.1: IANA zone; resolved from the port when omitted
   rate_mt_day: z.number().positive(),
   turn_time_hours: z.number().nonnegative(),
   nor_tendered_at: z.string(),
@@ -94,7 +95,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const claim = assembleClaim(b.terms, cargo ?? 0, events, { vessel, port }, weather);
+    // X7.1: the port's local calendar — from the port table (0038) when the
+    // terms don't carry it; a wall basis without any zone is rejected downstream.
+    let portTz: string | null = b.terms.port_tz ?? null;
+    if (!portTz && port) {
+      const { data: portRow } = await supabaseAdmin()
+        .from("ports")
+        .select("tz_name")
+        .or(`unlocode.eq.${port.toUpperCase()},name.ilike.${port.replace(/[%,]/g, "")}`)
+        .limit(1)
+        .maybeSingle();
+      portTz = (portRow?.tz_name as string | null) ?? null;
+    }
+
+    const claim = assembleClaim({ ...b.terms, port_tz: b.terms.port_tz ?? portTz ?? undefined }, cargo ?? 0, events, { vessel, port }, weather);
     if (!cargo) return NextResponse.json({ error: "cargo_qty_mt required" }, { status: 400 });
 
     // F11: every claim persists its calc + audit trail (the claim IS the claim)

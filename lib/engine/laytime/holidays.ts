@@ -41,15 +41,20 @@ function ymd(ms: number): string {
 
 /** Is `dayMs` (a UTC day start) a holiday under the given terms? */
 export function isHoliday(dayMs: number, country?: string, custom?: string[]): boolean {
-  const day = ymd(dayMs);
-  if (custom?.includes(day)) return true;
-  const mmdd = day.slice(5);
+  return isHolidayDate(ymd(dayMs), country, custom);
+}
+
+/** X7.1: holiday check on a LOCAL calendar date ("2026-07-26") — the port-local
+ *  day walk hands dates, not UTC instants. */
+export function isHolidayDate(isoDate: string, country?: string, custom?: string[]): boolean {
+  if (custom?.includes(isoDate)) return true;
+  const mmdd = isoDate.slice(5);
   return country != null && (FIXED[country.toUpperCase()] ?? []).includes(mmdd);
 }
 
 /** Bases that exclude holidays alongside their weekend rule. */
 export function basisExcludesHolidays(basis: string): boolean {
-  return basis === "shex" || basis === "shexfs" || basis === "satpm";
+  return basis === "shex" || basis === "shex_eiu" || basis === "shex_uu" || basis === "shexfs" || basis === "satpm";
 }
 
 export interface HolidayNote {

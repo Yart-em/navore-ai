@@ -27,9 +27,10 @@ export interface ProjectionTerms {
   turn_time_hours?: number | null;
   demurrage_per_day?: number | null;
   despatch_per_day?: number | null;
-  basis?: "shinc" | "shex" | "shexfs" | "satpm" | "fhinc" | null;
+  basis?: "shinc" | "shex" | "shexfs" | "satpm" | "fhinc" | "shex_eiu" | "shex_uu" | null;
   form?: "gencon" | "synacomex" | null;
   once_on_demurrage?: boolean | null;
+  port_tz?: string | null;
 }
 
 export function projectDemurrage(input: {
@@ -64,6 +65,7 @@ export function projectDemurrage(input: {
         demurrage_per_day: input.terms.demurrage_per_day ?? undefined,
         despatch_per_day: input.terms.despatch_per_day ?? undefined,
         once_on_demurrage: input.terms.once_on_demurrage ?? undefined,
+        port_tz: input.terms.port_tz ?? undefined,
       },
       cargo_qty_mt: qty,
       events: [

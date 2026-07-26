@@ -14,12 +14,25 @@ export type CPForm = "gencon" | "synacomex";
 /**
  * Rate basis — which calendar days count against the allowed time.
  *   shinc  — Sundays and holidays included (all calendar days count)
- *   shex   — Saturdays and Sundays excluded
+ *   shex   — Saturdays and Sundays excluded (alias of shex_eiu)
  *   shexfs — Fridays and Saturdays excluded
  *   satpm  — excluded from Saturday 12:00 to Monday 00:00
  *   fhinc  — Fridays and holidays included (all calendar days count)
+ *
+ * X7.2 the UU/EIU axis:
+ *   shex_eiu — excluded EVEN IF USED (the historic shex behavior)
+ *   shex_uu  — unless used: an excluded period COUNTS when the SoF shows work
+ *              in it (commenced/completed or per-period work events, X6).
+ *              Without ANY work evidence in the document the engine throws the
+ *              unsupported-clause error — computing the EIU answer for a UU
+ *              charter silently was the audit's bug; throwing is the fix.
+ *
+ * X7.1: bases with calendar walls (everything except shinc/fhinc) require
+ * `port_tz` — an IANA zone. Weekend/SATPM/holiday walls are computed in PORT
+ * LOCAL time; a UTC guess is the audited ±8–12h boundary error (~$8k/weekend
+ * at $25k/day). Pass "UTC" explicitly for the legacy UTC lane.
  */
-export type RateBasis = "shinc" | "shex" | "shexfs" | "satpm" | "fhinc";
+export type RateBasis = "shinc" | "shex" | "shexfs" | "satpm" | "fhinc" | "shex_eiu" | "shex_uu";
 
 export interface CPTerms {
   form: CPForm;
@@ -48,6 +61,13 @@ export interface CPTerms {
   port_country?: string;
   /** Desk-entered holidays, ISO dates ("2026-04-03") — the movable-feast lane. */
   custom_holidays?: string[];
+  /**
+   * X7.1: the port's IANA timezone ("Asia/Singapore") — required for bases
+   * with calendar walls (shex/shex_eiu/shex_uu/shexfs/satpm); the SoF's
+   * tz_name (X6.4) feeds it. "UTC" is the explicit legacy lane. Timestamps
+   * without a zone are REJECTED as LaytimeError, never guessed.
+   */
+  port_tz?: string;
 }
 
 export type SoFEventType =
@@ -57,7 +77,23 @@ export type SoFEventType =
   | "completed"
   | "interruption_start"
   | "interruption_end"
-  | "docs_onboard";
+  | "docs_onboard"
+  // X6.1: the full SoF document vocabulary flows through the engine's input.
+  // The math computes on the seven above; the rest ride along and are called
+  // out in the claim audit (their deduction grammar lands with X7.2's UU).
+  | "shifting"
+  | "anchored"
+  | "anchor_aweigh"
+  | "pilot_on"
+  | "pilot_off"
+  | "hoses_connected"
+  | "hoses_disconnected"
+  | "draft_survey"
+  | "awaiting_cargo"
+  | "awaiting_documents"
+  | "awaiting_berth"
+  | "rain_stop"
+  | "other";
 
 export interface SoFEvent {
   at: string; // ISO timestamp

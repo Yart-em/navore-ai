@@ -1,6 +1,6 @@
 /** Laytime & demurrage engine — public surface. */
 
-export { computeLaytime } from "./engine";
+export { computeLaytime, computeReversibleLaytime } from "./engine";
 export { LaytimeError } from "./types";
 export type {
   CPForm,

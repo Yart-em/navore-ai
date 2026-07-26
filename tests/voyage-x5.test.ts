@@ -99,7 +99,7 @@ test("deviation: position-check basis carries the claim-vs-AIS detail; dedupe pe
   const ev = deviationEvent({ voyageId: "v-1", vesselName: "MV", basis: "position_check", detail: "claimed GIGIB, AIS shows 450 nm away", referenceId: 42 });
   assert.equal(ev.topic, "deviation");
   assert.ok(ev.eventKey.endsWith(":42"));
-  assert.ok(ev.facts.detail.includes("450 nm"));
+  assert.ok(String(ev.facts.detail).includes("450 nm"));
 });
 
 test("corridorDeviationNm: on-corridor ≈ 0, clearly-off is clearly detected", () => {

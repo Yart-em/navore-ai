@@ -42,7 +42,7 @@ test("SHINC simple: work inside the allowed time earns despatch", () => {
 test("SHEX excludes the weekend from used time", () => {
   const r = computeLaytime({
     ...base,
-    terms: { ...base.terms, basis: "shex" },
+    terms: { ...base.terms, basis: "shex", port_tz: "UTC" },
     events: [
       { at: "2026-07-23T08:00:00Z", type: "nor_tendered" }, // Thursday
       { at: "2026-07-30T08:00:00Z", type: "completed" }, // next Thursday
@@ -57,7 +57,7 @@ test("SHEX excludes the weekend from used time", () => {
 test("SATPM excludes from Saturday noon to Monday midnight", () => {
   const r = computeLaytime({
     ...base,
-    terms: { ...base.terms, basis: "satpm" },
+    terms: { ...base.terms, basis: "satpm", port_tz: "UTC" },
     events: [
       { at: "2026-07-24T08:00:00Z", type: "nor_tendered" }, // Friday
       { at: "2026-07-27T08:00:00Z", type: "completed" }, // Monday
@@ -90,7 +90,7 @@ test("WWD deducts weather interruptions only when the terms say so", () => {
 test("once-on-demurrage: no further weekend deductions after the allowed time is out", () => {
   const r = computeLaytime({
     ...base,
-    terms: { ...base.terms, basis: "shex", once_on_demurrage: true },
+    terms: { ...base.terms, basis: "shex", once_on_demurrage: true, port_tz: "UTC" },
     events: [
       { at: "2026-07-20T08:00:00Z", type: "nor_tendered" }, // Monday
       { at: "2026-07-27T20:00:00Z", type: "completed" }, // next Monday evening

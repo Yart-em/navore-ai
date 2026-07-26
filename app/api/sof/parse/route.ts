@@ -10,7 +10,8 @@ export const maxDuration = 90;
 
 const Terms = z.object({
   form: z.enum(["gencon", "synacomex"]),
-  basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc"]),
+  basis: z.enum(["shinc", "shex", "shexfs", "satpm", "fhinc", "shex_eiu", "shex_uu"]),
+  port_tz: z.string().optional(), // X7.1: IANA zone; the SoF's tz_name fills it when omitted
   rate_mt_day: z.number().positive(),
   turn_time_hours: z.number().nonnegative(),
   nor_tendered_at: z.string(),
@@ -60,7 +61,8 @@ export async function POST(req: NextRequest) {
         // X6.1: types the engine cannot compute on are surfaced, never dropped
         const mapped = toLaytimeEvents(sof.confirmed);
         laytime = computeLaytime({
-          terms: parsed.data.terms,
+          // X6.4 → X7.1: the SoF's read timezone becomes the port-local calendar
+          terms: { ...parsed.data.terms, port_tz: parsed.data.terms.port_tz ?? sof.tz_name ?? undefined },
           cargo_qty_mt: qty,
           events: mapped.events,
         });

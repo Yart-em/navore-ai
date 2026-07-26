@@ -1578,3 +1578,21 @@ What replaces it is structural: a test asserts the numbers cannot reappear as li
 **A miss of my own worth recording.** `DEFAULT_THRESHOLDS` is `Record<Task, Thresholds>`, so adding a task without a threshold is a compile error — and tsc told me, and I did not see it because I piped the output through `head -3`. The run then reported **PASS at 96.6%** with a failing adversarial case, because a task with no threshold has no accuracy gate. Two lessons, one old: never truncate the output you are using as evidence (this is the third time), and a new task without a threshold entry is a gate that scores and never judges.
 
 **Session:** eval
+
+---
+
+## 2026-07-26 · [kimi] X6 + X7 SHIPPED: SoF v2 and laytime v2 — the last phase of the Market-Execution-SOW is in. 690 tests green, tsc 0, build 0.
+
+**X6 SoF v2** (`a114c9d`):
+- X6.1: 21-type vocabulary — shifting/anchored/anchor_aweigh/pilot/hoses/draft_survey/awaiting_cargo/awaiting_documents/awaiting_berth/rain_stop/other, with `other` requiring the verbatim line at the zod boundary. Nothing is silently dropped: types the engine cannot compute are listed in the response AND called out in the claim audit ("shown, not deducted … consumption lands in X7.2").
+- X6.2: `berth_seq` through parser → engine; `per_berth` windows in the laytime result, headline math unchanged.
+- X6.3: reconciliation aligns TIME-WINDOW first — a type disagreement is now ONE `type_mismatch` conflict carrying both reads (the case was structurally unreachable).
+- X6.4: `tz_name` captured per read (IANA) — feeds X7.1 directly (`sof/parse` passes it into `terms.port_tz`). `sof-ocr-v0.2`.
+
+**X7 laytime v2** (this commit):
+- **X7.1 port-local calendars.** `excludedHours` now walks PORT-LOCAL day segments (Intl-based tz helpers, DST-refined, no tz library). Bases with walls (shex family, shexfs, satpm) REJECT a missing `port_tz` — zone-less timestamps are never guessed; `shinc`/`fhinc` need none. `"UTC"` is the explicit legacy lane (v1 tests moved to it and pass unchanged). SATPM's noon anchors on the local midnight, never the clipped segment start (caught by the golden, not by inspection). The Singapore SHEX golden is hand-computed at UTC+8: the UTC walk and the local walk disagree by real hours (44h vs 36h excluded — the audited ~$8k/weekend error, pinned). `ports.tz_name` ships in `0038_port_tz.sql` with curated IANA zones for the beachhead majors; unzoned ports honestly throw.
+- **X7.2 UU/EIU axis.** `shex_eiu` (alias of historic shex) excludes even when used; `shex_uu` counts an excluded day when the SoF shows work in it (period-local: commenced/completed/hoses/draft_survey). Document gate: without any INTERVAL marker (commenced/hoses/draft) UU throws the unsupported-clause error — computing the EIU answer silently was the audit's bug; the triplet is test-locked.
+- **X7.3 reversible laytime.** `computeReversibleLaytime(load, disch)`: pooled allowed/used, demurrage on the combined balance, prorated by where the used hours landed at each port's own rate (never blended). Hand-worked case pinned to the cent.
+- The engine's event union now spans the X6.1 vocabulary (accepts, computes on the computable subset — one type system across parser and engine).
+
+**With this, X1–X7 of the Market-Execution-SOW are shipped on the engine side.** Remaining flagged items live with other lanes: eval goldens (X9 sets: market-embargo, funnel-v2, cargo-funnel, signals-weighting, laytime-tz, sof-reconcile-v2 — all pure functions exported and noted), read-auth `marketAccess()` claims wiring, [ui]'s 0036 (tenants DML revoke), F12 surfaces. Migrations through 0038 are in the apply file.

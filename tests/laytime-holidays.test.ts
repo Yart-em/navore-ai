@@ -18,6 +18,7 @@ const base: LaytimeInput = {
     nor_tendered_at: "2026-12-24T08:00:00Z", // Thursday before Christmas
     demurrage_per_day: 10000,
     despatch_per_day: 4000,
+    port_tz: "UTC", // X7.1: walls need a zone; "UTC" is the explicit legacy lane
   },
   cargo_qty_mt: 30000, // allowed 72 h
   events: [],
