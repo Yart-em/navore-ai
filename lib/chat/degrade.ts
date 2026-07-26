@@ -52,7 +52,7 @@ function isEscaped(json: string, i: number): boolean {
 }
 
 /** Insert a space after every STRUCTURAL comma. Commas inside strings stay. */
-function spaceSeparators(json: string): string {
+export function spaceSeparators(json: string): string {
   let out = "";
   let inString = false;
   for (let i = 0; i < json.length; i++) {

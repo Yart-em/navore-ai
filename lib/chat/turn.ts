@@ -15,7 +15,7 @@ import {
 import { inferSeat, SEAT_MIN_TURNS } from "./seat";
 import {
   SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
-  renderProfileDigest, renderStateUnits, renderTurnUnits,
+  renderProfileDigest, renderedRetrievedText, renderStateUnits, renderTurnUnits,
 } from "./prompt";
 import { generateReply, type AssistantReply } from "./reply";
 import {
@@ -455,7 +455,11 @@ export async function runTurn(
     for (const unit of input.retrieved ?? []) {
       const content = byId.get(unit.id);
       if (content !== undefined && content.length > 0 && unit.text.includes(content)) {
-        selfAuthored.push(unit.text);
+        // Subtract the text AS THE WINDOW RENDERS IT. Retrieved units are
+        // normalised on the way in, so pushing the raw text matched nothing and
+        // the subtraction was silently dead — the exact "correct fix, wrong
+        // string" failure this loop keeps turning up.
+        selfAuthored.push(renderedRetrievedText(unit.text));
       }
     }
 

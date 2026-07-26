@@ -10,7 +10,7 @@ import type {
   ChatMessage, ClientProfileDigest, DegradeForm, StageOutcome, StateItem,
   ThreadState, Unit,
 } from "./types";
-import { renderStageOutcome, stableJson } from "./degrade";
+import { renderStageOutcome, spaceSeparators } from "./degrade";
 
 /** Above this rendered size the current turn offers an excerpt form. */
 const CURRENT_EXCERPT_CHARS = 6000;
@@ -214,8 +214,8 @@ export function renderOutcomeUnits(outcomes: StageOutcome[]): Unit[] {
 /**
  * If a retrieved unit IS a JSON document, re-render it the way we render our own.
  *
- * `stableJson` spaces structural commas so `[14, 500]` cannot be read as one
- * grouped figure — but it only covered stage outcomes. `retrieved[].text` is
+ * The same spacing pass `stableJson` uses, so `[14, 500]` cannot be read as one
+ * grouped figure — but that only covered stage outcomes. `retrieved[].text` is
  * caller-supplied and rendered raw, and a worker handing back a JSON document is
  * the intended use of that field, so the same phantom key was reachable by the
  * ordinary path: `{"legs":[14,500]}` certified a day rate of 14,500 that nobody
@@ -224,11 +224,17 @@ export function renderOutcomeUnits(outcomes: StageOutcome[]): Unit[] {
  * Only text that actually parses is touched; anything else passes through
  * untouched, so prose and email bodies are unaffected.
  */
-function normaliseJsonText(text: string): string {
+export function renderedRetrievedText(text: string): string {
   const trimmed = text.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return text;
   try {
-    return stableJson(JSON.parse(trimmed));
+    // Parse only to CONFIRM it is JSON. The spacing is then applied to the
+    // original text, because re-serialising silently rewrites the desk's data:
+    // `JSON.parse` rounds 12345678901234567890 to …567000, turns 1e999 into
+    // null, and drops the trailing zero from 14500.10. Changing a number in
+    // order to check numbers is precisely backwards.
+    JSON.parse(trimmed);
+    return spaceSeparators(text);
   } catch {
     return text;
   }
@@ -271,7 +277,7 @@ export function renderCurrentUnits(
       weight: r.weight ?? 500 - i,
       seq: i + 1,
       forms: {
-        full: `[${r.kind} ${r.id}] ${normaliseJsonText(r.text)}`,
+        full: `[${r.kind} ${r.id}] ${renderedRetrievedText(r.text)}`,
         ref: `[${r.kind} ${r.id} omitted for budget — retrievable by id]`,
       },
     });
