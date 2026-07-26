@@ -9,6 +9,10 @@
  * Exit code is the gate: 0 pass, 1 fail. That is what CI reads.
  */
 import { readFileSync } from "fs";
+// The env pin must load BEFORE any adapter touches contributorHashHex —
+// without it the whole anonymizer task dies with "ANON_SALT not configured"
+// while the in-test path (which imports this) stays green. Same module, one pin.
+import "./test-env";
 import { aggregate, canaryTokenLeak, gate } from "./aggregate";
 import { gatingCases, loadSet } from "./loader";
 import { SCORERS } from "./scorers";

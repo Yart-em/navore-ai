@@ -205,9 +205,14 @@ export function chunkText(text: string, maxChars = 6000, overlap = 400): string[
   while (pos < text.length) {
     let end = Math.min(pos + maxChars, text.length);
     if (end < text.length) {
-      // back off to the last newline anywhere in the window (was: tail 20% only)
+      // Back off to the last newline anywhere in the window — but ONLY when the
+      // backed-off chunk stays longer than the overlap. A newline arbitrarily
+      // far back shrinks the chunk below the overlap, the resume then steps
+      // backwards, and the +1 clamp advances ONE CHARACTER per iteration (~400
+      // redundant LLM calls per message, bounty-swarm proof: 404 chunks on a
+      // 21.7k blob). When the back-off would degenerate, take the hard cut.
       const nl = text.lastIndexOf("\n", end);
-      if (nl > pos) end = nl;
+      if (nl > pos && nl - pos > overlap) end = nl;
     }
     chunks.push(text.slice(pos, end));
     if (end >= text.length) break;
@@ -234,7 +239,7 @@ export function mergeFacts<T extends Record<string, unknown>>(factSets: T[][]): 
     for (const f of facts) {
       const sig = JSON.stringify([
         f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port,
-        f.laycan_from, f.laycan_to, f.dwt,
+        f.laycan_from, f.laycan_to, f.dwt, f.indicated_rate, f.indicated_rate_unit,
       ]);
       const existing = bySig.get(sig);
       const conf = typeof f.confidence === "number" ? f.confidence : 0;
@@ -245,16 +250,26 @@ export function mergeFacts<T extends Record<string, unknown>>(factSets: T[][]): 
   return [...bySig.values()];
 }
 
-async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string): Promise<boolean> {
+const MAX_ATTEMPTS = 3;
+
+async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string, stats: BatchStats): Promise<boolean> {
   const { error } = await db.from("extraction_runs").insert({ message_id: messageId });
   if (!error) return true;
   if (error.code !== "23505") throw new Error(`claim failed: ${error.message}`);
   const { data: existing } = await db
-    .from("extraction_runs").select("started_at, completed_at").eq("message_id", messageId).single();
+    .from("extraction_runs").select("started_at, completed_at, attempts").eq("message_id", messageId).single();
   if (existing && !existing.completed_at &&
       Date.now() - new Date(existing.started_at).getTime() > CLAIM_STALE_MS) {
+    // Poison guard (0039): deterministic failures retry bounded, then
+    // dead-letter — loud, never an infinite full-cost LLM loop.
+    const attempts = (existing.attempts as number) + 1;
+    if (attempts >= MAX_ATTEMPTS) {
+      await db.from("extraction_runs").update({ completed_at: new Date().toISOString(), attempts }).eq("message_id", messageId);
+      stats.dead_letters++;
+      return false;
+    }
     await db.from("extraction_runs").delete().eq("message_id", messageId);
-    const { error: retryErr } = await db.from("extraction_runs").insert({ message_id: messageId });
+    const { error: retryErr } = await db.from("extraction_runs").insert({ message_id: messageId, attempts });
     return !retryErr;
   }
   return false; // claimed by someone else, or already completed
@@ -295,7 +310,7 @@ export async function extractFactsFromText(
 
 export interface BatchStats {
   scanned: number; claimed: number; quarantined: number; triaged: number;
-  evidence_written: number; skipped_already: number; errors: string[];
+  evidence_written: number; skipped_already: number; missing_raw: number; dead_letters: number; errors: string[];
 }
 
 async function processMessage(
@@ -304,6 +319,7 @@ async function processMessage(
   stats: BatchStats,
 ): Promise<void> {
   const raw = message.raw_ref ? await getRawObject(message.raw_ref) : null;
+  if (!raw) stats.missing_raw++; // an ingestion-hole message — counted, never a silent zero-evidence pass
   const text = raw ? extractText(raw) : "(raw payload unavailable)";
 
   // 1. Injection screen
@@ -407,7 +423,7 @@ async function processMessage(
 
 export async function runExtractionBatch(limit = 5): Promise<BatchStats> {
   const db = supabaseAdmin();
-  const stats: BatchStats = { scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0, skipped_already: 0, errors: [] };
+  const stats: BatchStats = { scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0, skipped_already: 0, missing_raw: 0, dead_letters: 0, errors: [] };
 
   const { data: batch, error } = await db
     .from("messages")
@@ -423,7 +439,7 @@ export async function runExtractionBatch(limit = 5): Promise<BatchStats> {
   for (const message of batch ?? []) {
     stats.scanned++;
     if (claimed.length >= limit) { stats.skipped_already++; continue; }
-    if (await claimMessage(db, message.id)) { claimed.push(message); stats.claimed++; }
+    if (await claimMessage(db, message.id, stats)) { claimed.push(message); stats.claimed++; }
     else stats.skipped_already++;
   }
 

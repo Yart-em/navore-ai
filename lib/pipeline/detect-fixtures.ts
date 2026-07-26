@@ -5,6 +5,7 @@ import { chatJson, MODELS } from "@/lib/openrouter";
 import { appendAuditLog } from "@/lib/audit";
 import { extractText } from "@/lib/pipeline/extract";
 import { nextSubsStatus } from "@/lib/market/release";
+import { normalizeName } from "@/lib/pipeline/normalize-name";
 
 /**
  * Fixture-detection worker (HANDOFF §6.4, SOW F7 ground-truth loop).
@@ -127,7 +128,15 @@ export function buildThreadContext(
     parts.push(chunk);
     budget -= chunk.length;
   }
-  parts.push(`=== FOCUS MESSAGE ${focus.receivedAt} (extract fixtures from this one, using the thread above as context) ===\n${focus.text.slice(0, 4000)}`);
+  // Cut the focus at a LINE boundary — a mid-line cut silently loses the line
+  // the fixture conclusion sits on (the count rides in stats.truncations).
+  let focusText = focus.text;
+  if (focusText.length > 4000) {
+    const cut = focusText.slice(0, 4000);
+    const lastNl = cut.lastIndexOf("\n");
+    focusText = lastNl > 1000 ? cut.slice(0, lastNl) : cut;
+  }
+  parts.push(`=== FOCUS MESSAGE ${focus.receivedAt} (extract fixtures from this one, using the thread above as context) ===\n${focusText}`);
   return parts.join("\n");
 }
 
@@ -139,26 +148,44 @@ export interface DetectStats {
   disputed: number;
   skipped_low_confidence: number;
   skipped_already: number;
+  truncations: number;
+  dead_letters: number;
   errors: string[];
 }
 
-async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string): Promise<boolean> {
+const MAX_ATTEMPTS = 3;
+
+async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string, stats: DetectStats): Promise<boolean> {
   const { error } = await db.from("fixture_detection_runs").insert({ message_id: messageId });
   if (!error) return true;
   if (error.code !== "23505") throw new Error(`claim failed: ${error.message}`);
   const { data: existing } = await db
-    .from("fixture_detection_runs").select("started_at, completed_at").eq("message_id", messageId).single();
+    .from("fixture_detection_runs").select("started_at, completed_at, attempts").eq("message_id", messageId).single();
   if (existing && !existing.completed_at && Date.now() - new Date(existing.started_at).getTime() > CLAIM_STALE_MS) {
+    // Poison guard (0039): a deterministic failure retries with a bounded
+    // attempts budget, then dead-letters — loud in the table and in stats,
+    // never an infinite full-cost LLM loop.
+    const attempts = (existing.attempts as number) + 1;
+    if (attempts >= MAX_ATTEMPTS) {
+      await db.from("fixture_detection_runs").update({ completed_at: new Date().toISOString(), attempts }).eq("message_id", messageId);
+      stats.dead_letters++;
+      return false;
+    }
     await db.from("fixture_detection_runs").delete().eq("message_id", messageId);
-    const { error: retryErr } = await db.from("fixture_detection_runs").insert({ message_id: messageId });
+    const { error: retryErr } = await db.from("fixture_detection_runs").insert({ message_id: messageId, attempts });
     return !retryErr;
   }
   return false;
 }
 
-/** Exact registry alias match — the ONLY way an imo is attached here. */
+/** Exact registry alias match — the ONLY way an imo is attached here.
+ *  Uses the SAME normalizer the resolver writes aliases with (lowercase,
+ *  punctuation→space, "mv" kept): two contradictory normalizers made this
+ *  lookup unreachable and fixtures.imo was always null (bug-bounty HIGH).
+ *  `normalizeVesselName` (uppercase, MV-stripped) stays for the 0015 dedup
+ *  index's `detected_vessel.normalized` — different contract, kept apart. */
 async function linkImo(db: ReturnType<typeof supabaseAdmin>, vesselName: string): Promise<number | null> {
-  const alias = normalizeVesselName(vesselName);
+  const alias = normalizeName(vesselName);
   if (!alias) return null;
   const { data } = await db.from("vessel_aliases").select("imo").eq("alias", alias).not("imo", "is", null).limit(2);
   if (data && data.length === 1) return data[0].imo as number;
@@ -172,6 +199,7 @@ async function processMessage(
 ): Promise<void> {
   const raw = message.raw_ref ? await getRawObject(message.raw_ref) : null;
   const text = raw ? extractText(raw) : "(raw payload unavailable)";
+  if (text.length > 4000) stats.truncations++; // focus is line-cut at 4000 — the tail is lost loudly
 
   // Thread context: siblings in the window, oldest first (bounded spend).
   const siblings: { receivedAt: string; direction: string; text: string }[] = [];
@@ -182,6 +210,7 @@ async function processMessage(
       .select("id, received_at, direction, raw_ref")
       .eq("tenant_id", message.tenant_id)
       .eq("thread_ref", message.thread_ref)
+      .eq("quarantined", false) // quarantined content is not context — the injection screen's word is final
       .neq("id", message.id)
       .gte("received_at", from)
       .lte("received_at", message.received_at)
@@ -227,9 +256,12 @@ async function processMessage(
       tenant_id: message.tenant_id,
       imo,
       detected_vessel: { name: f.vessel_name, normalized: normalizeVesselName(f.vessel_name), dwt: f.dwt },
-      rate: f.rate_value != null ? { value: f.rate_value, unit: f.rate_unit, currency: f.currency ?? "USD" } : null,
+      rate: f.rate_value != null ? { value: f.rate_value, unit: f.rate_unit, currency: f.currency ?? null } : null, // unstated currency stays null — never presented as sourced USD
       terms: { text: f.terms_text, load_port: f.load_port, disch_port: f.disch_port, laycan_from: f.laycan_from, laycan_to: f.laycan_to },
-      fixed_on: f.fixed_on,
+      // "as printed in the thread" is not a date: only ISO-shaped values reach
+      // the date column (an unparseable print fails the insert DETERMINISTICALLY
+      // — the poison-message loop the attempts counter exists for)
+      fixed_on: f.fixed_on && /^\d{4}-\d{2}-\d{2}/.test(f.fixed_on) ? f.fixed_on.slice(0, 10) : null,
       thread_ref: message.thread_ref,
       detection_source: "llm_detected",
       detection_confidence: f.confidence,
@@ -255,7 +287,10 @@ async function processMessage(
           const match = (dupes ?? []).find(
             (d) =>
               (d.thread_ref ?? "") === (message.thread_ref ?? "") &&
-              (d.fixed_on ?? "1970-01-01") === (f.fixed_on ?? "1970-01-01"),
+              // the 0015 dedup index date-casts; the LLM prints timestamps —
+              // compare DATES on both sides or a "failed" subs correction is
+              // silently swallowed (bug-bounty LOW, proven)
+              (d.fixed_on ?? "1970-01-01").slice(0, 10) === (f.fixed_on ?? "1970-01-01").slice(0, 10),
           );
           if (match) {
             const next = nextSubsStatus(match.subs_status, f.subs);
@@ -288,7 +323,7 @@ export async function runFixtureDetectionBatch(limit = 5): Promise<DetectStats> 
   const db = supabaseAdmin();
   const stats: DetectStats = {
     scanned: 0, claimed: 0, passes: 0, fixtures_written: 0, disputed: 0,
-    skipped_low_confidence: 0, skipped_already: 0, errors: [],
+    skipped_low_confidence: 0, skipped_already: 0, truncations: 0, dead_letters: 0, errors: [],
   };
 
   // Candidates: inbound messages triaged fixture_report, extraction complete,
@@ -310,7 +345,7 @@ export async function runFixtureDetectionBatch(limit = 5): Promise<DetectStats> 
     if (claimed.length >= limit) { stats.skipped_already++; continue; }
     const { data: run } = await db.from("fixture_detection_runs").select("message_id").eq("message_id", message.id).maybeSingle();
     if (run) { stats.skipped_already++; continue; }
-    if (await claimMessage(db, message.id)) { claimed.push(message); stats.claimed++; }
+    if (await claimMessage(db, message.id, stats)) { claimed.push(message); stats.claimed++; }
     else stats.skipped_already++;
   }
 

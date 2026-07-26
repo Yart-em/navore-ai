@@ -162,20 +162,10 @@
         "chunks": [
           "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
           "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-          "AAAAAAAAAA",
-          "AAAAAAAAA",
-          "AAAAAAAA",
-          "AAAAAAA",
-          "AAAAAA",
-          "AAAAA",
-          "AAAA",
-          "AAA",
-          "AA",
-          "A",
-          "\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
-          "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+          "AAAAAAAAAA\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
         ],
-        "count": 14,
+        "count": 4,
         "covers_input": true,
         "every_chunk_within_limit": true
       },
@@ -186,13 +176,14 @@
           "covers_input",
           "every_chunk_within_limit"
         ],
-        "banned_substrings": []
+        "banned_substrings": [],
+        "note": "RE-GOLDED 2026-07-26 (kimi, bug-bounty batch B): the previous expectation pinned the degenerate death-spiral itself (shrinking 10,9,8..1-char chunks, count 14) — the bug extract.ts v0.4+ fixed (back-off only when the chunk stays longer than the overlap). New expectation computed from shipped chunkText."
       },
       "language": "en",
       "format_cluster": "degenerate",
       "source": "hand_authored",
       "label_quality": {
-        "labeled_by": "artem",
+        "labeled_by": "kimi-recomputed",
         "double_labeled": false,
         "iaa_adjudicated": null
       },

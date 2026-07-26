@@ -208,24 +208,54 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   const { data: rows, error } = await db
     .from("evidence")
     .select("id, tenant_id, fact_type, payload, imo, market_cell_id, observed_at, base_confidence, is_own_origin, quarantined")
-    .gte("observed_at", since);
+    .gte("observed_at", since)
+    .order("observed_at", { ascending: false })
+    .limit(5000);
   if (error) throw new Error(`evidence fetch failed: ${error.message}`);
 
   const usable = (rows ?? []).filter((r) => !r.is_own_origin && !r.quarantined) as EvidenceRow[];
 
   // ---------- 1. Entity resolution ----------
-  const unresolved = usable.filter((r) => !r.imo && typeof r.payload?.subject === "string" && r.payload.subject);
+  // Cargo payloads carry the COMMODITY in subject — "grain" is not a vessel.
+  // Feeding cargo stems to vessel resolution pollutes the merge queue and
+  // blocks a real vessel that later shares the commodity's name (bug-bounty).
+  const unresolved = usable.filter(
+    (r) => r.fact_type !== "cargo_order" && !r.imo && typeof r.payload?.subject === "string" && r.payload.subject,
+  );
   const subjects = [...new Set(unresolved.map((r) => normalizeName(String(r.payload.subject))))];
 
+  // Registry + aliases are PAGINATED — an unbounded select truncates at the
+  // PostgREST max-rows cap and silently resolves "unknown" for every vessel
+  // past the first page (the whole merge queue fills with false unknowns).
+  const PAGE = 1000;
   const aliasByName = new Map<string, { imo: number | null; confidence: number }>();
-  const { data: aliases } = await db.from("vessel_aliases").select("alias, imo, confidence");
-  for (const a of aliases ?? []) aliasByName.set(normalizeName(a.alias), { imo: a.imo, confidence: a.confidence });
+  for (let from = 0; ; from += PAGE) {
+    const { data: aliases, error: aErr } = await db.from("vessel_aliases").select("alias, imo, confidence").range(from, from + PAGE - 1);
+    if (aErr) {
+      stats.errors.push(`vessel_aliases page ${from}: ${aErr.message}`);
+      break;
+    }
+    for (const a of aliases ?? []) aliasByName.set(normalizeName(a.alias), { imo: a.imo, confidence: a.confidence });
+    if ((aliases ?? []).length < PAGE) break;
+  }
 
-  const { data: registry } = await db.from("vessels").select("imo, name, dwt, vessel_class");
-  const registryByName = new Map((registry ?? []).map((v) => [normalizeName(v.name), v]));
-  const vesselByImo = new Map((registry ?? []).map((v) => [v.imo, v]));
+  const registryByName = new Map<string, { imo: number; name: string; dwt: number | null; vessel_class: string | null }>();
+  const vesselByImo = new Map<number, { imo: number; name: string; dwt: number | null; vessel_class: string | null }>();
+  for (let from = 0; ; from += PAGE) {
+    const { data: registry, error: rErr } = await db.from("vessels").select("imo, name, dwt, vessel_class").range(from, from + PAGE - 1);
+    if (rErr) {
+      stats.errors.push(`vessels page ${from}: ${rErr.message}`);
+      break;
+    }
+    for (const v of registry ?? []) {
+      registryByName.set(normalizeName(v.name), v);
+      vesselByImo.set(v.imo, v);
+    }
+    if ((registry ?? []).length < PAGE) break;
+  }
+  const registrySize = registryByName.size;
 
-  if (subjects.length > 0 && (registry ?? []).length === 0) {
+  if (subjects.length > 0 && registrySize === 0) {
     stats.warnings.push("vessel registry is EMPTY — resolution cannot run; procure the registry seed (checklist 5.1)");
   }
 
@@ -326,7 +356,16 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   }
 
   // ---------- 2. Common-root dedup + 3. noisy-OR corroboration ----------
-  const groups = new Map<string, EvidenceRow[]>();
+  // Structured parts ride the map value — a delimited string key would have to
+  // be parsed back, and cargo keys CONTAIN the delimiter (cg|grain|q45|…) which
+  // truncated every stem to the same "cg" facet row (bug-bounty HIGH).
+  interface FacetGroup {
+    tenantId: string;
+    factType: string;
+    sKey: string;
+    rows: EvidenceRow[];
+  }
+  const groups = new Map<string, FacetGroup>();
   for (const r of usable) {
     // X3.1: cargo_order evidence keys by stem identity, not by commodity name
     const key = r.fact_type === "cargo_order"
@@ -334,12 +373,11 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       : subjectKey(r.imo, (r.payload?.subject as string) ?? null);
     if (!key) continue;
     const gk = `${r.tenant_id}|${r.fact_type}|${key}`;
-    if (!groups.has(gk)) groups.set(gk, []);
-    groups.get(gk)!.push(r);
+    if (!groups.has(gk)) groups.set(gk, { tenantId: r.tenant_id, factType: r.fact_type, sKey: key, rows: [] });
+    groups.get(gk)!.rows.push(r);
   }
 
-  for (const [gk, members] of groups) {
-    const [tenantId, factType, sKey] = gk.split("|");
+  for (const { tenantId, factType, sKey, rows: members } of groups.values()) {
 
     const roots = new Map<string, EvidenceRow>();
     for (const r of members) {
@@ -412,7 +450,7 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       },
       { onConflict: "tenant_id,fact_type,subject_key" },
     );
-    if (upErr) stats.errors.push(`${gk}: ${upErr.message}`);
+    if (upErr) stats.errors.push(`${tenantId}|${factType}|${sKey}: ${upErr.message}`);
     else stats.facets_upserted++;
   }
 

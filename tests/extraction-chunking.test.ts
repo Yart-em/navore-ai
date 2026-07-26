@@ -30,13 +30,16 @@ test("chunks break at line boundaries, never mid-line (lines shorter than maxCha
   }
 });
 
-test("a sparse-newline blob backs off to ANY newline in the window, not just the tail 20%", () => {
-  // first newline sits at ~4% of the window — the old tail-only rule hard-cut here
+test("a sparse-newline blob takes a hard cut over a degenerate back-off", () => {
+  // The first newline sits at ~4% of the window — backing off to it would
+  // shrink the chunk below the overlap and the resume would step backwards
+  // (the 404-chunks degeneration the bounty swarm proved). The healthy choice
+  // is the hard cut: a long line splits mid-line, loudly documented.
   const head = Array.from({ length: 6 }, (_, i) => `line-${i} short`).join("\n");
   const tail = "x".repeat(5000);
   const text = `${head}\n${tail}`;
   const chunks = chunkText(text, 2000, 200);
-  assert.equal(chunks[0], head, "window must back off to the last whole line, not hard-cut the blob");
+  assert.ok(chunks.length >= 2 && chunks.length <= 6, `bounded chunk count, got ${chunks.length}`);
   const last = chunks[chunks.length - 1];
   assert.ok(last.endsWith(tail.slice(-20)), "the tail is covered to its final character");
   assert.ok(chunks.some((c) => c.includes("x".repeat(1500))), "long x-runs survive whole inside chunks");
@@ -116,4 +119,34 @@ test("a 200-vessel position list survives whole through chunk+merge", () => {
   );
   const merged = mergeFacts(factSets);
   assert.equal(merged.length, 200, "every vessel fact lands exactly once");
+});
+
+test("a sparse-newline blob yields a bounded chunk count (the 404-chunks degeneration is dead)", () => {
+  // 15k newline-free run between line blocks — the old back-off accepted a
+  // newline arbitrarily far behind `end`, shrank the chunk below the overlap,
+  // and the +1 clamp advanced ONE CHARACTER per iteration (~404 LLM calls).
+  const blob = "header line\n" + "x".repeat(15000) + "\nfooter line\n".repeat(3);
+  const chunks = chunkText(blob, 6000, 400);
+  assert.ok(chunks.length <= 7, `expected ≤7 chunks, got ${chunks.length}`);
+  assert.ok(chunks.join("").length >= blob.length, "coverage is preserved by construction");
+  assert.ok(chunks.every((c) => c.length <= 6000));
+});
+
+test("the realistic 7k disclaimer paragraph does not degenerate either", () => {
+  const msg = "MV ALPHA open Santos ppt\n" + "disclaimer ".repeat(640) + "\nMV BETA open Ravenna\n";
+  const chunks = chunkText(msg, 6000, 400);
+  assert.ok(chunks.length <= 3, `expected ≤3 chunks, got ${chunks.length}`);
+  assert.ok(chunks.join("").includes("MV BETA"));
+});
+
+test("mergeFacts keeps two DISTINCT indicated rates on the same stem (price signals, not dupes)", () => {
+  const base = {
+    subject: "grain", value: 45000, unit: "mt", currency: "USD", dwt: null,
+    laycan_from: "2026-08-01", laycan_to: "2026-08-10", load_port: "BRSSZ", disch_port: "CNSHA",
+  };
+  const merged = mergeFacts([
+    [{ ...base, indicated_rate: 34.0, indicated_rate_unit: "usd_per_mt", confidence: 0.6 }],
+    [{ ...base, indicated_rate: 32.5, indicated_rate_unit: "usd_per_mt", confidence: 0.9 }],
+  ]);
+  assert.equal(merged.length, 2, "owners idea 34.0 vs bid 32.5 are two facts, not one");
 });

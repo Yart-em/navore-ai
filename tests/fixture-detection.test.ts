@@ -12,6 +12,7 @@ import {
   gateConfidence,
   normalizeVesselName,
 } from "../lib/pipeline/detect-fixtures";
+import { normalizeName } from "../lib/pipeline/normalize-name";
 
 test("confidence gate: high lands clean, mid goes to the dispute lane, low writes nothing", () => {
   assert.equal(gateConfidence(0.95), "auto");
@@ -83,4 +84,14 @@ test("thread context bounds itself and marks the focus message", () => {
   assert.ok(ctx.length <= 14000, `context ${ctx.length} chars exceeds budget`);
   // oldest context fits first; the focus is always present in full
   assert.ok(ctx.indexOf("FOCUS MESSAGE") > 0);
+});
+
+test("linkImo's normalizer IS the resolver's alias form (the two-normalizer bug is dead)", () => {
+  // vessel_aliases rows are written by the resolver as normalizeName(subject):
+  // lowercase, punctuation→space, "mv" kept. The detector must query with the
+  // SAME function — the uppercase MV-stripped form never matches.
+  assert.equal(normalizeName("MV Ocean Star"), "mv ocean star");
+  assert.equal(normalizeName("M/V OCEAN-STAR"), "m v ocean star");
+  // and the two normalizers are deliberately different contracts:
+  assert.notEqual(normalizeName("MV Ocean Star"), normalizeVesselName("MV Ocean Star"));
 });

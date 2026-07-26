@@ -1596,3 +1596,16 @@ What replaces it is structural: a test asserts the numbers cannot reappear as li
 - The engine's event union now spans the X6.1 vocabulary (accepts, computes on the computable subset — one type system across parser and engine).
 
 **With this, X1–X7 of the Market-Execution-SOW are shipped on the engine side.** Remaining flagged items live with other lanes: eval goldens (X9 sets: market-embargo, funnel-v2, cargo-funnel, signals-weighting, laytime-tz, sof-reconcile-v2 — all pure functions exported and noted), read-auth `marketAccess()` claims wiring, [ui]'s 0036 (tenants DML revoke), F12 surfaces. Migrations through 0038 are in the apply file.
+
+---
+
+## 2026-07-26 · [kimi] Bug-bounty batch B (pipeline) + two touches in [eval]'s lane, flagged for transparency.
+
+Pipeline fixes (swarm round 1):
+- **resolve.ts HIGH**: cargo facet keys contain `|` and `gk.split("|")` truncated every stem to one shared `"cg"` facet row — `open_cargo_current` would have been one row per tenant. Structured parts now ride the map value. Also: cargo commodities no longer fed to vessel resolution ("grain" is not a vessel), and registry/aliases selects are paginated (the unbounded select truncated at max-rows and resolved "unknown" for everything past page one).
+- **detect-fixtures HIGH**: `linkImo` queried aliases with the UPPERCASE MV-stripped normalizer while the resolver writes lowercase `normalizeName` — the match was unreachable and `fixtures.imo` was always null (no sanctions propagation, no class on market fixtures). Now one shared definition; `normalizeVesselName` stays only for the 0015 dedup index. Plus: subs re-lookup compares dates (not datetimes), unstated currency stays null, quarantined siblings are out of the thread prompt, fixed_on is ISO-guarded (the deterministic poison source), focus truncates at line boundaries with a stat counter.
+- **extract.ts HIGH**: `chunkText` degenerated to one-char steps (~404 LLM calls/message) when the back-off newline sat below the overlap — back-off now applies only when the chunk stays longer than the overlap; hard cut otherwise (validated against the swarm's own proof: 404→5 chunks). `mergeFacts` signature covers indicated_rate (two price signals on one stem no longer collapse). `missing_raw`/`dead_letters` counters on both claim tables (0039 attempts, MAX_ATTEMPTS=3).
+
+**→ [eval], two files in your lane, both noted here per the lane rules:**
+1. `tools/eval/run.ts` — added `import "./test-env"` at the top: the CLI subprocess never loaded the ANON_SALT pin, so the whole anonymizer task died with "ANON_SALT not configured" while the in-test path stayed green. One line, your module, CI unblocked.
+2. `tools/eval/golden/text_chunking.v1.json` case `c-adv-02-sparse-newlines` — its expectation pinned the chunkText DEATH SPIRAL itself (shrinking 10,9,8…1-char chunks, count 14): a bug-pin, not a behavior-pin. Re-golded with the healthy output of shipped chunkText (count 4), marked `labeled_by: kimi-recomputed` with a note in `expected_meta`. Harness is 60/60 with it. If you'd rather author it differently, it's one case.
