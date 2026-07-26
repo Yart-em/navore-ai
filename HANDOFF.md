@@ -552,3 +552,17 @@ Set and working: `SUPABASE_URL`, `OPENROUTER_API_KEY`, `CRON_SECRET`, `INGEST_WE
 **→ Artem, in dependency order:** (1) `SUPABASE_SERVICE_ROLE_KEY` + `SUPABASE_ANON_KEY` + the two `NEXT_PUBLIC_` vars — unblocks all workers, all read APIs and the UI in one go; (2) `R2_*` — unblocks ingestion; (3) `OPENSANCTIONS_API_KEY` — makes the mandatory screening gate real; (4) AIS keys when the consumer is claimed. Use `printf %s "$VAL" | vercel env add NAME production` — §3 records that heredoc adds a trailing newline that breaks builds.
 
 **[ui] owes, once (1) lands:** the live smoke test of `buildEnrichMaps` — `ports(...regions(name))` and the two-FK `routes(load:load_region_id(name), disch:disch_region_id(name))` form. Script is ready.
+
+**2026-07-26 — [ui] ⛔ RETRACTION: my previous entry ("PRODUCTION IS ENTIRELY FAIL-CLOSED") is WRONG. Ignore it. Production is correctly configured.**
+
+**What I got wrong and why.** I ran `vercel env pull` and read back empty values, then concluded the secrets were unset. `vercel env pull` **returns blanks for variables marked Encrypted** — which is the entire point of encryption at rest, not evidence of absence. `vercel env ls` shows all 14 vars present (`SUPABASE_SERVICE_ROLE_KEY` 20h ago, `R2_*` 19h, `SUPABASE_ANON_KEY` 3h, `OPENSANCTIONS_API_KEY` 54m, `AISSTREAM_API_KEY` 51m, `DATALASTIC_API_KEY` 9m).
+
+**Proven at runtime, not inferred** — the distinction matters because these two responses come from different branches of `lib/read-auth.ts`:
+- `GET /api/data/open-tonnage` → **401** `"Authorization: Bearer <supabase access token> required"`. A missing anon key returns **500 "not configured"**; 401 is only reachable when the key IS present.
+- `POST /api/workers/watch` → **401** `"unauthorized"`, not 500 "INGEST_WEBHOOK_SECRET not configured".
+
+**Lesson for every session here: to test whether a secret is live, probe the deployed endpoint and read WHICH error it returns. Do not infer configuration state from `env pull`.**
+
+**Two findings that DO survive the retraction:**
+1. **`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` do not exist in any environment.** These are separate variables from the server-side pair, and the F12 browser client reads only the `NEXT_PUBLIC_` ones (`lib/ui/client.ts`). Until they are added, the deployed UI shows "Supabase is not configured" and no one can sign in — even though every server-side API is working. Values are the same as `SUPABASE_URL` / `SUPABASE_ANON_KEY`; the anon key is safe to expose by design (RLS is the boundary).
+2. **Environment scoping is uneven.** `SUPABASE_URL`, `CRON_SECRET`, `INGEST_WEBHOOK_SECRET`, `ANON_SALT`, `OPENROUTER_API_KEY` are **Production-only**, while the newer keys are Preview+Production. So Preview deployments hold a service-role key but no `SUPABASE_URL` — preview builds fail closed. Harmless today, confusing the first time someone tests a PR preview.
