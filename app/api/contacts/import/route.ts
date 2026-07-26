@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
@@ -22,7 +23,7 @@ const Body = z.object({
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
-  if (req.headers.get("x-ingest-secret") !== secret) {
+  if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

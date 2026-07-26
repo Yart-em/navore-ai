@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { secretEquals } from "@/lib/secret-compare";
 import { putRawObject } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { normalizeUnipileEvent } from "@/lib/unipile";
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest) {
   if (!secret) {
     return NextResponse.json({ error: "INGEST_WEBHOOK_SECRET not configured" }, { status: 500 });
   }
-  if (req.headers.get("x-ingest-secret") !== secret) {
+  if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
