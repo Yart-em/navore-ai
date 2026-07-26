@@ -210,10 +210,25 @@ export async function POST(req: NextRequest) {
         .from("desk_visibility").upsert(row, { onConflict: "desk_id" })
         .select("desk_id, sibling_layer, min_rows, enabled_by, enabled_reason").single();
       if (error) throw new Error(error.message);
-      await appendAuditLog(db, "admin:set_desk_visibility", {
-        tenant_id: auth.tenantId, effective: saved, actor: authUser.user?.id ?? null,
+      /**
+       * The write is already committed. If ONLY the audit append fails, a 500
+       * would tell the operator the change did not happen when it did — and the
+       * UI's "Could not save" invites a retry with a different reason, leaving
+       * two accounts of one decision. Report the truth instead: it saved, and
+       * the trail is incomplete. That is a fact an owner needs, not a 500.
+       */
+      let audited = true;
+      try {
+        await appendAuditLog(db, "admin:set_desk_visibility", {
+          tenant_id: auth.tenantId, effective: saved, actor: authUser.user?.id ?? null,
+        });
+      } catch (auditErr) {
+        audited = false;
+        console.error(`[admin:set_desk_visibility] AUDIT APPEND FAILED tenant=${auth.tenantId} desk=${b.desk_id}`, auditErr);
+      }
+      return NextResponse.json({
+        status: "ok", desk_id: b.desk_id, sibling_layer: b.sibling_layer, audited,
       });
-      return NextResponse.json({ status: "ok", desk_id: b.desk_id, sibling_layer: b.sibling_layer });
     }
 
     // set_role

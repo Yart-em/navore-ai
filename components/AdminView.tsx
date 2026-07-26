@@ -208,11 +208,30 @@ export function DeskVisibilityList({
      user has to tab back through every preceding card to reach the field they
      just asked for. */
   const fieldRef = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => { if (opening) fieldRef.current?.focus(); }, [opening]);
+  /** The card whose form was last open, so focus can go back to the control
+   *  that opened it rather than falling to <body> when the form unmounts. */
+  const returnRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (opening) {
+      returnRef.current = opening;
+      fieldRef.current?.focus();
+      return;
+    }
+    // Closing (Cancel, or a successful save): the focused element is being
+    // removed, and a keyboard user would otherwise be returned to the top of
+    // the document with no indication of where they were.
+    const back = returnRef.current;
+    returnRef.current = null;
+    if (back) document.getElementById(`desk-action-${back}`)?.focus();
+  }, [opening]);
   const onCount = shown.filter((d) => visByDesk.get(d.id)?.sibling_layer).length;
 
   return (
-    <div className="scrollarea">
+    /* No `.scrollarea` here: it is `flex: 1` and only works inside `.main`'s
+       fixed-height flex column. /admin renders standalone under <body>, so the
+       page scrolls on the body — correct for a settings page, and the class
+       would have been decoration implying otherwise. */
+    <div>
       <div className="pad">
         <a href="/" className="btn quiet" style={{ marginLeft: -10, marginBottom: 8, display: "inline-flex", gap: 6 }}>
           <Icon name="chev" className="ic back-chev" />
@@ -340,6 +359,7 @@ export function DeskVisibilityList({
                   <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
                     {on ? (
                       <button
+                        id={`desk-action-${d.id}`}
                         className="btn ghost"
                         disabled={anyWrite}
                         onClick={() => onSet(d.id, false)}
@@ -348,6 +368,7 @@ export function DeskVisibilityList({
                       </button>
                     ) : (
                       <button
+                        id={`desk-action-${d.id}`}
                         className="btn ghost"
                         disabled={anyWrite}
                         onClick={() => onOpen(d.id)}

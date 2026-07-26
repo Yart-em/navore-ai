@@ -1040,3 +1040,41 @@ an unrecorded reason. `users` carries no email; it lives in `auth.users`.
 `npm test`: **547 green.** Build clean. Verified by screenshot at 1100px and
 500px, which is what caught the button weight, the inverted hierarchy and the
 clipping — none of them are visible to tsc or to a test.
+
+---
+
+## 2026-07-26 · [ui] `/admin`: the last four findings closed
+
+Everything both adversarial passes raised is now either fixed or, in one case,
+deliberately answered. The four that were still open after the last commit:
+
+**The audit append could turn a successful write into a 500.** `appendAuditLog`
+throws on failure and ran *after* the upsert had committed, inside the shared
+`catch`. So a failed audit reported "the change could not be saved" for a change
+that had saved — and the UI's message invites a retry with a different reason,
+which would leave two accounts of one decision in the trail. It now returns
+`{ status: "ok", audited: false }` and logs loudly. **The rule: once a write is
+committed, no downstream failure may be reported as if the write did not
+happen.** Several workers in this repo have the same shape.
+
+**Focus was destroyed when the reason form closed.** Cancel and save both unmount
+the focused element, dropping a keyboard user to `<body>` — back to the top of
+the document with no idea where they were. Focus now returns to the button that
+opened the form (`id={desk-action-${d.id}}`).
+
+**`.scrollarea` was decoration on this page.** It is `flex: 1`, which needs
+`.main`'s fixed-height flex column; `/admin` renders standalone under `<body>`.
+Removed with a comment saying why, rather than left implying a scroll container
+that does not exist. ⚠️ `/connect` has the same pattern — same non-issue, but if
+you touch it, the class is doing nothing there either.
+
+**Touch targets were 36.75px.** Over WCAG 2.5.8's 24px floor, under the 44px both
+Apple and Material ask for. Fixed globally on `.btn` with a pseudo-element rather
+than `min-height`, so **the visual density of the product does not change** — the
+pill stays 36.75px, the hit area becomes 44px. Scoped to `@media (pointer:
+coarse)`: a mouse is precise, and invisible hit areas under a cursor make
+neighbouring controls feel sticky. The 3.6px of growth per side is smaller than
+the 8px gap every button row here uses, so no two targets overlap. Verified in
+the compiled stylesheet, not just the source.
+
+**`npm test`: 550 green.** Build clean. Nothing from either review is left open.
