@@ -55,14 +55,6 @@ export const VERBATIM_TAIL = VERBATIM_TAIL_EXCHANGES * 2;
  */
 export const STATE_PRESSURE_THRESHOLD = 120;
 
-/**
- * Shortest assistant reply that may be matched by content alone.
- *
- * Below this a match is coincidence — "Ok" appears inside "Okay" — and the
- * subtraction would remove text the model never wrote.
- */
-const MIN_SELF_MATCH_CHARS = 60;
-
 
 /**
  * Pinned-turn count past which the thread needs human attention.
@@ -405,25 +397,26 @@ export async function runTurn(
     const assistantTurns = verbatim.filter((t) => t.role === "assistant");
     const selfAuthored = assistantTurns.map((t) => `ASSISTANT: ${t.content}`);
 
-    // Retrieval can re-import the model's own prose: a retrieval path indexing
-    // `chat_messages` would render an old assistant reply into the window under
-    // a different heading, reopening self-certification from the other side.
+    // Retrieval can re-import the model's own prose, so a unit that IS an
+    // assistant message is subtracted too — matched by ID, never by content.
     //
-    // Subtract the REPLY, never the unit that carried it, and only when the
-    // reply is long enough to identify. Pushing the whole unit deleted entire
-    // retrieved documents from the verifiable context — an assistant turn of
-    // "Noted." quoted inside a market report erased the report, and every
-    // correctly-sourced figure in it was then reported to the desk as
-    // fabricated. The length floor is what makes a bare content match safe:
-    // a desk turn does not reproduce 60 characters of the model's prose by
-    // coincidence, which is the collision the `ASSISTANT: ` prefix guards
-    // against for the tail.
-    for (const t of assistantTurns) {
-      if (t.content.length < MIN_SELF_MATCH_CHARS) continue;
-      if ((input.retrieved ?? []).some((u) => u.text.includes(t.content))) {
-        selfAuthored.push(t.content);
-      }
+    // Content matching was wrong in both directions and could not be tuned out
+    // of either. Too loose and it deleted real documents: a reply quoting one
+    // line of a market report erased that line from the report, and every
+    // correctly-sourced figure in it came back to the desk as fabricated. Too
+    // strict and a short reply — exactly where a fabricated rate lives — was
+    // re-imported and certified itself. A length floor cannot separate the two,
+    // because the retrieval unit is caller-supplied, so the caller picks the
+    // length. Identity can.
+    //
+    // The residual is stated rather than papered over: a retrieval path that
+    // renders assistant prose under some OTHER id is not caught here. That is a
+    // miss, not a false alarm, and it is the direction to fail in.
+    const assistantIds = new Set(assistantTurns.map((t) => t.id));
+    for (const unit of input.retrieved ?? []) {
+      if (assistantIds.has(unit.id)) selfAuthored.push(unit.text);
     }
+
     const outcome = await generateReply(context.prompt, { selfAuthored });
     warnings.push(...outcome.warnings);
     if (outcome.reply) {

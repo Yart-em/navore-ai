@@ -100,14 +100,22 @@ begin
   -- `insertRevision`'s 23505 race detector would then have nothing behind it,
   -- silently losing a concurrent seeding of revision 0 instead of returning 409.
   --
-  -- Scoped to THIS table. A bare `conname = '...'` matches any schema, because
-  -- pg_constraint is unique on (conrelid, contypid, conname) — so a same-named
-  -- constraint anywhere else would make this guard skip in silence. Adding a
-  -- redundant unique is harmless; skipping a missing one is not.
+  -- Tested by COLUMN SET, not by name, and scoped with `::regclass` so it is
+  -- this table in the search path and no other. A name-only test never matches
+  -- the auto-generated name Postgres gives the inline constraint, so it added a
+  -- SECOND identical unique index on every fresh install; and an unqualified
+  -- `relname` matches a same-named table in any schema, which is the silent skip
+  -- being fixed.
   if not exists (
-    select 1 from pg_constraint c
-    join pg_class t on t.oid = c.conrelid
-    where t.relname = 'estimate_revisions' and c.conname = 'estimate_revisions_no_uniq'
+    select 1
+    from pg_constraint c
+    where c.conrelid = 'estimate_revisions'::regclass
+      and c.contype = 'u'
+      and (
+        select array_agg(a.attname::text order by a.attname)
+        from unnest(c.conkey) k
+        join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k
+      ) = array['estimate_id', 'revision_no']
   ) then
     alter table estimate_revisions
       add constraint estimate_revisions_no_uniq unique (estimate_id, revision_no);
@@ -117,22 +125,22 @@ begin
   -- one client that currently happens to append correctly. NULLS are distinct,
   -- so every estimate keeps its own parentless revision 0.
   if not exists (
-    select 1 from pg_constraint c join pg_class t on t.oid = c.conrelid
-    where t.relname = 'estimate_revisions' and c.conname = 'estimate_revisions_parent_uniq'
+    select 1 from pg_constraint c
+    where c.conrelid = 'estimate_revisions'::regclass and c.conname = 'estimate_revisions_parent_uniq'
   ) then
     alter table estimate_revisions
       add constraint estimate_revisions_parent_uniq unique (parent_revision_id);
   end if;
   if not exists (
-    select 1 from pg_constraint c join pg_class t on t.oid = c.conrelid
-    where t.relname = 'estimate_revisions' and c.conname = 'estimate_revisions_source_ck'
+    select 1 from pg_constraint c
+    where c.conrelid = 'estimate_revisions'::regclass and c.conname = 'estimate_revisions_source_ck'
   ) then
     alter table estimate_revisions
       add constraint estimate_revisions_source_ck check (source in ('ui_card', 'api', 'worker'));
   end if;
   if not exists (
-    select 1 from pg_constraint c join pg_class t on t.oid = c.conrelid
-    where t.relname = 'estimate_revisions' and c.conname = 'estimate_revisions_retraction_ck'
+    select 1 from pg_constraint c
+    where c.conrelid = 'estimate_revisions'::regclass and c.conname = 'estimate_revisions_retraction_ck'
   ) then
     alter table estimate_revisions
       add constraint estimate_revisions_retraction_ck

@@ -10,14 +10,16 @@ export const maxDuration = 60;
 const MAX_RETRIEVED = 50;
 
 /**
- * Below this the assembler cannot fit the contractual layers; see assembler.ts.
+ * A floor for obviously-bad input only. THE REAL FLOOR IS DATA-DEPENDENT.
  *
- * 1200 was measured against an empty profile and was therefore data-dependent:
- * the system layer is 547 tokens and a full profile digest can reach 692, so a
- * request that succeeded for a thin desk returned a 500 for a rich one. The real
- * floor is 547 + 692 + 192 markers = 1431; this sits above it.
+ * Two constants were tried (1200, then 1600) and each was measured against one
+ * profile shape, so the same request succeeded for a thin desk and 500'd for a
+ * rich one — and non-ASCII costs ~1 token/char by design, which pushes a
+ * worst-case digest past 2000 on its own. No hardcoded number can bound it. The
+ * assembler already computes the true floor and refuses loudly; that refusal is
+ * caught below and returned as the 400 it is, with the figure it computed.
  */
-const MIN_BUDGET_TOKENS = 1600;
+const MIN_BUDGET_TOKENS = 256;
 
 function parseRetrieved(
   raw: unknown,
@@ -163,6 +165,13 @@ export async function POST(req: NextRequest) {
       warnings: result.warnings,
     });
   } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    const message = (e as Error).message;
+    // The assembler refuses a budget that cannot hold the contractual layers,
+    // and it names the figure it needs. That is the caller's input being wrong,
+    // not the server failing.
+    if (/context budget \d+ cannot hold/.test(message)) {
+      return NextResponse.json({ error: message }, { status: 400 });
+    }
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
