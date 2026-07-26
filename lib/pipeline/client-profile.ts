@@ -22,6 +22,7 @@
  *     do not change.
  */
 
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { resolveRegion } from "@/lib/market-cells";
@@ -223,8 +224,18 @@ export function deriveSideProfile(
   };
 }
 
-export async function runClientProfileDerivation(): Promise<ProfileStats> {
-  const db = supabaseAdmin();
+/**
+ * @param dbOverride Injected only by tests. The whole body was unreachable
+ * without a live database, which is how a temporal dead zone — `codeToRegion`
+ * read forty lines above its `const` — shipped as a `ReferenceError` that
+ * killed the nightly run for every tenant with one live cargo order. `tsc` does
+ * not see it through a nested arrow, so the only thing that can catch that
+ * class of defect is running the function.
+ */
+export async function runClientProfileDerivation(
+  dbOverride?: SupabaseClient,
+): Promise<ProfileStats> {
+  const db = dbOverride ?? supabaseAdmin();
   const stats: ProfileStats = {
     tenants: 0, desks_written: 0, lanes_total: 0, vocabulary_terms: 0,
     cells_watched: 0, side_entries: 0, side_thin: 0,
@@ -346,6 +357,48 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
       lanes.flatMap((l) => l.lane.split("→")).filter((p) => p.length > 0),
     )].sort();
 
+    // ---- codes → regions ---------------------------------------------------
+    //
+    // BUILT HERE, ABOVE ITS FIRST READER. This sat 40 lines below the `active`
+    // map that reads it, which `Array.prototype.map` runs synchronously — a
+    // temporal dead zone, so `ReferenceError: Cannot access 'codeToRegion'
+    // before initialization` for every tenant holding one live cargo order.
+    // `tsc` does not catch it through a nested arrow, and the throw is not the
+    // `continue` the rest of this loop uses, so the whole nightly derivation
+    // died at the first busy tenant and every desk ran profile-less.
+    //
+    // The lane keys are UN/LOCODE pairs ("EGALY→USNYC"); market_cells routes are
+    // REGION pairs ("Med→Continent"). Comparing them directly matched nothing,
+    // so watched_cells came out empty for every desk on every run — and the F10
+    // watcher scores proactive updates against exactly this list. Resolve the
+    // codes to regions first, from ports.region_id (DB truth) with the shared
+    // alias resolver as fallback for codes the table has not mapped yet.
+    const { data: regionRows } = await db.from("regions").select("id, name");
+    const regionName = new Map((regionRows ?? []).map((r) => [r.id as number, String(r.name)]));
+
+    const laneCodes = [...new Set(lanes.flatMap((l) => l.lane.split("→")))].filter(Boolean);
+    const codeToRegion = new Map<string, string>();
+    if (laneCodes.length > 0) {
+      const { data: portRows, error: portErr } = await db
+        .from("ports")
+        .select("unlocode, name, region_id")
+        .in("unlocode", laneCodes);
+      if (portErr) stats.warnings.push(`ports ${tenantId}: ${portErr.message}`);
+      for (const p of portRows ?? []) {
+        const region = p.region_id != null ? regionName.get(p.region_id as number) : null;
+        const resolved = region ?? resolveRegion(String(p.name ?? "")) ?? null;
+        if (resolved) codeToRegion.set(String(p.unlocode), resolved);
+      }
+    }
+    const unmapped = laneCodes.filter((c) => !codeToRegion.has(c));
+    if (unmapped.length > 0) {
+      stats.warnings.push(
+        `tenant ${tenantId}: ${unmapped.length} lane port(s) have no region ` +
+        `(${unmapped.slice(0, 8).join(", ")}) — their cells cannot be watched. ` +
+        `Set ports.region_id for them.`,
+      );
+    }
+
     // "Active" is laycan-based, not status-based: a stem whose laycan has passed
     // is history even if nobody closed the row.
     const today = new Date().toISOString().slice(0, 10);
@@ -388,38 +441,6 @@ export async function runClientProfileDerivation(): Promise<ProfileStats> {
       .select("id, vessel_class, route_id, routes(load_region_id, disch_region_id)")
       .not("route_id", "is", null);
     if (cellErr) stats.warnings.push(`market_cells ${tenantId}: ${cellErr.message}`);
-
-    const { data: regionRows } = await db.from("regions").select("id, name");
-    const regionName = new Map((regionRows ?? []).map((r) => [r.id as number, String(r.name)]));
-
-    // The lane keys are UN/LOCODE pairs ("EGALY→USNYC"); market_cells routes are
-    // REGION pairs ("Med→Continent"). Comparing them directly matched nothing,
-    // so watched_cells came out empty for every desk on every run — and the F10
-    // watcher scores proactive updates against exactly this list. Resolve the
-    // codes to regions first, from ports.region_id (DB truth) with the shared
-    // alias resolver as fallback for codes the table has not mapped yet.
-    const laneCodes = [...new Set(lanes.flatMap((l) => l.lane.split("→")))].filter(Boolean);
-    const codeToRegion = new Map<string, string>();
-    if (laneCodes.length > 0) {
-      const { data: portRows, error: portErr } = await db
-        .from("ports")
-        .select("unlocode, name, region_id")
-        .in("unlocode", laneCodes);
-      if (portErr) stats.warnings.push(`ports ${tenantId}: ${portErr.message}`);
-      for (const p of portRows ?? []) {
-        const region = p.region_id != null ? regionName.get(p.region_id as number) : null;
-        const resolved = region ?? resolveRegion(String(p.name ?? "")) ?? null;
-        if (resolved) codeToRegion.set(String(p.unlocode), resolved);
-      }
-    }
-    const unmapped = laneCodes.filter((c) => !codeToRegion.has(c));
-    if (unmapped.length > 0) {
-      stats.warnings.push(
-        `tenant ${tenantId}: ${unmapped.length} lane port(s) have no region ` +
-        `(${unmapped.slice(0, 8).join(", ")}) — their cells cannot be watched. ` +
-        `Set ports.region_id for them.`,
-      );
-    }
 
     // Lanes expressed as REGION pairs, which is the grain market_cells uses.
     const lanePairs = laneRegionPairs(lanes, codeToRegion);
