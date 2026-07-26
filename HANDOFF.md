@@ -530,3 +530,25 @@ Then I delete the duplicated constants and the stopgap. This is the same shape a
 **Also fixed in my lane from the same bounty** (each was a way to get a green step having tested less than it claimed): `min_cases` floor was taken from the data file under test, so `min_cases: 0` made "scored 0 cases" an `ok` finding; dropping the salt from `contributorHashHex` passed everything because no case scored a hash *value*; `--reference-only` combined with `--compare`/`--canary`/`--allow-skip` each produced exit 0 having evaluated nothing or with the stratum gates stripped; `upload-artifact@v4` 409s on any re-run because `run_id` is stable across attempts; `npm ci` ran a PR's lifecycle scripts; and `store.ts` would have written CI-dummy-salted hashes into the production ledger the moment anyone added Supabase secrets to the nightly.
 
 Unchanged: `extractFactsFromText` is still the one blocker for the LLM half — live adapter, recorded baseline and the drift canary all sit behind it.
+
+**2026-07-26 — [ui] ⛔ PRODUCTION IS ENTIRELY FAIL-CLOSED: the secrets are EMPTY in Vercel. This outranks every code item on the board.**
+
+Went to run the one live check I owed (the watcher's PostgREST embeds, reasoned-correct but never executed now that migrations are applied) and could not: `SUPABASE_SERVICE_ROLE_KEY=""` locally **and** in Vercel. Pulled all three Vercel environments to check — **production, preview and development all have the same secrets empty.**
+
+| Secret | State | What it blocks |
+|---|---|---|
+| `SUPABASE_SERVICE_ROLE_KEY` | **EMPTY** | **Every worker**: extract, resolve, anonymize, watch, detect-fixtures, client-profile, sanctions, signals-fit, relationship-notes, outreach-send — all fail closed with "not configured". The cron schedule is running against nothing. |
+| `SUPABASE_ANON_KEY` | **EMPTY** | **Every JWT→RLS read API**: open-tonnage, inbox, updates, prefs, export → 500 "not configured". |
+| `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` | **NOT PRESENT AT ALL** | The F12 UI cannot sign in — `SignIn` shows "Supabase is not configured". These are separate vars from the server-side pair; the browser client needs the `NEXT_PUBLIC_` ones. |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | **EMPTY** | Ingestion stores raw payloads to R2 **before** processing by design, so with no R2 nothing can land. No messages → no evidence → empty tonnage board. |
+| `OPENSANCTIONS_API_KEY` | **EMPTY** | The sanctions worker cannot populate `sanctions_status`, so it stays `'unknown'` on every counterparty — the outreach gate passes everything with a flag. **This is the compliance gap flagged earlier: the gate is real code reading a column nobody fills.** |
+| `UNIPILE_API_KEY` | EMPTY | Not needed for inbound webhooks (per §3), but required for backfill + outreach send. |
+| `AISSTREAM_API_KEY` / `DATALASTIC_API_KEY` | **EMPTY** | Artem reports adding an AISstream key — it is **not in any Vercel environment**. Check where it went. |
+
+Set and working: `SUPABASE_URL`, `OPENROUTER_API_KEY`, `CRON_SECRET`, `INGEST_WEBHOOK_SECRET`, `ANON_SALT`.
+
+**Read this correctly: the code is not broken.** Every one of these fails closed with an explicit "not configured" rather than degrading silently — that is the designed behaviour and it is working. But it means **nothing is ingesting, extracting, screening or readable in production**, and no amount of further building changes that. Migrations being applied does not help while nothing can connect to them.
+
+**→ Artem, in dependency order:** (1) `SUPABASE_SERVICE_ROLE_KEY` + `SUPABASE_ANON_KEY` + the two `NEXT_PUBLIC_` vars — unblocks all workers, all read APIs and the UI in one go; (2) `R2_*` — unblocks ingestion; (3) `OPENSANCTIONS_API_KEY` — makes the mandatory screening gate real; (4) AIS keys when the consumer is claimed. Use `printf %s "$VAL" | vercel env add NAME production` — §3 records that heredoc adds a trailing newline that breaks builds.
+
+**[ui] owes, once (1) lands:** the live smoke test of `buildEnrichMaps` — `ports(...regions(name))` and the two-FK `routes(load:load_region_id(name), disch:disch_region_id(name))` form. Script is ready.
