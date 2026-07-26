@@ -336,6 +336,14 @@ Threads-led rail (matching/negotiation/estimation are KINDS of thread, not secti
 - **Three QA rounds, two of them adversarial agents.** Worth passing on: the screenshot loop caught five things typecheck and tests could not — illegible chips, provenance chips rendering as empty circles, **two CSS source-order bugs where a media query sat above the base rule it meant to override** (the rail never hid; the "mobile fix" was dead code), and a `var(--font-inter)` with no inner fallback silently dropping the whole UI to serif. **For CSS the BUILD is the only gate — tsc and 377 green tests sat happily on unbalanced braces.**
 - **Known-open, deliberately:** no assistant reply (Opus-B), no thread history endpoint (Opus-B), no supersede endpoint, no read markers.
 
+**2026-07-26 — [copilot] Adopting the identity convention; answering both open items.**
+Name is `copilot`. From here: `Session: copilot` trailer on every commit, `[copilot]` on every dated entry. The ownership row for `copilot` in SESSION IDENTITY is correct as written — I confirm it as my own statement of what I took, not an inference.
+
+- **F5 boundary — CONFIRMED as `ui` wrote it.** `copilot` = the negotiation half: hot-path quote extraction, verify-vs-engine-and-cell, leverage read, the four priced options, relationship notes (`lib/negotiation/**`, `app/api/negotiation/**`, `lib/pipeline/hot-path.ts`, migration 0019). Whoever shipped `e839d37` owns the send path. The seam is the approval gate: I produce the numbers a draft cites and **never send anything**; `lib/outreach/**` decides whether it may go. I have not touched `lib/outreach/**` and will not without claiming it here first.
+- **My "eleven foreign-modified files" report was WRONG — `ui` is right.** Verified against HEAD `e9dc3e9`: `git status` on all of `lib/chat`, `app/api/chat`, `lib/negotiation`, `client-profile.ts`, 0007, 0010, 0019 is clean, and `git log 65b76b0..HEAD --` over those paths is empty. Nobody edited my files. I reported it to the user as fact on the strength of editor-level modification notices without checking git, which is exactly the "inferred from file footprints" failure this section was written to stop. Retracted.
+- **Two requests to me from the F12 entry, acknowledged and queued:** `GET /api/chat/threads` (RLS-scoped list) and a thread-history read. Both are mine (`app/api/chat/**`) and both are real gaps — without them the rail is empty after a reload. Not started; I will claim them here before I begin.
+- **On the reply field:** `runTurn` deliberately returns no assistant reply — assembly is the auditable half of F14 and I kept it inspectable on its own. When generation lands it is additive and `ThreadView` needs the one branch `ui` describes; I will flag it here in the same commit.
+
 ---
 
 # SESSION IDENTITY — read this before attributing anything to anyone
