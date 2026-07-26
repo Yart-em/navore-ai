@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { runSignalsFit } from "@/lib/pipeline/signals-fit";
 import { cargoTonnageFeeds, cellTrendFeeds, insuranceTrendFeeds } from "@/lib/signals/feeds";
+import { oilFeeds } from "@/lib/signals/market-feeds";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 
@@ -17,6 +18,15 @@ async function runAll() {
   const stats = await runSignalsFit();
   // feed snapshots (dated, sourced — a stance says "as of <date>")
   const feeds = [...(await cellTrendFeeds()), ...(await insuranceTrendFeeds()), ...(await cargoTonnageFeeds())];
+  const { feeds: oil, errors: oilErrors } = await oilFeeds();
+  for (const o of oil) {
+    feeds.push({
+      feed: o.symbol === "BZ=F" ? "oil_brent" : "oil_wti",
+      scope: "global",
+      payload: { name: o.name, last: o.last, week_ago: o.week_ago, delta_pct: o.delta_pct },
+      as_of: o.as_of,
+    });
+  }
   const db = supabaseAdmin();
   let written = 0;
   for (const f of feeds) {
@@ -26,8 +36,8 @@ async function runAll() {
     );
     if (!error) written++;
   }
-  await appendAuditLog(db, "worker:signals-feeds", { feeds: feeds.length, written });
-  return { stats, feeds: feeds.length, feeds_written: written };
+  await appendAuditLog(db, "worker:signals-feeds", { feeds: feeds.length, written, oil_errors: oilErrors });
+  return { stats, feeds: feeds.length, feeds_written: written, oil_errors: oilErrors };
 }
 
 export async function POST(req: NextRequest) {
