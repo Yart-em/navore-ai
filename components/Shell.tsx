@@ -34,6 +34,8 @@ export function Shell({
   onThread: (id: string) => void;
   onNewThread: () => void;
   children: ReactNode;
+  /** Omitted until read markers exist — a badge with no read state is a
+   *  fabricated number, and the inbox already learned that lesson. */
   unreadCount?: number;
 }) {
   return (

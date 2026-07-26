@@ -65,27 +65,56 @@ export function Figure({
 }
 
 /**
- * A clock that ticks once a minute, shared by every Age on the page. Without it
- * a board left open for an hour still reads "3m" at the freshest ramp step —
- * and on a screen whose whole thesis is "the ramp IS the age signal", a frozen
- * ramp is an honesty defect, not a cosmetic one.
+ * ONE clock for the whole page, not one per Age.
+ *
+ * A board can carry hundreds of rows; a per-component interval would mean
+ * hundreds of timers and visibilitychange listeners doing identical work. This
+ * is a single module-level interval that only runs while something is
+ * subscribed, plus a tab-focus catch-up so a backgrounded tab (where browsers
+ * throttle timers) corrects itself the moment it is looked at again.
  */
-function useMinuteTick(enabled: boolean): number {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    const id = window.setInterval(() => setTick((t) => t + 1), 60_000);
-    const onVisible = () => { if (document.visibilityState === "visible") setTick((t) => t + 1); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => { window.clearInterval(id); document.removeEventListener("visibilitychange", onVisible); };
-  }, [enabled]);
-  return tick;
+let clockTimer: number | null = null;
+const clockSubs = new Set<() => void>();
+
+function startClock(): void {
+  if (clockTimer !== null || typeof window === "undefined") return;
+  const fire = () => clockSubs.forEach((f) => f());
+  clockTimer = window.setInterval(fire, 60_000);
+  document.addEventListener("visibilitychange", onVisible);
+}
+function onVisible(): void {
+  if (document.visibilityState === "visible") clockSubs.forEach((f) => f());
+}
+function stopClock(): void {
+  if (clockTimer === null) return;
+  window.clearInterval(clockTimer);
+  clockTimer = null;
+  document.removeEventListener("visibilitychange", onVisible);
 }
 
-/** Age that fades down the gray ramp as it gets older (the ramp IS the signal). */
+function useMinuteTick(enabled: boolean): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const bump = () => setTick((t) => t + 1);
+    clockSubs.add(bump);
+    startClock();
+    return () => { clockSubs.delete(bump); if (clockSubs.size === 0) stopClock(); };
+  }, [enabled]);
+}
+
+/**
+ * Age that fades down the gray ramp as it gets older (the ramp IS the signal).
+ *
+ * `now` is read AFTER mount rather than during the first render: reading the
+ * clock while rendering makes the output impure, and the server's "now" and the
+ * client's "now" would disagree at hydration. The first paint uses the pinned
+ * value if one was given, and otherwise a single mount-time timestamp.
+ */
 export function Age({ iso, now }: { iso: string | null | undefined; now?: Date }) {
   useMinuteTick(!now);                 // a pinned `now` (tests/SSR) must stay pinned
-  const at = now ?? new Date();
+  const [mountedAt] = useState(() => new Date());
+  const at = now ?? mountedAt;
   const step = freshnessStep(iso, at);
   return (
     <span className={`num fresh-${step}`} title={iso ?? "no timestamp"}>

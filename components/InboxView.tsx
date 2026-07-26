@@ -112,39 +112,40 @@ function ThreadRow({ t, unassigned, onFlag }: { t: CommsThread; unassigned?: boo
         ))}
       </span>
 
-      <span className="body" title={t.thread_key}>
-        {threadTitle(t)}
-        {unassigned ? (
-          <span style={{ marginLeft: 10, display: "inline-flex", gap: 4, flexWrap: "wrap" }}>
-            {labelled ? (
-              <span className="chip" title="queued in this session — the filing endpoint is not built yet">
-                <Icon name="clock" /> {labelled} · not filed
-              </span>
-            ) : (
-              TAXONOMY_LABELS.map((l) => (
-                <button
-                  key={l}
-                  className="chip"
-                  style={{ cursor: "pointer" }}
-                  onClick={() => { setLabelled(l); onFlag(`labelled ${t.thread_key} as ${l}`); }}
-                >
-                  {l.replace(/_/g, " ")}
-                </button>
-              ))
-            )}
-          </span>
-        ) : null}
-      </span>
+      <span className="body" title={t.thread_key}>{threadTitle(t)}</span>
 
-      <span className="when" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <span className="when">
         {t.unread > 0 ? (
-          <span className="chip copper" title={INBOUND_NOT_UNREAD ? "inbound messages — read state is not tracked yet" : "unread"}>
+          <span className="chip copper" title="inbound messages — read state is not tracked yet">
             {t.unread} inbound
           </span>
         ) : null}
         <span className="num" style={{ color: "var(--ink-meta)" }}>{t.n_messages} msg</span>
         <Age iso={t.last_at} />
       </span>
+
+      {/* The label row lives OUTSIDE .body: that span is `white-space: nowrap`
+          for ellipsis, so chips placed inside it could not wrap and forced the
+          whole grid wider than the viewport. */}
+      {unassigned ? (
+        <span className="labels">
+          {labelled ? (
+            <span className="chip" title="queued in this session — the filing endpoint is not built yet">
+              <Icon name="clock" /> {labelled} · not filed
+            </span>
+          ) : (
+            TAXONOMY_LABELS.map((l) => (
+              <button
+                key={l}
+                className="chip"
+                onClick={() => { setLabelled(l); onFlag(`labelled ${t.thread_key} as ${l}`); }}
+              >
+                {l.replace(/_/g, " ")}
+              </button>
+            ))
+          )}
+        </span>
+      ) : null}
     </div>
   );
 }
