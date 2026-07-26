@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 import { appendAuditLog } from "@/lib/audit";
 import { evaluateGuardrails } from "@/lib/outreach/guardrails";
 
@@ -14,6 +15,7 @@ const Body = z.object({
   contact_id: z.string().uuid().optional(),
   imo: z.number().optional(),
   cargo_order_id: z.string().uuid().optional(),
+  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
   draft: z.record(z.string(), z.unknown()).optional(), // the proposed message (subject/body/…)
 });
 
@@ -71,6 +73,7 @@ export async function POST(req: NextRequest) {
       .from("outreach_log")
       .insert({
         tenant_id,
+        desk_id: await resolveStampDeskId(db, tenant_id, parsed.data.desk_id),
         counterparty_id,
         imo: imo ?? null,
         cargo_order_id: cargo_order_id ?? null,

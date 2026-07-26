@@ -3,6 +3,7 @@ import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { computeLaytime, LaytimeError } from "@/lib/engine/laytime";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -30,6 +31,7 @@ const Body = z.object({
   events: z.array(Event),
   fixture_id: z.string().uuid().optional(),
   tenant_id: z.string().uuid().optional(),
+  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
 });
 
 /**
@@ -53,8 +55,10 @@ export async function POST(req: NextRequest) {
   try {
     const result = computeLaytime(parsed.data);
     if (parsed.data.fixture_id && parsed.data.tenant_id) {
-      const { error } = await supabaseAdmin().from("laytime_calcs").insert({
+      const db = supabaseAdmin();
+      const { error } = await db.from("laytime_calcs").insert({
         tenant_id: parsed.data.tenant_id,
+        desk_id: await resolveStampDeskId(db, parsed.data.tenant_id, parsed.data.desk_id),
         fixture_id: parsed.data.fixture_id,
         allowed: `${result.allowed_hours} hours`,
         used: `${result.used_hours} hours`,

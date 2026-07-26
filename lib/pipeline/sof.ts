@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 import { getRawObject } from "@/lib/r2";
 import { appendAuditLog } from "@/lib/audit";
 import type { SoFEvent } from "@/lib/engine/laytime";
@@ -170,7 +171,7 @@ export interface SoFParseResult {
 export async function parseSofDocument(
   tenantId: string,
   imageRef: string,
-  opts: { modelA?: string; modelB?: string } = {},
+  opts: { modelA?: string; modelB?: string; deskId?: string | null } = {},
 ): Promise<SoFParseResult> {
   const modelA = opts.modelA ?? process.env.MODEL_SOF_OCR_A ?? "google/gemini-2.5-flash";
   const modelB = opts.modelB ?? process.env.MODEL_SOF_OCR_B ?? "qwen/qwen3-vl-235b-a22b-instruct";
@@ -188,6 +189,7 @@ export async function parseSofDocument(
     .from("sof_documents")
     .insert({
       tenant_id: tenantId,
+      desk_id: await resolveStampDeskId(db, tenantId, opts.deskId),
       image_ref: imageRef,
       ocr_reads: { a: { model: ra.modelId, events: ra.data.events }, b: { model: rb.modelId, events: rb.data.events } },
       conflicts,

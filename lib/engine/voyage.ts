@@ -1,6 +1,7 @@
 import { samplePoints } from "@/lib/engine/routing";
 import { getDistanceProvider } from "@/lib/engine/distance-provider";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 
 /**
  * Deterministic voyage engine v0 (SOW F6). NO LLM.
@@ -27,6 +28,7 @@ const BUNKER_HUBS: Record<string, [number, number]> = {
 
 export interface VoyageInput {
   tenant_id?: string;
+  desk_id?: string | null;         // 0030: stamped on the estimates row after tenant validation; null = unattributed
   load_port: string;
   disch_port: string;
   cargo_qty_mt: number;
@@ -243,8 +245,10 @@ export async function runVoyageEstimate(input: VoyageInput) {
   };
 
   if (input.tenant_id) {
-    await supabaseAdmin().from("estimates").insert({
+    const db = supabaseAdmin();
+    await db.from("estimates").insert({
       tenant_id: input.tenant_id,
+      desk_id: await resolveStampDeskId(db, input.tenant_id, input.desk_id),
       engine_version: `${ENGINE_VERSION}+${laden.graph_version}`,
       inputs: input,
       outputs: output,

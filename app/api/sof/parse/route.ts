@@ -23,6 +23,7 @@ const Terms = z.object({
 
 const Body = z.object({
   tenant_id: z.string().uuid(),
+  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
   image_ref: z.string(),
   terms: Terms.optional(),
   cargo_qty_mt: z.number().positive().optional(),
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const sof = await parseSofDocument(parsed.data.tenant_id, parsed.data.image_ref);
+    const sof = await parseSofDocument(parsed.data.tenant_id, parsed.data.image_ref, { deskId: parsed.data.desk_id });
     let laytime = null;
     if (parsed.data.terms) {
       const qty = parsed.data.cargo_qty_mt ?? sof.cargo_qty_mt;

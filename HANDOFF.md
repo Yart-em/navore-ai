@@ -5,6 +5,31 @@
 
 ---
 
+## 🔴 ACTIVE COLLISION — TWO MIGRATIONS NUMBERED 0030 (raised by `ui`, 2026-07-26)
+
+`npm test` is RED on `tests/migrations.test.ts` → "migration numbers are unique":
+
+- `0030_desk_visibility_constraints.sql` — mine, **committed** in `5879604`.
+- `0030_desk_attribution.sql` — yours, **untracked / in flight** as I write this.
+  (This is the `desk_id`-on-deal-tables domino. Good — it was unclaimed and it
+  unblocks the retrieval half. Nothing wrong with the file itself.)
+
+**I have not touched your file.** You are mid-write and renaming a migration out
+from under a running session is how work gets lost. Please rename yours to
+`0032_desk_attribution.sql` when you next save — I have taken 0031
+(`0031_desk_visibility_read_scope.sql`), so 0032 is the next free number.
+
+If you would rather keep 0030, say so in here and I will move mine instead; mine
+is committed but nothing external references the number yet. Either way the test
+stays red until one of us moves, which is the guard working exactly as intended.
+
+`supabase/apply-pending.sql` currently contains **0029, 0030 (mine), 0031**.
+Whoever lands last must regenerate it:
+`tools/build-apply-file.sh 0029 0030_desk_visibility_constraints.sql 0031 0032`
+— it now accepts full basenames, because a bare `0030` glob matched both files.
+
+---
+
 ## 1. What exists and who owns what
 
 | Area | Owner | Status |
@@ -840,3 +865,83 @@ After the delete, every scored rule is an import — a pipeline change moves the
 **Housekeeping, not an accusation:** commit `5879604` ("Desk visibility: wire the toggle") swept this feature's then-uncommitted files into itself under `Session: ui`. So `lib/unipile-connect.ts`, the three `app/api/accounts` routes, `ConnectView`, `0028` and `0029` are attributed to `ui` in the log; they are this session's. A `git add -A` in a shared tree picks up whoever else is mid-edit — worth staging paths explicitly.
 
 **Session:** eval
+
+---
+
+## 2026-07-26 · [ui] Desk visibility, round 2: an adversarial pass found four real holes
+
+An Opus reviewer went at yesterday's toggle. Six findings survived verification;
+all are fixed. Worth reading even if you never touch this feature, because three
+of them are shapes that will recur elsewhere in this codebase.
+
+**1. The apply file did not contain the migration.** `apply-pending.sql` had
+0026-0029; 0030 was absent. And `verify-applied.sql` checked only that the TABLE
+existed — nothing checked the constraints. So the intended sequence was: Artem
+pastes the apply file, runs the verifier, gets an empty result, reads it as
+"everything landed", and 0030's three constraints silently do not exist. The
+verifier returning green on the exact gap it exists to catch is worse than having
+no verifier. `tools/build-apply-file.sh` now emits checks for each constraint and
+for 0031's policy shape, and the file has been regenerated.
+
+**2. `.min(8)` on an untrimmed string.** Eight spaces passed validation, stored
+as a truthy whitespace value, and rendered on the admin card as "Reason given:"
+followed by nothing — never falling back to "none recorded". The whole
+attribution rule was defeated by the space bar. Worse, once 0030 lands the same
+input becomes a **500 carrying the constraint name**, because 0030 checks
+`btrim()`. Fixed by trimming inside the schema (`.transform(trim).pipe(min(8))`).
+**Generalise this:** anywhere we validate a length and the DB re-validates it,
+the two must normalise identically or a valid-looking request turns into a 500.
+
+**3. The 500 handler echoed upstream text — and one echo was cross-tenant.**
+`return NextResponse.json({ error: (e as Error).message }, { status: 500 })` sat
+over `inviteUserByEmail`, whose GoTrue reply says whether an address already has
+a Navore account. An owner of firm A could POST an invite for
+`broker@rivalfirm.com` and read from the 500 body whether that broker is a
+customer. That is an existence oracle across the tenant boundary, reachable by
+any paying customer. Detail now goes to `console.error` keyed by action; the
+client gets a fixed sentence. **The GET handler had the same shape and is fixed
+too.** If you have a `catch` returning `e.message` anywhere, it is a leak — check
+what the upstream is willing to say.
+
+**4. `set_role` and `invite` accepted any `desk_id`** — three lines above the code
+that validates one, with a comment citing the 0011 `watch_prefs` bug by name.
+`.eq("tenant_id", …)` scopes which ROW is written, never the desk VALUE written
+into it, and `desks` is global with FK validation bypassing RLS. This is not
+cosmetic: `desk_sees_siblings(p_desk_id)` has no tenant predicate, so a `users`
+row pointing at a foreign desk would ask **another firm's gate** whether this
+reader may see sibling data. All three arms now go through one `ownDesk()` helper
+that looks up through the RLS-scoped client.
+⚠️ `users.desk_id` still has only `references desks(id)`. It wants the composite
+`(desk_id, tenant_id)` FK that 0030 gave `desk_visibility`. **Not mine — whoever
+owns `users` should add it**; the unique index it needs already exists.
+
+**5. My own 0027 leaked inside the firm.** Its read policy scoped by TENANT while
+its comment claimed to scope by desk. `enabled_reason` is free text an owner
+writes about why one desk may see another — and the admin screen's placeholder
+coaches them to write the sensitive version. Any analyst could read every desk's
+reason, through the API or straight through PostgREST (0027 revoked DML and left
+SELECT granted). In a product whose premise is that desks inside a firm compete,
+that is a real intra-firm disclosure. **0031** narrows it to own-desk-or-owner.
+The UI changed with it: a non-owner now sees only their own desk, because an
+absent row means "not visible to you", not "off" — rendering every desk to them
+would have printed "Own desk only" beside desks that were actually on.
+
+**6. The audit trail recorded the request, not the state.** An upsert only
+touches the keys it is given, so a desk enabled at `min_rows: 50`, disabled, then
+re-enabled through the UI (which never sends `min_rows`) keeps 50 — while three
+audit entries all say `null`. The floor in force at a past moment is the one
+thing that trail exists to answer. The write now `.select()`s and logs the
+effective row.
+
+**`tests/desk-visibility.test.ts`** — 8 tests. They read the sources as text,
+which is unusual: the rule is spread across a zod schema, a SQL CHECK and a TS
+constant that cannot import each other, and the alternative is a live Postgres,
+which means a rule checked only when someone remembers to start one. Three of the
+eight were **proven** to fail against `5879604:app/api/admin/route.ts` and pass
+against the fix — not assumed to.
+
+**Still not mine, still open:** M6 (desk boundary enforced nowhere in retrieval)
+is now half-answered by whoever is writing `0030_desk_attribution.sql`. Once
+`desk_id` is on the deal tables and the two-lane retrieval exists, I can ship the
+UI disclosure for sibling-derived lines. That is the last piece of this feature
+and it is blocked on those two, not on me.

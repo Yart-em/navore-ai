@@ -141,6 +141,7 @@ export function AdminView() {
         users={data.users}
         visByDesk={visByDesk}
         isOwner={isOwner}
+        myDeskId={me?.desk_id ?? null}
         busy={busy}
         opening={opening}
         reason={reason}
@@ -154,13 +155,15 @@ export function AdminView() {
 }
 
 export function DeskVisibilityList({
-  desks, users, visByDesk, isOwner, busy, opening, reason,
+  desks, users, visByDesk, isOwner, myDeskId, busy, opening, reason,
   onReason, onOpen, onSet,
 }: {
   desks: DeskRow[];
   users: UserRow[];
   visByDesk: Map<string, VisRow>;
   isOwner: boolean;
+  /** The viewer's own desk. Non-owners see only this one — see below. */
+  myDeskId: string | null;
   busy: string | null;
   opening: string | null;
   reason: string;
@@ -168,7 +171,15 @@ export function DeskVisibilityList({
   onOpen: (deskId: string | null) => void;
   onSet: (deskId: string, on: boolean, reason?: string) => void;
 }) {
-  const onCount = desks.filter((d) => visByDesk.get(d.id)?.sibling_layer).length;
+  /**
+   * A non-owner CANNOT read another desk's visibility row (0031), so an absent
+   * row means "not visible to you", not "off". Rendering every desk to them
+   * would print "Own desk only" beside desks that are actually on — the page
+   * would state, confidently, something it has no way to know. Show them the
+   * one row they are entitled to and say plainly that the rest is not theirs.
+   */
+  const shown = isOwner ? desks : desks.filter((d) => d.id === myDeskId);
+  const onCount = shown.filter((d) => visByDesk.get(d.id)?.sibling_layer).length;
 
   return (
     <div className="scrollarea">
@@ -187,27 +198,34 @@ export function DeskVisibilityList({
           attributed to a named desk, counterparty or fixture.
         </p>
 
-        {desks.length === 0 ? (
-          <Empty title="No desks yet">
+        {shown.length === 0 ? (
+          <Empty title={isOwner ? "No desks yet" : "You are not on a desk yet"}>
             <span className="note">
-              An owner creates the first desk. Until then there are no siblings and
-              nothing to decide.
+              {isOwner
+                ? "An owner creates the first desk. Until then there are no siblings and nothing to decide."
+                : "An owner assigns you to one. Until then there is no desk setting to show you."}
             </span>
           </Empty>
         ) : null}
 
-        {desks.length > 0 ? (
+        {shown.length > 0 && isOwner ? (
           <div className="note" style={{ marginBottom: 14 }}>
-            <b className="num">{onCount}</b> of <b className="num">{desks.length}</b>{" "}
-            {desks.length === 1 ? "desk has" : "desks have"} the sibling layer on.
-            {desks.length === 1 ? (
+            <b className="num">{onCount}</b> of <b className="num">{shown.length}</b>{" "}
+            {shown.length === 1 ? "desk has" : "desks have"} the sibling layer on.
+            {shown.length === 1 ? (
               <> With a single desk it changes nothing — there are no siblings to draw from.</>
             ) : null}
           </div>
         ) : null}
+        {!isOwner ? (
+          <div className="note" style={{ marginBottom: 14 }}>
+            This is your desk&apos;s setting. How the firm&apos;s other desks are configured
+            is not shown to you — that is the same boundary, applied to this page.
+          </div>
+        ) : null}
 
         <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 760 }}>
-          {desks.map((d, i) => {
+          {shown.map((d, i) => {
             const v = visByDesk.get(d.id);
             const on = Boolean(v?.sibling_layer);
             const enabler = v?.enabled_by ? users.find((u) => u.id === v.enabled_by) : null;
@@ -320,7 +338,7 @@ export function DeskVisibilityList({
 
                 {!isOwner ? (
                   <div className="note" style={{ marginTop: 12, color: "var(--ink-meta)" }}>
-                    Only an owner can change this.
+                    Only an owner of the firm can change this.
                   </div>
                 ) : null}
               </div>

@@ -6,6 +6,7 @@ import { EstimateInputSchema } from "@/lib/engine/voyage-v2/schema";
 import { VoyageRouteError } from "@/lib/engine/voyage-v2/route";
 import { RoutingError } from "@/lib/engine/routing";
 import { fetchInsurancePrelude } from "@/lib/engine/voyage-v2/ap-table";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -69,8 +70,11 @@ export async function POST(req: NextRequest) {
     const db = (await import("@/lib/supabase-admin")).supabaseAdmin();
     if (tenantId) {
       try {
+        // Desk attribution (0030): optional, tenant-validated; null = unattributed, never guessed.
+        const deskId = await resolveStampDeskId(db, tenantId, (body as { desk_id?: string } | null)?.desk_id);
         await db.from("estimates").insert({
           tenant_id: tenantId,
+          desk_id: deskId,
           engine_version: `${result.engine_version}+${result.graph_version ?? "nograph"}`,
           inputs: parsed.data,
           outputs: result,

@@ -26,7 +26,10 @@ export async function GET(req: NextRequest) {
   const auth = await authenticateRead(req.headers.get("authorization"));
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status });
   const { data: users, error } = await auth.db.from("users").select("id, desk_id, role, created_at");
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    console.error(`[admin:GET] tenant=${auth.tenantId}`, error);
+    return NextResponse.json({ error: "the roster could not be loaded" }, { status: 500 });
+  }
   const { data: desks } = await auth.db.from("desks").select("id, name, created_at");
   // Layer-2 desk visibility (0027). Absent row = OFF; surfaced so the admin
   // screen shows the real state rather than assuming a default.
@@ -64,7 +67,15 @@ export async function POST(req: NextRequest) {
       // Required to turn it ON. Enabling cross-desk visibility inside a firm is
       // a confidentiality decision, and a decision with no recorded reason is
       // indistinguishable later from an accident.
-      reason: z.string().min(8).optional(),
+      //
+      // TRIMMED BEFORE the length check, not after: eight spaces satisfied
+      // `.min(8)`, stored as a truthy whitespace string, and rendered on the
+      // admin card as "Reason given:" followed by nothing — never falling back
+      // to "none recorded". 0030's constraint uses btrim(), so the same input
+      // would later become a 500 carrying a constraint name. Capped because the
+      // value is returned to every member on every GET and copied into the
+      // audit log's jsonb.
+      reason: z.string().transform((v) => v.trim()).pipe(z.string().min(8).max(2000)).optional(),
     }),
   ]);
   const parsed = Body.safeParse(await req.json().catch(() => null));
@@ -78,6 +89,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "owner role required for roster changes" }, { status: 403 });
   }
 
+  /**
+   * Any `desk_id` a caller supplies must be one of THEIR OWN desks.
+   *
+   * `desks` is global and FK validation bypasses RLS, so `.eq("tenant_id", …)`
+   * on the target row scopes which row is written but never the desk VALUE
+   * written into it. This is the 0011 `watch_prefs` bug class, and it is not
+   * cosmetic here: `desk_sees_siblings(p_desk_id)` (0027) has no tenant
+   * predicate, so a users row pointing at a foreign desk would ask another
+   * firm's gate whether this reader may see sibling data.
+   *
+   * Looked up through `auth.db` (the RLS-scoped client) — a foreign desk simply
+   * is not visible, so it comes back null.
+   */
+  const rlsDb = auth.db;   // hoisted: TS drops the `auth.ok` narrowing inside a closure
+  async function ownDesk(deskId: string | null | undefined): Promise<boolean> {
+    if (deskId == null) return true;               // unassigned is always legal
+    const { data, error } = await rlsDb.from("desks").select("id").eq("id", deskId).maybeSingle();
+    if (error) throw new Error(error.message);
+    return Boolean(data);
+  }
+
   const db = supabaseAdmin();
   try {
     if (b.action === "create_desk") {
@@ -88,6 +120,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (b.action === "invite") {
+      if (!(await ownDesk(b.desk_id))) {
+        return NextResponse.json({ error: "desk not found in your tenant" }, { status: 403 });
+      }
       if (!isRole(b.role) || !assignableRoles(actor as never).includes(b.role)) {
         return NextResponse.json({ error: `role must be one of ${assignableRoles(actor as never).join("|")}` }, { status: 400 });
       }
@@ -109,13 +144,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (b.action === "set_desk_visibility") {
-      // The desk must belong to the actor's tenant. `desks` is global and FK
-      // validation bypasses RLS, so without this an owner could flip visibility
-      // on another firm's desk — the same hole 0011 closed for watch_prefs.
-      const { data: desk, error: deskErr } = await auth.db
-        .from("desks").select("id").eq("id", b.desk_id).maybeSingle();
-      if (deskErr) throw new Error(deskErr.message);
-      if (!desk) return NextResponse.json({ error: "desk not found in your tenant" }, { status: 403 });
+      if (!(await ownDesk(b.desk_id))) {
+        return NextResponse.json({ error: "desk not found in your tenant" }, { status: 403 });
+      }
 
       if (b.sibling_layer && !b.reason) {
         return NextResponse.json(
@@ -133,24 +164,46 @@ export async function POST(req: NextRequest) {
         enabled_reason: b.sibling_layer ? (b.reason ?? null) : null,
         updated_at: new Date().toISOString(),
       };
-      const { error } = await db.from("desk_visibility").upsert(row, { onConflict: "desk_id" });
+      // `.select()` so the audit records the EFFECTIVE state, not the request.
+      // An upsert only touches the keys it is given, so a desk enabled at
+      // min_rows 50, disabled, then re-enabled through the UI (which never
+      // sends min_rows) keeps 50 — and logging `b.min_rows ?? null` would put
+      // three `null`s in the trail while 50 was enforced throughout. The floor
+      // in force at a past moment is the one thing this trail exists to answer.
+      const { data: saved, error } = await db
+        .from("desk_visibility").upsert(row, { onConflict: "desk_id" })
+        .select("desk_id, sibling_layer, min_rows, enabled_by, enabled_reason").single();
       if (error) throw new Error(error.message);
       await appendAuditLog(db, "admin:set_desk_visibility", {
-        tenant_id: auth.tenantId, desk_id: b.desk_id,
-        sibling_layer: b.sibling_layer, min_rows: b.min_rows ?? null,
-        reason: b.sibling_layer ? b.reason : null,
-        actor: authUser.user?.id ?? null,
+        tenant_id: auth.tenantId, effective: saved, actor: authUser.user?.id ?? null,
       });
       return NextResponse.json({ status: "ok", desk_id: b.desk_id, sibling_layer: b.sibling_layer });
     }
 
     // set_role
     if (!isRole(b.role)) return NextResponse.json({ error: "invalid role" }, { status: 400 });
+    if (!(await ownDesk(b.desk_id))) {
+      return NextResponse.json({ error: "desk not found in your tenant" }, { status: 403 });
+    }
     const { error } = await db.from("users").update({ role: b.role, ...(b.desk_id !== undefined ? { desk_id: b.desk_id } : {}) }).eq("id", b.user_id).eq("tenant_id", auth.tenantId);
     if (error) throw new Error(error.message);
     await appendAuditLog(db, "admin:set_role", { tenant_id: auth.tenantId, user_id: b.user_id, role: b.role, desk_id: b.desk_id });
     return NextResponse.json({ status: "ok" });
   } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    /**
+     * Upstream text never reaches the client.
+     *
+     * Two concrete leaks it was carrying: a Postgres constraint violation
+     * published the table and constraint name, and GoTrue's reply to
+     * `inviteUserByEmail` told the caller whether an address already has a
+     * Navore account — a CROSS-TENANT existence oracle, since an owner of one
+     * firm could probe a rival's brokers by email. The operator loses nothing:
+     * the detail is in the server log, keyed to the same action.
+     */
+    console.error(`[admin:${b.action}] tenant=${auth.tenantId}`, e);
+    return NextResponse.json(
+      { error: "the change could not be saved — it has been logged for support" },
+      { status: 500 },
+    );
   }
 }

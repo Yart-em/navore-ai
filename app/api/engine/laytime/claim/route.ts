@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { resolveStampDeskId } from "@/lib/desk/attribute";
 import { assembleClaim, fetchWeatherRecords } from "@/lib/engine/laytime/claim";
 import { LaytimeError } from "@/lib/engine/laytime";
 import { reconcileReads, type SoFEventWithRegion } from "@/lib/pipeline/sof";
@@ -26,6 +27,7 @@ const Terms = z.object({
 
 const Body = z.object({
   tenant_id: z.string().uuid(),
+  desk_id: z.string().uuid().optional(), // 0030: tenant-validated before stamping
   document_id: z.string().uuid().optional(),
   events: z.array(z.object({
     at: z.string(),
@@ -96,10 +98,12 @@ export async function POST(req: NextRequest) {
 
     // F11: every claim persists its calc + audit trail (the claim IS the claim)
     try {
-      const { data: fixtureRow } = await supabaseAdmin()
+      const db = supabaseAdmin();
+      const { data: fixtureRow } = await db
         .from("laytime_calcs")
         .insert({
           tenant_id: b.tenant_id,
+          desk_id: await resolveStampDeskId(db, b.tenant_id, b.desk_id),
           allowed: `${claim.laytime.allowed_hours} hours`,
           used: `${claim.laytime.used_hours} hours`,
           exceptions: { excluded_hours: claim.laytime.excluded_hours, interruption_hours: claim.laytime.interruption_hours, weather_records: claim.weather_records },

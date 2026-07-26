@@ -17,7 +17,18 @@ echo "-- =======================================================================
 echo ""
 echo "begin;"
 for m in $MIGRATIONS; do
-  f=$(ls supabase/migrations/${m}_*.sql)
+  # Accept a number ("0030") or a full basename ("0030_desk_visibility_...").
+  # Two sessions collided on 0030 once; a glob that silently matched both
+  # produced a `cat` error mid-build rather than a wrong file, but only by
+  # luck. Name the file when the number is ambiguous.
+  if [[ -f "supabase/migrations/${m}" ]]; then
+    f="supabase/migrations/${m}"
+  else
+    f=$(ls supabase/migrations/${m}_*.sql)
+    if [[ $(wc -w <<< "$f") -ne 1 ]]; then
+      echo "ambiguous migration '${m}' matches: $f" >&2; exit 1
+    fi
+  fi
   echo ""
   echo "-- ============ $(basename "$f") ============"
   cat "$f"
@@ -56,6 +67,28 @@ begin
      or has_table_privilege('authenticated', 'public.channel_accounts', 'UPDATE')
      or has_table_privilege('authenticated', 'public.channel_accounts', 'DELETE')
   then raise warning 'channel_accounts still tenant-writable (re-run 0028)'; end if;
+  -- 0030/0031: the desk-visibility boundary. The TABLE landing proves nothing
+  -- here — 0027 shipped the gate and 0030/0031 are what make it enforceable.
+  -- Constraints that silently did not apply leave every rule living only in
+  -- TypeScript, which is precisely the state 0030 was written to end.
+  if to_regclass('public.desk_visibility') is not null then
+    if not exists (select 1 from pg_constraint where conname = 'desk_visibility_min_rows_sane')
+    then raise warning 'MISSING constraint desk_visibility_min_rows_sane (re-run 0030)'; end if;
+    if not exists (select 1 from pg_constraint where conname = 'desk_visibility_enable_attributed')
+    then raise warning 'MISSING constraint desk_visibility_enable_attributed (re-run 0030)'; end if;
+    if not exists (select 1 from pg_constraint where conname = 'desk_visibility_desk_tenant_fk')
+    then raise warning 'MISSING constraint desk_visibility_desk_tenant_fk (re-run 0030)'; end if;
+    if not exists (select 1 from pg_indexes where indexname = 'desks_id_tenant_uniq')
+    then raise warning 'MISSING index desks_id_tenant_uniq (re-run 0030)'; end if;
+    -- 0031 narrows the read policy from tenant-wide to own-desk-or-owner. A
+    -- policy still matching 0027's shape means every analyst in the firm can
+    -- read every desk's enabled_reason.
+    if not exists (
+      select 1 from pg_policies
+      where tablename = 'desk_visibility' and policyname = 'tenant_read'
+        and qual like '%role%owner%'
+    ) then raise warning 'desk_visibility read policy is still tenant-wide (re-run 0031)'; end if;
+  end if;
   raise notice 'migration apply verified: all pending migrations landed';
 end $$;
 commit;
