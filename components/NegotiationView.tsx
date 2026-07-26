@@ -166,8 +166,11 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
                     Any market line below is absent for that reason, not because the market is quiet.
                   </div>
                 ) : (
+                  // The basis is stated inside the verification block below,
+                  // which closes on `basis_note`. Repeating it here printed the
+                  // same sentence twice, four lines apart.
                   <div className="note" style={{ marginTop: 10 }}>
-                    <b>Basis:</b> {v?.basis_note ?? "read from the message"}
+                    <b>Basis read from the message.</b>{v ? "" : " No engine run to check it against."}
                   </div>
                 )}
 
@@ -186,7 +189,7 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
                           {" · vs market: "}
                           <span className="num">{fmt(Math.abs(v.vs_market))}</span>
                           {favour(v.vs_market)}
-                          {v.market_z != null ? ` (${v.market_z > 0 ? "+" : ""}${v.market_z} spreads from the cell)` : ""}
+                          {v.market_z != null ? ` (${Math.abs(v.market_z)} spreads from the cell)` : ""}
                         </>
                       ) : null}
                     </div>
