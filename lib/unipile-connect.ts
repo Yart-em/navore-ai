@@ -221,9 +221,41 @@ async function unipileFetch(url: string, init: RequestInit): Promise<Response> {
  * not sent: `!apiKey` is false for " " and that difference cost a live debug.
  */
 function unipileKey(): string {
-  const key = (process.env.UNIPILE_API_KEY ?? "").trim();
+  const raw = process.env.UNIPILE_API_KEY ?? "";
+  let key = raw.trim();
+  // A value pasted into a dashboard field arrives quoted more often than anyone
+  // expects — `"abc"` and `'abc'` both look right in the UI and are both wrong
+  // on the wire. Unipile answers either with `missing_credentials`, which reads
+  // as "you sent no key" and sends you looking in the wrong place entirely.
+  if (key.length >= 2 && ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'")))) {
+    key = key.slice(1, -1).trim();
+  }
   if (!key) throw new UnipileNotConfigured();
   return key;
+}
+
+/**
+ * A description of the key that reveals nothing about it.
+ *
+ * Length and shape are what separate "wrong key" from "mangled key", and
+ * neither leaks the secret. Without this, a 401 sends an operator to check a
+ * variable that is set, looks correct in the dashboard, and is not the problem.
+ */
+function keyShape(): string {
+  const raw = process.env.UNIPILE_API_KEY ?? "";
+  const key = unipileKeySafe();
+  const notes: string[] = [`length ${key.length}`];
+  if (raw !== raw.trim()) notes.push("had surrounding whitespace (stripped)");
+  if (raw.trim() !== key) notes.push("had surrounding quotes (stripped)");
+  if (/\s/.test(key)) notes.push("CONTAINS whitespace inside — almost certainly truncated or joined");
+  return notes.join(", ");
+}
+function unipileKeySafe(): string {
+  try {
+    return unipileKey();
+  } catch {
+    return "";
+  }
 }
 
 export interface HostedAuthLink {
@@ -273,7 +305,7 @@ export async function createHostedAuthLink(opts: {
     // "you sent nothing" even when a key was sent).
     const hint =
       res.status === 401
-        ? " — UNIPILE_API_KEY is empty, malformed, or belongs to a different Unipile account than this DSN"
+        ? ` — the key we sent (${keyShape()}) was not accepted by this DSN. It is either mangled, or it belongs to a different Unipile account than ${unipileBase()}. A key generated from the same dashboard page that shows this DSN is guaranteed to pair.`
         : res.status === 404
           ? " — the DSN is probably missing its /api/v1 suffix"
           : "";

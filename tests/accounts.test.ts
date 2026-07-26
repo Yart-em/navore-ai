@@ -633,8 +633,34 @@ test("a whitespace-padded API key is trimmed, and a blank one is 'not configured
       );
     }
 
-    // A padded but real key gets past the guard — trimmed — and then fails on
-    // the connection, not on the credential.
+    // A key that is only quotes is no key at all.
+    process.env.UNIPILE_API_KEY = '""';
+    await assert.rejects(
+      () =>
+        createHostedAuthLink({
+          provider: "gmail", state: "n".repeat(43), notifyUrl: "https://example.test/cb",
+          successRedirect: "https://example.test/connect", failureRedirect: "https://example.test/connect",
+        }),
+      (e: Error) => (assert.equal(e.name, "UnipileNotConfigured"), true),
+    );
+
+    // Quoted and padded keys both get past the guard — unwrapped — and then fail
+    // on the connection rather than on the credential. `"abc"` and `'abc'` look
+    // right in a dashboard field and are wrong on the wire, and Unipile answers
+    // both with `missing_credentials`, which reads as "you sent no key" and
+    // sends an operator to check a variable that is set and looks correct.
+    for (const wrapped of ['"a-real-looking-key"', "'a-real-looking-key'", "  a-real-looking-key\n"]) {
+      process.env.UNIPILE_API_KEY = wrapped;
+      await assert.rejects(
+        () =>
+          createHostedAuthLink({
+            provider: "gmail", state: "n".repeat(43), notifyUrl: "https://example.test/cb",
+            successRedirect: "https://example.test/connect", failureRedirect: "https://example.test/connect",
+          }),
+        (e: Error) => (assert.equal(e.name, "UnipileMisconfigured", wrapped), true),
+      );
+    }
+
     process.env.UNIPILE_API_KEY = "  a-real-looking-key\n";
     await assert.rejects(
       () =>
