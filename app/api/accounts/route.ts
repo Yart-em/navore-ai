@@ -85,8 +85,10 @@ export async function DELETE(req: NextRequest) {
   let row: { id: string; provider_account_id?: string } | null;
   try {
     row = await revokeAccount(supabaseAdmin(), id, auth.tenantId);
-  } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  } catch {
+    // Generic, like the callback: a Postgres message names constraints and
+    // columns, and there is nothing the caller can do with either.
+    return NextResponse.json({ error: "could not disconnect" }, { status: 500 });
   }
   if (!row) return NextResponse.json({ error: "not found" }, { status: 404 });
 

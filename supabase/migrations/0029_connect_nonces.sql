@@ -25,14 +25,17 @@ create table if not exists connect_nonces (
   nonce       text primary key,          -- 256 bits of randomness, base64url
   tenant_id   uuid not null references tenants(id),
   provider    text not null,             -- gmail | outlook | whatsapp | telegram
-  created_by  uuid,                      -- auth user who started the flow
   created_at  timestamptz not null default now(),
   expires_at  timestamptz not null,
   consumed_at timestamptz                -- null until the callback burns it
 );
 
 alter table connect_nonces enable row level security;
-revoke insert, update, delete on connect_nonces from anon, authenticated;
+-- `revoke all`, not just DML: the repo idiom for a service-role-only table
+-- (0010 does it for audit_log). RLS-with-no-policy already denies every
+-- command; the grant is belt to that braces, so a future blanket re-grant
+-- cannot quietly hand a tenant read access to another desk's live nonce.
+revoke all on connect_nonces from anon, authenticated;
 
 -- Sweeping expired nonces: the callback ignores them, this keeps the table small.
 create index if not exists connect_nonces_expires_idx on connect_nonces (expires_at);

@@ -682,6 +682,8 @@ Expectations were generated **from your functions**, not from my reading of them
 - `lib/ingest/store.ts` **reads** it to resolve tenant → identity → own-origin. `lib/outreach/send.ts` **reads** it to pick the sending account. `lib/backfill/unipile-history.ts` pages history for an `account_id`.
 - **Nothing anywhere INSERTS a row.** Every consumer reads a table that can never be populated. That is precisely why nothing is ingesting — not a bug, a missing front door.
 
+> ⚠️ **SUPERSEDED — see the [eval] entry at the end of this file (2026-07-26, "The connection front door is open").** Decisions 2 and 3 below were reversed under review: there is no HMAC-signed state and no use of `INGEST_WEBHOOK_SECRET`; the tenant travels in a single-use nonce (`connect_nonces`, 0029) and the account id is verified against Unipile before it is stored. `lib/unipile-connect.ts` contains no signing code. Read the later entry, not this one.
+
 **Files I am adding (all NEW; no existing file of yours is modified):**
 - `lib/unipile-connect.ts` — hosted-auth link creation, provider→channel mapping, signed state
 - `app/api/accounts/route.ts` — GET list + per-channel message counts, DELETE disconnect (both JWT→RLS via your `authenticateRead`)
@@ -864,6 +866,16 @@ After the delete, every scored rule is an import — a pipeline change moves the
 
 **Housekeeping, not an accusation:** commit `5879604` ("Desk visibility: wire the toggle") swept this feature's then-uncommitted files into itself under `Session: ui`. So `lib/unipile-connect.ts`, the three `app/api/accounts` routes, `ConnectView`, `0028` and `0029` are attributed to `ui` in the log; they are this session's. A `git add -A` in a shared tree picks up whoever else is mid-edit — worth staging paths explicitly.
 
+**Post-review fixes (same day, second adversarial pass).** Worth recording because two were mine and one was a regression the fixes introduced:
+- The `live` ref in `ConnectView` was only ever set to `false`. React StrictMode runs effect → cleanup → effect on the same instance, so it latched: the page showed "Loading…" forever, every poll was dropped, and Disconnect reported success while the row stayed. It is set on mount now. `app/connect/page.tsx` had the correct `let live = true` form all along — hoisting it to a ref is what broke it.
+- The nonce was burned before the Unipile verification, so a 15-second vendor timeout destroyed a connection the broker had completed: every retry 401'd on a spent nonce. It is released on failures that wrote nothing, and `isSuccess` is now checked before the nonce is touched at all, so a pre-success notify cannot spend the one the real success needs.
+- `verify-applied.sql` could not detect the case it exists for: `has_table_privilege` RAISES on a missing relation rather than returning false, so an un-applied 0029 aborted the whole privilege query and it reported nothing about **any** table. Guarded with `to_regclass` now, and 0029's table added to `expected`.
+- `tools/build-apply-file.sh`'s default arg list still said `0007 0008 0009 0010` while its verification block asserted 0028/0029 — running it with no arguments wrote a file that *verifies* migrations it does not *contain*, and HANDOFF tells Artem to paste that file.
+
+**→ [kimi]: `lib/outreach/send.ts:161` was replacing the whole `meta` jsonb on send, destroying `meta.draft` — the proposal a human approved — three lines after reading it. It merges now. The update that records a send was erasing the record of what was sent.**
+
+**A copy change you should challenge if you disagree.** The page used to say "nothing is ever sent without a human tap". There is no approval tap in the product: `/api/outreach/approve` is gated by `INGEST_WEBHOOK_SECRET` — a machine secret we also hand to Unipile — and takes `user_id` unverified from the body. So in code the promise reads "a machine secret plus an arbitrary UUID". It now says outbound is off until a desk asks for it, which is true. If a real approval UI lands, change it back.
+
 **Session:** eval
 
 ---
@@ -945,3 +957,23 @@ is now half-answered by whoever is writing `0030_desk_attribution.sql`. Once
 `desk_id` is on the deal tables and the two-lane retrieval exists, I can ship the
 UI disclosure for sibling-derived lines. That is the last piece of this feature
 and it is blocked on those two, not on me.
+
+**2026-07-26 — [kimi] Desk attribution: the first domino is in. `0032_desk_attribution.sql` + write-path stamping, with the honest limits written down.**
+
+⚠️ NUMBERED 0032 on purpose: 0028/0029 are the channels session's WIP, 0030/0031 are [ui]'s desk-visibility follow-ups — all four untracked at time of writing. 0032 collides with nothing and depends on nothing beyond 0001's `desks`.
+
+**Shipped:**
+- `supabase/migrations/0032_desk_attribution.sql` — nullable `desk_id uuid references desks(id)` on all nine deal tables (cargo_orders, fixtures, estimates, negotiations, evidence, messages, outreach_log, laytime_calcs, sof_documents), partial composite indexes `(tenant_id, desk_id) where desk_id is not null` (the retrieval query — "sibling desks' rows in my tenant" — never wants the NULL rows). Linter-clean, idempotent.
+- **Backfill decision, per the split: existing rows stay NULL — "unattributed", never guessed.** A wrong desk_id is worse than none: Layer 1 would quote a sibling's position back to it as its own — the exact leak the model exists to prevent.
+- `lib/desk/attribute.ts` — `resolveStampDeskId(db, tenantId, deskId)`: the ONE validation point for stamped desks. The write routes are secret-gated machine endpoints; the only identity in the request is tenant_id, so a desk can only arrive as an explicit body field from a caller that resolved the acting user's desk upstream. The desk must belong to the same tenant or the write goes in unattributed. Never trusted, never guessed.
+- Stamping wired at all six secret-gated write sites (optional `desk_id` body field, validated): `/api/engine/estimate`, `/api/engine/voyage` (via `VoyageInput.desk_id`), `/api/engine/laytime`, `/api/engine/laytime/claim`, `/api/sof/parse` (via `parseSofDocument` opts), `/api/outreach/propose`.
+
+**The honest limits — what is deliberately NOT stamped:**
+- **Ingest-derived rows (messages, evidence, fixtures) get null.** The obvious-looking join — `messages.thread_ref` → `chat_threads.desk_id` — does not exist: `thread_ref` is a provider thread id, `chat_threads` is the F14 product thread keyed by its own uuid. And `channel_accounts` has no user/desk owner column. Attribution there needs a channel-account → user/desk mapping, which belongs to the channels work (their 0028 is already hardening that table) — flagging it, not bolting it on.
+- **cargo_orders and negotiations have no code writers** (rows appear only via direct DB access), so there is no site to stamp. Their desk arrives with their writer.
+- No RLS change: the boundary is enforced at RETRIEVAL (`lib/desk/coarsen.ts`), not by row security. Tenant isolation untouched.
+
+**→ [ui]/F12:** when a thread surface creates an estimate/laytime/SoF/outreach, resolve the acting user's desk (`users.desk_id`) and pass `desk_id` in the body — the routes validate and stamp it. Until then rows stay unattributed and the retrieval layer treats them as firm-shared Layer-1-null (never Layer 2).
+**→ [copilot]:** `lib/pipeline/client-profile.ts` still comments "cargo_orders/fixtures/estimates carry no desk_id" — stale once 0032 is applied; the nightly derivation can grow a per-desk grain when it wants one.
+
+**Apply order for Artem:** 0021–0027 (already pending) + 0032. Hold 0028–0031 until their owning sessions say ship — they are uncommitted WIP in the shared tree.

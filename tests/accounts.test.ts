@@ -83,7 +83,7 @@ function fakeDb(result: { data?: unknown; error?: { message: string; code?: stri
 
 test("minting stores a single-use nonce bound to tenant and provider", async () => {
   const db = fakeDb();
-  const nonce = await mintConnectNonce(db, TENANT, "gmail", "user-1", 1_000_000);
+  const nonce = await mintConnectNonce(db, TENANT, "gmail", 1_000_000);
   const row = db.calls[0].payload as Record<string, unknown>;
 
   assert.equal(db.calls[0].table, "connect_nonces");
@@ -91,7 +91,10 @@ test("minting stores a single-use nonce bound to tenant and provider", async () 
   assert.equal(row.tenant_id, TENANT);
   assert.equal(row.provider, "gmail");
   assert.equal(row.nonce, nonce);
-  assert.equal(row.consumed_at, undefined, "a nonce is born unconsumed");
+  // Positively: the row must carry no consumed_at at all, so the conditional
+  // burn (`is("consumed_at", null)`) can match it. Asserting `undefined` on a
+  // key the function never sets could not fail.
+  assert.ok(!("consumed_at" in row), "a nonce is born with nothing in the consumed column");
   // 60 minutes: longer than the 30-minute Unipile link, so a broker who spends
   // half an hour finding their 2FA device still completes.
   assert.equal(row.expires_at, new Date(1_000_000 + 60 * 60_000).toISOString());
@@ -361,8 +364,12 @@ test("every Unipile call site resolves the same base URL", () => {
 });
 
 test("outbound WhatsApp is off, and the page's promise is why", () => {
-  // ConnectView tells a broker, before the QR: "read-and-draft only — Navore
-  // will never send from it". This is the code that makes that true.
+  // The two halves must not drift apart: if the caution copy is deleted the
+  // gate loses its reason, and if the gate is flipped the copy becomes a lie.
+  const view = readFileSync(new URL("../components/ConnectView.tsx", import.meta.url), "utf8");
+  assert.match(view, /read-and-draft only/, "the WhatsApp caution copy is what this gate serves");
+  assert.match(view, /never send from it/);
+
   const { WHATSAPP_OUTBOUND_ENABLED, resolveTarget } = require("../lib/outreach/send") as
     typeof import("../lib/outreach/send");
   assert.equal(WHATSAPP_OUTBOUND_ENABLED, false);
@@ -406,9 +413,28 @@ test("channel_accounts is not writable by a tenant JWT, and the fix is in the ap
   for (const t of ["channel_accounts", "ingested_events", "connect_nonces"]) {
     assert.match(verify, new RegExp(`'${t}'`), `verify-applied.sql does not check ${t}`);
   }
+  // The subtle one, and it was broken while an earlier version of this test was
+  // green: has_table_privilege RAISES on a missing relation instead of
+  // returning false, so without a to_regclass guard the privilege query aborted
+  // whenever 0029 had not landed — reporting nothing about ANY table, in
+  // precisely the un-applied state it exists to detect.
+  assert.match(
+    verify,
+    /where to_regclass\('public\.'\|\|t\.tbl\) is not null\s*\n\s*and \(has_table_privilege/,
+    "the privilege check must be guarded by to_regclass, or it aborts when a table is missing",
+  );
+  assert.match(verify, /\('0029','table','connect_nonces'\)/, "0029's table must be in `expected`");
+
   const builder = readFileSync(new URL("../tools/build-apply-file.sh", import.meta.url), "utf8");
   assert.match(builder, /channel_accounts still tenant-writable/);
-  assert.match(builder, /connect_nonces/);
+  // The default arg list, not merely the string somewhere: the verification
+  // block asserts 0028/0029 unconditionally, so a stale default writes a file
+  // that VERIFIES migrations it does not CONTAIN — and HANDOFF says to paste it.
+  assert.match(
+    builder,
+    /MIGRATIONS=\$\{@:-"[^"]*0028 0029[^"]*"\}/,
+    "build-apply-file.sh's default must include the migrations its verification block asserts",
+  );
 });
 
 test("connect_nonces is service-role only", () => {
@@ -418,8 +444,98 @@ test("connect_nonces is service-role only", () => {
   );
   assert.match(sql, /create table if not exists connect_nonces/i);
   assert.match(sql, /alter table connect_nonces enable row level security/i);
-  assert.match(sql, /revoke insert, update, delete on connect_nonces from anon, authenticated/i);
+  // `revoke all`, the repo idiom for a service-role-only table (0010, audit_log).
+  assert.match(sql, /revoke all on connect_nonces from anon, authenticated/i);
   // No policy: RLS-on with no policy default-denies every command for every
   // non-bypass role, which is exactly the reach this table should have.
   assert.doesNotMatch(sql, /create policy .* on connect_nonces/i);
+});
+
+/* ── the route layer ─────────────────────────────────────────────────────────
+ *
+ * These read source text, which is a weaker instrument than executing the
+ * handler — and they exist because the alternative was zero coverage of the
+ * three most dangerous lines in the feature. An adversarial pass named each of
+ * the one-line sabotages below and confirmed the suite stayed green through
+ * all of them. A text assertion that catches a deletion is worth more than an
+ * elegant one that catches nothing.
+ *
+ * If these become brittle, replace them with handler tests. Do not delete them.
+ */
+
+const routeSrc = (p: string) => readFileSync(new URL(`../app/api/accounts/${p}`, import.meta.url), "utf8");
+
+/**
+ * The handler body only. Ordering assertions below must not match the import
+ * list at the top of the file — it is alphabetical, so `buildAccountRow` sorts
+ * above `fetchUnipileAccount` there and every order check would pass for the
+ * wrong reason. Caught by these tests failing on correct code.
+ */
+const handler = (p: string) => {
+  const src = routeSrc(p);
+  const i = src.indexOf("export async function POST");
+  assert.ok(i > 0, `${p} has no POST handler`);
+  return src.slice(i);
+};
+
+test("the callback verifies the account with Unipile before it stores it", () => {
+  // Sabotage this and a nonce-holder binds any string — including the literal
+  // "unknown" that lib/unipile.ts falls back to for unrecognised payloads,
+  // which would quietly capture real inbound traffic.
+  const src = routeSrc("callback/route.ts");
+  assert.match(src, /account = await fetchUnipileAccount\(notify\.accountId\)/);
+  assert.match(src, /if \(!account\) \{/, "a 404 from Unipile must stop the write");
+  // Order matters as much as presence: the verification must sit above the insert.
+  const body = handler("callback/route.ts");
+  assert.ok(
+    body.indexOf("fetchUnipileAccount") < body.indexOf("buildAccountRow"),
+    "the account must be verified before the row is built",
+  );
+});
+
+test("the callback burns the nonce before it calls out, and gives it back if we fail", () => {
+  const src = handler("callback/route.ts");
+  assert.ok(
+    src.indexOf("consumeConnectNonce") < src.indexOf("fetchUnipileAccount"),
+    "an unauthorised caller must not be able to make us issue Unipile requests",
+  );
+  // …but a 15-second vendor timeout must not destroy a connection the broker
+  // completed: without the release, every retry 401s on the spent nonce.
+  assert.match(src, /releaseConnectNonce\(db, notify\.state\)/);
+  // And a non-success notify must not spend the nonce the real success needs.
+  assert.ok(
+    src.indexOf("if (!isSuccess(notify.status))") < src.indexOf("consumeConnectNonce"),
+    "isSuccess is checked before the nonce is touched",
+  );
+});
+
+test("the reactivate branch stays scoped to the tenant that asked", () => {
+  const src = routeSrc("callback/route.ts");
+  const branch = src.slice(src.indexOf('decision.action === "reactivate"'));
+  assert.match(branch, /\.eq\("tenant_id", tenantId\)/, "reviving another tenant's row is the whole risk");
+  assert.match(branch, /if \(!data\) throw new Error\("reactivate matched no row"\)/,
+    "a zero-row update must not report a connection that did not happen");
+});
+
+test("the connect route refuses to take its origin from a header", () => {
+  // `req.nextUrl.origin` derives from X-Forwarded-Host. Trusting it lets a
+  // caller point notify_url at their own server and be handed the nonce, and
+  // turns success_redirect_url into an open redirect.
+  const src = routeSrc("connect/route.ts");
+  assert.match(src, /const origin = process\.env\.APP_ORIGIN;/);
+  assert.doesNotMatch(src, /APP_ORIGIN \?\?/, "APP_ORIGIN is required, never a fallback");
+  // The identifier appears in the comment that explains why it is not used;
+  // what must not exist is an assignment from it.
+  assert.doesNotMatch(src, /=\s*(process\.env\.APP_ORIGIN\s*\?\?\s*)?req\.nextUrl\.origin/,
+    "the request origin must not reach the link");
+  assert.match(src, /status: 503/, "missing config fails closed and loudly");
+});
+
+test("the public callback never returns a database message to a stranger", () => {
+  const src = routeSrc("callback/route.ts");
+  // A Postgres message names constraints and columns, and this endpoint is
+  // unauthenticated. Every error path returns a fixed string.
+  assert.doesNotMatch(src, /error: (readErr|error)\.message/);
+  assert.match(src, /const REJECTED = \{ error: "not authorised" \}/);
+  assert.doesNotMatch(routeSrc("route.ts"), /error: \(e as Error\)\.message/);
 });

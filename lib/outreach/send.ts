@@ -162,7 +162,15 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
           status: "sent",
           sent_at: now.toISOString(),
           cooldown_until: cooldownUntil,
-          meta: { provider_message_id: sent.provider_message_id, via: target.via, to: target.to },
+          // MERGE, not replace: `meta.draft` (read three lines above) is the
+          // proposal a human approved. Overwriting the column with the send
+          // receipt destroyed the evidence of what was actually approved.
+          meta: {
+            ...((fresh?.meta as Record<string, unknown> | null) ?? {}),
+            provider_message_id: sent.provider_message_id,
+            via: target.via,
+            to: target.to,
+          },
         })
         .eq("id", row.id)
         .eq("status", "approved"); // a concurrent approver/sender must not race this row

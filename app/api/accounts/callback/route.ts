@@ -11,6 +11,7 @@ import {
   fetchUnipileAccount,
   isSuccess,
   parseNotify,
+  releaseConnectNonce,
 } from "@/lib/unipile-connect";
 
 export const runtime = "nodejs";
@@ -51,8 +52,17 @@ export async function POST(req: NextRequest) {
   }
 
   const notify = parseNotify(body, req.nextUrl.searchParams.get("state"));
+  // A body with no account id tells us nothing — including the empty body
+  // Unipile may send, which never reaches the nonce at all.
   if (!notify) return NextResponse.json({ error: "no account id" }, { status: 400 });
   if (!notify.state) return NextResponse.json(REJECTED, { status: 401 });
+
+  // BEFORE the nonce is touched. Unipile may notify more than once for one
+  // flow; spending the nonce on a "still connecting" message would 401 the
+  // success that follows and lose a connection the broker completed.
+  if (!isSuccess(notify.status)) {
+    return NextResponse.json({ ok: true, connected: false, status: notify.status });
+  }
 
   const db = supabaseAdmin();
 
@@ -71,14 +81,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "connection could not be completed" }, { status: 500 });
   }
 
-  if (!isSuccess(notify.status)) {
-    // A failed or abandoned flow must not create an account row.
-    return NextResponse.json({ ok: true, connected: false, status: notify.status });
-  }
-
   // WHAT: does Unipile actually know this account, under our API key?
+  let account: { id: string; type: string | null } | null;
   try {
-    if (!(await fetchUnipileAccount(notify.accountId))) {
+    account = await fetchUnipileAccount(notify.accountId);
+    if (!account) {
       await appendAuditLog(db, "channel_account.unknown_account", {
         tenant_id: tenantId,
         provider,
@@ -87,12 +94,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "unknown account" }, { status: 400 });
     }
   } catch (e) {
+    // Could not check ≠ checked and fine. Nothing was written, and the failure
+    // is OURS or the vendor's — so give the nonce back, or Unipile's retry
+    // would 401 forever and a completed connection would be lost to a 15-second
+    // timeout.
+    await releaseConnectNonce(db, notify.state).catch(() => {});
     if (e instanceof UnipileNotConfigured) {
       return NextResponse.json({ error: "not configured" }, { status: 503 });
     }
-    // Could not check ≠ checked and fine. 502 so Unipile retries; the nonce is
-    // already burned, so the retry needs a fresh connection attempt — the safe
-    // direction to fail in.
     return NextResponse.json({ error: "account could not be verified" }, { status: 502 });
   }
 
@@ -125,11 +134,20 @@ export async function POST(req: NextRequest) {
         // re-decide rather than assuming the row is now ours — assuming it was
         // the bug that reported `connected: true` for a bind that never happened.
         ({ existing, decision } = await bind());
+        if (decision.action === "insert") {
+          // The winner vanished between the violation and the re-read. Insert
+          // for real this time; a second failure is a genuine error, because
+          // returning `connected: true` here would report a row that is not there.
+          const retry = await db
+            .from("channel_accounts")
+            .insert(buildAccountRow(tenantId, provider, notify.accountId));
+          if (retry.error) throw new Error(retry.error.message);
+        }
       }
     }
 
     if (decision.action === "reactivate" && existing) {
-      const { error } = await db
+      const { data, error } = await db
         .from("channel_accounts")
         .update({
           status: "active",
@@ -139,8 +157,13 @@ export async function POST(req: NextRequest) {
           identity: buildAccountRow(tenantId, provider, notify.accountId).identity,
         })
         .eq("id", existing.id)
-        .eq("tenant_id", tenantId); // belt and braces: the id came from a global read
+        .eq("tenant_id", tenantId) // belt and braces: the id came from a global read
+        .select("id")
+        .maybeSingle();
       if (error) throw new Error(error.message);
+      // A zero-row update is not a success: the row moved or was deleted under
+      // us, and reporting `connected: true` for it is the same lie as above.
+      if (!data) throw new Error("reactivate matched no row");
     }
 
     outcome = { action: decision.action, conflicted: decision.action === "conflict" };
@@ -155,6 +178,11 @@ export async function POST(req: NextRequest) {
     provider,
     channel,
     provider_account_id: notify.accountId,
+    // What Unipile says this account is. Recorded rather than enforced: the
+    // expected enum values are unverified against a live account, and refusing
+    // a real connection on an unverified constant is the worse failure.
+    unipile_type: account?.type ?? null,
+    expected_type: PROVIDER_MAP[provider].unipile,
   }).catch(() => {});
 
   if (outcome.conflicted) {

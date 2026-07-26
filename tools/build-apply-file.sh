@@ -1,11 +1,14 @@
 #!/bin/bash
 # Regenerate supabase/apply-pending.sql — the consolidated, idempotent,
 # verified apply file for migrations not yet landed on the database.
-# Usage: tools/build-apply-file.sh [migration numbers, default: 0007 0008 0009 0010]
+# Usage: tools/build-apply-file.sh [migration numbers, default: the current pending set]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MIGRATIONS=${@:-"0007 0008 0009 0010"}
+# Default = what is actually pending. The verification block below asserts
+# 0028/0029 unconditionally, so a stale default wrote a file that VERIFIES
+# migrations it does not CONTAIN — and HANDOFF tells Artem to paste it.
+MIGRATIONS=${@:-"0026 0027 0028 0029 0030"}
 OUT=supabase/apply-pending.sql
 
 {

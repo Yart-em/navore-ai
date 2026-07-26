@@ -45,6 +45,7 @@ with expected(mig, kind, name) as (values
   ('0001','function','current_desk_id'),
   ('0002','table','channel_accounts'),
   ('0002','table','ingested_events'),
+  ('0029','table','connect_nonces'),
   ('0004','table','evidence_facets'),
   ('0004','view','open_tonnage_current'),
   ('0004','function','decayed_score'),
@@ -117,6 +118,12 @@ from (values ('tenants'),('cp_clauses'),('outreach_log'),('users'),
              -- READ — `lib/ingest/store.ts` resolves message ownership from
              -- channel_accounts, so a pre-claimed row redirects a rival's mail.
              ('channel_accounts'),('ingested_events'),('connect_nonces')) as t(tbl)
-where has_table_privilege('authenticated', 'public.'||t.tbl, 'INSERT')
+-- to_regclass FIRST, and it must stay first. has_table_privilege RAISES on a
+-- missing relation rather than returning false, so an un-applied 0029 aborted
+-- this entire query and it reported nothing about ANY table — the file failed
+-- precisely in the state it exists to detect. A missing table is reported by
+-- the `expected` CTE above; this half only answers "and is it locked down".
+where to_regclass('public.'||t.tbl) is not null
+  and (has_table_privilege('authenticated', 'public.'||t.tbl, 'INSERT')
    or has_table_privilege('authenticated', 'public.'||t.tbl, 'UPDATE')
-   or has_table_privilege('authenticated', 'public.'||t.tbl, 'DELETE');
+   or has_table_privilege('authenticated', 'public.'||t.tbl, 'DELETE'));
