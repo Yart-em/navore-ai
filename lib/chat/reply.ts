@@ -416,12 +416,22 @@ function figures(text: string): Figure[] {
     // The tell is what sits immediately before: prose writes "at 14,500", while
     // a list writes "[14,500" or ",12,750". When the group is list-punctuated,
     // each part is emitted as its own figure instead.
-    const listPunctuated =
-      m[0].includes(",") && /[[,]$/.test(clean.slice(Math.max(0, start - 1), start));
+    // The optional `-` matters: `[-14,500]` is a negative first element, and
+    // without it the leading minus hid the list punctuation and the pair was
+    // read as one number again.
+    const lead = clean.slice(Math.max(0, start - 2), start);
+    const listPunctuated = m[0].includes(",") && /[[,]-?$/.test(lead);
     if (listPunctuated) {
+      const negativeFirst = lead.endsWith("-");
       let offset = start;
-      for (const part of m[0].split(",")) {
-        if (part.length > 0) out.push(figureAt(clean, offset, offset + part.length, part));
+      const parts = m[0].split(",");
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (part.length > 0) {
+          const f = figureAt(clean, offset, offset + part.length, part);
+          // Only the first element carries the sign that preceded the group.
+          out.push(i === 0 && negativeFirst ? { ...f, raw: `-${f.raw}`, sign: -1 } : f);
+        }
         offset += part.length + 1;
       }
       continue;
