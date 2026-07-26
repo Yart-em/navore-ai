@@ -110,9 +110,13 @@ where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity
   and c.relname in ('tenants','desks','users','cp_clauses','outreach_log',
                     'commission_ledger','desk_visibility')
 union all
-select 'tenant DML not revoked (0026/0027)', t.tbl
+select 'tenant DML not revoked (0026/0027/0028)', t.tbl
 from (values ('tenants'),('cp_clauses'),('outreach_log'),('users'),
-             ('desks'),('commission_ledger'),('desk_visibility')) as t(tbl)
+             ('desks'),('commission_ledger'),('desk_visibility'),
+             -- 0028: the one where a tenant-writable table is a cross-tenant
+             -- READ — `lib/ingest/store.ts` resolves message ownership from
+             -- channel_accounts, so a pre-claimed row redirects a rival's mail.
+             ('channel_accounts'),('ingested_events'),('connect_nonces')) as t(tbl)
 where has_table_privilege('authenticated', 'public.'||t.tbl, 'INSERT')
    or has_table_privilege('authenticated', 'public.'||t.tbl, 'UPDATE')
    or has_table_privilege('authenticated', 'public.'||t.tbl, 'DELETE');

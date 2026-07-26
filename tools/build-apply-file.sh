@@ -48,6 +48,14 @@ begin
      and not exists (select 1 from information_schema.columns
                      where table_name = 'estimate_revisions' and column_name = 'retracted_at')
   then raise warning 'estimate_revisions MISSING column retracted_at (re-run 0025)'; end if;
+  -- 0028/0029: the connection front door. A revoke that did not land leaves the
+  -- pre-claim attack open while the feature is live, which is the one ordering
+  -- that must never happen — so verify the grant, not just the table.
+  if to_regclass('public.connect_nonces') is null then raise warning 'MISSING table connect_nonces (re-run 0029)'; end if;
+  if has_table_privilege('authenticated', 'public.channel_accounts', 'INSERT')
+     or has_table_privilege('authenticated', 'public.channel_accounts', 'UPDATE')
+     or has_table_privilege('authenticated', 'public.channel_accounts', 'DELETE')
+  then raise warning 'channel_accounts still tenant-writable (re-run 0028)'; end if;
   raise notice 'migration apply verified: all pending migrations landed';
 end $$;
 commit;

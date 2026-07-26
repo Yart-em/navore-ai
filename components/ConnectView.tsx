@@ -1,0 +1,363 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError } from "@/lib/ui/client";
+import { Age, Empty, ErrorBanner } from "@/components/Primitives";
+import s from "@/components/ConnectView.module.css";
+
+/**
+ * Account connection (SOW F1). The front door for `channel_accounts` — every
+ * consumer of that table already existed, nothing ever wrote to it, so nothing
+ * could ingest.
+ *
+ * The copy on this page is deliberate, not decoration. A broker is being asked
+ * to attach the mailbox their business runs on, and the two questions they will
+ * actually have are "what do you read?" and "can you send as me?". Both are
+ * answered on the page, next to the button, rather than in a policy elsewhere.
+ */
+
+type Provider = "gmail" | "outlook" | "whatsapp" | "telegram";
+
+interface Account {
+  id: string;
+  provider: string;
+  channel: string;
+  provider_account_id: string;
+  status: string;
+  connected_at: string;
+  identity: { emails?: string[]; handles?: string[]; hosted_provider?: string } | null;
+}
+interface Traffic {
+  /** Tenant-wide, not per account: `messages` carries no account column. */
+  messages: number | null;
+  last_received_at: string | null;
+  unavailable: boolean;
+}
+
+const CHANNELS: {
+  provider: Provider;
+  label: string;
+  channel: string;
+  how: string;
+  caution?: string;
+}[] = [
+  {
+    provider: "gmail",
+    label: "Gmail",
+    channel: "email",
+    how: "Google sign-in on Unipile's page. We never see your password.",
+  },
+  {
+    provider: "outlook",
+    label: "Outlook",
+    channel: "email",
+    how: "Microsoft sign-in on Unipile's page. We never see your password.",
+  },
+  {
+    provider: "whatsapp",
+    label: "WhatsApp",
+    channel: "whatsapp",
+    how: "Scan a QR code with your phone, the same way WhatsApp Web works.",
+    // Said before the QR, not after. A broker connecting a personal number is
+    // taking a real risk and should be told while they can still decline.
+    caution:
+      "Personal WhatsApp is read-and-draft only — Navore will never send from it. Automated activity on a personal number carries a ban risk from WhatsApp.",
+  },
+  {
+    provider: "telegram",
+    label: "Telegram",
+    channel: "telegram",
+    how: "Phone number and the code Telegram sends you.",
+  },
+];
+
+const LABELS: Record<string, string> = Object.fromEntries(
+  CHANNELS.map((c) => [c.provider, c.label]),
+);
+
+/**
+ * What to call an account in the table and in a confirm dialog.
+ *
+ * `identity.emails`/`handles` is the shape `lib/ingest/store.ts` reads for
+ * own-origin detection; nothing populates it yet, so the sign-in label is the
+ * useful fallback and the opaque Unipile id is the last resort.
+ */
+function accountLabel(a: Account): string {
+  return (
+    a.identity?.emails?.[0] ??
+    a.identity?.handles?.[0] ??
+    LABELS[a.identity?.hosted_provider ?? ""] ??
+    a.provider_account_id
+  );
+}
+
+export function ConnectView() {
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [traffic, setTraffic] = useState<Traffic | null>(null);
+  // Two error slots. A poll must never erase the message from a failed
+  // Connect or Disconnect — the action failed and stays failed; the poll
+  // succeeding says nothing about it.
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Provider | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Monotonic sequence: a slow poll issued before a disconnect must not land
+  // after it and resurrect the row it deleted.
+  const seq = useRef(0);
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
+  const load = useCallback(async () => {
+    const mine = ++seq.current;
+    try {
+      const r = await api<{ accounts: Account[]; traffic: Traffic }>("/api/accounts");
+      if (!live.current || mine !== seq.current) return; // superseded
+      setAccounts(r.accounts);
+      setTraffic(r.traffic);
+      setLoadError(null);
+    } catch (e) {
+      if (!live.current || mine !== seq.current) return;
+      setLoadError(e instanceof ApiError ? e.message : "could not load connected accounts");
+    } finally {
+      if (live.current) setLoading(false);
+    }
+  }, []);
+
+  // The redirect back from Unipile is the only signal we get for a failed or
+  // abandoned flow — without reading it, a cancelled sign-in is indistinguishable
+  // from a slow callback, and the page just sits there looking unchanged.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const failed = q.get("failed");
+    const connected = q.get("connected");
+    if (failed) {
+      setActionError(
+        `${LABELS[failed] ?? failed} was not connected — the sign-in was cancelled or did not complete. Nothing was saved.`,
+      );
+    } else if (connected) {
+      setNotice(`${LABELS[connected] ?? connected} sign-in finished. Waiting for confirmation…`);
+    }
+    if (failed || connected) {
+      // Clear the query so a refresh does not replay a stale outcome.
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    // The hosted-auth flow completes elsewhere and lands via the callback, so
+    // the list is polled rather than waiting for a page event we do not get.
+    // Hidden tabs do not poll: this endpoint counts a partitioned table, and a
+    // desk leaves tabs open all day.
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = () => {
+      if (timer === null) timer = setInterval(() => void load(), 15_000);
+    };
+    const stop = () => {
+      if (timer !== null) { clearInterval(timer); timer = null; }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") { void load(); start(); } else stop();
+    };
+    // Back from Unipile via bfcache restores React state as it was, including a
+    // `busy` that will never clear on its own — every button would stay dead.
+    const onPageShow = () => { setBusy(null); void load(); };
+    if (document.visibilityState === "visible") start();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [load]);
+
+  const connect = useCallback(async (provider: Provider) => {
+    setBusy(provider);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const { url } = await api<{ url: string }>("/api/accounts/connect", {
+        method: "POST",
+        body: JSON.stringify({ provider }),
+      });
+      // Unipile's page, not ours: the credential never touches this origin.
+      window.location.href = url;
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : "could not start the connection");
+      setBusy(null);
+    }
+  }, []);
+
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const disconnect = useCallback(
+    async (account: Account) => {
+      const label = accountLabel(account);
+      // Destructive and immediate: it stops ingestion for that mailbox. One tap
+      // should not do that silently.
+      if (!window.confirm(`Disconnect ${label}? Navore stops reading it immediately.`)) return;
+      setRevoking(account.id);
+      setActionError(null);
+      setNotice(null);
+      try {
+        const r = await api<{ provider_detached: boolean }>(
+          `/api/accounts?id=${encodeURIComponent(account.id)}`,
+          { method: "DELETE" },
+        );
+        setNotice(
+          r.provider_detached
+            ? `${label} disconnected.`
+            : `${label} disconnected here, but the provider could not be told to stop — it may keep delivering. Retry, or remove it in Unipile.`,
+        );
+        await load();
+      } catch (e) {
+        setActionError(e instanceof ApiError ? e.message : "could not disconnect");
+      } finally {
+        setRevoking(null);
+      }
+    },
+    [load],
+  );
+
+  const connected = accounts.filter((a) => a.status === "active");
+
+  return (
+    <div className={s.connect}>
+      <header className={s.head}>
+        <h1>Connect a channel</h1>
+        <p>
+          Navore reads the traffic you connect and turns it into positions, cargoes and fixtures.
+          It drafts replies for you to approve — <strong>nothing is ever sent without a human tap</strong>.
+        </p>
+      </header>
+
+      {actionError ? <ErrorBanner error={actionError} /> : null}
+      {loadError ? <ErrorBanner error={loadError} /> : null}
+      {notice ? (
+        <p className={s.notice} role="status">
+          {notice}
+        </p>
+      ) : null}
+
+      <section className={s.grid}>
+        {CHANNELS.map((c) => {
+          // By sign-in, not by channel: Gmail and Outlook are both `email`,
+          // and marking Outlook connected because Gmail is would be a lie.
+          const existing = connected.find((a) => a.identity?.hosted_provider === c.provider);
+          return (
+            <article key={c.provider} className={s.card}>
+              <div className={s.cardHead}>
+                <h2>{c.label}</h2>
+                {existing ? <span className={s.pill}>connected</span> : null}
+              </div>
+              <p className={s.how}>{c.how}</p>
+              {c.caution ? <p className={s.caution}>{c.caution}</p> : null}
+              <button
+                className="btn primary"
+                disabled={busy !== null}
+                onClick={() => void connect(c.provider)}
+              >
+                {busy === c.provider
+                  ? "Opening…"
+                  : existing
+                    ? `Connect another ${c.label}`
+                    : `Connect ${c.label}`}
+              </button>
+            </article>
+          );
+        })}
+      </section>
+
+      <section className={s.list}>
+        <h2>Connected</h2>
+        {loading ? (
+          <p className={s.muted}>Loading…</p>
+        ) : connected.length === 0 ? (
+          <Empty title="Nothing connected yet">
+            Connect a mailbox above and the tonnage board starts filling from the next message that
+            arrives. Nothing is read retroactively until historical import is switched on.
+          </Empty>
+        ) : (
+          <div className={s.tableWrap} role="region" aria-label="Connected accounts" tabIndex={0}>
+          <table className={s.table}>
+            <caption className={s.caption}>
+              Traffic is counted across the whole desk, not per mailbox — inbound messages
+              carry no account of their own.
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Channel</th>
+                <th scope="col">Identity</th>
+                <th scope="col">Connected</th>
+                <th scope="col">
+                  <span aria-hidden="true">Desk traffic</span>
+                  <span className={s.srOnly}>Messages received across the whole desk</span>
+                </th>
+                <th scope="col">Last message</th>
+                <th scope="col"><span className={s.srOnly}>Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {connected.map((a) => (
+                <tr key={a.id}>
+                  <td>{a.channel}</td>
+                  <td className={s.mono}>{accountLabel(a)}</td>
+                  <td><Age iso={a.connected_at} /></td>
+                  {/* Deliberately the same number in every row, and said so in the
+                      caption. A per-account figure would be invented: `messages`
+                      has no account column. */}
+                  <td>
+                    {traffic?.unavailable
+                      ? "unknown"
+                      : traffic?.messages == null
+                        ? "—"
+                        : traffic.messages.toLocaleString()}
+                  </td>
+                  <td>
+                    {traffic?.last_received_at ? <Age iso={traffic.last_received_at} /> : "none yet"}
+                  </td>
+                  <td>
+                    <button
+                      className="btn quiet"
+                      disabled={revoking !== null}
+                      aria-label={`Disconnect ${accountLabel(a)}`}
+                      onClick={() => void disconnect(a)}
+                    >
+                      {revoking === a.id ? "Disconnecting…" : "Disconnect"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          </div>
+        )}
+      </section>
+
+      <section className={s.note}>
+        <h2>What happens to what you connect</h2>
+        <ul>
+          <li>
+            <strong>Read.</strong> Message text and attachments become typed evidence — vessel
+            positions, cargoes, rates — each linked back to the message it came from.
+          </li>
+          <li>
+            <strong>Never sent without you.</strong> Every outbound draft waits for an approval tap.
+          </li>
+          <li>
+            <strong>Your data stays yours.</strong> Anything that reaches the shared market index is
+            anonymised first: the vessel becomes a class, your identity becomes a salted hash, and
+            nothing publishes until at least three separate desks have seen the same thing.
+          </li>
+          <li>
+            <strong>Historical import is off.</strong> Reading your archive only switches on once
+            extraction has been measured against a labelled sample of your own traffic — until then
+            Navore reads forward from the moment you connect.
+          </li>
+        </ul>
+      </section>
+    </div>
+  );
+}

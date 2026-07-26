@@ -83,6 +83,13 @@ export function Shell({
             <button className={`nav-item${view === "tonnage" ? " on" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>
               <Icon name="ship" /> Tonnage board
             </button>
+            {/* A real link, not an onView tab: /connect is its own route so it
+                can be sent in an onboarding email and reached before there is
+                any desk data to show. Without an entry here the page is only
+                reachable by typing the URL. */}
+            <a className="nav-item" href="/connect">
+              <Icon name="inbox" /> Connect a channel
+            </a>
           </div>
         </nav>
 

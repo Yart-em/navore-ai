@@ -25,8 +25,13 @@ import { resolveCell, resolveRegion, dwtToClass, laneKey, type CellMaps } from "
  *     writing nothing is the worst failure mode in the pipeline.
  */
 
-const MERGE_CONFIDENCE = 0.9;
-const DWT_REQUIRED_CONFIDENCE = 0.85; // without DWT corroboration → merge queue
+// Exported (not duplicated) so the eval harness scores THESE literals, never a
+// re-implementation — the bug-bounty failure mode was a mirrored constant
+// drifting while the harness stayed green.
+export const MERGE_CONFIDENCE = 0.9;
+export const DWT_REQUIRED_CONFIDENCE = 0.85; // without DWT corroboration → merge queue
+/** No registry match at all: pending alias with a null imo — that IS the merge queue. */
+export const NO_MATCH_CONFIDENCE = 0.5;
 
 export interface AliasMergeInput {
   registry_match: { imo: number; dwt: number | null | undefined };
@@ -54,7 +59,7 @@ export function aliasMergeDecision({ registry_match, stated_dwt }: AliasMergeInp
     : { decision: "queue", confidence: DWT_REQUIRED_CONFIDENCE, source: "registry-name-only" };
 }
 const WINDOW_DAYS = 14;
-const TIER_WEIGHT: Record<number, number> = { 0: 0.4, 1: 1.0, 2: 0.7 };
+export const TIER_WEIGHT: Record<number, number> = { 0: 0.4, 1: 1.0, 2: 0.7 };
 
 interface EvidenceRow {
   id: string;
@@ -216,12 +221,12 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       const outcome = await insertIgnoringDuplicate(
         db,
         "vessel_aliases",
-        { alias: subject, imo: null, confidence: 0.5, source: "extractor" },
+        { alias: subject, imo: null, confidence: NO_MATCH_CONFIDENCE, source: "extractor" },
         stats,
         `pending alias "${subject}"`,
       );
       if (outcome === "failed") continue; // do not claim a queue entry we failed to write
-      aliasByName.set(subject, { imo: null, confidence: 0.5 });
+      aliasByName.set(subject, { imo: null, confidence: NO_MATCH_CONFIDENCE });
       stats.merge_queue++;
       continue;
     }

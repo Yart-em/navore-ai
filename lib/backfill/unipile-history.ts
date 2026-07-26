@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { ingestEvent } from "@/lib/ingest/store";
 import { normalizeUnipileEvent } from "@/lib/unipile";
+import { unipileBase } from "@/lib/unipile-connect";
 
 /**
  * Retrospective backfill on connect (SOW Phase 1 exit criterion):
@@ -38,7 +39,8 @@ const PAGE_SIZE = 100;
 export async function fetchHistoryPage(accountId: string, cursor: string | null): Promise<{ items: Record<string, unknown>[]; cursor: string | null }> {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new BackfillNotConfigured();
-  const url = new URL("https://api.unipile.com/v1/messages");
+  // Same resolver as connect and send: Unipile issues a per-account DSN.
+  const url = new URL(`${unipileBase()}/messages`);
   url.searchParams.set("account_id", accountId);
   url.searchParams.set("limit", String(PAGE_SIZE));
   if (cursor) url.searchParams.set("cursor", cursor);

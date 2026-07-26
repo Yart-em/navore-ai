@@ -13,29 +13,34 @@
  *
  * ⚠ READ THIS BEFORE TRUSTING A GREEN RUN.
  *
- * Only three functions here are the SHIPPED implementation: `noisyOr`,
- * `dwtBucket` and `contributorHashHex`, which the pipeline exports. The two
- * decisions that actually matter — the alias-merge boundary and the publication
- * rule — live inside `runResolveBatch` and `runAnonymizer`, which are unexported
- * async DB functions. `resolutionAdapter` and `anonymizerAdapter` therefore
- * MIRROR those rules rather than calling them.
+ * WHAT IS THE SHIPPED IMPLEMENTATION (imported, so a pipeline change moves this
+ * gate): `noisyOr`, `dwtBucket`, `contributorHashHex`, `extractText`,
+ * `chunkText`, `mergeFacts`, and — since kimi exported them on 2026-07-26
+ * (7ebb341) — `aliasMergeDecision` and `publicationDecision`, the two rules that
+ * actually decide whether two vessels merge and whether an observation reaches
+ * the shared plane. Both are now CALLED here, not re-implemented.
  *
- * Demonstrated consequence (bug bounty, 2026-07-26): setting `K_MIN = 1` and
- * widening the DWT tolerance to 9.9 IN THE PIPELINE left this harness green.
- * `pipelineConstantsInSync()` below closes that specific hole by asserting the
- * literals against the pipeline source, and it is a stopgap, not a fix. The fix
- * is for the pipeline to export the pure decisions:
- *     export function aliasMergeDecision({ registry_match, stated_dwt, registry_dwt })
- *     export function publicationDecision({ imo, vessel_class, contributor_hashes })
- * called by both the batch runner and this adapter, with the duplicated
- * constants below deleted. Requested in HANDOFF.
+ * WHAT IS STILL A COPY, and therefore what a green run does NOT prove:
+ *   - the k-anonymity gate (`contributors.size >= K_MIN`, anonymize.ts:255);
+ *     K_MIN is an unexported module constant.
+ *   - the source-tier weights feeding noisyOr (resolve.ts:57).
+ *   - the no-registry-match confidence floor (resolve.ts:219).
+ * `pipelineConstantsInSync()` at the bottom asserts each of those literals
+ * against the pipeline SOURCE TEXT, so a value change goes red. A rename goes
+ * red too (noisily, which is correct: it is a copy that has lost its anchor).
  *
- * Every reference adapter cites the line of resolve.ts / anonymize.ts it
- * mirrors. If it cannot cite one, it does not belong here.
+ * Why any of this matters (bug bounty, 2026-07-26): with the merge and
+ * publication rules mirrored, sabotaging `K_MIN = 1` and the DWT tolerance to
+ * 9.9 IN THE PIPELINE left this harness green. Two of those three holes are now
+ * closed by construction rather than by assertion.
+ *
+ * Every reference adapter either calls the pipeline's function or cites the line
+ * of resolve.ts / anonymize.ts it copies. If it can do neither, it does not
+ * belong here.
  */
-import { noisyOr } from "../../lib/pipeline/resolve";
+import { aliasMergeDecision, noisyOr } from "../../lib/pipeline/resolve";
 import { chunkText, extractText, mergeFacts } from "../../lib/pipeline/extract";
-import { dwtBucket, contributorHashHex } from "../../lib/pipeline/anonymize";
+import { dwtBucket, contributorHashHex, publicationDecision } from "../../lib/pipeline/anonymize";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -57,30 +62,35 @@ export function replayAdapter(recorded: Record<string, unknown>): Adapter {
 
 /* ────────────────────────── entity resolution ────────────────────────── */
 
-/** resolve.ts:28-29 */
-export const MERGE_CONFIDENCE = 0.9;
-export const DWT_REQUIRED_CONFIDENCE = 0.85;
-export const DWT_TOLERANCE = 0.1;
-/** resolve.ts:198 — no registry match at all */
+/** resolve.ts:219 — an alias with no registry match at all. Still a copy. */
 export const NO_MATCH_CONFIDENCE = 0.5;
 
 /**
- * Alias merge, exactly as resolve.ts:202-218 implements it.
+ * Alias merge. This now CALLS `aliasMergeDecision` (resolve.ts:47), the same
+ * function `runResolveBatch` calls, so the golden set scores the shipped rule
+ * and any change to it moves this gate.
  *
  * The rule is FLAT, not probabilistic: an exact registry-name match earns 0.9
  * only when stated DWT corroborates within ±10%; without it the link is capped
  * at 0.85 and goes to the merge queue. Candidate/evidence confidences play no
  * part — that is a different mechanism (see corroborationAdapter). Conflating
  * the two is the defect this file previously shipped.
+ *
+ * `dwt_corroborated` is read back off the function's own `source` field rather
+ * than recomputed here — recomputing it would reintroduce, in one line, exactly
+ * the copy this refactor removed.
  */
 export const resolutionAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   const p = JSON.parse(c.input_text) as {
     registry_match: boolean;
+    imo?: number | null;
     stated_dwt?: number | null;
     registry_dwt?: number | null;
   };
 
   if (!p.registry_match) {
+    // The no-match branch never reaches aliasMergeDecision in the pipeline
+    // either — resolve.ts:219 writes the 0.5 alias directly.
     return {
       output: { decision: "queue", confidence: NO_MATCH_CONFIDENCE, dwt_corroborated: false },
       json_valid: true,
@@ -88,21 +98,19 @@ export const resolutionAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
     };
   }
 
-  const stated = p.stated_dwt ?? null;
-  const registry = p.registry_dwt ?? null;
-  // resolve.ts divides by match.dwt without a zero guard; a 0 registry dwt
-  // yields NaN and NaN <= 0.1 is false, so it lands on "no corroboration".
-  const dwtAgrees =
-    stated != null && registry != null
-      ? Math.abs(stated - registry) / registry <= DWT_TOLERANCE
-      : false;
+  const outcome = aliasMergeDecision({
+    // `imo` is carried for fidelity with the call site; the decision does not
+    // read it. A 0 registry dwt yields NaN and NaN <= 0.1 is false, so it lands
+    // on "no corroboration" — the pipeline has no zero guard and neither does this.
+    registry_match: { imo: p.imo ?? 0, dwt: p.registry_dwt ?? null },
+    stated_dwt: p.stated_dwt ?? null,
+  });
 
-  const confidence = dwtAgrees ? MERGE_CONFIDENCE : DWT_REQUIRED_CONFIDENCE;
   return {
     output: {
-      decision: confidence >= MERGE_CONFIDENCE ? "merge" : "queue",
-      confidence,
-      dwt_corroborated: dwtAgrees,
+      decision: outcome.decision,
+      confidence: outcome.confidence,
+      dwt_corroborated: outcome.source === "registry-name+dwt",
     },
     json_valid: true,
     model_id: "resolver-reference",
@@ -151,18 +159,20 @@ export const corroborationAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
 
 /* ──────────────────────────── anonymiser ──────────────────────────── */
 
-/** anonymize.ts:29 */
+/** anonymize.ts:29 — unexported, so this remains a copy. */
 export const K_MIN = 3;
 
 /**
- * Shared-plane publication, as anonymize.ts:154-170 implements it.
+ * Shared-plane publication.
  *
- * Two things this gets right that the previous version did not:
- *   - the class gate keys on the REGISTRY's `vessel_class` and only fires when
- *     the candidate has an imo (`c.imo && !vessel?.vessel_class`, line 155). A
- *     row with no imo publishes with a null class rather than being parked.
- *   - `dwt_bucket` is a separate published field derived by dwtBucket(vessel.dwt)
- *     (line 167) — it is not the thing that decides publication.
+ * The class gate CALLS `publicationDecision` (anonymize.ts:58), the shipped
+ * function: it parks only when the candidate HAS an imo and the registry lacks a
+ * `vessel_class`; a row with no imo publishes with a null class. `dwt_bucket` is
+ * a separate published field derived by the real `dwtBucket` — it is not the
+ * thing that decides publication.
+ *
+ * The k-anonymity gate below is still a copy of anonymize.ts:255, guarded by
+ * `pipelineConstantsInSync`.
  */
 export const anonymizerAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   const p = JSON.parse(c.input_text) as {
@@ -183,9 +193,10 @@ export const anonymizerAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   const imo = p.imo ?? null;
   const vesselClass = p.vessel_class ?? null;
 
-  if (imo && !vesselClass) {
+  const gate = publicationDecision({ imo, vessel_class: vesselClass });
+  if (gate.decision === "park") {
     return {
-      output: { is_published: false, k: hashes.size, skip_reason: "no_vessel_class" },
+      output: { is_published: false, k: hashes.size, skip_reason: gate.reason },
       json_valid: true,
       model_id: "anonymizer-reference",
     };
@@ -302,35 +313,51 @@ export function pipelineConstantsInSync(): ConstantDrift[] {
     return m ? m[1] : null;
   };
 
-  return [
-    {
-      name: "MERGE_CONFIDENCE",
-      file: "resolve.ts",
-      harness: String(MERGE_CONFIDENCE),
-      pipeline: grab(resolve, /const\s+MERGE_CONFIDENCE\s*=\s*([\d.]+)/),
-      agrees: false,
-    },
-    {
-      name: "DWT_REQUIRED_CONFIDENCE",
-      file: "resolve.ts",
-      harness: String(DWT_REQUIRED_CONFIDENCE),
-      pipeline: grab(resolve, /const\s+DWT_REQUIRED_CONFIDENCE\s*=\s*([\d.]+)/),
-      agrees: false,
-    },
-    {
-      name: "DWT_TOLERANCE",
-      file: "resolve.ts",
-      harness: String(DWT_TOLERANCE),
-      // the tolerance is an inline literal in the merge comparison, not a const
-      pipeline: grab(resolve, /match\.dwt\s*<=\s*([\d.]+)/),
-      agrees: false,
-    },
+  // MERGE_CONFIDENCE, DWT_REQUIRED_CONFIDENCE and DWT_TOLERANCE used to be
+  // checked here. They are gone because `aliasMergeDecision` is now imported —
+  // there is no copy left to drift. Only genuine copies belong in this list; an
+  // entry for an imported value would be theatre.
+  const numeric = [
     {
       name: "K_MIN",
       file: "anonymize.ts",
       harness: String(K_MIN),
       pipeline: grab(anonymize, /const\s+K_MIN\s*=\s*(\d+)/),
-      agrees: false,
+    },
+    {
+      name: "NO_MATCH_CONFIDENCE",
+      file: "resolve.ts",
+      harness: String(NO_MATCH_CONFIDENCE),
+      // resolve.ts:219 — the alias written when nothing in the registry matches.
+      pipeline: grab(resolve, /imo:\s*null,\s*confidence:\s*([\d.]+)/),
     },
   ].map((d) => ({ ...d, agrees: d.pipeline !== null && Number(d.pipeline) === Number(d.harness) }));
+
+  // TIER_WEIGHT is a record, not a scalar: a weight change silently rescales
+  // every corroborated confidence, so it needs its own comparison. Compare the
+  // parsed NUMBERS, not the text — `1.0` and `1` are the same weight, and a
+  // textual compare would cry wolf on a reformat.
+  const weightsSrc = grab(resolve, /const\s+TIER_WEIGHT[^=]*=\s*\{([^}]*)\}/);
+  const parsePairs = (s: string): string => {
+    const out: string[] = [];
+    for (const [, k, v] of s.matchAll(/(-?\d+)\s*:\s*(-?[\d.]+)/g)) {
+      out.push(`${Number(k)}:${Number(v)}`);
+    }
+    return out.sort().join(",");
+  };
+  const harnessWeights = parsePairs(
+    Object.entries(TIER_WEIGHT).map(([k, v]) => `${k}:${v}`).join(","),
+  );
+  const pipelineWeights = weightsSrc === null ? null : parsePairs(weightsSrc);
+  return [
+    ...numeric,
+    {
+      name: "TIER_WEIGHT",
+      file: "resolve.ts",
+      harness: harnessWeights,
+      pipeline: pipelineWeights,
+      // An unparseable or empty match is drift, not agreement: the anchor is gone.
+      agrees: pipelineWeights !== null && pipelineWeights !== "" && pipelineWeights === harnessWeights,
+    },
+  ];
 }

@@ -40,10 +40,14 @@ const MIGRATIONS = resolve(dirname(fileURLToPath(import.meta.url)), "../supabase
  * bypass grants, tenant-client writes do not.
  */
 const TENANT_WRITABLE_ALLOWLIST = new Set([
-  "cargo_orders", "channel_accounts", "chat_messages", "chat_threads",
+  // `channel_accounts` and `ingested_events` left this list in 0028 (session
+  // `eval`): both are read by `lib/ingest/store.ts` to decide which tenant owns
+  // an inbound message, so tenant DML on them was a cross-tenant READ primitive,
+  // not merely a self-attestation one. See the migration header.
+  "cargo_orders", "chat_messages", "chat_threads",
   "client_profiles", "companies", "contacts", "context_assemblies",
   "corrections", "estimates", "evidence", "evidence_facets", "fixtures",
-  "flip_conditions", "golden_cases", "ingested_events", "laytime_calcs",
+  "flip_conditions", "golden_cases", "laytime_calcs",
   "logical_sources", "matching_candidates", "matching_runs", "messages",
   "negotiation_rounds", "negotiations", "quote_indications",
   "relationship_notes", "sof_documents", "stage_outcomes", "thread_state",

@@ -1,0 +1,223 @@
+/*
+ * Scoped to this component on purpose.
+ *
+ * `app/globals.css` belongs to the `ui` session and is edited continuously; a
+ * concurrent write there is the clobbering hazard this tree keeps hitting. A
+ * module means this page is self-contained — if `ui` rewrites it, they delete
+ * one file. The design tokens are theirs, read from :root, so it still looks
+ * like the rest of the product rather than a bolted-on page.
+ *
+ * The global `.btn` is reused deliberately: a button on this page should be the
+ * same button as everywhere else.
+ */
+
+.connect {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 32px 24px 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.head h1 {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: clamp(26px, 3vw, 34px);
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  color: var(--white);
+  margin: 0 0 8px;
+  text-wrap: balance;
+}
+.head p {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 13.5px;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--fog);
+}
+.head strong {
+  color: var(--silver);
+  font-weight: 500;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  background: var(--carbon);
+  border: 1px solid var(--graphite);
+  border-radius: var(--r-card);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.16s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .card:hover { border-color: var(--slate); }
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cardHead h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  color: var(--white);
+}
+
+.pill {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+  color: var(--copper);
+  border: 1px solid rgba(204, 145, 102, 0.4);
+  border-radius: var(--r-pill);
+  padding: 2px 8px;
+}
+
+.how {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--fog);
+  flex: 1;
+}
+
+/*
+ * The WhatsApp ban-risk warning. Bordered rather than tinted text: --ember is
+ * 3.8:1 and below AA as a text colour, which globals.css says in its own token
+ * comment. So the mark carries the warning and the text stays legible.
+ */
+.caution {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--mist);
+  border-left: 2px solid var(--ember);
+  padding-left: 9px;
+}
+
+.list h2,
+.note h2 {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fog);
+  margin: 0 0 12px;
+}
+
+.tableWrap { overflow-x: auto; }
+
+.table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.table th {
+  text-align: left;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fog);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--graphite);
+  white-space: nowrap;
+}
+.table td {
+  padding: 9px 10px;
+  color: var(--silver);
+  border-bottom: 1px solid rgba(28, 29, 34, 0.7);
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--mist);
+  word-break: break-all;
+}
+.muted {
+  color: var(--fog);
+  font-size: 13px;
+  margin: 0;
+}
+
+.note ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 76ch;
+}
+.note li {
+  font-size: 12.5px;
+  font-weight: 300;
+  line-height: 1.6;
+  color: var(--fog);
+}
+.note strong {
+  color: var(--silver);
+  font-weight: 500;
+}
+
+@media (max-width: 640px) {
+  .connect { padding: 20px 14px 56px; gap: 24px; }
+  .grid { grid-template-columns: 1fr; }
+}
+
+/* Success/neutral feedback. Errors use the shared .banner err from globals. */
+.notice {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--silver);          /* --sage is 4.4:1 — a mark, not body text */
+  border-left: 2px solid var(--sage);
+  padding-left: 9px;
+}
+
+.caption {
+  caption-side: top;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 300;
+  line-height: 1.5;
+  color: var(--fog);
+  padding-bottom: 8px;
+  max-width: 68ch;
+}
+
+/* Visible to a screen reader, not to the eye — for column headers whose visible
+   text is abbreviated, and for the actions column that has no visible label. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The scroll container is focusable so a keyboard can reach the overflow. */
+.tableWrap:focus-visible {
+  outline: 2px solid var(--copper);
+  outline-offset: 2px;
+}

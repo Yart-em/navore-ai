@@ -1,0 +1,369 @@
+import { randomBytes } from "crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Channel } from "@/lib/unipile";
+
+/**
+ * Account connection via Unipile hosted auth (SOW F1 — "connect email/WhatsApp").
+ *
+ * The front door for `channel_accounts`. Everything downstream of that table was
+ * already built — `lib/ingest/store.ts` resolves tenant from it, `outreach/send`
+ * picks the sending account from it, `backfill/unipile-history` pages an
+ * account's history — but nothing ever inserted a row, so nothing could ingest.
+ *
+ * Two properties this file exists to guarantee:
+ *
+ * 1. **We never see a broker's credentials.** Unipile's hosted page collects
+ *    them; we receive an opaque `account_id`. There is deliberately no code here
+ *    that accepts a password, and a connection UI that asks for one would be a
+ *    phishing surface pointed at our own customers.
+ *
+ * 2. **The callback cannot be told which tenant it is for.** A `notify_url` that
+ *    believed `{tenant_id, account_id}` from its body would let anyone who can
+ *    reach the URL bind their own mailbox to someone else's tenant — a
+ *    cross-tenant write, which the SOW ranks as the top failure risk (D4). The
+ *    tenant comes from a single-use nonce minted at link-creation time from the
+ *    caller's verified JWT, and burned by the database on first use.
+ *
+ * 3. **The callback cannot be told which ACCOUNT to bind either.** This is the
+ *    half a signed token cannot cover, and the half the first version of this
+ *    file got wrong: authorising WHO the write is for still let the caller name
+ *    any `provider_account_id`, which is the column `lib/ingest/store.ts` uses
+ *    to decide whose inbox a message belongs to. So the id is verified against
+ *    Unipile's own API before it is stored — if Unipile does not know the
+ *    account, nothing is written.
+ */
+
+export class UnipileNotConfigured extends Error {
+  constructor() {
+    super("UNIPILE_API_KEY not configured — account connection cannot run");
+    this.name = "UnipileNotConfigured";
+  }
+}
+export class ConnectStateInvalid extends Error {
+  constructor(reason: string) {
+    super(`connect state rejected: ${reason}`);
+    this.name = "ConnectStateInvalid";
+  }
+}
+
+/** What a broker picks in the UI. */
+export const PROVIDERS = ["gmail", "outlook", "whatsapp", "telegram"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+/**
+ * Provider → (Unipile enum, our `channel_accounts.channel`).
+ *
+ * ⚠ The Unipile enum values are the one thing in this file not verified against
+ * a live account — they are pinned here, in one place, precisely so correcting
+ * them is a one-line change rather than a hunt. `channel` values are ours and
+ * match the `Channel` union in lib/unipile.ts and the column comment in 0002.
+ */
+export const PROVIDER_MAP: Record<Provider, { unipile: string; channel: Channel; label: string }> = {
+  gmail: { unipile: "GOOGLE", channel: "email", label: "Gmail" },
+  outlook: { unipile: "OUTLOOK", channel: "email", label: "Outlook" },
+  whatsapp: { unipile: "WHATSAPP", channel: "whatsapp", label: "WhatsApp" },
+  telegram: { unipile: "TELEGRAM", channel: "telegram", label: "Telegram" },
+};
+
+export function isProvider(v: unknown): v is Provider {
+  return typeof v === "string" && (PROVIDERS as readonly string[]).includes(v);
+}
+
+/*
+ * Two clocks, deliberately different. The Unipile link expires in 30 minutes;
+ * the nonce that authorises its callback lives twice as long. A broker who
+ * finishes at minute 34 — a password reset, a 2FA device hunt, a phone that had
+ * to be found for a QR code — must not have their completed connection dropped
+ * on the floor by our own bookkeeping, which is what a single 30-minute budget
+ * measured from BEFORE they clicked anything produces.
+ */
+const LINK_TTL_MS = 30 * 60_000;
+const NONCE_TTL_MS = 60 * 60_000;
+
+/**
+ * Mint a single-use nonce binding (tenant, provider).
+ *
+ * Deliberately NOT a signed token. See 0029's header: a MAC authenticates who
+ * the write is for and nothing about what it may write, and it stays valid for
+ * its whole lifetime — on a public service-role endpoint that is an unlimited
+ * insert primitive. The nonce is consumed once, by the database.
+ */
+export async function mintConnectNonce(
+  db: SupabaseClient,
+  tenantId: string,
+  provider: Provider,
+  createdBy?: string | null,
+  now = Date.now(),
+): Promise<string> {
+  const nonce = randomBytes(32).toString("base64url");
+  const { error } = await db.from("connect_nonces").insert({
+    nonce,
+    tenant_id: tenantId,
+    provider,
+    created_by: createdBy ?? null,
+    expires_at: new Date(now + NONCE_TTL_MS).toISOString(),
+  });
+  if (error) throw new Error(`connect nonce: ${error.message}`);
+  return nonce;
+}
+
+/**
+ * Burn a nonce and recover (tenant, provider), or throw.
+ *
+ * One conditional UPDATE does the whole job: `consumed_at is null` in the WHERE
+ * clause means two concurrent callbacks cannot both win, without a transaction
+ * or an advisory lock. A read-then-write would be a race, and the race is the
+ * vulnerability.
+ */
+export async function consumeConnectNonce(
+  db: SupabaseClient,
+  nonce: string,
+  now = new Date(),
+): Promise<{ tenantId: string; provider: Provider }> {
+  if (typeof nonce !== "string" || nonce.length < 16 || nonce.length > 256) {
+    throw new ConnectStateInvalid("malformed");
+  }
+  const { data, error } = await db
+    .from("connect_nonces")
+    .update({ consumed_at: now.toISOString() })
+    .eq("nonce", nonce)
+    .is("consumed_at", null)
+    .gt("expires_at", now.toISOString())
+    .select("tenant_id, provider")
+    .maybeSingle();
+  if (error) throw new Error(`connect nonce: ${error.message}`);
+  // Unknown, already burned, or expired — all one answer to the caller. Telling
+  // them which is a probing oracle.
+  if (!data) throw new ConnectStateInvalid("unknown, already used, or expired");
+  if (!isProvider(data.provider)) throw new ConnectStateInvalid("unknown provider");
+  return { tenantId: data.tenant_id as string, provider: data.provider };
+}
+
+/**
+ * Unipile issues a PER-ACCOUNT DSN (https://apiN.unipile.com:PORT/api/v1); the
+ * public default works for nobody's production account. Exported and read per
+ * call, not captured at module scope, so every Unipile call site in the repo
+ * resolves the same host — `send.ts` and `backfill/unipile-history.ts` used to
+ * hardcode it, which meant setting the variable fixed connecting and silently
+ * left sending pointed at the wrong host.
+ */
+export function unipileBase(): string {
+  return (process.env.UNIPILE_DSN ?? "https://api.unipile.com/v1").replace(/\/+$/, "");
+}
+
+export interface HostedAuthLink {
+  url: string;
+  expiresAt: string;
+}
+
+/**
+ * Ask Unipile for a hosted-auth URL. The broker completes authentication on
+ * Unipile's page; we are handed an account id by the callback afterwards.
+ *
+ * `notifyUrl` carries the nonce as a query parameter. It is NOT also stored as
+ * the Unipile account `name`: the name is visible in Unipile's dashboard, and a
+ * single-use credential does not belong on a label.
+ */
+export async function createHostedAuthLink(opts: {
+  provider: Provider;
+  state: string;
+  notifyUrl: string;
+  successRedirect: string;
+  failureRedirect: string;
+  now?: Date;
+}): Promise<HostedAuthLink> {
+  const apiKey = process.env.UNIPILE_API_KEY;
+  if (!apiKey) throw new UnipileNotConfigured();
+
+  const expiresOn = new Date((opts.now?.getTime() ?? Date.now()) + LINK_TTL_MS).toISOString();
+  const res = await fetch(`${unipileBase()}/hosted/accounts/link`, {
+    method: "POST",
+    signal: AbortSignal.timeout(20_000),
+    headers: { "x-api-key": apiKey, "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({
+      type: "create",
+      providers: [PROVIDER_MAP[opts.provider].unipile],
+      api_url: unipileBase(),
+      expiresOn,
+      notify_url: `${opts.notifyUrl}?state=${encodeURIComponent(opts.state)}`,
+      success_redirect_url: opts.successRedirect,
+      failure_redirect_url: opts.failureRedirect,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Unipile hosted-auth ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  }
+  const payload = (await res.json()) as { url?: string };
+  if (!payload.url) throw new Error("Unipile hosted-auth returned no url");
+  return { url: payload.url, expiresAt: expiresOn };
+}
+
+/**
+ * The callback body, reduced to what we are willing to believe from it.
+ * Note what is NOT here: tenant_id. That comes from the nonce only.
+ */
+export interface NotifyPayload {
+  status: string;
+  accountId: string;
+  state: string | null;
+}
+
+export function parseNotify(body: unknown, urlState: string | null): NotifyPayload | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const accountId = b.account_id ?? b.accountId;
+  const status = b.status ?? b.event;
+  if (typeof accountId !== "string" || !accountId) return null;
+  // The URL is the only carrier. A body-supplied nonce was a second, weaker
+  // door: the body is fully attacker-controlled, and `name` is echoed by
+  // Unipile from a field visible in their dashboard.
+  return {
+    status: typeof status === "string" ? status : "UNKNOWN",
+    accountId,
+    state: urlState,
+  };
+}
+
+/**
+ * Ask Unipile whether this account id is real and ours.
+ *
+ * The `what` check. Without it, whoever holds a nonce can bind any string —
+ * including `"unknown"`, which `lib/unipile.ts` falls back to when a webhook
+ * payload does not match a known shape, and which would therefore have captured
+ * real traffic. Unipile only knows accounts created under our API key, so a
+ * successful lookup is proof the id came out of a hosted-auth flow we started.
+ *
+ * Returns null when Unipile says 404. Throws on anything else — a lookup we
+ * could not complete must not be read as "the account is fine".
+ */
+export async function fetchUnipileAccount(accountId: string): Promise<{ id: string } | null> {
+  const apiKey = process.env.UNIPILE_API_KEY;
+  if (!apiKey) throw new UnipileNotConfigured();
+  const res = await fetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
+    signal: AbortSignal.timeout(15_000),
+    headers: { "x-api-key": apiKey, accept: "application/json" },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Unipile account lookup ${res.status}`);
+  const payload = (await res.json()) as { id?: string; object?: string };
+  return payload?.id ? { id: payload.id } : null;
+}
+
+/**
+ * Does this notification mean "an account now exists"?
+ *
+ * Fails closed on anything unrecognised: a status we have never seen must not
+ * create an account row. The explicit failure vocabulary is checked FIRST, so a
+ * future `CREATION_FAILED_AFTER_SUCCESSFUL_AUTH`-shaped string cannot slip
+ * through on a substring match.
+ */
+const FAILURE_WORDS = /FAIL|ERROR|ABORT|EXPIR|TIMEOUT|CANCEL|DELET|DISCONNECT|CREDENTIALS/;
+export function isSuccess(status: string): boolean {
+  const up = status.toUpperCase();
+  if (FAILURE_WORDS.test(up)) return false;
+  // RECONNECTED carries no "SUCCESS" but is exactly the case that must revive a
+  // previously revoked row — see decideBind.
+  return up.includes("SUCCESS") || up === "RECONNECTED" || up === "OK";
+}
+
+/** What to do with a successful notification, given what is already in the table. */
+export type BindDecision =
+  | { action: "insert" }
+  | { action: "reactivate" }
+  | { action: "noop" }
+  | { action: "conflict" };
+
+/**
+ * `channel_accounts` is unique on (provider, provider_account_id) GLOBALLY, and
+ * `lib/ingest/store.ts` resolves the owning tenant from that key alone. So the
+ * collision case is not a housekeeping detail — it decides whose inbox a
+ * mailbox's mail lands in.
+ *
+ * - no row            → insert
+ * - our row, revoked  → reactivate (reconnect after a disconnect; without this
+ *                       the row stays revoked, ingest resolves nothing, and the
+ *                       broker sees a connected mailbox delivering silence)
+ * - our row, active   → noop (Unipile may notify more than once)
+ * - ANOTHER tenant's  → conflict. Never reassign: flipping tenant_id here would
+ *                       hand one desk's inbound traffic to another desk.
+ */
+export function decideBind(
+  existing: { tenant_id: string; status: string } | null,
+  tenantId: string,
+): BindDecision {
+  if (!existing) return { action: "insert" };
+  if (existing.tenant_id !== tenantId) return { action: "conflict" };
+  return existing.status === "active" ? { action: "noop" } : { action: "reactivate" };
+}
+
+/**
+ * The row a successful connection writes.
+ *
+ * Extracted from the route so it can be tested. `provider` is the literal
+ * "unipile" — the integration, per 0002's column comment — and `channel` comes
+ * from PROVIDER_MAP, never from the provider name. Storing "gmail" in either
+ * column makes `lib/ingest/store.ts`'s `.eq("provider","unipile")` lookup miss,
+ * which is a silent total ingestion failure, and it was invisible to every test
+ * that only checked the map.
+ */
+export function buildAccountRow(tenantId: string, provider: Provider, accountId: string) {
+  return {
+    tenant_id: tenantId,
+    provider: "unipile" as const,
+    channel: PROVIDER_MAP[provider].channel,
+    provider_account_id: accountId,
+    status: "active" as const,
+    // Gmail and Outlook are both channel `email`; without this the UI cannot
+    // tell one card from the other. Additive to the {emails, handles} shape
+    // `lib/ingest/store.ts` reads.
+    identity: { hosted_provider: provider },
+  };
+}
+
+/**
+ * Revoke one account, scoped to its owner.
+ *
+ * A helper rather than four chained calls in the route, because the
+ * `.eq("tenant_id", ...)` is the only thing standing between a service-role
+ * update and a cross-tenant revoke primitive — and a line that load-bearing
+ * should be somewhere a test can reach it.
+ */
+export async function revokeAccount(
+  db: SupabaseClient,
+  id: string,
+  tenantId: string,
+): Promise<{ id: string; provider_account_id: string } | null> {
+  const { data, error } = await db
+    .from("channel_accounts")
+    .update({ status: "revoked" })
+    .eq("id", id)
+    .eq("tenant_id", tenantId)
+    .select("id, provider_account_id")
+    .maybeSingle();
+  if (error) throw new Error(`revoke: ${error.message}`);
+  return (data as { id: string; provider_account_id: string } | null) ?? null;
+}
+
+/**
+ * Tell Unipile to stop delivering for an account.
+ *
+ * Without this, "Disconnect" is local bookkeeping only: Unipile keeps posting
+ * webhooks, `lib/ingest/store.ts` writes the verbatim body to R2 under the
+ * `unassigned` prefix before it ever checks the account, and the broker keeps
+ * being billed for a mailbox they believe they detached. Best-effort by design
+ * — the local revoke is what the user asked for and it must not fail because a
+ * vendor API is down — so the caller reports the outcome rather than throwing.
+ */
+export async function deleteUnipileAccount(accountId: string): Promise<boolean> {
+  const apiKey = process.env.UNIPILE_API_KEY;
+  if (!apiKey) return false;
+  try {
+    const res = await fetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(15_000),
+      headers: { "x-api-key": apiKey, accept: "application/json" },
+    });
+    return res.ok || res.status === 404; // already gone is the outcome we wanted
+  } catch {
+    return false;
+  }
+}

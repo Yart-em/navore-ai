@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
+import { unipileBase } from "@/lib/unipile-connect";
 
 /**
  * Outreach send worker (SOW F5 + Phase 3 exit): the ONLY door from
@@ -24,20 +25,62 @@ export interface SendTarget {
   via: "email" | "whatsapp";
 }
 
-/** Resolve the counterparty's contact into a sendable channel. */
-export function resolveTarget(contact: { channel_ids?: { email?: string[]; wa?: string[]; tg?: string[] } } | null, account: { provider_account_id: string } | null): SendTarget | null {
-  if (!contact || !account) return null;
+/**
+ * Outbound WhatsApp is OFF, deliberately (session `eval`, 2026-07-26).
+ *
+ * `/connect` tells a broker, before they scan the QR with their personal
+ * phone: "read-and-draft only — Navore will never send from it", because
+ * automated activity on a personal number is a ban risk they are accepting on
+ * our word. Nothing enforced that: this worker picked whatever active account
+ * came back first and `resolveTarget` fell through to `via: "whatsapp"`, so an
+ * hourly cron could have sent from a broker's personal number.
+ *
+ * Turning this on is a product decision that needs a per-account "this is a
+ * business number" signal and a change to the promise on the connection page —
+ * not a flag flip. The path below is kept, gated, rather than deleted, so that
+ * decision stays visible. Safe to switch off now: no account has ever been
+ * connected, so this worker has never sent anything.
+ */
+export const WHATSAPP_OUTBOUND_ENABLED = false;
+
+/**
+ * Resolve the counterparty's contact into a sendable channel.
+ *
+ * The sending account must be on the SAME channel as the target: a WhatsApp
+ * account id with an email address is a provider error, and an email account id
+ * with a wa handle is worse — it is the mismatch that made "we never send from
+ * WhatsApp" untrue in the first place.
+ */
+export function resolveTarget(
+  contact: { channel_ids?: { email?: string[]; wa?: string[]; tg?: string[] } } | null,
+  accounts: { provider_account_id: string; channel?: string }[] | { provider_account_id: string; channel?: string } | null,
+): SendTarget | null {
+  if (!contact || !accounts) return null;
+  const list = Array.isArray(accounts) ? accounts : [accounts];
+  // A row with no channel is pre-0028 data or a caller that did not select the
+  // column; treat it as email, which is the only channel we send on.
+  const on = (ch: string) => list.find((a) => (a.channel ?? "email") === ch) ?? null;
+
   const email = contact.channel_ids?.email?.[0];
-  if (email) return { account_id: account.provider_account_id, to: email, via: "email" };
+  const emailAccount = on("email");
+  if (email && emailAccount) {
+    return { account_id: emailAccount.provider_account_id, to: email, via: "email" };
+  }
+
   const wa = contact.channel_ids?.wa?.[0];
-  if (wa) return { account_id: account.provider_account_id, to: wa, via: "whatsapp" };
+  const waAccount = on("whatsapp");
+  if (wa && waAccount && WHATSAPP_OUTBOUND_ENABLED) {
+    return { account_id: waAccount.provider_account_id, to: wa, via: "whatsapp" };
+  }
   return null;
 }
 
 async function sendViaUnipile(target: SendTarget, subject: string, text: string): Promise<{ provider_message_id: string }> {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new SendNotConfigured();
-  const res = await fetch("https://api.unipile.com/v1/messages", {
+  // Unipile issues a per-account DSN; a hardcoded public host silently sends
+  // from the wrong place. One resolver, every call site.
+  const res = await fetch(`${unipileBase()}/messages`, {
     method: "POST",
     signal: AbortSignal.timeout(30_000),
     headers: { "x-api-key": apiKey, "content-type": "application/json" },
@@ -94,7 +137,9 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
 
     const [{ data: contact }, { data: account }] = await Promise.all([
       db.from("contacts").select("channel_ids").eq("company_id", row.counterparty_id).limit(1).maybeSingle(),
-      db.from("channel_accounts").select("provider_account_id").eq("tenant_id", row.tenant_id).eq("status", "active").limit(1).maybeSingle(),
+      // every active account, not the first one Postgres happens to return:
+      // resolveTarget needs the one whose channel matches the target
+      db.from("channel_accounts").select("provider_account_id, channel").eq("tenant_id", row.tenant_id).eq("status", "active"),
     ]);
     const target = resolveTarget(contact, account);
     if (!target) {

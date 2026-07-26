@@ -868,13 +868,18 @@ test("a tenant-scoped case never carries its content into a CI artifact", async 
 });
 
 test("the constants this harness duplicates still match the pipeline", () => {
-  // The alias-merge and publication decisions live inside unexported async DB
-  // functions, so the adapters mirror them and duplicate their constants. A
-  // bug bounty demonstrated the consequence: K_MIN=1 and a 9.9 DWT tolerance
-  // in the PIPELINE left this harness green. Until the pipeline exports the
-  // pure decisions, this source-text assertion is what closes that hole.
+  // A bug bounty demonstrated the consequence of mirroring: K_MIN=1 and a 9.9
+  // DWT tolerance in the PIPELINE left this harness green. The alias-merge and
+  // publication rules stopped being mirrors when kimi exported
+  // `aliasMergeDecision` / `publicationDecision` (7ebb341) — the adapters call
+  // them now, so their constants left this list. What remains is what is still
+  // genuinely copied, and this source-text assertion is what closes that hole.
   const drift = pipelineConstantsInSync();
-  assert.equal(drift.length, 4);
+  assert.deepEqual(
+    drift.map((d) => d.name).sort(),
+    ["K_MIN", "NO_MATCH_CONFIDENCE", "TIER_WEIGHT"],
+    "the copied-constant list changed — add the check, or delete the entry only because the value is now imported",
+  );
   for (const d of drift) {
     assert.ok(
       d.agrees,

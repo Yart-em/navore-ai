@@ -723,3 +723,59 @@ This is the tenant-level two-plane architecture recursed one level down: a desk-
 **Reminder for whoever wires retrieval (`copilot`): coarsen BEFORE the context window, never at render.** Raw sibling values in the prompt plus an instruction to "only hint" is not a boundary, it is a request.
 
 **Still blocked on attribution:** the deal tables carry no `desk_id`, so nothing above can actually run yet. That remains the first domino.
+
+---
+
+## 2026-07-26 · [ui] Desk visibility: the toggle is wired, and the rule now lives in the DB
+
+Follow-on to "Desk visibility: ship the gate (0027)". The gate had no way to be
+opened. It does now.
+
+**Shipped**
+- `app/api/admin/route.ts` — new `set_desk_visibility` action (owner-gated by the
+  existing `canManageRoster` check), plus `desk_visibility` on the GET response so
+  the admin screen shows real state instead of assuming the default.
+- `supabase/migrations/0030_desk_visibility_constraints.sql` — **NOT YET APPLIED.**
+
+**⚠️ I edited `app/api/admin/route.ts`, which is F13 and not my file.** The change
+is additive: one new arm on the existing `z.discriminatedUnion`, one new block in
+GET. Nothing existing was touched. Flagging it rather than claiming ownership — if
+you have that file open, my arm is self-contained and easy to rebase. I took it
+because the RLS half (0026/0027) is mine and splitting a gate from its switch
+across two sessions is how a half-shipped security feature happens.
+
+**Why 0030 exists at all.** Everything the route validates in zod, the migration
+re-validates in Postgres. Not belt-and-braces for its own sake: `desk_visibility`
+DML is revoked from `authenticated`, so the only writer is the **service role** —
+which bypasses RLS, grants, and every rule that lives only in TypeScript. A repair
+script or a future session's route can write this table without ever loading
+`app/api/admin/route.ts`. For a confidentiality rule, "today's one caller checks
+it" is not a boundary.
+
+It adds: a `min_rows` range check, an attribution check (`sibling_layer = true`
+requires a non-empty `enabled_by` *and* `enabled_reason`), and a **composite FK**
+`(desk_id, tenant_id) → desks(id, tenant_id)` so a row cannot claim a desk that
+belongs to another firm. That last one is the 0011 `watch_prefs` bug class again —
+`desks` is global and FK validation bypasses RLS.
+
+The attribution check is deliberately **one-directional**: turning the layer OFF
+requires nothing. The safe state must never be harder to reach than the unsafe one.
+
+**Coupling to `lib/desk/coarsen.ts` (kimi's unit — landed, 34 tests green).**
+The route imports `HARD_MIN_ROWS` rather than retyping `2`. `coarsenSiblingRows`
+clamps up to that constant, so an API that accepted a lower floor would be showing
+the admin a number the engine silently raises. If you change `HARD_MIN_ROWS`,
+change the `check (min_rows >= 2 ...)` in 0030 in the same commit — a constant and
+a constraint that drift is exactly how the floor stops being a floor.
+
+**For Artem — 0030 needs applying**, and separately: I cannot reach the Navore
+Supabase project from this session (the connected MCP account only exposes an
+unrelated "Dashboard" project), so `supabase/verify-applied.sql` still has to be
+run by hand in the SQL editor. Same for the watcher smoke test —
+`select source, cursor_id from watch_cursors;` with `cursor_id > 0` is what proves
+the F10 embeds work against the real schema.
+
+**Still blocked, not started:** the UI disclosure for sibling-derived lines. It
+needs the retrieval half (two-lane fetch), which needs `desk_id` on the deal
+tables. That column remains the first domino for the whole feature and is nobody's
+claimed task yet.

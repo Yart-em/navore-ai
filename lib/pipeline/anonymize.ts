@@ -26,10 +26,19 @@ import { appendAuditLog } from "@/lib/audit";
 
 const PUBLISHABLE_FACT_TYPES = ["quote", "open_tonnage", "fixture_report", "cargo_order"];
 const DELAY_HOURS = 24;
-const K_MIN = 3;
+export const K_MIN = 3;
 const METHOD_VERSION = "index-v0.2";
 const BATCH = 500;
 const REOPEN_BATCH = 2000;
+
+/**
+ * The k-anonymity gate (SOW §4.3), as a pure function: a snapshot publishes
+ * only when at least K_MIN DISTINCT contributors stand behind it. Exported so
+ * the eval harness scores THIS rule, never a re-implementation of it.
+ */
+export function kAnonymityPass(contributorHashes: Iterable<string>): boolean {
+  return new Set(contributorHashes).size >= K_MIN;
+}
 
 /**
  * Why a candidate got a terminal anonymized_at without being published.
@@ -252,7 +261,7 @@ export async function runAnonymizer(): Promise<AnonymizeStats> {
     rows: NonNullable<typeof obs>, grain: string,
   ) => {
     const contributors = new Set(rows.map((r) => String(r.contributor_hash)));
-    const published = contributors.size >= K_MIN;
+    const published = kAnonymityPass(contributors);
     const halfLife = (cellId ? cellInfo.get(cellId)?.base_half_life_hours : null) ?? 96;
     let wSum = 0, vSum = 0;
     const weights = rows.map((r) => {
