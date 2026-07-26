@@ -85,7 +85,15 @@ test("the status route refuses unknown accounts and never revives a revoked one"
   assert.doesNotMatch(src, /reason: "unknown account"/);
   assert.doesNotMatch(src, /changed: true/, "the response must not say whether anything changed");
   // Disconnect is a deliberate human act; a vendor saying "healthy" does not undo it.
-  assert.match(src, /account\.status === "revoked" && ev\.status === "active"/);
+  // The guard must be on the row's state ALONE. Pinning `&& ev.status ===
+  // "active"` is how the previous version of this test held the defect in
+  // place: once vendor strings were remapped to `needs_reconnect`, that remap
+  // walked straight past the guard and un-revoked a mailbox the desk had
+  // deliberately disconnected — triggered by our own DELETE, which makes
+  // Unipile post `DELETED` right back at us.
+  assert.match(src, /if \(account\.status === "revoked"\) \{/);
+  assert.doesNotMatch(src, /account\.status === "revoked" && ev\.status/,
+    "a revoked row is frozen to this feed for ANY incoming status");
   assert.match(src, /status_ignored_revoked/);
   // Writes stay scoped to the owning tenant even though this is service-role.
   assert.match(src, /\.eq\("tenant_id", account\.tenant_id\)/);
@@ -169,5 +177,50 @@ test("both feeds use the same auth as ingest — Unipile cannot send headers", (
     );
     assert.match(src, /authorizeIngest\(/, `${f} must be authenticated`);
     assert.match(src, /searchParams\.get\("t"\)/, `${f} needs the query-token carrier`);
+  }
+});
+
+test("a vendor retry does not inflate the open count", () => {
+  // Every 500 from the tracking route makes Unipile resend, and at-least-once
+  // delivery does it anyway. `prev + 1` counted each one, so "opened 4 times" —
+  // the number a broker times a follow-up on — was inflatable by redelivery.
+  const ev = { kind: "opened" as const, providerMessageId: "m", at: "2026-07-26T09:00:00.000Z", url: null };
+  let meta: Record<string, unknown> | null = applyTracking(null, ev);
+  meta = applyTracking(meta, ev);
+  meta = applyTracking(meta, ev);
+  assert.equal((meta.tracking as Record<string, unknown>).opens, 1, "three deliveries of one event is one open");
+
+  meta = applyTracking(meta, { ...ev, at: "2026-07-26T10:00:00.000Z" });
+  assert.equal((meta.tracking as Record<string, unknown>).opens, 2, "a genuinely new open still counts");
+
+  // The dedup ledger is bounded: an unbounded array in jsonb is the growth
+  // problem this file already avoided by not logging every open.
+  let many: Record<string, unknown> | null = null;
+  for (let i = 0; i < 80; i++) {
+    many = applyTracking(many, { ...ev, at: new Date(Date.UTC(2026, 6, 26, 0, i)).toISOString() });
+  }
+  assert.ok(((many!.tracking as Record<string, unknown>).seen as string[]).length <= 50);
+  assert.equal((many!.tracking as Record<string, unknown>).opens, 80, "capping the ledger never caps the count");
+});
+
+test("the disconnect button's promise survives the vendor's own confirmation", () => {
+  /*
+   * Pressing Disconnect calls Unipile's DELETE; Unipile then posts DELETED back
+   * on the account feed. With vendor strings remapped to `needs_reconnect`, that
+   * walked past a guard written as `revoked && ev.status === "active"` and
+   * un-revoked the row — so the mailbox the desk deliberately removed started
+   * being read again, extraction paid model calls on it, and the page raised a
+   * permanent alert with no way to clear it.
+   *
+   * Fixing one half of a kill switch moved it rather than closing it.
+   */
+  const route = readFileSync(
+    new URL("../app/api/webhooks/unipile/account/route.ts", import.meta.url), "utf8",
+  );
+  assert.match(route, /if \(account\.status === "revoked"\) \{/);
+  assert.doesNotMatch(route, /account\.status === "revoked" && ev\.status/);
+  // And every vendor string must land somewhere this guard covers.
+  for (const s of ["DELETED", "REMOVED", "DISCONNECTED", "CREDENTIALS", "OK", "RECONNECTED"]) {
+    assert.notEqual(mapAccountStatus(s), "revoked", `${s} must not reach revoked`);
   }
 });

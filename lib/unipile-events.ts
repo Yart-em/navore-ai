@@ -143,6 +143,20 @@ export function applyTracking(
   const t = (base.tracking ?? {}) as Record<string, unknown>;
   const countKey = ev.kind === "opened" ? "opens" : "clicks";
   const firstKey = ev.kind === "opened" ? "first_opened_at" : "first_clicked_at";
+  /*
+   * Vendor retries resend the SAME event, and `prev + 1` counted each one. The
+   * open count is what a broker times a follow-up on, so it must not be
+   * inflatable by a redelivery — every 500 from this route (or any at-least-once
+   * delivery) produced one.
+   *
+   * Keyed on kind+timestamp, which is what a retry repeats. Bounded, because an
+   * unbounded array in a jsonb column is the growth problem this file already
+   * avoided for the per-open log.
+   */
+  const seenKey = `${ev.kind}@${ev.at}`;
+  const seen = Array.isArray(t.seen) ? (t.seen as string[]) : [];
+  if (seen.includes(seenKey)) return base;
+  const nextSeen = [...seen, seenKey].slice(-50);
   const prev = typeof t[countKey] === "number" ? (t[countKey] as number) : 0;
   /*
    * EARLIEST and LATEST by timestamp, not by delivery order.
@@ -167,6 +181,7 @@ export function applyTracking(
     ...base,
     tracking: {
       ...t,
+      seen: nextSeen,
       [countKey]: prev + 1,
       [firstKey]: earlier(t[firstKey], ev.at),
       last_event_at: later(t.last_event_at, ev.at),

@@ -116,13 +116,25 @@ export function ConnectView() {
   /**
    * The account ids that already existed when a connection flow started.
    *
-   * The arrival check used to match on PROVIDER alone, so a desk that already
-   * had Gmail connected and clicked "Connect another Gmail" was told "Gmail
-   * connected." by the row that predated the click — even when the callback had
-   * just refused with a 409. A notice that fires on pre-existing state is not
-   * evidence of anything.
+   * In sessionStorage, not a ref, because the flow leaves this origin: `connect`
+   * sets `window.location.href` to Unipile, and the return leg is a FRESH PAGE
+   * LOAD. A ref initialised to an empty Set was therefore always empty at the
+   * moment it was consulted — the query-param effect set `awaiting` first, so
+   * the populate branch inside `load` never ran — and every pre-existing row
+   * matched. A desk with Gmail already connected, whose "Connect another Gmail"
+   * had just been refused with a 409, was told "Gmail connected."
+   *
+   * Written BEFORE navigating away, which is the only moment the baseline is
+   * both known and still on this origin.
    */
-  const knownIds = useRef<Set<string>>(new Set());
+  const BASELINE_KEY = "navore.connect.baseline";
+  const readBaseline = (): Set<string> => {
+    try {
+      return new Set(JSON.parse(sessionStorage.getItem(BASELINE_KEY) ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  };
 
   // Monotonic sequence: a slow poll issued before a disconnect must not land
   // after it and resurrect the row it deleted.
@@ -145,18 +157,19 @@ export function ConnectView() {
       const r = await api<{ accounts: Account[]; traffic: Traffic }>("/api/accounts");
       if (!live.current || mine !== seq.current) return; // superseded
       if (awaiting.current) {
+        const baseline = readBaseline();
         const arrived = r.accounts.find(
           (a) =>
             a.status === "active" &&
             a.identity?.hosted_provider === awaiting.current &&
-            !knownIds.current.has(a.id),
+            !baseline.has(a.id),
         );
         if (arrived) {
           setNotice(`${LABELS[awaiting.current] ?? awaiting.current} connected.`);
           awaiting.current = null;
+          try { sessionStorage.removeItem(BASELINE_KEY); } catch { /* nothing to clean up */ }
         }
       }
-      if (!awaiting.current) knownIds.current = new Set(r.accounts.map((a) => a.id));
       setAccounts(r.accounts);
       setTraffic(r.traffic);
       setLoadError(null);
@@ -190,16 +203,25 @@ export function ConnectView() {
        * The one outcome the design phrases most carefully was the one the broker
        * could never learn about.
        */
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         if (awaiting.current !== connected) return;
-        awaiting.current = null;
-        setNotice(null);
-        setActionError(
+        // One last look before accusing the callback of failing. The poll is
+        // gated on tab visibility, and switching tabs while waiting is the
+        // normal thing to do — without this, a connection sitting happily in
+        // the table below was reported as refused.
+        void (async () => {
+          await load();
+          if (awaiting.current !== connected) return;
+          awaiting.current = null;
+          setNotice(null);
+          setActionError(
           `${LABELS[connected] ?? connected} signed in, but no account arrived. It may already be ` +
             `connected to another desk, or the provider callback did not reach us. Try again, and ` +
             `if it keeps happening the connection was refused rather than lost.`,
-        );
+          );
+        })();
       }, 90_000);
+      return () => window.clearTimeout(timer);
     }
     if (failed || connected) {
       // Clear the query so a refresh does not replay a stale outcome.
@@ -248,6 +270,12 @@ export function ConnectView() {
     setActionError(null);
     setNotice(null);
     awaiting.current = null;
+    // The last moment the baseline is knowable AND we are still on this origin.
+    try {
+      sessionStorage.setItem(BASELINE_KEY, JSON.stringify(accounts.map((a) => a.id)));
+    } catch {
+      /* private mode: the notice degrades to optimistic, never to wrong data */
+    }
     try {
       const { url } = await api<{ url: string }>("/api/accounts/connect", {
         method: "POST",
@@ -307,9 +335,10 @@ export function ConnectView() {
         <h1>Connect a channel</h1>
         <p>
           Navore reads the traffic you connect and turns it into positions, cargoes and fixtures.
-          It drafts replies, and <strong>a draft only leaves once a person releases it</strong> — there
-          is no self-serve send in the product yet, so connecting a mailbox cannot start outbound of
-          its own accord. Connecting an inbox also makes
+          It drafts replies, and <strong>a draft only leaves once a person approves it</strong>. Approved
+          email is then sent by an hourly worker from the mailbox you connect — there is no
+          self-serve send in the app, but connecting email is what makes sending possible at all.
+          Connecting an inbox also makes
           your desk a contributor to the shared market view, on the terms below — read them before
           you connect, not after.
         </p>
@@ -328,10 +357,11 @@ export function ConnectView() {
           <h2>Reconnection needed</h2>
           <p>
             {stalled.length === 1 ? "A mailbox has" : `${stalled.length} mailboxes have`} stopped
-            delivering — the provider is asking for sign-in again. Reconnect below. Mail that
-            arrives in the meantime is still recorded, but it is not read into your board until the
-            mailbox is signed in again, and <strong>nothing is fetched retroactively</strong> — the
-            longer it sits, the more of the gap stays unread.
+            delivering — the provider is asking for sign-in again. Reconnect below. Anything that
+            still arrives is read normally, but the provider will stop sending, and{" "}
+            <strong>nothing is fetched retroactively</strong> — so the longer this sits, the larger
+            the gap in your board. While no mailbox is active your desk also stops seeing the shared
+            market view, which is only open to desks that are contributing.
           </p>
           <ul>
             {stalled.map((a) => {
@@ -466,9 +496,11 @@ export function ConnectView() {
             positions, cargoes, rates — each linked back to the message it came from.
           </li>
           <li>
-            <strong>Nothing goes out.</strong> Outbound is off. Drafts sit in the log until someone
-            with operator access releases them, and no broker-facing send exists yet — so connecting
-            a mailbox cannot cause a message to leave it.
+            <strong>Outbound needs a release, and email outbound is live.</strong> A draft sits in
+            the log until someone with operator access approves it; an hourly worker then sends the
+            approved ones from this mailbox. There is no self-serve send in the app yet, so you
+            cannot trigger one from here — but connecting an email account is what gives that worker
+            a mailbox to send from. WhatsApp and Telegram are read-and-draft only.
           </li>
           <li>
             {/* The canonical sentence, imported rather than paraphrased. This page

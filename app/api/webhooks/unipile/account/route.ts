@@ -93,12 +93,24 @@ export async function POST(req: NextRequest) {
   if (ev.status === account.status) return NextResponse.json(ACK);
 
   /*
-   * A revoked account is NOT revived by a status event, and since a vendor can
-   * no longer WRITE `revoked` (see mapAccountStatus), this branch now means what
-   * it always claimed: a human pressed Disconnect. Reconnecting goes through
-   * /connect, where a nonce authorises it.
+   * A revoked row is FROZEN to this feed — for ANY incoming status, not just
+   * `active`.
+   *
+   * The guard used to read `&& ev.status === "active"`, which was correct only
+   * while a vendor could say `revoked`. Once DELETED/REMOVED/DISCONNECTED were
+   * remapped to `needs_reconnect` (so a phone going offline could not switch a
+   * desk off), that same remap became the way THROUGH this guard — and the
+   * likeliest trigger was our own disconnect: pressing Disconnect calls
+   * Unipile's DELETE, Unipile then posts `DELETED`, and the row we had just
+   * revoked flipped to `needs_reconnect`. From there `lib/ingest/store.ts`
+   * attributes its mail again, extraction pays model calls on it, and the page
+   * raises a permanent alert for a mailbox the desk deliberately removed.
+   *
+   * Fixing one half of a kill switch moved it rather than closing it. Only a
+   * human takes a row out of `revoked`, and only through /connect where a nonce
+   * authorises it.
    */
-  if (account.status === "revoked" && ev.status === "active") {
+  if (account.status === "revoked") {
     await appendAuditLog(db, "channel_account.status_ignored_revoked", {
       tenant_id: account.tenant_id,
       provider_account_id: ev.accountId,

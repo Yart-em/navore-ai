@@ -86,6 +86,14 @@ export async function POST(req: NextRequest) {
   try {
     account = await fetchUnipileAccount(notify.accountId);
     if (!account) {
+      /*
+       * The nonce stays BURNED here, deliberately, unlike the throw path below.
+       * A 404 is Unipile telling us the id is not ours, which is the forged-id
+       * case single-use exists for — releasing would hand an attacker unlimited
+       * retries on one nonce. The cost is that a 404 from replication lag also
+       * loses the connection; that is recoverable by reconnecting, and a
+       * bypassable nonce is not recoverable at all.
+       */
       await appendAuditLog(db, "channel_account.unknown_account", {
         tenant_id: tenantId,
         provider,
