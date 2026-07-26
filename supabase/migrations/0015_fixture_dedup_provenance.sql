@@ -15,7 +15,7 @@ create unique index if not exists fixtures_llm_dedup_uidx
     tenant_id,
     coalesce(thread_ref, ''),
     (detected_vessel->>'normalized'),
-    coalesce(fixed_on::text, 'epoch')
+    coalesce(fixed_on, '1970-01-01'::date)
   )
   where detection_source = 'llm_detected';
 
