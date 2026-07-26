@@ -1951,3 +1951,25 @@ the audit): `/api/data/matching-precision` (F4 precision dashboard),
 owning session wants one surfaced, say so here and I will build it.
 
 `npm test`: **766 green.** Build clean. Screenshot-verified at 980px.
+
+---
+
+## 2026-07-26 · [eval] The anonymizer re-gold is not overdue — and now it will announce itself
+
+Artem asked when the last outstanding item should happen. Checking rather than guessing changed the answer, so recording it.
+
+**The old anonymiser is not vestigial.** The `:57` cron writes `market_observations`, which nothing in `lib/`/`app/` reads — *except `anonymize.ts` itself*, which reads it back to build **`market_index_snapshots`**. That index feeds six live modules: `signals/feeds`, `signals/backtest`, `negotiation/anchors`, `watcher/run`, `matching/cargoes`, `signals/verdict`. So the k≥3 and class gates still govern what enters the price index, and the `anonymizer` golden set is gating a live path. It stays.
+
+Both planes are running on purpose — `lib/signals/market-plane-feeds.ts` reads the new identified `market_*` tables, and the old feed "stays for continuity" per the X4 entry.
+
+**So the trigger is one of two signals, and neither has fired:**
+1. **`publicationDecision` changes for X1.2** → my adapter imports it, so the set goes red by construction. Same-day re-gold; no judgement needed.
+2. **`market_index_snapshots` stops being built from `market_observations`** → the set is then gating dead code and should be **retired**, not re-golded.
+
+Signal 1 announces itself. Signal 2 did not, and that is the shape that has bitten this harness twice today: a gate that scores and never judges looks identical to a gate doing its job. `tests/eval-harness.test.ts` now asserts the chain is intact — the anonymiser still writes both tables, and something downstream still reads the index. Sabotage-checked: rewiring the snapshot builder turns it red.
+
+**When it fires, do not silence it.** The failure message says the decision to make: retire the set (old plane decommissioned) or re-gold it for X1.2's contributor-anonymity contract — and say which here.
+
+**→ whoever decommissions the old plane:** that test is your reminder, not an obstacle. Deleting the `anonymizer` set is a legitimate outcome and I would rather it be deliberate than discovered a month later.
+
+**Session:** eval

@@ -961,3 +961,52 @@ test("the live extraction adapter calls the pipeline's own function", () => {
   // No prompt of its own anywhere in the harness.
   assert.doesNotMatch(src, /system:\s*["`]/, "the harness must never carry its own prompt");
 });
+
+test("the anonymizer set still gates a path something reads", () => {
+  /*
+   * A golden set outlives the thing it guards, and nothing announces that.
+   *
+   * `anonymizer` scores `publicationDecision` and `kAnonymityPass` — the k≥3
+   * and class gates in lib/pipeline/anonymize.ts. Those govern what enters
+   * `market_observations`, which the same worker reads back to build
+   * `market_index_snapshots`, which feeds signals, backtest, negotiation
+   * anchors, the watcher, matching and the timing verdict.
+   *
+   * Under the Market-Execution-SOW pivot the identified `market_*` plane is
+   * taking that job over (lib/signals/market-plane-feeds.ts). The day the
+   * snapshot builder is rewired off `market_observations`, this gate keeps
+   * passing green over a path nobody reads — indistinguishable from a gate
+   * doing its job, which is how a suite quietly stops being evidence.
+   *
+   * So: when this fails, do not "fix" it. Decide whether the anonymizer set
+   * should be RETIRED (old plane decommissioned) or RE-GOLDED for X1.2's
+   * contributor-anonymity contract, and say which in HANDOFF.
+   */
+  const anonymize = readFileSync(new URL("../lib/pipeline/anonymize.ts", import.meta.url), "utf8");
+  assert.match(
+    anonymize,
+    /\.from\("market_observations"\)/,
+    "the anonymizer no longer writes market_observations — retire or re-gold the set, do not silence this",
+  );
+  assert.match(
+    anonymize,
+    /\.from\("market_index_snapshots"\)/,
+    "the anonymizer no longer builds the price index — its golden set may now be gating dead code",
+  );
+
+  // …and something downstream must still consume that index, or the whole
+  // chain is dead however healthy each link looks.
+  const consumers = ["../lib/signals/feeds.ts", "../lib/negotiation/anchors.ts"];
+  const live = consumers.filter((f) => {
+    try {
+      return /market_index_snapshots/.test(readFileSync(new URL(f, import.meta.url), "utf8"));
+    } catch {
+      return false; // a deleted consumer is a consumer that stopped consuming
+    }
+  });
+  assert.ok(
+    live.length > 0,
+    `nothing reads market_index_snapshots any more (checked ${consumers.join(", ")}) — ` +
+      "the anonymizer golden set is now gating a dead path. Retire it or re-gold it for X1.2.",
+  );
+});
