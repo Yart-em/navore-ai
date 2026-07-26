@@ -5,6 +5,7 @@ import {
   createHostedAuthLink,
   isProvider,
   mintConnectNonce,
+  UnipileMisconfigured,
   UnipileNotConfigured,
 } from "@/lib/unipile-connect";
 
@@ -63,8 +64,9 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json(link);
   } catch (e) {
-    if (e instanceof UnipileNotConfigured) {
-      // Fail closed and say which key, rather than a generic 500.
+    if (e instanceof UnipileNotConfigured || e instanceof UnipileMisconfigured) {
+      // Fail closed and name the variable, rather than a generic 500. These are
+      // an operator's to fix, and "fetch failed" tells them nothing at all.
       return NextResponse.json({ error: e.message }, { status: 503 });
     }
     return NextResponse.json(

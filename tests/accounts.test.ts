@@ -21,6 +21,7 @@ import {
   PROVIDERS,
   PROVIDER_MAP,
   buildAccountRow,
+  createHostedAuthLink,
   consumeConnectNonce,
   decideBind,
   isProvider,
@@ -538,4 +539,45 @@ test("the public callback never returns a database message to a stranger", () =>
   assert.doesNotMatch(src, /error: (readErr|error)\.message/);
   assert.match(src, /const REJECTED = \{ error: "not authorised" \}/);
   assert.doesNotMatch(routeSrc("route.ts"), /error: \(e as Error\)\.message/);
+});
+
+test("a Unipile host that cannot be reached names the variable, not 'fetch failed'", async () => {
+  // Node reports every outbound connection failure as the bare string "fetch
+  // failed" — no host, no port, no cause. Surfaced on the Connect button that
+  // is indistinguishable from a bug in our own code, and it cost real setup
+  // time on the first live connection.
+  const prev = process.env.UNIPILE_DSN;
+  const prevKey = process.env.UNIPILE_API_KEY;
+  try {
+    process.env.UNIPILE_API_KEY = "test-key";
+
+    // A bare host:port, exactly as Unipile's dashboard displays it.
+    process.env.UNIPILE_DSN = "api8.unipile.com:13443/api/v1";
+    assert.throws(() => unipileBase(), /UNIPILE_DSN must include the scheme/);
+
+    // A well-formed but dead host must still name the variable.
+    process.env.UNIPILE_DSN = "https://localhost:1/api/v1";
+    await assert.rejects(
+      () =>
+        createHostedAuthLink({
+          provider: "gmail",
+          state: "n".repeat(43),
+          notifyUrl: "https://example.test/api/accounts/callback",
+          successRedirect: "https://example.test/connect",
+          failureRedirect: "https://example.test/connect",
+        }),
+      (e: Error) => {
+        assert.equal(e.name, "UnipileMisconfigured");
+        assert.match(e.message, /could not reach Unipile at localhost:1/);
+        assert.match(e.message, /check UNIPILE_DSN/);
+        assert.doesNotMatch(e.message, /test-key/, "never put the API key in an error");
+        return true;
+      },
+    );
+  } finally {
+    if (prev === undefined) delete process.env.UNIPILE_DSN;
+    else process.env.UNIPILE_DSN = prev;
+    if (prevKey === undefined) delete process.env.UNIPILE_API_KEY;
+    else process.env.UNIPILE_API_KEY = prevKey;
+  }
 });

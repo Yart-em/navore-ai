@@ -33,6 +33,14 @@ import type { Channel } from "@/lib/unipile";
  *    account, nothing is written.
  */
 
+/** A configuration error an operator can fix, as opposed to a vendor outage. */
+export class UnipileMisconfigured extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnipileMisconfigured";
+  }
+}
+
 export class UnipileNotConfigured extends Error {
   constructor() {
     super("UNIPILE_API_KEY not configured — account connection cannot run");
@@ -162,7 +170,44 @@ export async function releaseConnectNonce(db: SupabaseClient, nonce: string): Pr
  * left sending pointed at the wrong host.
  */
 export function unipileBase(): string {
-  return (process.env.UNIPILE_DSN ?? "https://api.unipile.com/v1").replace(/\/+$/, "");
+  const raw = (process.env.UNIPILE_DSN ?? "https://api.unipile.com/v1").trim().replace(/\/+$/, "");
+  // Unipile's dashboard shows the DSN as a bare host:port. Pasted verbatim it
+  // produces a URL that fetch rejects with an error naming neither the variable
+  // nor the value, so the operator is left guessing. Say it here instead.
+  if (!/^https?:\/\//.test(raw)) {
+    throw new UnipileMisconfigured(
+      `UNIPILE_DSN must include the scheme — got "${raw}", expected something like ` +
+        `"https://api8.unipile.com:13443/api/v1"`,
+    );
+  }
+  return raw;
+}
+
+/**
+ * Call Unipile, and fail with something an operator can act on.
+ *
+ * Node reports every outbound connection failure as the bare string "fetch
+ * failed" — no host, no port, no cause. Surfaced to a broker clicking Connect,
+ * that is indistinguishable from a bug in our own code, and it cost an hour of
+ * this integration's setup. The host is not a secret; the key is, and is never
+ * in the message.
+ */
+async function unipileFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (e) {
+    const cause = (e as { cause?: { code?: string } })?.cause?.code;
+    const host = (() => {
+      try {
+        return new URL(url).host;
+      } catch {
+        return "(unparseable URL)";
+      }
+    })();
+    throw new UnipileMisconfigured(
+      `could not reach Unipile at ${host}${cause ? ` (${cause})` : ""} — check UNIPILE_DSN`,
+    );
+  }
 }
 
 export interface HostedAuthLink {
@@ -190,7 +235,7 @@ export async function createHostedAuthLink(opts: {
   if (!apiKey) throw new UnipileNotConfigured();
 
   const expiresOn = new Date((opts.now?.getTime() ?? Date.now()) + LINK_TTL_MS).toISOString();
-  const res = await fetch(`${unipileBase()}/hosted/accounts/link`, {
+  const res = await unipileFetch(`${unipileBase()}/hosted/accounts/link`, {
     method: "POST",
     signal: AbortSignal.timeout(20_000),
     headers: { "x-api-key": apiKey, "content-type": "application/json", accept: "application/json" },
@@ -205,7 +250,11 @@ export async function createHostedAuthLink(opts: {
     }),
   });
   if (!res.ok) {
-    throw new Error(`Unipile hosted-auth ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    // The status and body matter: 401 is the key, 404 is usually a DSN missing
+    // its /api/v1 suffix. Both are the operator's to fix and neither is secret.
+    throw new UnipileMisconfigured(
+      `Unipile hosted-auth returned ${res.status} from ${unipileBase()}: ${(await res.text()).slice(0, 200)}`,
+    );
   }
   const payload = (await res.json()) as { url?: string };
   if (!payload.url) throw new Error("Unipile hosted-auth returned no url");
@@ -254,7 +303,7 @@ export async function fetchUnipileAccount(
 ): Promise<{ id: string; type: string | null } | null> {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new UnipileNotConfigured();
-  const res = await fetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
+  const res = await unipileFetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
     signal: AbortSignal.timeout(15_000),
     headers: { "x-api-key": apiKey, accept: "application/json" },
   });
@@ -382,7 +431,7 @@ export async function deleteUnipileAccount(accountId: string): Promise<boolean> 
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) return false;
   try {
-    const res = await fetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
+    const res = await unipileFetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
       method: "DELETE",
       signal: AbortSignal.timeout(15_000),
       headers: { "x-api-key": apiKey, accept: "application/json" },
