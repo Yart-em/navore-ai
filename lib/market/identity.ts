@@ -14,7 +14,7 @@
  * its basis note, and never aggregated.
  */
 
-import { normalizeName } from "@/lib/pipeline/resolve";
+import { normalizeName } from "@/lib/pipeline/normalize-name";
 
 export interface VesselRef {
   imo: number | null;

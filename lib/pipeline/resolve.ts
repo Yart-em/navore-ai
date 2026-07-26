@@ -1,6 +1,8 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { resolveCell, resolveRegion, dwtToClass, laneKey, type CellMaps } from "@/lib/market-cells";
+import { normalizeName } from "@/lib/pipeline/normalize-name";
+import { cargoKey } from "@/lib/market/identity";
 
 /**
  * Zone 3: entity resolution → common-root dedup → noisy-OR corroboration.
@@ -74,14 +76,30 @@ interface EvidenceRow {
   quarantined: boolean;
 }
 
-export function normalizeName(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
+export { normalizeName };
 
 function subjectKey(imo: number | null, subject: string | null): string | null {
   if (imo) return `imo:${imo}`;
   if (subject) return `name:${normalizeName(subject)}`;
   return null;
+}
+
+/**
+ * X3.1: a stem is (commodity, qty band, route, laycan) — keying cargo_order
+ * evidence by commodity alone would conflate every stem of that commodity
+ * into one facet. The key IS the market plane's cargoKey (lib/market/
+ * identity.ts): one identity rule across the resolver and the release worker,
+ * never two copies to drift.
+ */
+function cargoSubjectKey(r: EvidenceRow): string | null {
+  const p = (r.payload ?? {}) as Record<string, unknown>;
+  return cargoKey({
+    commodity: (p.subject as string) ?? null,
+    qty_mt: typeof p.value === "number" ? p.value : null,
+    load: (p.load_port as string) ?? null,
+    disch: (p.disch_port as string) ?? null,
+    laycan_from: (p.laycan_from as string) ?? null,
+  });
 }
 
 /**
@@ -310,7 +328,10 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   // ---------- 2. Common-root dedup + 3. noisy-OR corroboration ----------
   const groups = new Map<string, EvidenceRow[]>();
   for (const r of usable) {
-    const key = subjectKey(r.imo, (r.payload?.subject as string) ?? null);
+    // X3.1: cargo_order evidence keys by stem identity, not by commodity name
+    const key = r.fact_type === "cargo_order"
+      ? cargoSubjectKey(r)
+      : subjectKey(r.imo, (r.payload?.subject as string) ?? null);
     if (!key) continue;
     const gk = `${r.tenant_id}|${r.fact_type}|${key}`;
     if (!groups.has(gk)) groups.set(gk, []);

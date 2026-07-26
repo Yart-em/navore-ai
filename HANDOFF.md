@@ -1263,3 +1263,18 @@ Linter gained the X9 rule: view-touching migrations ≥0007 must re-assert `secu
 - Mini-estimates use desk-case presets (ecsa/suez/baltic) for vessel particulars + flat $50k DAs + no war AP / ECA split — every item on the candidate's `tce_basis` ledger. `disch_port` is optional on the API: without it survivors stay score-ranked with the reason on them, never silently TCE'd.
 
 X3 (inverse funnel) is next in this lane: `open_cargo_current` mirror + `runCargoFunnel` + `POST /api/matching/cargoes`.
+
+---
+
+## 2026-07-26 · [kimi] X3 SHIPPED: the inverse funnel — owner → best cargo at the best price. 626 tests green, build clean.
+
+`POST /api/matching/cargoes` (X3.2) + migration `0034_cargo_plane.sql`. The mirror of the X2 funnel, one vessel × the market-wide stem pool.
+
+- **X3.1 cargo supply:** cargo_order evidence now facets by STEM identity — the resolver keys it with the market plane's own `cargoKey` (commodity × qty band × route × laycan), so two grain stems never conflate into one "grain" facet. `open_cargo_current` (0034) mirrors `open_tonnage_current` (decay-scored, corroborated); same-file `security_invoker` re-assertion, dogfooding the X9 linter rule. `normalizeName` moved to `lib/pipeline/normalize-name.ts` (re-exported from resolve) to keep resolver and market-identity cycle-free — one identity rule, one normalizer, no drift.
+- **X3.2 runCargoFunnel + route:** spec (intake via the REAL engine; max-age/gear only when STATED — never guessed) → feasibility (ballast from the vessel's open position vs BOTH laycan edges, idle priced inside the estimate) → TCE ranking (full voyage-v2 per stem at the indicated rate, else the lane's pooled cell level, else honestly "none" + ranked last). The acceptance pin is test-locked: **the TCE order differs from the $/mt order** (a $28/mt short-haul stem beats a $40/mt Far East stem on earnings/day). Intake-bound stem out with the binding named; laycan-infeasible out with the ETA math in the reason. Pool = own facets ∪ released `market_cargoes`, deduped by stem key; vessel position resolves own → market → AIS with the same sourced/assumed flags as X2.
+- **X3.3 best-price lines** ride every ranked stem's decomposition: indicated rate (sourced) / cell pooled level (grain + date) / **last done** on the route (latest released fixture, 12h plane) / **nego lead** (last counter from market_negos, 3h plane — exactly what the 3h embargo buys the owner).
+- **X3.4 outcome ledger mirrored:** cargo candidates persist to the same `matching_runs`/`matching_candidates` machinery with `kind='cargo'` (0034) — pursue-rates measured against reality in both directions, one dashboard shape.
+
+**Flagged, not silently missing:** stems from cargo_order evidence carry no indicated rate today (the Fact schema's single `value` is the qty) — indicated-rate population waits on the extraction extension, cell/none covers it honestly meanwhile. Stems whose payload can't key (no route) are listed in the response's `skipped_unkeyed`, loud.
+
+P2 (X2+X3) is now complete on the engine side. Next per phasing: X4 signals/timing v2 (time-weighted pooling, nego-lead indicator, pressure ratio v2 over the market plane, verdict grammar).
