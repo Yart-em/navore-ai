@@ -436,49 +436,67 @@ const HAY_TOKEN_RE = /[a-z0-9$%][a-z0-9.,'’-]*/g;
  */
 function haystackTokens(parts: string[]): Set<string> {
   const out = new Set<string>();
-  for (const part of parts) {
+  // A LINE BREAK IS A SEPARATOR — and it has to be split out HERE, because
+  // `normalize` collapses every run of whitespace to one space, so by the time
+  // the gap test below runs a newline is indistinguishable from a word space.
+  // No allowlist could ever have caught it. A pasted multi-line vessel list is
+  // the shape that matters: "PACIFIC OCEAN\nSTAR PIONEER" is two ships, and
+  // conserving `ocean star` off it drops a turn about a third.
+  const lines = parts.flatMap((p) => p.split(/[\n\r\t\v\f\u2028\u2029]+/));
+  for (const part of lines) {
     const text = normalize(part);
     // TWO RUNS, because the two kinds of adjacency have different boundaries.
     //
-    // `seq` is continuous: a number and its unit are adjacent ACROSS punctuation,
-    // which is the whole point of the JSON-order bigram — `{"dwt": 56800}` puts
-    // `":` between them, and breaking there stopped `56800dwt` from ever forming,
-    // so a figure sitting in an artifact came back unaccounted.
+    // `seq` carries EVERY token plus the text that separated it from the one
+    // before, because the two bigram directions are legitimate across different
+    // separators and `addUnitBigrams` cannot tell them apart without it. It used
+    // to carry bare tokens and be described as "continuous"; see that function.
     //
     // `phraseRun` is broken by punctuation, because a comma genuinely ends a
     // name: "PACIFIC OCEAN, STAR PIONEER" must not yield `ocean star`.
-    const seq: string[] = [];
+    const seq: { t: string; gapBefore: string }[] = [];
     let phraseRun: string[] = [];
     let prevEnd = 0;
     for (const m of text.matchAll(HAY_TOKEN_RE)) {
       const start = m.index ?? 0;
-      // The GAP between tokens, for marks that sit outside a token.
-      if (/[;:!?/|()[\]{}"]/.test(text.slice(prevEnd, start))) {
+      const gapBefore = text.slice(prevEnd, start);
+
+      // A NAME ENDS AT ANYTHING THAT IS NOT WHITESPACE.
+      //
+      // This was an allowlist — `[;:!?/|()[\]{}"]` — and an allowlist of
+      // separators is a promise you have thought of all of them. Seven were
+      // missing, each of which still fabricated a two-word ship out of two
+      // unrelated names: ` - `, ` & `, ` + `, an en dash, an em dash, and (worse)
+      // `\n` and `\t`, which `normalize` collapses to a space BEFORE this test,
+      // so a pasted multi-line vessel list could never be caught at all.
+      //
+      // Inverting it removes the question. Words separated by a space are
+      // contiguous; words separated by anything else are two things a writer put
+      // next to each other. Hyphens and apostrophes INSIDE a name are unaffected
+      // — `HAY_TOKEN_RE` keeps them in the token, so "ocean-star" never reaches
+      // a gap test at all.
+      //
+      // It also subsumes the trailing-mark break that used to sit below the
+      // push: `prevEnd` now stops at the stripped token, so the comma in
+      // "PACIFIC OCEAN, STAR PIONEER" lands in the next gap and is simply not
+      // whitespace. One rule, applied in one place, instead of two rules that
+      // between them still missed seven marks.
+      if (!/^\s*$/.test(gapBefore)) {
         addPhrases(out, phraseRun);
         phraseRun = [];
       }
-      prevEnd = start + m[0].length;
 
       const t = m[0].replace(/[.,'’-]+$/, "");
+      // Trailing marks belong to the NEXT gap, not to this token. `HAY_TOKEN_RE`
+      // swallows them (they carry decimals and thousands groups), so measuring
+      // to `m[0]`'s end hid the comma in "56800, dwt unknown" and let it read as
+      // a bare space — a separator the number/unit bigram must be able to see.
+      prevEnd = start + t.length;
       if (!t) continue;
       out.add(t);
       if (/^\d/.test(t)) out.add(numKey(t));
-      seq.push(t);
+      seq.push({ t, gapBefore });
       phraseRun.push(t);
-
-      // …AND THE TRAILING MARK, for the two that sit INSIDE one.
-      //
-      // `HAY_TOKEN_RE` allows `.` and `,` in a token body — they carry decimals
-      // and thousands groups — so "ocean, star" tokenises as ["ocean,","star"]
-      // and the gap the test above reads is a bare space. The break never fired
-      // for the two marks it was written for, which are the two that actually
-      // end a name in a recap: "PACIFIC OCEAN, STAR PIONEER" still conserved
-      // `ocean star`. A number keeps its marks INSIDE (`12.5`, `56,800`), so
-      // only a mark at the END of a token is a separator.
-      if (/[.,]$/.test(m[0])) {
-        addPhrases(out, phraseRun);
-        phraseRun = [];
-      }
     }
     addPhrases(out, phraseRun);
     addUnitBigrams(out, seq);
@@ -486,15 +504,44 @@ function haystackTokens(parts: string[]): Set<string> {
   return out;
 }
 
-function addUnitBigrams(out: Set<string>, seq: string[]): void {
+/**
+ * `56800dwt` from a number beside its unit — IN EITHER ORDER, BUT NOT ACROSS
+ * ANYTHING.
+ *
+ * The unit key exists so "12.5 kn service speed" and "12.5 k per day" never
+ * match each other. The JSON-order half was then added for `{"dwt": 56800}` and
+ * given a token run that was deliberately never broken by punctuation — which
+ * handed it every unrelated pair in ordinary prose:
+ *
+ *   state: "max 15 yrs, 12.5 kn laden"   ->  fabricated `12.5yrs`
+ *   turn : "Vessel is 12.5 yrs old."     ->  accounted against a state that
+ *                                            never said any such thing
+ *
+ * The same run also produced `56800kn` from `{"dwt": 56800, "kn": 12.5}` in the
+ * OTHER direction. Both are the exact cross-unit collision the unit key exists
+ * to prevent, re-entered through the mechanism meant to strengthen it — and
+ * both are the dangerous direction: a fabricated key makes a turn look
+ * conserved, so the pin releases and the real content is dropped.
+ *
+ * So each direction is allowed across the separator that actually produces it,
+ * and nothing else. Prose writes "56,800 dwt": whitespace, in that order. JSON
+ * writes `{"dwt": 56800}`: the key/value colon, in the other. A comma is not
+ * either of them.
+ */
+function addUnitBigrams(out: Set<string>, seq: { t: string; gapBefore: string }[]): void {
   for (let i = 0; i + 1 < seq.length; i++) {
-    // chat order: "56,800 dwt"
-    if (/^\d/.test(seq[i]) && UNIT_WORDS.has(seq[i + 1])) {
-      out.add(`${numKey(seq[i])}${seq[i + 1]}`);
+    const a = seq[i].t;
+    const b = seq[i + 1].t;
+    const gap = seq[i + 1].gapBefore;
+
+    // chat order: "56,800 dwt" — space or nothing, never punctuation.
+    if (/^\d/.test(a) && UNIT_WORDS.has(b) && /^\s*$/.test(gap)) {
+      out.add(`${numKey(a)}${b}`);
     }
-    // JSON order: {"dwt": 56800} normalises to [dwt, 56800]
-    if (UNIT_WORDS.has(seq[i]) && /^\d/.test(seq[i + 1])) {
-      out.add(`${numKey(seq[i + 1])}${seq[i]}`);
+    // JSON order: {"dwt": 56800} normalises to [dwt, 56800]. Only across the
+    // colon that made it a key and a value; in prose this order is a coincidence.
+    if (UNIT_WORDS.has(a) && /^\d/.test(b) && gap.includes(":")) {
+      out.add(`${numKey(b)}${a}`);
     }
   }
 }

@@ -174,8 +174,7 @@ export function renderTurnUnits(turns: ChatMessage[], unconservedIds: Set<string
   });
 
   return turns.map((t, i) => {
-    const speaker = t.role === "user" ? "USER" : "ASSISTANT";
-    const full = `${speaker}: ${spaceJsonFragments(t.content)}`;
+    const full = renderedTurnText(t.role, t.content);
 
     // A turn the conservation check refused to fold is the ONLY copy of
     // something — its content is, by definition, not in typed state. Dropping
@@ -283,6 +282,25 @@ function matchingBracket(text: string, start: number): number {
 /** What the window shows for a retrieved unit — used by the self-authored subtraction. */
 export function renderedRetrievedText(text: string): string {
   return spaceJsonFragments(text);
+}
+
+/**
+ * What the window shows for one transcript turn.
+ *
+ * EXPORTED SO THERE IS ONE COPY. `turn.ts` built the assistant's line itself,
+ * from RAW content, to subtract the model's own prose from the verifiable
+ * context — and this function had meanwhile started spacing JSON fragments. The
+ * two strings then differed for any reply containing a `{…}` or `[…]`, the
+ * literal `split/join` subtraction in `checkNumbers` matched nothing, and the
+ * self-certification hole reopened exactly as described in `turn.ts`: a figure
+ * flagged as fabricated on turn N sat in the verbatim tail and verified itself
+ * on turn N+1.
+ *
+ * The retrieved-unit path twenty lines below the break had already been fixed
+ * the same way, with a comment naming this failure mode. Same fix, other twin.
+ */
+export function renderedTurnText(role: "user" | "assistant", content: string): string {
+  return `${role === "user" ? "USER" : "ASSISTANT"}: ${spaceJsonFragments(content)}`;
 }
 
 /** Layer 2 — the current turn plus whatever retrieval was done for it. */

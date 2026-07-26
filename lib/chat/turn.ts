@@ -15,7 +15,8 @@ import {
 import { inferSeat, SEAT_MIN_TURNS } from "./seat";
 import {
   SYSTEM_LAYER, renderCurrentUnits, renderOutcomeUnits,
-  renderProfileDigest, renderedRetrievedText, renderStateUnits, renderTurnUnits,
+  renderProfileDigest, renderedRetrievedText, renderedTurnText,
+  renderStateUnits, renderTurnUnits,
 } from "./prompt";
 import { generateReply, type AssistantReply } from "./reply";
 import {
@@ -421,8 +422,16 @@ export async function runTurn(
     // and subtracting only the tail left it able to certify its own figures.
     // Prefixed exactly as the window renders it, so the subtraction removes the
     // model's own line and cannot erase the identical words from a desk turn.
+    //
+    // THROUGH `renderedTurnText`, not a template literal that looks the same.
+    // Hand-building it from RAW content is what broke this: the renderer had
+    // started spacing JSON fragments, so for any reply containing a `{…}` or
+    // `[…]` — an engine result, a distance array, a shortlist — the two strings
+    // differed, the literal subtraction matched nothing, and the hole this
+    // whole block exists to close was open again. One copy of the string, in
+    // the module that owns the window.
     const assistantTurns = verbatim.filter((t) => t.role === "assistant");
-    const selfAuthored = assistantTurns.map((t) => `ASSISTANT: ${t.content}`);
+    const selfAuthored = assistantTurns.map((t) => renderedTurnText("assistant", t.content));
 
     // Retrieval can re-import the model's own prose, so a unit that IS an
     // assistant message is subtracted too — matched by ID, never by content.
