@@ -35,6 +35,22 @@ export function stableJson(value: unknown): string {
   return spaceSeparators(JSON.stringify(sortKeys(value)));
 }
 
+/**
+ * Is the character at `i` escaped?
+ *
+ * Counting the run matters: a value ending in a literal backslash renders as
+ * `"x\\"`, and testing only the previous character read that closing quote as
+ * escaped. The scanner then believed it was inside a string for the REST of the
+ * document, so no further comma was spaced — and the phantom-number bug this
+ * whole renderer change exists to prevent came back for the entire artifact.
+ * A quote is escaped only after an ODD number of backslashes.
+ */
+function isEscaped(json: string, i: number): boolean {
+  let slashes = 0;
+  for (let j = i - 1; j >= 0 && json[j] === "\\"; j--) slashes++;
+  return slashes % 2 === 1;
+}
+
 /** Insert a space after every STRUCTURAL comma. Commas inside strings stay. */
 function spaceSeparators(json: string): string {
   let out = "";
@@ -42,7 +58,7 @@ function spaceSeparators(json: string): string {
   for (let i = 0; i < json.length; i++) {
     const c = json[i];
     out += c;
-    if (c === '"' && (i === 0 || json[i - 1] !== "\\")) inString = !inString;
+    if (c === '"' && !isEscaped(json, i)) inString = !inString;
     else if (c === "," && !inString) out += " ";
   }
   return out;
