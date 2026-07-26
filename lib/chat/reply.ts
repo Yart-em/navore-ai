@@ -205,7 +205,7 @@ export interface ReplyOutcome {
  * that cannot see a number cannot report it.
  */
 const NUM_RE =
-  /\d{1,3}(?:[,\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c'\u2019\u02bc]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
+  /(?<!\d,)\d{1,3}(?:[\u002c\u0020\u00a0\u202f\u2002\u2003\u2007\u2008\u2009\u200a\u066c\u0027\u2019\u02bc]\d{3})+(?:\.\d+)?(?!\d)|\d+(?:\.\d+)?|(?<![\w.])\.\d+/g;
 
 /**
  * Identifiers and timestamps, blanked out BEFORE the scan.
@@ -370,8 +370,6 @@ interface Figure {
   keys: string[];
   unit: string | null;
   marked: boolean;
-  /** -1, 1. Direction is part of the claim: a loss is not a profit. */
-  sign: number;
 }
 
 function figures(text: string): Figure[] {
@@ -415,27 +413,12 @@ function figures(text: string): Figure[] {
       continue;
     }
 
-    // An explicit minus — after whitespace OR after JSON punctuation.
-    //
-    // Requiring whitespace made the rule INERT on exactly the artifacts that
-    // justify it: a rendered payload writes `"tce_usd_day":-21000`, where the
-    // character before the minus is `:`, `[` or `,` and never a space. So "a
-    // profit of USD 21,000 per day" got a clean bill against an engine-computed
-    // LOSS of the same magnitude — and whether it was caught depended on which
-    // rung of the degrade ladder the budget happened to pick, because the
-    // one-line form does put a space there.
-    //
-    // A parenthesis is still NOT a minus: in prose it is overwhelmingly a
-    // parenthetical, and reading "the rate (14,500) is workable" as negative
-    // flagged a figure the context held exactly.
-    const signed = /(?:^|[\s:[,])-$/.test(clean.slice(Math.max(0, start - 2), start));
     const written = m[0] + (suffix ? suffix[1] : "");
     out.push({
-      raw: (signed ? "-" : "") + written,
+      raw: written,
       keys: scale === 1 ? numKeys(plain) : numKeys(String(Number(plain) * scale)),
       unit,
       marked: unit !== null || scale !== 1 || /[.,]/.test(m[0]),
-      sign: signed ? -1 : 1,
     });
   }
   return out;
@@ -468,6 +451,24 @@ export interface NumberReport {
    */
   unitMismatched: string[];
 }
+
+/*
+ * DIRECTION IS NOT CHECKED, AND THAT IS DELIBERATE.
+ *
+ * A sign comparison was tried and removed. Once it worked on rendered artifacts
+ * it flagged every natural way of saying a negative: "a loss of USD 21,000 per
+ * day", "negative USD 21,000", "minus USD 21,000", "21,000 below breakeven",
+ * "(21,000)", and the same figure with a true minus (U+2212), an en dash or a
+ * non-breaking hyphen. The ONLY spelling that passed was an ASCII hyphen glued
+ * to the digits, which nothing instructs the model to write.
+ *
+ * That is the `claimsSent` lesson a second time: polarity is SEMANTICS, and this
+ * checker is lexical. It can tell you a figure is absent from the window, and it
+ * can tell you a figure is being used as the wrong kind of quantity. It cannot
+ * tell a loss from a profit, and a warning that fires on the right answer is
+ * worse than no warning. So the limitation is stated here rather than papered
+ * over with a rule that is wrong most of the time it speaks.
+ */
 
 /**
  * Check the figures in a reply against the context that produced it.
@@ -502,7 +503,6 @@ export function checkNumbers(
 
   const present = new Set<string>();
   const unitsFor = new Map<string, Set<string>>();
-  const signsFor = new Map<string, Set<number>>();
   for (const f of figures(corroborated)) {
     for (const k of f.keys) {
       present.add(k);
@@ -511,9 +511,6 @@ export function checkNumbers(
         set.add(f.unit);
         unitsFor.set(k, set);
       }
-      const signs = signsFor.get(k) ?? new Set<number>();
-      signs.add(f.sign);
-      signsFor.set(k, signs);
     }
   }
 
@@ -536,13 +533,6 @@ export function checkNumbers(
         if (!unitMismatched.includes(f.raw)) unitMismatched.push(f.raw);
         continue;
       }
-    }
-    // Direction is part of the claim. The keys are unsigned so a sign flip does
-    // not read as a fabrication, but "a profit of 21,000" against a context
-    // holding -21,000 is not the same number — it is the opposite one.
-    const knownSigns = f.keys.flatMap((k) => [...(signsFor.get(k) ?? [])]);
-    if (knownSigns.length > 0 && !knownSigns.includes(f.sign)) {
-      if (!unitMismatched.includes(f.raw)) unitMismatched.push(f.raw);
     }
   }
   return { unverified, unitMismatched };
