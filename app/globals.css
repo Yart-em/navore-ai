@@ -345,6 +345,12 @@ button.chip { cursor: pointer; transition: border-color 0.16s ease, color 0.16s 
    one chevron beats a second icon that exists only to face left. */
 .back-chev { transform: rotate(180deg); }
 
+/* X8.2 mark in the rail. Needs its own class because `.nav-item .ic` sets the
+   icon colour explicitly, so an inline colour on a WRAPPER is inherited and
+   then overridden on the icon itself. --ink-err is 5.66:1 on --obsidian, well
+   over the 3:1 a non-text indicator needs. */
+.nav-item .ic.pc-mark { color: var(--ink-err); flex: none; }
+
 /* ==========================================================================
    RESPONSIVE — LAST IN THE FILE, DELIBERATELY.
    These overrides carry the same specificity as the base rules they modify, so

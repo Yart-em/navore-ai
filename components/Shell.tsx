@@ -70,12 +70,25 @@ export function Shell({
                   className={`nav-item${view === "threads" && activeThread === t.id ? " on" : ""}`}
                   aria-current={view === "threads" && activeThread === t.id ? "page" : undefined}
                   onClick={() => { onView("threads"); onThread(t.id); }}
-                  title={t.title ?? "Untitled thread"}
+                  title={t.private
+                    ? `${t.title ?? "Untitled thread"} — marked private (P&C): nothing from this thread releases`
+                    : (t.title ?? "Untitled thread")}
                 >
                   <Icon name={KIND_ICON[t.kind] ?? "chat"} />
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {t.title ?? "Untitled thread"}
                   </span>
+                  {/* X8.2 at a glance. Without it a desk under a charterparty
+                      obligation has to open every thread to find out which ones
+                      it has claimed — and the claim is one-way, so being unsure
+                      is the state that makes people re-claim threads they
+                      already did. Not colour alone: the icon carries it, and
+                      the title attribute spells it out. */}
+                  {t.private ? (
+                    <span style={{ marginLeft: "auto", display: "inline-flex" }} aria-label="private">
+                      <Icon name="shield" className="pc-mark" />
+                    </span>
+                  ) : null}
                 </button>
               ))
             )}
