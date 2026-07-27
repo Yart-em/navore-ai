@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
 import { Age, Empty } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
+import { tabIntent } from "@/lib/ui/tabs";
 
 /**
  * X11.3 — the operator cockpit.
@@ -148,17 +149,22 @@ export function OpsView() {
                  * writes.
                  */
                 onKeyDown={(e) => {
-                  const last = TABS.length - 1;
-                  const n =
-                    e.key === "ArrowRight" ? (i + 1) % TABS.length
-                    : e.key === "ArrowLeft" ? (i - 1 + TABS.length) % TABS.length
-                    : e.key === "Home" ? 0
-                    : e.key === "End" ? last
-                    : -1;
-                  if (n < 0) return;
+                  /*
+                   * MANUAL activation: arrows move FOCUS, Enter/Space selects.
+                   * The decision is `tabIntent` in lib/ui/tabs.ts so it can be
+                   * tested; automatic activation on arrow re-runs a 60s
+                   * detection cycle that WRITES, once per key repeat.
+                   */
+                  const intent = tabIntent(e.key, i, TABS.length);
+                  if (!intent) return;
                   e.preventDefault();
-                  setFocused(TABS[n].key);
-                  tabRefs.current[n]?.focus();
+                  if (intent.kind === "focus") {
+                    setFocused(TABS[intent.index].key);
+                    tabRefs.current[intent.index]?.focus();
+                  } else {
+                    setFocused(null);
+                    setTab(TABS[intent.index].key);
+                  }
                 }}
               >
                 <Icon name={t.icon} /> {t.label}
