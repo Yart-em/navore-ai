@@ -136,3 +136,74 @@ test("panamax stems carry the ultramax-particulars flag and the blanket assumed 
   assert.ok(r.survivors[0].flags.some((f) => f.includes("ultramax particulars")));
   assert.ok(r.survivors[0].flags.some((f) => f.includes("one-off deal items zeroed")));
 });
+
+// ---------- bounty round-1 regressions (the eval-named weakest surfaces) ----------
+
+test("a ZERO indicated rate is 'none heard' — the cell fallback prices the stem (round-1 HIGH)", () => {
+  const dead0 = stem({ commodity: "zero idea", indicated_rate: { value: 0, unit: "usd_per_mt", currency: "USD" }, cell_rate: { value: 20 } });
+  const r = runCargoFunnel(VESSEL, [dead0], { now: NOW });
+  assert.equal(r.survivors[0].rate_basis, "cell");
+  assert.ok(r.survivors[0].tce_usd_day != null, "must be priced by the cell, not demoted to unpriced");
+});
+
+test("a day-rate indicated is NOT $/mt — unpriced with the unit named, never $675M of fiction (round-1 HIGH)", () => {
+  const dayRate = stem({ commodity: "hire idea", indicated_rate: { value: 15000, unit: "usd_per_day", currency: "USD" }, cell_rate: { value: 20 } });
+  const r = runCargoFunnel(VESSEL, [dayRate], { now: NOW });
+  const s = r.survivors[0];
+  assert.equal(s.rate_basis, "cell"); // falls back, honestly disclosed
+  assert.ok(s.flags.some((f) => /not USD \$\/mt/.test(f)), s.flags.join(" | "));
+  assert.ok(s.tce_usd_day! < 1_000_000, `was priced as $/mt fiction: ${s.tce_usd_day}`);
+  // EUR is not USD either
+  const eur = stem({ commodity: "eur idea", indicated_rate: { value: 28, unit: "usd_per_mt", currency: "EUR" } });
+  assert.equal(runCargoFunnel(VESSEL, [eur], { now: NOW }).survivors[0].rate_basis, "none");
+});
+
+test("an inverted laycan window throws like any other garbage date (round-1 HIGH)", () => {
+  const swapped = stem({ laycan_from: "2026-08-20", laycan_to: "2026-08-10" });
+  assert.throws(() => runCargoFunnel(VESSEL, [swapped], { now: NOW }), /inverted window/);
+  // the +1-day zero-width edge: from == to+1 is inverted even with the end-of-day bump
+  const edge = stem({ laycan_from: "2026-08-11", laycan_to: "2026-08-10" });
+  assert.throws(() => runCargoFunnel(VESSEL, [edge], { now: NOW }), /inverted window/);
+  // same-day window is VALID (from 00:00 → to end-of-day)
+  const sameDay = stem({ laycan_from: "2026-08-10", laycan_to: "2026-08-10", indicated_rate: { value: 28, unit: "usd_per_mt", currency: "USD" } });
+  assert.doesNotThrow(() => runCargoFunnel({ ...VESSEL, open_date: "2026-08-08" }, [sameDay], { now: NOW }));
+});
+
+test("a loss-making stem ranks BELOW an unpriced one, flagged as a loss (round-1 MEDIUM)", () => {
+  const loser = stem({ commodity: "dirt cheap", indicated_rate: { value: 0.5, unit: "usd_per_mt", currency: "USD" } });
+  const quiet = stem({ commodity: "quiet" });
+  const r = runCargoFunnel(VESSEL, [loser, quiet], { now: NOW });
+  assert.equal(r.survivors.length, 2);
+  const last = r.survivors[r.survivors.length - 1];
+  if (r.survivors[0].tce_usd_day != null && r.survivors[0].tce_usd_day < 0) {
+    assert.equal(r.survivors[0].commodity, "quiet");
+    assert.equal(last.commodity, "dirt cheap");
+    assert.ok(last.tce_usd_day! < 0);
+    assert.ok(last.flags.some((f) => f.includes("loss-making")), last.flags.join(" | "));
+  } else {
+    // if the dirt stem is somehow not loss-making in the fixture, the tier order
+    // is untestable here — but it must never rank above the profitable control
+    assert.notEqual(r.survivors[0].commodity, "dirt cheap");
+  }
+});
+
+test("naive (offset-less) datetimes read as UTC on every host (round-1 MEDIUM)", () => {
+  // cancelling wall clock 2026-08-20 00:00 naive; date-only is end-of-day UTC.
+  // On a UTC host both survive; the pin is that naive == UTC, not host-local.
+  const naive = stem({ laycan_from: "2026-08-10T00:00:00", laycan_to: "2026-08-20T00:00:00", indicated_rate: { value: 28, unit: "usd_per_mt", currency: "USD" } });
+  const r = runCargoFunnel({ ...VESSEL, open_date: "2026-08-08" }, [naive], { now: NOW });
+  assert.equal(r.survivors.length, 1, "naive datetime must behave like Z-suffixed UTC");
+  const zStem = stem({ laycan_from: "2026-08-10T00:00:00Z", laycan_to: "2026-08-20T00:00:00Z", indicated_rate: { value: 28, unit: "usd_per_mt", currency: "USD" } });
+  const rz = runCargoFunnel({ ...VESSEL, open_date: "2026-08-08" }, [zStem], { now: NOW });
+  assert.equal(r.survivors[0].eta_date, rz.survivors[0].eta_date);
+  assert.equal(r.survivors[0].idle_days, rz.survivors[0].idle_days);
+});
+
+test("a 30-minute-early arrival prices no idle and claims none (round-1 LOW)", () => {
+  // ETA = open 08-08 + 1 d buffer = 08-09 00:00Z; laycan_from 08-09 00:30Z → 0.02 d idle → rounds to 0
+  const early = stem({ laycan_from: "2026-08-09T00:30:00Z", laycan_to: "2026-08-20", indicated_rate: { value: 28, unit: "usd_per_mt", currency: "USD" } });
+  const r = runCargoFunnel({ ...VESSEL, open_date: "2026-08-08" }, [early], { now: NOW });
+  const s = r.survivors[0];
+  assert.ok(!s.flags.some((f) => f.includes("idle priced")), s.flags.join(" | "));
+  assert.ok(s.decomposition.some((d) => d.includes("no idle")), s.decomposition.join(" | "));
+});

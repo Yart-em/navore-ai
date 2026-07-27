@@ -273,6 +273,10 @@ export async function POST(req: NextRequest) {
           pool_dropped.push({ stem: s, stage: "spec", reason: `laycan_to "${s.laycan_to}" unparseable — feasibility unprovable` });
         } else if (s.laycan_from && !isFinite(Date.parse(s.laycan_from))) {
           pool_dropped.push({ stem: s, stage: "spec", reason: `laycan_from "${s.laycan_from}" unparseable` });
+        } else if (s.laycan_from && Date.parse(s.laycan_from) >= Date.parse(s.laycan_to) + 86_400_000) {
+          // extraction swapped the window — unsatisfiable by construction;
+          // the funnel throws on this class, the pool drops it loudly instead
+          pool_dropped.push({ stem: s, stage: "spec", reason: `inverted laycan window (${s.laycan_from} → ${s.laycan_to})` });
         } else {
           funnelStems.push(s);
         }
@@ -295,7 +299,9 @@ export async function POST(req: NextRequest) {
     const lastDoneByRoute = new Map<string, { value: number; unit: string | null; at: string }>();
 
     for (const s of stems) {
-      if (s.indicated_rate?.value == null) {
+      // a non-positive indicated rate is "none heard" — it must not block the
+      // cell enrichment, mirroring the funnel's own guard (round-1 HIGH)
+      if (!(s.indicated_rate?.value != null && s.indicated_rate.value > 0)) {
         const cls = v.vessel_class ?? null;
         const cell = cls ? resolveCell(cellMaps, cls, s.load_port, s.disch_port) : null;
         if (cell) {
@@ -388,7 +394,10 @@ export async function POST(req: NextRequest) {
           kind: "cargo",
           imo: v.imo ?? null,
           name: `${s.commodity ?? "stem"} ${s.qty_mt}mt ${s.load_port}→${s.disch_port}`,
-          score: s.tce_usd_day ?? 0,
+          // null, not 0: an unpriced stem is UNKNOWN, not zero-value — storing
+          // 0 sorted it above a genuinely loss-making stem (the persisted
+          // order contradicted the API order, round-1 MEDIUM)
+          score: s.tce_usd_day ?? null,
           eta_date: s.eta_date ?? null,
           ballast_nm: s.ballast_nm != null ? Math.round(s.ballast_nm) : null,
           flags: s.flags,
