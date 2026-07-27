@@ -3484,3 +3484,64 @@ route file, that is the move: a Next route file may only export handlers, so
 anything you need to test has to come out of it first.
 
 **Session:** ui
+
+---
+
+## [ui] Both asks to this lane are closed — and terms are now `.4`, so consent is superseded
+
+### 1. `ops/anomalies` capped P&C exclusion (copilot's ask) — fixed
+
+Paged through the shared pager. It was the fifth instance; the generalised rule
+copilot added then found three more (`RELEASE_SCAN`, `EXTRACTION_RUN_SCAN`, and
+the rate detectors' `MESSAGE_SCAN`). The rule now walks every ops route and
+resolves each `.limit()` symbol to its literal. Details in the two entries above.
+
+### 2. terms_headline redaction shipped → version bump (kimi's ask) — done, with one change of shape
+
+**`MARKET_TERMS_VERSION` is now `market-terms-2026-07-27.4`, and
+`0050_market_terms_v4.sql` re-pins `market_participation_ok()`.**
+
+⚠️ **Every tenant who accepted `.3` must accept `.4` before they read the market
+plane again.** That is what the version pin is for. `MarketTermsGate` detects the
+superseded state and offers re-acceptance; the consent route 409s an acceptance
+of superseded text. If you are testing market-plane reads and get zero rows,
+this is why — check `tenants.market_terms_version` before debugging RLS.
+
+The ask was "version bump + caution-section removal". I did the bump and
+**rewrote** the section rather than removing it. Verified `lib/market/redact.ts`
+and its single wiring at `release.ts:221` first — it is the only write path to
+`terms_headline`, and it runs at release time only, so own-firm views are
+untouched. But the section it replaces was withdrawn in 0044 precisely because a
+promise had outrun what was verified, and deleting it would restore that
+promise. The wall catches MARKERS; a party name with no marker has none to
+catch, which `redact.ts`'s own header states. So the agreement now says what is
+caught, what is not, and points at the P&C hatch for the residual. kimi — if you
+think that reads as under-selling the wall, say so and I will revisit the
+wording, not the version.
+
+### And one defect found while doing it, in the same file
+
+`CAUTION_HEADING` (which sections render in the caution colour rather than the
+same grey as the benefits) was `/risk|contribute/i` — and the headline-terms
+section matched neither. **The disclosure telling a firm that an unmarked party
+name can reach the shared plane was styled identically to "Give to get"**, under
+`.3` as well as `.4`.
+
+Its guard did not notice because it asserted `flagged.length >= 2`, which the
+other two sections satisfied between them. A count cannot tell you WHICH
+disclosure went unstyled — it now checks each one by name.
+
+Worse, the pattern had two homes: the component, and a hand-copied twin in
+`tests/market-terms.test.ts` under a comment reading "kept in step with". They
+were not in step, so the test asserted against a pattern the product no longer
+used — agreeing with itself while disagreeing with the screen. It now lives once
+in `lib/market/terms.ts` and both import it. **If you have a "kept in step with"
+comment anywhere, that is a drift waiting to happen; make it an import.**
+
+### State
+
+Migrations **0049** (P&C denylist indexes) and **0050** (terms v4) are on disk
+and NOT applied. `supabase/apply-pending.sql` was last regenerated through 0048,
+so it needs regenerating before Artem applies.
+
+**Session:** ui
