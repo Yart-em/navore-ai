@@ -317,6 +317,8 @@ export const PRIVATE_BY_CONSTRUCTION_ACTIONS: readonly string[] = ["market:priva
  */
 const PAGE_SIZE = 1000;
 const HARD_CEILING = 200_000;
+/** Runaway stop on round trips, independent of how many rows each returns. */
+const MAX_REQUESTS = 5_000;
 
 export interface PageResult<T> {
   data: T[] | null;
@@ -335,7 +337,26 @@ async function fetchAllKeyed<T>(
 ): Promise<{ rows: T[]; truncated: boolean }> {
   const out: T[] = [];
   let after: string | null = null;
-  for (;;) {
+  /*
+   * A REQUEST bound as well as a row bound.
+   *
+   * The row ceiling does not bound the walk on its own: a server returning one
+   * row per page reaches `maxRows` only after `maxRows` round trips. With
+   * RELEASE_SCAN = 2 000 across four market tables that is 8 000 sequential
+   * requests inside a 60 s budget — a hang, not a refusal.
+   *
+   * An ABSOLUTE number, not one derived from `maxRows / PAGE_SIZE`: deriving it
+   * assumes full pages, which is exactly the assumption about the server's
+   * behaviour that this whole helper exists to avoid making. A server legitimately
+   * capping pages small is not a fault; a server that never finishes is.
+   */
+  const maxRequests = MAX_REQUESTS;
+  for (let requests = 0; ; requests++) {
+    if (requests >= maxRequests) {
+      throw new Error(
+        `${what} did not finish in ${maxRequests} requests — the source is returning tiny pages. ${consequence}`,
+      );
+    }
     const { data, error } = await page(after, PAGE_SIZE);
     // A failed page is NOT an empty page. Returning what we have would serve a
     // result short by an unknown amount while reporting that it was complete.

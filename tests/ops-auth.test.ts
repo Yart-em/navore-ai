@@ -711,6 +711,27 @@ test("fetchUpTo reports truncated only when it actually truncated", async () => 
   assert.deepEqual([under.rows.length, under.truncated], [10, false]);
 });
 
+test("a source that never finishes is refused, not walked forever", async () => {
+  /*
+   * The row ceiling alone does not bound the walk: a server returning one row
+   * per page reaches `maxRows` only after `maxRows` round trips. With
+   * RELEASE_SCAN = 2 000 across four market tables that is 8 000 sequential
+   * requests inside a 60 s budget — a hang rather than a refusal, on the
+   * cockpit's default tab.
+   */
+  let requests = 0;
+  await assert.rejects(
+    () => fetchAllPrivate<{ id: string }>("slow", () => {
+      requests++;
+      // Always one row, always a new id: rows arrive, the walk never ends.
+      return Promise.resolve({ data: [{ id: `r${String(requests).padStart(9, "0")}` }], error: null });
+    }),
+    /did not finish in \d+ requests/,
+    "an endless source must be refused rather than walked",
+  );
+  assert.ok(requests <= 5_001, `walked ${requests} times before stopping`);
+});
+
 test("the pager does not loop forever when a page returns nothing", async () => {
   let requests = 0;
   const rows = await fetchAllPrivate<{ id: string }>("empty", () => {

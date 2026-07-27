@@ -463,9 +463,11 @@ export function plain(v: unknown, depth = 0): string {
     const shown = v.slice(0, 8).map((x) => plain(x, depth + 1)).join("; ");
     return v.length > 8 ? `${shown}; +${v.length - 8} more` : shown;
   }
-  const entries = Object.entries(v as Record<string, unknown>);
-  if (entries.length === 0) return "none";
-  return entries.map(([k, val]) => `${k}: ${plain(val, depth + 1)}`).join(" · ");
+  const all = Object.entries(v as Record<string, unknown>);
+  if (all.length === 0) return "none";
+  const entries = all.slice(0, 12);
+  const text = entries.map(([k, val]) => `${k}: ${plain(val, depth + 1)}`).join(" · ");
+  return all.length > entries.length ? `${text} · +${all.length - entries.length} more` : text;
 }
 
 /**
@@ -513,10 +515,15 @@ function Value({ v, depth = 0 }: { v: unknown; depth?: number }) {
     );
   }
 
-  const entries = Object.entries(v as Record<string, unknown>);
-  if (entries.length === 0) return <span style={{ color: "var(--ink-meta)" }}>none</span>;
+  const all = Object.entries(v as Record<string, unknown>);
+  if (all.length === 0) return <span style={{ color: "var(--ink-meta)" }}>none</span>;
+  // Capped like arrays are. `ops_incidents.facts` and `source_refs` are
+  // unversioned jsonb, so a wide blob would otherwise render every key inline
+  // and push everything else off the card.
+  const entries = all.slice(0, 12);
   return (
     <span>
+      {all.length > entries.length ? <span style={{ color: "var(--ink-meta)" }}>+{all.length - entries.length} more · </span> : null}
       {entries.map(([k, val], i) => (
         <span key={k} style={{ color: "var(--ink-meta)" }}>
           {i > 0 ? " · " : ""}{k}: <Value v={val} depth={depth + 1} />
