@@ -194,3 +194,15 @@ test("emails still redact after the ReDoS fix (function kept, not just defused)"
   const r = redactTermsHeadline("fio, contact ops@example-chartering.com for details");
   assert.equal(r.text, "fio, contact [redacted] for details");
 });
+
+// ---------- round-3 bounty regressions ----------
+
+test("punctuation-armed explicit markers die: a/c. c/o: A/C. a/c-", () => {
+  for (const s of ["a/c. bunge", "c/o: vitol", "a/c-bunge", "acct. cargill"]) {
+    assert.equal(redactTermsHeadline(s).text, null, `leak: ${s}`);
+  }
+  assert.equal(redactTermsHeadline("A/C. BUNGE, 12.50 fio").text, "12.50 fio");
+  // embedded tokens are still protected — \b does the work
+  const r = redactTermsHeadline("a/cargo handling note");
+  assert.equal(r.text, "a/cargo handling note");
+});

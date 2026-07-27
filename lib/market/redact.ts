@@ -42,9 +42,11 @@ const RE_COMMISSION = /\b(?:ttl\.?\s*comms?|add?\.?\s*comms?|adcoms?|comm?iss?io
 /** EXPLICIT beneficiary markers — "acct", "a/c", "c/o" have NO legitimate
  *  non-beneficiary use in this domain, so the clause drops unconditionally,
  *  whatever case the payload is in ("acct cargill" leaks exactly like
- *  "acct Cargill"). Gating these on a capitalised payload re-opened the
- *  round-5 hole (round-2 HIGH). */
-const RE_BENEFICIARY_EXPLICIT = /\b(?:acct\.?s?|a\/c|c\/o)(?=\s|$)/i;
+ *  "acct Cargill"). Punctuation is part of the marker class — "C/O: NAME" is
+ *  standard telegraphic style, and "a/c-bunge" is the same beneficiary with
+ *  worse hygiene (round-3: a (?=\s|$) lookahead let both sail through).
+ *  \b alone protects embedded tokens ("a/cargo" never matches). */
+const RE_BENEFICIARY_EXPLICIT = /\b(?:acct\.?s?|a\/c|c\/o)\b(?:[.:–—-](?=\s|\w|$)|(?=\s|$))/i;
 /** GENERIC beneficiary markers — "account of X" vs "account of weather": the
  *  same words are legitimate commercial English, so these drop only when what
  *  follows looks like a party name (capitalised, or an ALL-CAPS recap). */

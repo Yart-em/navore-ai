@@ -182,8 +182,10 @@ export async function withHeartbeat<T extends object>(
   // fetch on serverless is a best-effort, not a delivery.
   if (threw) await captureException(thrown, { route: `workers/${worker}` });
   if (insertFailure) await captureException(new Error(`worker_runs insert failed: ${insertFailure}`), { route: `workers/${worker}` });
-  const mapError = row.errors.find((e) => e.startsWith("heartbeat map threw"));
-  if (mapError) await captureException(new Error(mapError), { route: `workers/${worker}` });
+  // map AND builder failures both — a heartbeat that can't understand its own
+  // stats is exactly the failure class that must not sit only in a row.
+  const telemetryError = row.errors.find((e) => e.startsWith("heartbeat map threw") || e.startsWith("heartbeat builder threw"));
+  if (telemetryError) await captureException(new Error(telemetryError), { route: `workers/${worker}` });
 
   if (threw) throw thrown;
   return stats as T;
