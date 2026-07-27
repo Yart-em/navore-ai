@@ -1,0 +1,66 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { CAPABILITY_REGISTRY, getCapability, capabilityNames, catalogText } from "../lib/copilot/registry";
+import { PLAN_TEMPLATES, ASK_TYPES, MAX_ENGINE_RUNS } from "../lib/copilot/plans";
+import { argsHash } from "../lib/copilot/runner";
+
+/**
+ * X12.1 + acceptance 6: the catalog and the taxonomy must agree, every
+ * capability is real, and the runner's caps line up with the registry's classes.
+ */
+
+test("every template capability exists in the registry, and engineRuns matches the registry class", () => {
+  for (const [askType, t] of Object.entries(PLAN_TEMPLATES)) {
+    for (const name of t.capabilities) {
+      const cap = getCapability(name);
+      assert.ok(cap, `${askType} references unknown capability "${name}"`);
+    }
+    const engineCount = t.capabilities.filter((n) => getCapability(n)!.class === "engine").length;
+    assert.ok(engineCount <= MAX_ENGINE_RUNS, `${askType} defaults to ${engineCount} engine runs (cap ${MAX_ENGINE_RUNS})`);
+  }
+});
+
+test("the SOW catalog is complete: 14 read + 6 engine + 2 draft, no send/write/config tool", () => {
+  const names = capabilityNames().sort();
+  const expected = [
+    "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
+    "fixture_search", "nego_reads", "voyage_status", "insurance_read", "thread_search", "inbox_read",
+    "client_profile", "updates_read",
+    "run_estimate", "run_matching", "run_cargo_matching", "run_laytime", "route_distance", "signals_impact",
+    "propose_outreach", "draft_cp_clause",
+  ].sort();
+  assert.deepEqual(names, expected);
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 14);
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 6);
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
+  // there is no send tool, no write tool, no config tool — structurally
+  assert.ok(!names.some((n) => /\bsend\b|\bwrite\b|\bdelete\b|\bconfig\b/.test(n)), names.join(","));
+});
+
+test("names are unique and descriptions carry doctrine", () => {
+  const seen = new Set<string>();
+  for (const c of CAPABILITY_REGISTRY) {
+    assert.ok(!seen.has(c.name), `duplicate: ${c.name}`);
+    seen.add(c.name);
+    assert.ok(c.description.length > 40, `${c.name} description is not doctrine`);
+    assert.ok(Number.isFinite(c.freshnessHours) && c.freshnessHours >= 0, `${c.name} freshness`);
+  }
+});
+
+test("catalogText covers every capability for the planner", () => {
+  const text = catalogText();
+  for (const c of CAPABILITY_REGISTRY) assert.ok(text.includes(c.name), c.name);
+});
+
+test("argsHash is deterministic and key-order-independent", () => {
+  assert.equal(argsHash({ b: 1, a: { d: 2, c: 3 } }), argsHash({ a: { c: 3, d: 2 }, b: 1 }));
+  assert.notEqual(argsHash({ a: 1 }), argsHash({ a: 2 }));
+});
+
+test("every ask type in the taxonomy is either memory-only or references only registered capabilities", () => {
+  for (const askType of ASK_TYPES) {
+    const t = PLAN_TEMPLATES[askType];
+    assert.ok(t, askType);
+    if (t.capabilities.length === 0) assert.ok(["thread_recall", "capability_question"].includes(askType), askType);
+  }
+});
