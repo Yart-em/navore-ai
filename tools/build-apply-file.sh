@@ -47,9 +47,15 @@ do $$
 -- the paste. The loops below were added without this block; Artem hit it on
 -- line 761 after the constraint fix cleared.
 declare
-  t record;   -- table/view existence sweeps
-  c record;   -- per-table column sweeps
-  p record;   -- policy/privilege sweeps
+  -- PREFIXED, and never single letters. A plpgsql variable SHADOWS a SQL
+  -- identifier of the same name inside an embedded query, so `declare p record`
+  -- silently rebound `pg_proc p` and produced
+  -- `record "p" has no field "pronamespace"` — an error pointing at a table
+  -- alias that was never the problem. Single-letter loop variables are alias
+  -- magnets: t, c, p, n and r are exactly what one writes in a query.
+  rec_tbl record;   -- table/view existence sweeps
+  rec_col record;   -- per-table column sweeps
+  rec_pol record;   -- policy/privilege sweeps
 begin
   if to_regclass('public.fixture_detection_runs') is null then raise warning 'MISSING table fixture_detection_runs'; end if;
   if to_regclass('public.chat_threads') is null then raise warning 'MISSING table chat_threads'; end if;
@@ -103,16 +109,16 @@ begin
     ) then raise warning 'desk_visibility read policy is still tenant-wide (re-run 0031)'; end if;
   end if;
   -- 0033–0043: the market plane, embargo machinery, and the bug-bounty era.
-  for t in select 'market_tonnage' as n union select 'market_cargoes' union select 'market_negos' union select 'market_fixtures' union select 'market_contributions' union select 'voyages' union select 'open_cargo_current'
+  for rec_tbl in select 'market_tonnage' as n union select 'market_cargoes' union select 'market_negos' union select 'market_fixtures' union select 'market_contributions' union select 'voyages' union select 'open_cargo_current'
   loop
-    if to_regclass('public.' || t.n) is null then raise warning 'MISSING table/view % (re-run 0033/0034/0035)', t.n; end if;
+    if to_regclass('public.' || rec_tbl.n) is null then raise warning 'MISSING table/view % (re-run 0033/0034/0035)', rec_tbl.n; end if;
   end loop;
   if not exists (select 1 from information_schema.columns where table_name = 'market_contributions' and column_name = 'excluded_at')
     then raise warning 'MISSING market_contributions.excluded_at (re-run 0039)'; end if;
-  for c in select 'evidence' as t union select 'fixtures' union select 'negotiation_rounds'
+  for rec_col in select 'evidence' as t union select 'fixtures' union select 'negotiation_rounds'
   loop
-    if not exists (select 1 from information_schema.columns where table_name = c.t and column_name = 'released_at')
-      then raise warning 'MISSING %.released_at cursor (re-run 0039)', c.t; end if;
+    if not exists (select 1 from information_schema.columns where table_name = rec_col.t and column_name = 'released_at')
+      then raise warning 'MISSING %.released_at cursor (re-run 0039)', rec_col.t; end if;
   end loop;
   if not exists (select 1 from information_schema.columns where table_name = 'extraction_runs' and column_name = 'attempts')
     then raise warning 'MISSING extraction_runs.attempts (re-run 0039)'; end if;
@@ -144,11 +150,11 @@ begin
   -- body means consent is no longer pinned (re-run 0039/0043).
   if (select pg_get_functiondef('market_participation_ok()'::regprocedure)) not like '%market_terms_version%'
     then raise warning 'market_participation_ok is NOT version-pinned (re-run 0039/0043)'; end if;
-  for p in select 'market_tonnage' as t union select 'market_cargoes' union select 'market_negos' union select 'market_fixtures'
+  for rec_pol in select 'market_tonnage' as t union select 'market_cargoes' union select 'market_negos' union select 'market_fixtures'
   loop
     if not exists (
-      select 1 from pg_policies where tablename = p.t and policyname = 'market_read' and qual like '%market_participation_ok%'
-    ) then raise warning 'market_read on % lost the participation gate (re-run 0039/0043)', p.t; end if;
+      select 1 from pg_policies where tablename = rec_pol.t and policyname = 'market_read' and qual like '%market_participation_ok%'
+    ) then raise warning 'market_read on % lost the participation gate (re-run 0039/0043)', rec_pol.t; end if;
   end loop;
   -- 0044/0045/0046. The first is the one that silently empties the market
   -- plane if it is skipped: market_participation_ok() pins the accepted terms

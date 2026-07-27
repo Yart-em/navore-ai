@@ -2903,3 +2903,56 @@ Proven red against the real 0039 and green against the fix, not assumed.
 re-paste it — the previous one cannot get past line ~50.**
 
 **945 tests green. Build clean.**
+
+---
+
+## 2026-07-27 · [ui] Three apply-time errors in one file, and the third was caused by the fix for the second
+
+Artem's apply run produced, in order:
+
+1. **42710** — `constraint "voyages_status_ck" already exists` (0039, unguarded
+   `add constraint`).
+2. **42601** — `loop variable of loop over rows must be a record variable` (the
+   builder's verification block: three `for … in select` loops, no `declare`).
+3. **42703** — `record "p" has no field "pronamespace"`.
+
+**The third was mine, caused by fixing the second.** A plpgsql variable
+**shadows a SQL identifier of the same name inside an embedded query**, so
+`declare p record;` silently rebound `pg_proc p` in the terms-version check —
+and the error names a table alias that was never wrong. The loop variables are
+now `rec_tbl` / `rec_col` / `rec_pol`; single letters are alias magnets, because
+`t`, `c`, `p`, `n`, `r` are exactly what anyone writes in a query.
+
+**All three are now linted** (`tests/migrations.test.ts`), and the builder is
+linted alongside the migrations because it EMITS SQL that every apply runs.
+Each lint was proven red against the real defect and green against the fix.
+
+**A lint I had to narrow before it did harm.** The 42703 rule first failed ANY
+single-letter declaration — and went red on **0001 and 0010**, which are applied
+and working, because nothing in those blocks uses `t`/`m`/`r` as an alias. A
+lint that fails the build on correct live code is one somebody deletes, and the
+real rule leaves with it. It now fires only on an actual alias collision.
+
+### The pattern worth keeping
+
+Three consecutive failures that `tsc`, 950 tests and a production build all pass
+cleanly. **This repo's SQL is written far from where it runs and nothing in the
+normal gate touches it** — every guard of this kind has to be a text lint or it
+does not exist. That is now four such lints (42710 policies, 42710 constraints,
+42601 loop vars, 42703 shadowing) plus the terms-version pin.
+
+**On renaming, since Artem asked:** those three names are plpgsql locals inside
+one anonymous `DO` block that raises 40 warnings and executes **zero** DDL/DML.
+Nothing outside the block can see them — verified by grep across `lib/`, `app/`,
+`components/`. Renaming a TABLE, COLUMN, FUNCTION, RPC, POLICY or CONSTRAINT
+would break callers; a loop variable in a self-check cannot.
+
+### ⚠️ `lib/ops/thresholds.ts` is sabotaged in the working tree right now
+
+`WORKER_DRY_CONSECUTIVE_RUNS` is **500**, committed value **2**. Uncommitted, so
+I assume a sabotage run in progress — X11.4 requires one per detector. **It
+worked:** four tests went red, all naming `worker_dry`, including the boundary
+test. Restore it to `2` when done. I have not touched the file and did not
+commit it.
+
+**`supabase/apply-pending.sql` regenerated. Please re-paste.**

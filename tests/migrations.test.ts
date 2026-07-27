@@ -86,6 +86,61 @@ test("every create policy is preceded by drop policy if exists (42710 class)", (
   assert.deepEqual(problems, []);
 });
 
+test("no plpgsql variable shadows a SQL alias in its own block (42703 class)", () => {
+  /*
+   * A plpgsql variable SHADOWS an identifier of the same name inside an
+   * EMBEDDED query. `declare p record;` therefore rebinds `pg_proc p`, and the
+   * block fails with `record "p" has no field "pronamespace"` — an error that
+   * names a table alias which was never wrong. Postgres has
+   * `plpgsql.variable_conflict` for this; relying on a session GUC to make a
+   * migration parse is worse than not colliding.
+   *
+   * This is the third apply-time-only error in one file, and it was caused by
+   * the fix for the second: declaring `t`, `c` and `p` to satisfy 42601 walked
+   * straight into 42703. Single letters are alias magnets — `t`, `c`, `p`, `n`,
+   * `r`, `a` are exactly what anyone writes in a query — so the rule is a
+   * shape rule, not a list of known collisions.
+   */
+  const sources = [
+    ...contents,
+    {
+      file: "tools/build-apply-file.sh",
+      sql: readFileSync(new URL("../tools/build-apply-file.sh", import.meta.url), "utf8"),
+    },
+  ];
+
+  const problems: string[] = [];
+  for (const { file, sql } of sources) {
+    for (const block of sql.split(/do\s+\$\$/i).slice(1)) {
+      const body = block.split(/\$\$/)[0];
+      const decl = /\bdeclare\b([\s\S]*?)\bbegin\b/i.exec(body);
+      if (!decl) continue;
+      for (const m of decl[1].matchAll(/^\s*(\w+)\s+(?!.*:=)/gm)) {
+        const name = m[1];
+        /*
+         * The ACTUAL collision only, not every short name.
+         *
+         * My first draft failed any single-letter declaration and went red on
+         * 0001 and 0010 — both applied, both working, because nothing in those
+         * blocks uses `t`/`m`/`r` as an alias. A lint that fails the build on
+         * correct live code gets deleted, and the real rule leaves with it. So
+         * this fires only when the declared name IS used as a table alias in
+         * the same block, which is the thing that actually raises 42703.
+         */
+        const aliasUse = new RegExp(`\\b(?:from|join)\\s+\\w+\\s+${name}\\b`, "i");
+        if (aliasUse.test(body)) {
+          problems.push(`${file}: \`declare ${name}\` also appears as a table alias in the same block — the variable wins and the alias breaks`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    problems, [],
+    "plpgsql variables shadow SQL identifiers; these raise 42703 at apply time:\n  " +
+    [...new Set(problems)].join("\n  "),
+  );
+});
+
 test("every plpgsql FOR-loop variable is declared (42601 class)", () => {
   /*
    * `for x in select … loop` requires `x` to be a RECORD (or a list of
