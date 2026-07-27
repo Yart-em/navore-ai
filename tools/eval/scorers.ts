@@ -295,16 +295,57 @@ function unscorable(c: GoldenCase, r: CaseResult): Record<string, unknown> | nul
   return exp;
 }
 
-function canonicalForCompare(v: unknown): unknown {
-  if (typeof v === "number" && !Number.isFinite(v)) return `<non-finite:${String(v)}>`;
-  if (Array.isArray(v)) return v.map(canonicalForCompare);
+function canonicalForCompare(v: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) return `<non-finite:${String(v)}>`;
+    // JSON.stringify(-0) === "0", so -0 and 0 compared equal. On a byte-exact
+    // scorer that is a real answer collapsing into a different one.
+    if (Object.is(v, -0)) return "<-0>";
+    return v;
+  }
+  // BigInt throws out of JSON.stringify, and scorer.score() sits OUTSIDE
+  // runTask's try/catch (which wraps only the adapter), so one BigInt aborted
+  // the whole CLI: every remaining task skipped, no artifact written. Loud, but
+  // far more destructive than the failed case it should have been.
+  if (typeof v === "bigint") return `<bigint:${v.toString()}>`;
+  if (typeof v === "function") return `<function:${v.name || "anonymous"}>`;
+  if (Array.isArray(v)) {
+    if (seen.has(v)) return "<cycle>";
+    seen.add(v);
+    return v.map((x) => canonicalForCompare(x, seen));
+  }
   if (v && typeof v === "object") {
+    if (seen.has(v)) return "<cycle>"; // a cyclic value blew the stack, same story
+    seen.add(v);
+    /*
+     * Keep the built-in TAG. Anything with no own enumerable keys canonicalised
+     * to `{}`, so Date, Map, Set, a class instance and a null-prototype object
+     * were all mutually equal AND all equal to an expected `{}` — including two
+     * Dates a century apart. `metrics.ts`'s valueEquals already compares
+     * Object.prototype.toString tags first; the byte-exact comparator was the
+     * weaker of the two, which is backwards.
+     *
+     * Latent today only because the market_embargo adapter .toISOString()s its
+     * Date returns and no golden `expected` has an empty-object leaf. Drop one
+     * .toISOString() and it goes live.
+     */
+    const tag = Object.prototype.toString.call(v);
+    if (v instanceof Date) return `<Date:${Number.isNaN(v.getTime()) ? "Invalid" : v.toISOString()}>`;
+    if (v instanceof Set) return { "<Set>": [...v].map((x) => canonicalForCompare(x, seen)) };
+    if (v instanceof Map) {
+      return {
+        "<Map>": [...v.entries()]
+          .map(([k, val]) => [String(k), canonicalForCompare(val, seen)] as const)
+          .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+      };
+    }
     // Sort keys: {a,b} and {b,a} are the same answer, and a scorer that called
     // them different would flake on a harmless reordering.
-    return Object.fromEntries(
+    const body = Object.fromEntries(
       Object.keys(v as Record<string, unknown>).sort()
-        .map((k) => [k, canonicalForCompare((v as Record<string, unknown>)[k])]),
+        .map((k) => [k, canonicalForCompare((v as Record<string, unknown>)[k], seen)]),
     );
+    return tag === "[object Object]" ? body : { [`<${tag}>`]: body };
   }
   return v;
 }

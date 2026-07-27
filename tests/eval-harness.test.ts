@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 
 // Must be the FIRST import: contributorHashHex fails closed without a salt, and
 // an inline `process.env.X ??=` here would be hoisted below the other imports.
@@ -1029,4 +1029,105 @@ test("the anonymizer set still gates a path something reads", () => {
     `nothing reads market_index_snapshots any more (checked ${consumers.join(", ")}) — ` +
       "the anonymizer golden set is now gating a dead path. Retire it or re-gold it for X1.2.",
   );
+});
+
+test("the byte-exact scorer does not collapse exotic values into {}", () => {
+  /*
+   * `canonicalForCompare` JSON-round-tripped both sides, so anything with no own
+   * enumerable keys became `{}`: a Date, a Set, a Map, a class instance and a
+   * null-prototype object were all mutually equal AND all equal to an expected
+   * `{}` — including two Dates a century apart. `-0` and `0` collapsed too, via
+   * `JSON.stringify(-0) === "0"`.
+   *
+   * `metrics.ts`'s valueEquals already compared Object.prototype.toString tags
+   * first, so the TOLERANT comparator was strictly stronger than the BYTE-EXACT
+   * one, which is backwards. Latent only because the market_embargo adapter
+   * .toISOString()s its Date returns and no golden `expected` has an
+   * empty-object leaf — drop one .toISOString() and it goes live.
+   *
+   * BigInt and cyclic values additionally THREW out of `scorer.score()`, which
+   * sits outside runTask's try/catch (that wraps only the adapter), so one of
+   * either aborted the whole CLI: remaining tasks skipped, no artifact written.
+   */
+  const c = (expected: unknown): GoldenCase => ({
+    id: "x", task: "text_extraction", stream: "random", input_ref: null, input_text: "i",
+    expected, expected_meta: { strict_fields: ["v"], banned_substrings: [] },
+    language: "en", format_cluster: "f", source: "s",
+    label_quality: { labeled_by: "t", double_labeled: false, iaa_adjudicated: null },
+    tenant_id: null,
+  } as unknown as GoldenCase);
+  const score = (expected: unknown, actual: unknown) =>
+    SCORERS.text_extraction.score(c({ v: expected }), { output: { v: actual }, json_valid: true }).passed;
+
+  for (const [label, exp, act] of [
+    ["Date vs {}", new Date("2020-01-01"), {}],
+    ["two different Dates", new Date("2020-01-01"), new Date("2099-01-01")],
+    ["Set vs {}", new Set([1]), {}],
+    ["Map vs {}", new Map([["a", 1]]), {}],
+    ["-0 vs 0", -0, 0],
+    ["two different Sets", new Set([1]), new Set([2])],
+  ] as const) {
+    assert.equal(score(exp, act), false, `${label} must not compare equal`);
+  }
+
+  // …and equal values still compare equal, so this is not "everything fails now".
+  assert.equal(score(new Date("2020-01-01"), new Date("2020-01-01")), true);
+  assert.equal(score(new Set([1, 2]), new Set([1, 2])), true);
+  assert.equal(score({ a: 1, b: 2 }, { b: 2, a: 1 }), true, "key order is still not significant");
+
+  /*
+   * NOT claimed: a class instance or a null-prototype object with no own
+   * enumerable keys still equals `{}`. Both report `[object Object]`, so the
+   * tag cannot separate them, and `metrics.ts`'s valueEquals says the same —
+   * they are structurally identical, carrying no observable data. Adapters
+   * return JSON-serialisable output, so neither can reach a scorer in practice.
+   * Recorded here so the next reader knows it was measured, not missed.
+   */
+  class Thing {}
+  assert.equal(score(new Thing(), {}), true, "documented, not endorsed");
+
+  // A BigInt or a cycle must FAIL the case, never abort the run.
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  assert.doesNotThrow(() => score(BigInt(10), 10), "BigInt must not abort the CLI");
+  assert.doesNotThrow(() => score(cyclic, {}), "a cyclic value must not blow the stack");
+  assert.equal(score(BigInt(10), BigInt(10)), true, "…and equal BigInts still match");
+});
+
+test("the CI gate cannot shrink silently — every task that has ever gated still gates", async () => {
+  const { REFERENCE_TASKS } = await import("../tools/eval/run");
+  /*
+   * `REFERENCE_TASKS` is DERIVED from `REFERENCE_ADAPTERS`, which correctly
+   * makes a NEW adapter gate the day it lands. Nothing pinned the other
+   * direction: deleting an entry removes that task from CI with no error, no
+   * skip, and exit 0. The only test naming reference tasks named six of twelve
+   * and was titled "the CI gate now covers six tasks"; the generic one asserted
+   * `length >= 3`. Six of the twelve — 154 of the 214 gated cases, including
+   * every market-embargo and laytime case — were pinned by nothing.
+   *
+   * This is a RATCHET, not a spelling. Adding a task is free. Removing one
+   * fails here and must be a deliberate edit to this list with a reason.
+   */
+  const MUST_GATE = [
+    "entity_resolution", "fact_corroboration", "anonymizer",
+    "text_extraction", "text_chunking", "fact_merge",
+    "signals_weighting", "market_embargo", "laytime_tz",
+    "sof_reconcile", "funnel_v2", "cargo_funnel",
+  ] as const;
+
+  for (const t of MUST_GATE) {
+    assert.ok(
+      REFERENCE_TASKS.includes(t),
+      `${t} no longer gates CI. If that is deliberate, remove it from MUST_GATE here and say why — ` +
+        "a task silently leaving the gate is how coverage evaporates without a red build.",
+    );
+  }
+  // Every reference task must also have a golden set, or --reference-only
+  // counts it as a failure at runtime rather than a missing gate.
+  for (const t of REFERENCE_TASKS) {
+    assert.ok(
+      existsSync(new URL(`../tools/eval/golden/${t}.v1.json`, import.meta.url)),
+      `${t} has a reference adapter but no golden set`,
+    );
+  }
 });
