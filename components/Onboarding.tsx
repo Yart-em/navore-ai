@@ -1,0 +1,254 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError } from "@/lib/ui/client";
+import { Icon } from "@/components/Icon";
+import { SEATS, SEAT_MEANING, type Seat } from "@/lib/ui/seats";
+
+/**
+ * First run: which side of the table, and will you connect a mailbox.
+ *
+ * Grounded in real products rather than invented — see `docs/onboarding-design.md`
+ * for the references. Three decisions from that document are load-bearing and
+ * should survive any redesign:
+ *
+ * **Multi-select, because a desk is often several.** Artem's constraint
+ * verbatim: "sometimes they could be all three or two". VSCO's "What best
+ * describes you?" and Rox's chip picker both do this; a radio list would force
+ * a broker who also charters to lie on the first screen.
+ *
+ * **The panel beside it shows what each seat OPENS**, live, as they pick (Rox).
+ * The ask was that "capabilities open for you" be visible — and every line in
+ * `SEAT_MEANING` is a capability that already exists, because a promise made
+ * here is the one they remember when it turns out to be false.
+ *
+ * **It does not block.** Mapbox gates behind a modal with Submit disabled; we
+ * do not. The one thing a broker must be able to do on day one is look around.
+ * A seat we guessed wrong is recoverable in ten seconds; a broker who bounced
+ * at a modal is not. Skip is offered, and recorded — `onboarded_at` set with an
+ * empty array is "asked and declined", which is a different state from "never
+ * asked" and only the second gets prompted again.
+ */
+
+interface OnboardingState {
+  known: boolean;
+  seats: Seat[];
+  onboarded_at: string | null;
+  desk_id: string | null;
+  market_access: { allowed: boolean; inbox_connected: boolean; terms_accepted: boolean };
+}
+
+export function Onboarding({ onDone }: { onDone: () => void }) {
+  const [state, setState] = useState<OnboardingState | null>(null);
+  const [picked, setPicked] = useState<Seat[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<OnboardingState>("/api/onboarding");
+      if (!live.current) return;
+      setState(r);
+      setPicked(r.seats ?? []);
+      setError(null);
+    } catch (e) {
+      if (!live.current) return;
+      // A failed load must not silently skip onboarding — but it must not trap
+      // the user either. Show the error and let them continue.
+      setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const save = useCallback(async (seats: Seat[]) => {
+    setBusy(true);
+    try {
+      await api("/api/onboarding", { method: "POST", body: JSON.stringify({ seats }) });
+      onDone();
+    } catch (e) {
+      if (live.current) setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  }, [onDone]);
+
+  if (!state) {
+    return error ? (
+      <div className="pad" style={{ maxWidth: 760 }}>
+        <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block" }}>
+          {error}{" "}
+          <button className="btn quiet" onClick={onDone}>Continue anyway</button>
+        </div>
+      </div>
+    ) : null;
+  }
+
+  const toggle = (s: Seat) =>
+    setPicked((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]));
+
+  const opens = [...new Set(picked.flatMap((s) => SEAT_MEANING[s].opens))];
+
+  return (
+    <div className="scrollarea">
+      <div className="pad">
+        <div className="eyebrow">First run</div>
+        <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>
+          Which side of the table are you on?
+        </h1>
+        <p className="sub">
+          Pick every one that applies — most desks are more than one, and you can change
+          it later. It decides which way we frame a rate: whether walk-away is a floor or
+          a ceiling, and which direction a counter should push. <b>It does not change what
+          you are allowed to see.</b>
+        </p>
+
+        {!state.known ? (
+          <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block", maxWidth: 820 }}>
+            You are signed in, but your user record is not in this firm&apos;s roster, so this
+            cannot be saved. Ask an owner to re-invite you.
+          </div>
+        ) : null}
+
+        <div style={{ display: "flex", gap: 20, flexWrap: "wrap", marginTop: 18, maxWidth: 980 }}>
+          {/* ── the picker ─────────────────────────────────────────────── */}
+          <div style={{ flex: "1 1 380px", display: "flex", flexDirection: "column", gap: 10 }}>
+            {SEATS.map((s) => {
+              const on = picked.includes(s);
+              const m = SEAT_MEANING[s];
+              return (
+                <button
+                  key={s}
+                  className="card"
+                  aria-pressed={on}
+                  onClick={() => toggle(s)}
+                  style={{
+                    textAlign: "left", cursor: "pointer", margin: 0,
+                    borderColor: on ? "var(--copper)" : undefined,
+                  }}
+                >
+                  <div className="card-t">
+                    {/* Fixed-width so selecting does not reflow the row — the
+                        same shift the QA loop caught on the seat chips. */}
+                    <span aria-hidden="true" style={{ display: "inline-block", width: "1.1em", color: "var(--copper)" }}>
+                      {on ? "✓" : ""}
+                    </span>
+                    <span style={{ fontSize: 14, letterSpacing: "normal", textTransform: "none", color: on ? "var(--bone)" : "var(--silver)" }}>
+                      {m.label}
+                    </span>
+                  </div>
+                  <div className="note" style={{ marginTop: 6 }}>{m.blurb}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* ── what it opens, live ────────────────────────────────────── */}
+          <div style={{ flex: "1 1 320px" }}>
+            <div className="card" style={{ margin: 0 }}>
+              <div className="card-t"><Icon name="spark" /><span>What that opens</span></div>
+              {opens.length === 0 ? (
+                <div className="note" style={{ marginTop: 10, color: "var(--ink-meta)" }}>
+                  Pick a seat and this fills in. Everything listed here already works —
+                  nothing on this panel is a roadmap.
+                </div>
+              ) : (
+                <ul style={{ margin: "10px 0 0 18px", padding: 0 }}>
+                  {opens.map((o) => (
+                    <li key={o} className="note" style={{ margin: "5px 0" }}>{o}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {error ? (
+          <div className="note" role="alert" style={{ marginTop: 14, color: "var(--ink-err)" }}>{error}</div>
+        ) : null}
+
+        <div style={{ marginTop: 20, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            className="btn ghost"
+            disabled={busy || picked.length === 0 || !state.known}
+            onClick={() => void save(picked)}
+          >
+            {busy ? "Saving…" : "Continue"}
+          </button>
+          {/* Skipping is allowed and RECORDED. An empty array with onboarded_at
+              set is "asked and declined", which we must not mistake for "never
+              asked" and prompt again forever. */}
+          <button className="btn quiet" disabled={busy} onClick={() => void save([])}>
+            Skip — I&apos;ll set this later
+          </button>
+        </div>
+
+        <ConnectStep access={state.market_access} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The activation step that actually matters.
+ *
+ * Rendered from `lib/market/participation.ts` — the SAME predicate 0044's RLS
+ * enforces — so this checklist and the database cannot tell the user different
+ * things. Mercury's onboarding checklist is the reference: visible progress,
+ * and the product reachable throughout rather than walled behind it.
+ *
+ * The consequence of skipping is NAMED. Without a connected inbox there is no
+ * ingest, so there is no product; and under X1.7 there is no market-plane read
+ * either, because it is give-to-get. A checklist that does not say what the
+ * unticked box costs is decoration.
+ */
+function ConnectStep({ access }: { access: OnboardingState["market_access"] }) {
+  const steps = [
+    {
+      done: access.terms_accepted,
+      label: "Accept the market participation agreement",
+      why: "An owner signs it once. It sets out what your inboxes contribute and when each kind of record releases.",
+      href: "/admin",
+      cta: "Open firm settings",
+    },
+    {
+      done: access.inbox_connected,
+      label: "Connect an inbox",
+      why: "Nothing is ingested until one is connected — no shortlists, no estimates, no market read. There is no volume quota; the requirement is that the pipe is open.",
+      href: "/connect",
+      cta: "Connect a channel",
+    },
+  ];
+
+  return (
+    <div style={{ marginTop: 30, maxWidth: 820 }}>
+      <div className="eyebrow" style={{ marginBottom: 10 }}>
+        Two things before the product does anything
+      </div>
+      {steps.map((s) => (
+        <div key={s.label} className="card">
+          <div className="card-t">
+            <Icon name={s.done ? "check" : "clock"} />
+            <span style={{ fontSize: 14, letterSpacing: "normal", textTransform: "none", color: "var(--bone)" }}>
+              {s.label}
+            </span>
+            <span className={s.done ? "chip good" : "chip warn"}>{s.done ? "done" : "not yet"}</span>
+          </div>
+          <div className="note" style={{ marginTop: 8 }}>{s.why}</div>
+          {!s.done ? (
+            <div style={{ marginTop: 10 }}>
+              <a className="btn ghost" href={s.href}>{s.cta}</a>
+            </div>
+          ) : null}
+        </div>
+      ))}
+      {access.allowed ? (
+        <div className="note" style={{ color: "var(--sage)" }}>
+          Both done — your firm reads the shared market plane.
+        </div>
+      ) : null}
+    </div>
+  );
+}

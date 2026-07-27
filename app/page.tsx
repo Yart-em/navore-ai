@@ -9,6 +9,7 @@ import { UpdatesView } from "@/components/UpdatesView";
 import { NegotiationView } from "@/components/NegotiationView";
 import { PrecisionView } from "@/components/PrecisionView";
 import { SignIn } from "@/components/SignIn";
+import { Onboarding } from "@/components/Onboarding";
 import { useToast } from "@/components/Primitives";
 import { api, ApiError, currentSession, isConfigured, supabaseBrowser } from "@/lib/ui/client";
 import { loadMe, forgetMe } from "@/lib/ui/me";
@@ -21,6 +22,14 @@ import { loadMe, forgetMe } from "@/lib/ui/me";
 export default function App() {
   const [ready, setReady] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
+  /**
+   * `null` = not asked yet (still loading), `false` = has been asked.
+   *
+   * Three states, not two: "never asked" and "asked and skipped" are different,
+   * and only the first should show the screen. `/api/onboarding` distinguishes
+   * them with `onboarded_at`, which is set even when the seat list is empty.
+   */
+  const [needsOnboarding, setNeedsOnboarding] = useState<boolean | null>(null);
   const [view, setView] = useState<ViewKey>("threads");
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -56,6 +65,22 @@ export default function App() {
    * existed since copilot shipped it and nothing here called it. The third
    * instance this session of two correct halves with a dead join.
    */
+  useEffect(() => {
+    if (!signedIn) { setNeedsOnboarding(null); return; }
+    let live = true;
+    void (async () => {
+      try {
+        const r = await api<{ onboarded_at: string | null }>("/api/onboarding");
+        if (live) setNeedsOnboarding(r.onboarded_at == null);
+      } catch {
+        // Never TRAP a signed-in broker behind a failed onboarding check —
+        // the product is more use than the questionnaire.
+        if (live) setNeedsOnboarding(false);
+      }
+    })();
+    return () => { live = false; };
+  }, [signedIn]);
+
   useEffect(() => {
     if (!signedIn) return;
     let live = true;
@@ -149,6 +174,10 @@ export default function App() {
 
   if (!ready) return <div style={{ padding: 40, color: "var(--ink-meta)" }}>Loading…</div>;
   if (!isConfigured() || !signedIn) return <SignIn />;
+  // Held until the check resolves, so the cockpit does not flash up and get
+  // replaced by a first-run screen a beat later.
+  if (needsOnboarding === null) return <div style={{ padding: 40, color: "var(--ink-meta)" }}>Loading…</div>;
+  if (needsOnboarding) return <Onboarding onDone={() => setNeedsOnboarding(false)} />;
 
   const activeTitle = threads.find((t) => t.id === active)?.title ?? "New thread";
 

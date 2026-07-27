@@ -19,6 +19,45 @@ export function SignIn() {
   const [err, setErr] = useState<string | null>(null);
   const configured = isConfigured();
 
+  /**
+   * Sign in with the identity the mailbox already lives behind.
+   *
+   * Most brokers' Navore account and the inbox we need connected are the same
+   * Google or Microsoft account, and asking to connect Gmail lands far better
+   * immediately after signing in with Google than as a cold second request.
+   *
+   * ⚠️ SIGNING IN IS NOT MAILBOX ACCESS, and the copy below must keep saying
+   * so. OAuth here grants IDENTITY — `openid email profile`, nothing more.
+   * Reading a mailbox is a separate Unipile grant with its own scopes and its
+   * own screen. A broker who believed "Sign in with Google" had handed us their
+   * mail would be right to be angry, so the two are never conflated.
+   */
+  async function oauth(provider: "google" | "azure") {
+    const db = supabaseBrowser();
+    if (!db || busy) return;
+    setBusy(true); setErr(null);
+    const { error } = await db.auth.signInWithOAuth({
+      provider,
+      options: {
+        // Back to the app, not to a bare origin: a broker who lands on "/" from
+        // a provider redirect has no idea whether it worked.
+        redirectTo: typeof window !== "undefined" ? `${window.location.origin}/` : undefined,
+        // Identity only. No mail, calendar or contacts scope is requested here.
+        scopes: provider === "google" ? "openid email profile" : "openid email profile",
+      },
+    });
+    // On success the browser navigates away, so reaching here at all is a
+    // failure — including a provider that is not enabled in the Supabase
+    // project, which is the likeliest cause and worth naming.
+    if (error) {
+      setBusy(false);
+      setErr(
+        `${error.message} — if this says the provider is not enabled, it has to be turned on ` +
+        `in Supabase Auth for this project first.`,
+      );
+    }
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const db = supabaseBrowser();
@@ -50,6 +89,26 @@ export function SignIn() {
             </span>
           </div>
         ) : null}
+
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <button className="btn ghost" disabled={!configured || busy} onClick={() => void oauth("google")}>
+              <Icon name="mail" /> Continue with Google
+            </button>
+            <button className="btn ghost" disabled={!configured || busy} onClick={() => void oauth("azure")}>
+              <Icon name="mail" /> Continue with Microsoft
+            </button>
+          </div>
+          {/* The one sentence that must never be dropped from this screen. */}
+          <div className="note" style={{ marginTop: 10, color: "var(--ink-meta)" }}>
+            This signs you in. It does <b>not</b> give us access to your mail — connecting a
+            mailbox is a separate step, with its own permissions screen.
+          </div>
+        </div>
+
+        <div className="note" style={{ textAlign: "center", margin: "0 0 14px", color: "var(--ink-meta)" }}>
+          or with a password
+        </div>
 
         <form onSubmit={submit} className="card">
           <label className="eyebrow" htmlFor="email" style={{ display: "block" }}>Email</label>
