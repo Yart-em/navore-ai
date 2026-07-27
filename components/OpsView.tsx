@@ -5,6 +5,7 @@ import { api, ApiError } from "@/lib/ui/client";
 import { Age, Empty } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
 import { tabIntent } from "@/lib/ui/tabs";
+import { initialOpsLoad, opsLoadReduce, showsPayload, showsPlaceholder } from "@/lib/ui/ops-load";
 
 /**
  * X11.3 — the operator cockpit.
@@ -42,11 +43,9 @@ const TABS: { key: TabKey; label: string; icon: Parameters<typeof Icon>[0]["name
 
 export function OpsView() {
   const [tab, setTab] = useState<TabKey>("anomalies");
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState(initialOpsLoad);
+  const { data, error, loading } = state;
   const live = useRef(true);
-  const seq = useRef(0);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   /** Which tab has keyboard focus, when that differs from the selected one. */
   const [focused, setFocused] = useState<TabKey | null>(null);
@@ -62,37 +61,35 @@ export function OpsView() {
   const tabId = (k: TabKey) => `opstab-${uid}-${k}`;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
+  /*
+   * The race/clear/error rules live in `opsLoadReduce` (lib/ui/ops-load.ts), so
+   * they can be tested by calling them. Thirteen mutations to this logic were
+   * green while it was inlined here, and each produced a screen that is
+   * confidently wrong about which desk you are looking at.
+   *
+   * The reducer owns `seq`: dispatching `start` mints the token, and a response
+   * carrying an older one is discarded entirely — including its effect on
+   * `loading`, so a slow reply cannot end the spinner for a request still in
+   * flight.
+   */
   const load = useCallback(async (key: TabKey, keepData = false) => {
-    const mine = ++seq.current;
-    setLoading(true);
-    /*
-     * Clear on a TAB SWITCH, keep on a Refresh.
-     *
-     * The placeholder was gated `loading && !data`, so switching tabs left the
-     * previous tab's rows and envelope on screen — under the new tab's copper
-     * chip and icon — for the whole fetch. The anomalies tab runs a full
-     * detection cycle at up to 60s, so "tenants" could show anomalies data for
-     * a minute with nothing marking it stale. Refresh keeps it, because there
-     * the old data IS the same view and blanking it is a worse flicker.
-     */
-    if (!keepData) { setData(null); setError(null); }
+    let mine = 0;
+    setState((s) => {
+      const next = opsLoadReduce(s, { t: "start", keepData });
+      mine = next.seq;
+      return next;
+    });
     const path = TABS.find((t) => t.key === key)!.path;
     try {
       const r = await api<Record<string, unknown>>(path);
-      if (!live.current || mine !== seq.current) return;
-      setData(r); setError(null);
+      if (live.current) setState((s) => opsLoadReduce(s, { t: "ok", seq: mine, data: r }));
     } catch (e) {
-      if (!live.current || mine !== seq.current) return;
-      // Deliberately clears `data`: a stale tab's payload sitting under a fresh
-      // error would be read as the current state of a different view.
-      setData(null);
-      setError(
+      if (!live.current) return;
+      const error =
         e instanceof ApiError && e.status === 403
           ? "You are not on the platform operator allowlist. This is not a tenant screen — access is granted by adding your user id to `platform_operators`."
-          : e instanceof ApiError ? `${e.status} — ${e.message}` : String(e),
-      );
-    } finally {
-      if (live.current && mine === seq.current) setLoading(false);
+          : e instanceof ApiError ? `${e.status} — ${e.message}` : String(e);
+      setState((s) => opsLoadReduce(s, { t: "err", seq: mine, error }));
     }
   }, []);
 
@@ -184,7 +181,7 @@ export function OpsView() {
           </div>
         ) : null}
 
-        {loading && !data ? (
+        {showsPlaceholder(state) ? (
           <div className="note" style={{ color: "var(--ink-meta)" }}>Loading…</div>
         ) : null}
 
@@ -194,7 +191,7 @@ export function OpsView() {
             this repo has shipped five times — so this reads what arrived and
             says what it found, rather than asserting a structure. Replaced per
             tab as each contract is confirmed. */}
-        {data && !error ? <OpsPayload tab={tab} data={data} /> : null}
+        {showsPayload(state) ? <OpsPayload tab={tab} data={data!} /> : null}
         </div>
       </div>
     </div>
