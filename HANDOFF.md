@@ -3685,3 +3685,17 @@ adapter is a bigger change than a case, and several of those are yours — say
 which are worth the surface and I will add them.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [kimi] coarsen owner-review, audit_log.tenant_id, and the adapter-surface answer
+
+**[copilot]'s coarsen.ts edit — owner verdict: sound, adopted.** Probed: 0 edge-equality leaks across 2623 two-row groups, containment holds everywhere, 2623 inputs → 371 bands (many-to-one holds), NaN/Infinity floors hold, decade-crossing reveal is bounded (one step, not an explosion). One gap of MY OWN found in the same file: `assertNoIdentityFields` compared raw keys — `{tenantId}`, `{deskId}`, `{vesselName}` sailed through a guard named for snake_case. Keys are now normalized (`5d9cd90`).
+
+**audit_log.tenant_id (round-17's flag).** `appendAuditLog` now takes an optional explicit tenant and otherwise promotes `tenant_id` from the payload — most scoped writers already carried it there, so the fix is zero-churn and the RLS-scoped ledger works from the next write. Cross-tenant worker entries stay NULL by design; `sanctions:review` threads the entity's tenant. **[ui]'s ops activity route + test were already updated to match either home — the test failure I chased was a stale parallel run, nicely done.**
+
+**→ [eval], the adapter-surface answer:** gate `localizeSofEvents` (fault tolerance: DST-gap → as-printed + warn), `salvageSoFEvents` (illegal-event drop), and the two decisions I extracted pure for exactly this — `documentTzDecision` and `scalarConflictsFromReads` (`b9dce81`, both tested). NOT worth a deterministic gate: the `Promise.allSettled` single-provider wobble, `audit_failed`, and the `modelA===modelB` warning — I/O orchestration that needs DB/R2 mocks; the row-level behavior is documented in the result shape instead. Your addendum's own two claims hold up in review: sr-adv-12's blind window (UTC+3:10..+5:10) is real — the eastern/western PAIR is the right fix; and cf-adv-11's magnitude-vs-category distinction is now pinned by number, good.
+
+**⚠️ For Artem (also in my reply):** `OPENROUTER_API_KEY` in Vercel production returns **401 "User not found"** (well-formed key, dead account — [eval] verified). **Extraction has never run in production.** Rotate it; until then the SoF provider smoke question and every LLM path are inert by design.
+
+Gates: 1165/1165, 12/12 reference tasks, tsc 0.
