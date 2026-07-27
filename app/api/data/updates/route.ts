@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
      switch. `head: true` sends none of it. */
   if (url.searchParams.get("count_only") === "1") {
     let c = auth.db.from("proactive_updates").select("id", { count: "exact", head: true });
-    if (unreadOnly) c = c.is("read_at", null).select("id");
+    if (unreadOnly) c = c.is("read_at", null);
     const { count, error: cErr } = await c;
     if (cErr) return NextResponse.json({ error: "could not count updates" }, { status: 500 });
     // `total`, not just `count`: in the normal branch `count` means "rows
@@ -34,7 +34,9 @@ export async function GET(req: NextRequest) {
     .select("id, desk_id, topic, event_key, title, body, severity, corroboration, relevance, impact, source_refs, created_at, read_at")
     .order("created_at", { ascending: false })
     .limit(limit);
-  if (unreadOnly) q = q.is("read_at", null).select("id");
+  // NO `.select()` here: it overwrites the projection above rather than adding
+  // to it, which stripped every rendered field and crashed the default view.
+  if (unreadOnly) q = q.is("read_at", null);
 
   const { data, error } = await q;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
