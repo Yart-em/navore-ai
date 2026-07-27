@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   applyTracking,
+  decideAccountStatusWrite,
   mapAccountStatus,
   parseAccountStatus,
   parseTracking,
@@ -84,19 +85,69 @@ test("the status route refuses unknown accounts and never revives a revoked one"
   assert.match(src, /const ACK = \{ ok: true \} as const;/);
   assert.doesNotMatch(src, /reason: "unknown account"/);
   assert.doesNotMatch(src, /changed: true/, "the response must not say whether anything changed");
-  // Disconnect is a deliberate human act; a vendor saying "healthy" does not undo it.
-  // The guard must be on the row's state ALONE. Pinning `&& ev.status ===
-  // "active"` is how the previous version of this test held the defect in
-  // place: once vendor strings were remapped to `needs_reconnect`, that remap
-  // walked straight past the guard and un-revoked a mailbox the desk had
-  // deliberately disconnected — triggered by our own DELETE, which makes
-  // Unipile post `DELETED` right back at us.
-  assert.match(src, /if \(account\.status === "revoked"\) \{/);
-  assert.doesNotMatch(src, /account\.status === "revoked" && ev\.status/,
-    "a revoked row is frozen to this feed for ANY incoming status");
   assert.match(src, /status_ignored_revoked/);
   // Writes stay scoped to the owning tenant even though this is service-role.
   assert.match(src, /\.eq\("tenant_id", account\.tenant_id\)/);
+  // The freeze itself is NOT asserted here any more — see the decision-table
+  // test below. Pinning the source of that block could not tell an intact
+  // guard from one whose `return` had been deleted.
+});
+
+test("a revoked row is frozen to this feed for EVERY incoming status", () => {
+  /*
+   * This replaces two source-text assertions that pinned
+   * `if (account.status === "revoked") {` and the absence of
+   * `account.status === "revoked" && ev.status`. Deleting only the
+   * `return NextResponse.json(ACK);` inside that block left both strings
+   * byte-identical and restored the defect in full — our own Disconnect makes
+   * Unipile post DELETED, which remaps to `needs_reconnect`, falls through to
+   * the update, and un-revokes the mailbox the desk deliberately removed.
+   *
+   * Executed, that evasion is impossible: there is no longer a spelling to
+   * preserve, only an answer to return.
+   */
+  // Every value AccountStatus can take. `revoked` acks earlier as no_change,
+  // which is the same refusal by a different route — assert the ACTION, and
+  // the reason where the freeze is the thing doing the work.
+  for (const to of ["active", "needs_reconnect", "revoked"] as const) {
+    const d = decideAccountStatusWrite({ status: "revoked" }, { status: to });
+    assert.equal(d.action, "ack", `revoked must not accept ${to}`);
+    if (to !== "revoked") {
+      assert.deepEqual(d, { action: "ack", reason: "frozen_revoked" });
+    }
+  }
+  // …and every vendor string this feed can carry lands on a status the freeze
+  // covers, rather than sneaking in as something else.
+  for (const s of ["DELETED", "REMOVED", "DISCONNECTED", "CREDENTIALS", "OK", "RECONNECTED"]) {
+    const mapped = mapAccountStatus(s);
+    assert.notEqual(mapped, "revoked", `${s} must not reach revoked`);
+    if (mapped) {
+      assert.equal(
+        decideAccountStatusWrite({ status: "revoked" }, { status: mapped }).action,
+        "ack",
+        `${s} -> ${mapped} must not un-revoke`,
+      );
+    }
+  }
+});
+
+test("the decision writes only on a real, recognised change", () => {
+  // The other three branches, so "always ack" cannot pass the test above.
+  assert.deepEqual(
+    decideAccountStatusWrite({ status: "active" }, { status: "needs_reconnect" }),
+    { action: "update", to: "needs_reconnect" },
+    "a genuine change must still be written, or the feed is inert",
+  );
+  assert.deepEqual(
+    decideAccountStatusWrite({ status: "active" }, { status: "active" }),
+    { action: "ack", reason: "no_change" },
+  );
+  // An unrecognised vendor string changes nothing: guessing here would make
+  // this endpoint a remote kill switch for a working desk.
+  assert.deepEqual(
+    decideAccountStatusWrite({ status: "active" }, { status: null }),
+    { action: "ack", reason: "unknown_status" },
+  );
 });
 
 /* ── mail tracking ───────────────────────────────────────────────────────── */
@@ -214,13 +265,14 @@ test("the disconnect button's promise survives the vendor's own confirmation", (
    *
    * Fixing one half of a kill switch moved it rather than closing it.
    */
-  const route = readFileSync(
-    new URL("../app/api/webhooks/unipile/account/route.ts", import.meta.url), "utf8",
+  // The end-to-end shape of the original bug, run rather than grepped: we
+  // revoke on Disconnect, Unipile answers DELETED, DELETED remaps to
+  // needs_reconnect, and that must NOT reach the row.
+  const vendorSaysDeleted = mapAccountStatus("DELETED");
+  assert.equal(vendorSaysDeleted, "needs_reconnect", "the remap that created the hole");
+  assert.deepEqual(
+    decideAccountStatusWrite({ status: "revoked" }, { status: vendorSaysDeleted }),
+    { action: "ack", reason: "frozen_revoked" },
+    "our own DELETE must not be able to un-revoke the row it just revoked",
   );
-  assert.match(route, /if \(account\.status === "revoked"\) \{/);
-  assert.doesNotMatch(route, /account\.status === "revoked" && ev\.status/);
-  // And every vendor string must land somewhere this guard covers.
-  for (const s of ["DELETED", "REMOVED", "DISCONNECTED", "CREDENTIALS", "OK", "RECONNECTED"]) {
-    assert.notEqual(mapAccountStatus(s), "revoked", `${s} must not reach revoked`);
-  }
 });

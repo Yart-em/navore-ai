@@ -3,6 +3,7 @@
   "version": 1,
   "description": "mergeFacts() as shipped. Pins that identical facts from the chunk overlap collapse once, that the SURVIVING copy is the highest-confidence one rather than the first seen, and that laycan is part of the signature.",
   "min_cases": 2,
+  "strata": ["adversarial", "random", "true_negative"],
   "schema_version": "extract.v1",
   "frozen": false,
   "cases": [

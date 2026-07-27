@@ -189,3 +189,42 @@ export function applyTracking(
     },
   };
 }
+
+/**
+ * What the account-status feed is allowed to do to a row it already found.
+ *
+ * Extracted from `app/api/webhooks/unipile/account/route.ts` (bug bounty, round
+ * 6) because it was unreachable by any test. The two assertions that guarded it
+ * read the route's SOURCE and pinned the strings `if (account.status ===
+ * "revoked") {` and the absence of `account.status === "revoked" && ev.status`.
+ * Deleting only the `return NextResponse.json(ACK);` INSIDE that block leaves
+ * both strings byte-identical and restores the exact defect the block's
+ * twenty-line comment describes: our own Disconnect triggers Unipile's
+ * `DELETED`, which is remapped to `needs_reconnect`, falls through to the
+ * update, and un-revokes a mailbox the desk deliberately removed. Green.
+ *
+ * A pure decision cannot be evaded that way — the caller either uses the answer
+ * or does not compile.
+ *
+ * `revoked` is terminal to THIS feed for any incoming status, not just
+ * `active`. The guard once read `&& ev.status === "active"`, which was correct
+ * only while a vendor could say `revoked`; once DELETED/REMOVED/DISCONNECTED
+ * were remapped to `needs_reconnect` that remap became the way through it.
+ * Only a human leaves `revoked`, and only through /connect where a nonce
+ * authorises it.
+ */
+export type AccountStatusDecision =
+  | { action: "update"; to: AccountStatus }
+  | { action: "ack"; reason: "unknown_status" | "no_change" | "frozen_revoked" };
+
+export function decideAccountStatusWrite(
+  account: { status: string },
+  ev: { status: AccountStatus | null },
+): AccountStatusDecision {
+  // An unrecognised status changes NOTHING. Guessing would make this a remote
+  // kill switch: one unexpected string and a working desk stops ingesting.
+  if (!ev.status) return { action: "ack", reason: "unknown_status" };
+  if (ev.status === account.status) return { action: "ack", reason: "no_change" };
+  if (account.status === "revoked") return { action: "ack", reason: "frozen_revoked" };
+  return { action: "update", to: ev.status };
+}

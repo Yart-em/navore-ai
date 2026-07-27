@@ -357,7 +357,7 @@ export function parseNotify(body: unknown, urlState: string | null): NotifyPaylo
  */
 export async function fetchUnipileAccount(
   accountId: string,
-): Promise<{ id: string; type: string | null } | null> {
+): Promise<{ id: string; type: string | null; emails: string[]; handles: string[] } | null> {
   const apiKey = unipileKey();
   const res = await unipileFetch(`${unipileBase()}/accounts/${encodeURIComponent(accountId)}`, {
     signal: AbortSignal.timeout(15_000),
@@ -365,8 +365,48 @@ export async function fetchUnipileAccount(
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Unipile account lookup ${res.status}`);
-  const payload = (await res.json()) as { id?: string; type?: string; provider?: string };
+  const payload = (await res.json()) as {
+    id?: string;
+    type?: string;
+    provider?: string;
+    name?: string;
+    connection_params?: Record<string, { username?: string; email?: string; phone?: string; id?: string }>;
+  };
   if (!payload?.id) return null;
+
+  /*
+   * THE MAILBOX'S OWN ADDRESS — the single most consequential field in this
+   * response, and it was being discarded.
+   *
+   * `lib/ingest/store.ts` derives `is_own_origin` by matching a message's
+   * sender against `channel_accounts.identity.{emails,handles}`. Nothing in the
+   * repo ever wrote those keys, so the list was permanently empty and the guard
+   * collapsed to `direction === "outbound"` — which, for EMAIL payloads, is
+   * never true: Unipile's mail events carry `from_attendee`/`folders`, not the
+   * chat-shaped `is_sender`/`from_me` that `lib/unipile.ts` reads.
+   *
+   * `is_own_origin = false` is the sole gate on `lib/market/release.ts:414` and
+   * `lib/pipeline/anonymize.ts:162`. So every email a broker SENT from a
+   * connected mailbox was ingested as inbound counterparty intel and released
+   * to every rival firm on the shared plane with vessel and cargo identity
+   * intact — and fed back to the desk as corroboration of its own bid. That is
+   * precisely the loop the guard is named for.
+   *
+   * No attacker needed; it fires on the first mailbox connected.
+   */
+  const cp = Object.values(payload.connection_params ?? {});
+  const emails = new Set<string>();
+  const handles = new Set<string>();
+  for (const v of cp) {
+    for (const candidate of [v?.username, v?.email]) {
+      if (typeof candidate === "string" && candidate.includes("@")) emails.add(candidate.toLowerCase());
+    }
+    for (const candidate of [v?.phone, v?.id]) {
+      if (typeof candidate === "string" && candidate && !candidate.includes("@")) handles.add(candidate.toLowerCase());
+    }
+  }
+  // `name` is where Unipile puts the address for several providers.
+  if (typeof payload.name === "string" && payload.name.includes("@")) emails.add(payload.name.toLowerCase());
   /*
    * The type is REPORTED, not enforced. PROVIDER_MAP's Unipile enum values are
    * the one thing in this file not verified against a live account, and
@@ -375,7 +415,12 @@ export async function fetchUnipileAccount(
    * under our own API key". It goes into the audit log instead, where a
    * mismatch is visible without being fatal.
    */
-  return { id: payload.id, type: payload.type ?? payload.provider ?? null };
+  return {
+    id: payload.id,
+    type: payload.type ?? payload.provider ?? null,
+    emails: [...emails],
+    handles: [...handles],
+  };
 }
 
 /**
@@ -422,6 +467,22 @@ export function decideBind(
 ): BindDecision {
   if (!existing) return { action: "insert" };
   if (existing.tenant_id !== tenantId) return { action: "conflict" };
+  /*
+   * A REVOKED row is frozen here too, not just on the status webhook.
+   *
+   * `revoked` is only ever written by a human pressing Disconnect, and the
+   * account feed was hardened to respect that for any incoming vendor status.
+   * This door was left open: a late or replayed callback — the broker clicks
+   * Connect, gives up, clicks Disconnect, and Unipile's notify lands afterwards
+   * — took the reactivate branch and put the mailbox back to `active`. Ingest
+   * then attributes its mail again and `outreach/send` can pick it as a SENDING
+   * account. The last human act was Disconnect; the callback replayed an
+   * earlier one.
+   *
+   * Reconnecting is still possible: it goes through /connect, which mints a new
+   * nonce, and the conflict is reported rather than silently resolved.
+   */
+  if (existing.status === "revoked") return { action: "conflict" };
   return existing.status === "active" ? { action: "noop" } : { action: "reactivate" };
 }
 
@@ -435,7 +496,12 @@ export function decideBind(
  * which is a silent total ingestion failure, and it was invisible to every test
  * that only checked the map.
  */
-export function buildAccountRow(tenantId: string, provider: Provider, accountId: string) {
+export function buildAccountRow(
+  tenantId: string,
+  provider: Provider,
+  accountId: string,
+  identity: { emails?: string[]; handles?: string[] } = {},
+) {
   return {
     tenant_id: tenantId,
     provider: "unipile" as const,
@@ -445,7 +511,38 @@ export function buildAccountRow(tenantId: string, provider: Provider, accountId:
     // Gmail and Outlook are both channel `email`; without this the UI cannot
     // tell one card from the other. Additive to the {emails, handles} shape
     // `lib/ingest/store.ts` reads.
-    identity: { hosted_provider: provider },
+    /*
+     * `emails`/`handles` are what `lib/ingest/store.ts` matches a sender
+     * against to set `is_own_origin`. Without them the echo-chamber guard is
+     * dead and a desk's own sent mail reaches the shared market plane.
+     * `hosted_provider` is ours, for telling Gmail from Outlook in the UI.
+     */
+    identity: {
+      hosted_provider: provider,
+      emails: identity.emails ?? [],
+      handles: identity.handles ?? [],
+    },
+  };
+}
+
+/**
+ * Merge an identity rather than replacing it.
+ *
+ * The reactivate path wrote the whole `identity` column, which was harmless
+ * only while nothing populated it. The moment own-origin addresses are stored,
+ * one reconnect would wipe them and silently re-open the echo chamber.
+ */
+export function mergeIdentity(
+  existing: unknown,
+  next: { hosted_provider?: string; emails?: string[]; handles?: string[] },
+): Record<string, unknown> {
+  const prev = (existing ?? {}) as { emails?: string[]; handles?: string[] };
+  const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])];
+  return {
+    ...(prev as Record<string, unknown>),
+    ...next,
+    emails: union(prev.emails, next.emails),
+    handles: union(prev.handles, next.handles),
   };
 }
 

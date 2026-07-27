@@ -64,12 +64,26 @@ export async function ingestEvent(
    *
    * Status now decides ATTRIBUTION, never existence.
    */
-  const { data: account } = await db
+  const { data: account, error: lookupErr } = await db
     .from("channel_accounts")
-    .select("tenant_id, identity, status")
+    .select("tenant_id, identity, status, channel")
     .eq("provider", "unipile")
     .eq("provider_account_id", normalized.providerAccountId)
     .maybeSingle();
+
+  /*
+   * "COULD NOT ASK" IS NOT "DOES NOT EXIST".
+   *
+   * This destructured the error away, so a pooler reset or a statement timeout
+   * left `account` null — and the refusal below read that as "we do not
+   * recognise this account", answered 404, and destroyed the message before the
+   * R2 write. Exactly the outcome the comment above says was the worst defect in
+   * the feature, reached by a different route: the fix removed the status filter
+   * and left the error-swallow that produces the same ending.
+   *
+   * A failure that is OURS must be a 500 the vendor retries, never a rejection.
+   */
+  if (lookupErr) throw new Error(`account lookup failed: ${lookupErr.message}`);
 
   // 1b. Refuse only what we genuinely do not recognise, and only for the
   //     caller holding the credential that lives in request logs.
@@ -90,12 +104,30 @@ export async function ingestEvent(
    */
   const attributable = account && account.status !== "revoked" ? account : null;
 
+  /*
+   * The CHANNEL comes from the account, not from the payload.
+   *
+   * `detectChannel` guesses from `event.type`/`event.event`/`event.channel` and
+   * defaults to "email"; Unipile's messaging discriminator is `account_type`,
+   * which it never reads — so every WhatsApp and Telegram message was recorded
+   * as email. That is not cosmetic: `messages.channel` is a path segment of the
+   * R2 key (lib/r2.ts) and the bucket key in the unified inbox, so WhatsApp
+   * verbatim filed under `.../email/` and every WhatsApp thread wore an email
+   * badge. `/api/accounts` already documents this defect as its reason for
+   * refusing a per-channel count — it was worked around at one consumer instead
+   * of fixed at the source.
+   *
+   * The authoritative answer was already in the row being read. The guess stays
+   * as the fallback for an event whose account we do not know.
+   */
+  const channel = (attributable?.channel as typeof normalized.channel | undefined) ?? normalized.channel;
+
   // 2. Verbatim storage FIRST — the R2 key is event-id based, so retries
   //    overwrite idempotently; a failure here is safe to retry (no dedup yet).
   let rawRef: string;
   try {
     rawRef = await putRawObject(attributable?.tenant_id ?? "unassigned", {
-      channel: normalized.channel,
+      channel,
       providerEventId: normalized.providerEventId,
       receivedAt: normalized.receivedAt,
       raw: normalized.raw,
@@ -158,7 +190,7 @@ export async function ingestEvent(
     .from("messages")
     .insert({
       tenant_id: attributable.tenant_id,
-      channel: normalized.channel,
+      channel,
       thread_ref: normalized.threadRef,
       raw_ref: rawRef,
       received_at: normalized.receivedAt,

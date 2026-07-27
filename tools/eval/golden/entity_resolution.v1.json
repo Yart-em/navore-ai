@@ -3,6 +3,7 @@
   "version": 1,
   "description": "Alias-merge decisions as resolve.ts:202-218 implements them: exact registry-name match earns 0.9 only with DWT corroboration within +-10%, otherwise capped at 0.85 and queued; no registry match at all queues at 0.5. Boundary cases probe the +-10% edge and the unguarded division by registry_dwt. NOTE: earlier versions of this set scored a noisy-OR rule that resolve.ts does not use for alias merges - see fact_corroboration for where noisy-OR actually lives. res-adv-03 pins the inclusive edge: |stated-registry|/registry == 0.10 exactly still merges, so tightening the comparison to `<` would fail here rather than silently.",
   "min_cases": 3,
+  "strata": ["adversarial", "correction", "random", "true_negative"],
   "schema_version": "resolve.v1",
   "frozen": false,
   "cases": [

@@ -99,6 +99,18 @@ function accountLabel(a: Account): string {
 
 export function ConnectView() {
   const [accounts, setAccounts] = useState<Account[]>([]);
+  /**
+   * The latest accounts, readable from callbacks that must not re-create.
+   *
+   * `connect` is a `useCallback` with an empty dep array, so it captured the
+   * FIRST render's `accounts` — the initial `[]`. The baseline it wrote before
+   * navigating away was therefore always the string "[]", which made the
+   * arrival check "any active row of this provider" and re-created, for the
+   * third time, the false "Gmail connected." after a refused flow. Moving the
+   * baseline from a ref to sessionStorage fixed the storage and left the read
+   * stale.
+   */
+  const accountsRef = useRef<Account[]>([]);
   const [traffic, setTraffic] = useState<Traffic | null>(null);
   // Two error slots. A poll must never erase the message from a failed
   // Connect or Disconnect — the action failed and stays failed; the poll
@@ -128,11 +140,16 @@ export function ConnectView() {
    * both known and still on this origin.
    */
   const BASELINE_KEY = "navore.connect.baseline";
-  const readBaseline = (): Set<string> => {
+  const readBaseline = (): Set<string> | null => {
     try {
-      return new Set(JSON.parse(sessionStorage.getItem(BASELINE_KEY) ?? "[]") as string[]);
+      const raw = sessionStorage.getItem(BASELINE_KEY);
+      // ABSENT is not EMPTY. sessionStorage is per-tab, so a flow started in
+      // one tab and returned in another finds nothing here — and private mode
+      // writes nothing at all. Treating that as "no accounts existed before"
+      // is what turns a refused connection into "Gmail connected."
+      return raw === null ? null : new Set(JSON.parse(raw) as string[]);
     } catch {
-      return new Set();
+      return null;
     }
   };
 
@@ -158,18 +175,28 @@ export function ConnectView() {
       if (!live.current || mine !== seq.current) return; // superseded
       if (awaiting.current) {
         const baseline = readBaseline();
-        const arrived = r.accounts.find(
-          (a) =>
-            a.status === "active" &&
-            a.identity?.hosted_provider === awaiting.current &&
-            !baseline.has(a.id),
-        );
-        if (arrived) {
+        const arrived = baseline
+          ? r.accounts.find(
+              (a) =>
+                a.status === "active" &&
+                a.identity?.hosted_provider === awaiting.current &&
+                !baseline.has(a.id),
+            )
+          : null;
+        if (!baseline) {
+          // We cannot prove anything arrived, so we claim nothing.
+          setNotice(
+            `${LABELS[awaiting.current] ?? awaiting.current} sign-in finished. Check the list below — ` +
+              `this tab could not tell which accounts were already connected.`,
+          );
+          awaiting.current = null;
+        } else if (arrived) {
           setNotice(`${LABELS[awaiting.current] ?? awaiting.current} connected.`);
           awaiting.current = null;
           try { sessionStorage.removeItem(BASELINE_KEY); } catch { /* nothing to clean up */ }
         }
       }
+      accountsRef.current = r.accounts;
       setAccounts(r.accounts);
       setTraffic(r.traffic);
       setLoadError(null);
@@ -193,6 +220,11 @@ export function ConnectView() {
         `${LABELS[failed] ?? failed} was not connected — the sign-in was cancelled or did not complete. Nothing was saved.`,
       );
     } else if (connected) {
+      // Cleared HERE, not after the branch: the `connected` path returns its
+      // timeout cleanup below, so the shared clean-up line was unreachable on
+      // the one branch that names it. A refresh re-entered "Waiting for
+      // confirmation…" and re-announced a connection made hours earlier.
+      window.history.replaceState(null, "", window.location.pathname);
       awaiting.current = connected;
       setNotice(`${LABELS[connected] ?? connected} sign-in finished. Waiting for confirmation…`);
       /*
@@ -272,7 +304,15 @@ export function ConnectView() {
     awaiting.current = null;
     // The last moment the baseline is knowable AND we are still on this origin.
     try {
-      sessionStorage.setItem(BASELINE_KEY, JSON.stringify(accounts.map((a) => a.id)));
+      // ACTIVE ids only. A reconnect reuses the row id — `decideBind` returns
+      // `reactivate` and the callback updates in place — so a baseline of every
+      // id could never see a reconnect arrive, and every successful reconnect
+      // would end in the 90s "no account arrived" banner with the mailbox
+      // visibly working in the table below.
+      sessionStorage.setItem(
+        BASELINE_KEY,
+        JSON.stringify(accountsRef.current.filter((a) => a.status === "active").map((a) => a.id)),
+      );
     } catch {
       /* private mode: the notice degrades to optimistic, never to wrong data */
     }
@@ -295,7 +335,15 @@ export function ConnectView() {
       const label = accountLabel(account);
       // Destructive and immediate: it stops ingestion for that mailbox. One tap
       // should not do that silently.
-      if (!window.confirm(`Disconnect ${label}? Navore stops reading it immediately.`)) return;
+      if (
+        !window.confirm(
+          `Disconnect ${label}? Navore stops reading it into your board immediately. We also ask ` +
+            `the provider to stop sending — if that fails you will see a note, and mail may keep ` +
+            `arriving until you remove the connection at the provider.`,
+        )
+      ) {
+        return;
+      }
       setRevoking(account.id);
       setActionError(null);
       setNotice(null);
@@ -337,7 +385,8 @@ export function ConnectView() {
           Navore reads the traffic you connect and turns it into positions, cargoes and fixtures.
           It drafts replies, and <strong>a draft only leaves once a person approves it</strong>. Approved
           email is then sent by an hourly worker from the mailbox you connect — there is no
-          self-serve send in the app, but connecting email is what makes sending possible at all.
+          self-serve send in the app, and approval today is an operator action taken outside it, so
+          connecting email is what makes sending possible rather than something you can trigger here.
           Connecting an inbox also makes
           your desk a contributor to the shared market view, on the terms below — read them before
           you connect, not after.
@@ -386,6 +435,20 @@ export function ConnectView() {
                       </button>
                     </>
                   ) : null}
+                  {" · "}
+                  {/* Disconnect belonged here too. It was rendered only inside
+                      the active table, so a stalled mailbox — the row a broker
+                      is most likely to want gone, e.g. the wrong Google account
+                      or a colleague who left — could be neither fixed nor
+                      removed, while ingest kept attributing its mail. */}
+                  <button
+                    className="btn quiet"
+                    disabled={revoking !== null}
+                    aria-label={`Disconnect ${accountLabel(a)}`}
+                    onClick={() => void disconnect(a)}
+                  >
+                    {revoking === a.id ? "Disconnecting…" : "Disconnect"}
+                  </button>
                 </li>
               );
             })}
@@ -426,6 +489,9 @@ export function ConnectView() {
         <h2>Connected</h2>
         {loading ? (
           <p className={s.muted}>Loading…</p>
+        ) : loadError && accounts.length === 0 ? (
+          // We could not read the list, so we must not assert that it is empty.
+          <p className={s.muted}>Could not load your connected accounts — retrying.</p>
         ) : connected.length === 0 ? (
           <Empty title="Nothing connected yet">
             Connect a mailbox above and the tonnage board starts filling from the next message that
@@ -435,8 +501,8 @@ export function ConnectView() {
           <div className={s.tableWrap} role="region" aria-label="Connected accounts" tabIndex={0}>
           <table className={s.table}>
             <caption className={s.caption}>
-              Traffic is counted across the whole desk, not per mailbox — inbound messages
-              carry no account of their own.
+              Traffic is counted across the whole desk, not per mailbox — messages carry no account
+              of their own. Sent and received are both counted.
             </caption>
             <thead>
               <tr>
@@ -445,7 +511,7 @@ export function ConnectView() {
                 <th scope="col">Connected</th>
                 <th scope="col">
                   <span aria-hidden="true">Desk traffic</span>
-                  <span className={s.srOnly}>Messages received across the whole desk</span>
+                  <span className={s.srOnly}>Messages recorded across the whole desk, sent and received</span>
                 </th>
                 <th scope="col">Last message</th>
                 <th scope="col"><span className={s.srOnly}>Actions</span></th>
@@ -492,13 +558,14 @@ export function ConnectView() {
         <h2>What happens to what you connect</h2>
         <ul>
           <li>
-            <strong>Read.</strong> Message text and attachments become typed evidence — vessel
-            positions, cargoes, rates — each linked back to the message it came from.
+            <strong>Read.</strong> Message text becomes typed evidence — vessel positions, cargoes,
+            rates — each linked back to the message it came from. Attachments are not read yet.
           </li>
           <li>
-            <strong>Outbound needs a release, and email outbound is live.</strong> A draft sits in
-            the log until someone with operator access approves it; an hourly worker then sends the
-            approved ones from this mailbox. There is no self-serve send in the app yet, so you
+            <strong>Outbound needs a release, and email outbound is live.</strong> A draft sits in the
+            log until it is explicitly approved — today by an operator using a machine credential,
+            not through any screen in the app — and an hourly worker then sends the approved ones
+            from this mailbox. There is no self-serve send in the app yet, so you
             cannot trigger one from here — but connecting an email account is what gives that worker
             a mailbox to send from. WhatsApp and Telegram are read-and-draft only.
           </li>

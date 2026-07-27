@@ -3,6 +3,7 @@
  "version": 1,
  "description": "SOW X2/X9 `funnel-v2`. NOT 'did it pick the best ship' — that is a judgement with no ground truth. What is scored is the funnel's actual contract: nothing is ever silently dropped, every drop carries the stage that caused it, and MISSING DATA IS NEVER A DISQUALIFICATION (unverified dwt, unstated gear, unroutable position, unparseable date are all kept and flagged). PROVENANCE: derived from the X2 rules cited in lib/engine/matching/funnel.ts, each case naming the one it encodes. `now` is pinned in every case — a funnel scored against the wall clock stops being a golden set tomorrow. LIMIT: ranking ORDER and be_freight_usd_mt are not scored here; they need a priced discharge leg and belong with the TCE unit.",
  "min_cases": 3,
+ "strata": ["adversarial", "random", "true_negative"],
  "schema_version": "matching.v2",
  "frozen": false,
  "cases": [

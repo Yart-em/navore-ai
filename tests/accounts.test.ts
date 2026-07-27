@@ -30,6 +30,7 @@ import {
   decideBind,
   isProvider,
   isSuccess,
+  mergeIdentity,
   mintConnectNonce,
   parseNotify,
   revokeAccount,
@@ -250,10 +251,29 @@ test("an account already bound to another tenant is never reassigned", () => {
   });
 });
 
-test("reconnecting after a disconnect revives the row rather than leaving it revoked", () => {
-  // Left as `revoked`, ingest's `.eq("status","active")` lookup misses, and the
-  // broker watches a connected mailbox deliver nothing.
+test("a revoked row is frozen here too — a late callback cannot undo a disconnect", () => {
+  /*
+   * This case used to assert `reactivate`, on the reasoning that a row left
+   * revoked makes ingest's lookup miss and the broker watches a connected
+   * mailbox deliver nothing. That reasoning was about a mailbox the desk still
+   * wanted. `revoked` is only ever written by a human pressing Disconnect.
+   *
+   * The sequence that changed my mind: broker clicks Connect, gives up, clicks
+   * Disconnect, and Unipile's notify lands afterwards. `reactivate` put the
+   * mailbox back to `active`, so ingest attributed its mail again and
+   * `outreach/send` could pick it as a SENDING account. The last human act was
+   * Disconnect; the callback replayed an earlier one. The status webhook was
+   * already hardened for exactly this shape — the callback was the door left
+   * un-frozen.
+   *
+   * Reconnecting still works: it goes through /connect, which mints a fresh
+   * nonce, and the collision is reported rather than silently resolved.
+   */
   assert.deepEqual(decideBind({ tenant_id: TENANT, status: "revoked" }, TENANT), {
+    action: "conflict",
+  });
+  // A non-revoked inactive row — e.g. needs_reconnect — still revives.
+  assert.deepEqual(decideBind({ tenant_id: TENANT, status: "needs_reconnect" }, TENANT), {
     action: "reactivate",
   });
   assert.deepEqual(decideBind({ tenant_id: TENANT, status: "active" }, TENANT), { action: "noop" });
@@ -423,14 +443,33 @@ test("channel_accounts is not writable by a tenant JWT, and the fix is in the ap
   // returning false, so without a to_regclass guard the privilege query aborted
   // whenever 0029 had not landed — reporting nothing about ANY table, in
   // precisely the un-applied state it exists to detect.
-  assert.match(
-    verify,
-    /where to_regclass\('public\.'\|\|t\.tbl\) is not null\s*\n\s*and \(has_table_privilege/,
-    "the privilege check must be guarded by to_regclass, or it aborts when a table is missing",
-  );
+  const builder = readFileSync(new URL("../tools/build-apply-file.sh", import.meta.url), "utf8");
+  const builderSql = builder;
+
+  /*
+   * The PROPERTY, not the spelling. The first version of this check matched the
+   * literal `where to_regclass(...) is not null\n and (has_table_privilege`,
+   * and went red when the guard was rewritten to an order-independent `case
+   * when` — which is strictly better, because `and` does not guarantee
+   * evaluation order in Postgres and the old form could still abort. A test
+   * that pins one correct spelling punishes the next correct spelling.
+   *
+   * What must hold, in both files: no has_table_privilege call is reachable
+   * without a to_regclass guard in the same statement.
+   */
+  for (const [label, sql] of [["verify-applied.sql", verify], ["build-apply-file.sh", builderSql]] as const) {
+    for (const stmt of sql.split(";")) {
+      if (!stmt.includes("has_table_privilege")) continue;
+      assert.ok(
+        stmt.includes("to_regclass"),
+        `${label}: has_table_privilege must be guarded by to_regclass in the same statement, ` +
+          "or it RAISES on a missing relation and reports nothing about ANY table — in precisely " +
+          `the un-applied state it exists to detect. Unguarded statement: ${stmt.trim().slice(0, 160)}`,
+      );
+    }
+  }
   assert.match(verify, /\('0029','table','connect_nonces'\)/, "0029's table must be in `expected`");
 
-  const builder = readFileSync(new URL("../tools/build-apply-file.sh", import.meta.url), "utf8");
   assert.match(builder, /channel_accounts still tenant-writable/);
   /*
    * The PROPERTY, not the implementation: whatever the script's default resolves
@@ -696,4 +735,50 @@ test("a whitespace-padded API key is trimmed, and a blank one is 'not configured
     if (prevDsn === undefined) delete process.env.UNIPILE_DSN;
     else process.env.UNIPILE_DSN = prevDsn;
   }
+});
+
+test("the connected mailbox's own address is stored — the echo-chamber guard needs it", () => {
+  /*
+   * THE defect this session shipped and did not notice for a day.
+   *
+   * `lib/ingest/store.ts` sets `is_own_origin` by matching a message's sender
+   * against `channel_accounts.identity.{emails,handles}`. Nothing ever wrote
+   * those keys, so the list was permanently empty and the guard collapsed to
+   * `direction === "outbound"` — which is never true for EMAIL, because
+   * `lib/unipile.ts` reads the chat-shaped `is_sender`/`from_me`/`direction`
+   * and Unipile's mail events carry `from_attendee`/`folders` instead.
+   *
+   * `is_own_origin = false` is the SOLE gate on lib/market/release.ts and
+   * lib/pipeline/anonymize.ts. So every email a broker SENT from a connected
+   * mailbox was released to every rival firm on the shared plane with vessel
+   * and cargo identity intact, and fed back to the desk as corroboration of its
+   * own bid. It fires on the first mailbox connected — no attacker needed.
+   */
+  const row = buildAccountRow(TENANT, "gmail", "acc-1", {
+    emails: ["broker@navore-customer.com"],
+    handles: [],
+  });
+  assert.deepEqual(row.identity.emails, ["broker@navore-customer.com"]);
+  assert.ok("handles" in row.identity, "store.ts reads both keys");
+
+  // The shape store.ts actually destructures.
+  const identity = row.identity as { emails?: string[]; handles?: string[] };
+  const ownIds = [...(identity.emails ?? []), ...(identity.handles ?? [])].map((s) => s.toLowerCase());
+  assert.ok(
+    ownIds.includes("broker@navore-customer.com"),
+    "a message from this address must be recognisable as the desk's own",
+  );
+
+  // And the fetch must actually harvest it, or the row above is written empty.
+  const src = readFileSync(new URL("../lib/unipile-connect.ts", import.meta.url), "utf8");
+  assert.match(src, /connection_params/, "the address comes from Unipile's account payload");
+  assert.match(src, /emails\.add\(/);
+
+  // A reconnect must MERGE, never replace — otherwise one reconnect silently
+  // re-opens the echo chamber.
+  const merged = mergeIdentity(
+    { hosted_provider: "gmail", emails: ["old@desk.com"], handles: [] },
+    { hosted_provider: "gmail", emails: ["new@desk.com"], handles: [] },
+  );
+  assert.deepEqual((merged.emails as string[]).sort(), ["new@desk.com", "old@desk.com"]);
 });

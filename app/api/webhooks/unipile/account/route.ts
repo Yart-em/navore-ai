@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { authorizeIngest } from "@/lib/secret-compare";
-import { parseAccountStatus } from "@/lib/unipile-events";
+import { parseAccountStatus, decideAccountStatusWrite } from "@/lib/unipile-events";
 
 export const runtime = "nodejs";
 
@@ -74,56 +74,44 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(ACK);
   }
 
-  if (!ev.status) {
-    /*
-     * An unrecognised status changes NOTHING. Guessing here would make this a
-     * remote kill switch: one unexpected string and a working desk stops
-     * ingesting with no explanation. The value is recorded instead, so the gap
-     * in our vocabulary is visible rather than inferred from silence.
-     */
-    await appendAuditLog(db, "channel_account.status_unknown", {
-      tenant_id: account.tenant_id,
-      provider_account_id: ev.accountId,
-      raw_status: ev.rawStatus,
-      current_status: account.status,
-    }).catch(() => {});
-    return NextResponse.json(ACK);
-  }
-
-  if (ev.status === account.status) return NextResponse.json(ACK);
-
   /*
-   * A revoked row is FROZEN to this feed — for ANY incoming status, not just
-   * `active`.
+   * ONE decision, then dispatch. The freeze, the unknown-status no-op and the
+   * no-change case were three inline `if` blocks here, each ending in its own
+   * `return NextResponse.json(ACK)`. Deleting any one of those returns left the
+   * guard's text intact and dropped the row through to the update below — and
+   * the source-text tests that watched this block could not tell.
    *
-   * The guard used to read `&& ev.status === "active"`, which was correct only
-   * while a vendor could say `revoked`. Once DELETED/REMOVED/DISCONNECTED were
-   * remapped to `needs_reconnect` (so a phone going offline could not switch a
-   * desk off), that same remap became the way THROUGH this guard — and the
-   * likeliest trigger was our own disconnect: pressing Disconnect calls
-   * Unipile's DELETE, Unipile then posts `DELETED`, and the row we had just
-   * revoked flipped to `needs_reconnect`. From there `lib/ingest/store.ts`
-   * attributes its mail again, extraction pays model calls on it, and the page
-   * raises a permanent alert for a mailbox the desk deliberately removed.
-   *
-   * Fixing one half of a kill switch moved it rather than closing it. Only a
-   * human takes a row out of `revoked`, and only through /connect where a nonce
-   * authorises it.
+   * See decideAccountStatusWrite for why `revoked` is terminal to this feed.
    */
-  if (account.status === "revoked") {
-    await appendAuditLog(db, "channel_account.status_ignored_revoked", {
-      tenant_id: account.tenant_id,
-      provider_account_id: ev.accountId,
-      raw_status: ev.rawStatus,
-    }).catch(() => {});
+  const decision = decideAccountStatusWrite(account, ev);
+  if (decision.action === "ack") {
+    const event = {
+      unknown_status: "channel_account.status_unknown",
+      no_change: null,
+      frozen_revoked: "channel_account.status_ignored_revoked",
+    }[decision.reason];
+    if (event) {
+      await appendAuditLog(db, event, {
+        tenant_id: account.tenant_id,
+        provider_account_id: ev.accountId,
+        raw_status: ev.rawStatus,
+        current_status: account.status,
+      }).catch(() => {});
+    }
     return NextResponse.json(ACK);
   }
 
   const { error } = await db
     .from("channel_accounts")
-    .update({ status: ev.status })
+    .update({ status: decision.to })
     .eq("id", account.id)
-    .eq("tenant_id", account.tenant_id);
+    .eq("tenant_id", account.tenant_id)
+    // The freeze above reads a SNAPSHOT; without this the decision and the
+    // write are check-then-act. A Disconnect committing between them let an
+    // in-flight vendor delivery un-revoke the mailbox the desk had just
+    // removed — the same outcome the freeze exists to prevent, reached by
+    // timing instead of by vocabulary.
+    .neq("status", "revoked");
   if (error) return NextResponse.json({ error: "update failed" }, { status: 500 });
 
   await appendAuditLog(db, `channel_account.status_${ev.status}`, {

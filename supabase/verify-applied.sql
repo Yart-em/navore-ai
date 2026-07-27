@@ -108,7 +108,12 @@ select 'RLS not enabled', c.relname
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity
   and c.relname in ('tenants','desks','users','cp_clauses','outreach_log',
-                    'commission_ledger','desk_visibility')
+                    'commission_ledger','desk_visibility',
+                    -- channel_accounts KEEPS its SELECT grant by design (0028),
+                    -- so RLS is the only thing scoping it. Disabled, every desk
+                    -- reads every other desk's provider_account_id — the
+                    -- reconnaissance half of the attack 0028 exists to stop.
+                    'channel_accounts','ingested_events','connect_nonces')
 union all
 select 'tenant DML not revoked (0026/0027/0028)', t.tbl
 from (values ('tenants'),('cp_clauses'),('outreach_log'),('users'),
@@ -122,10 +127,39 @@ from (values ('tenants'),('cp_clauses'),('outreach_log'),('users'),
 -- this entire query and it reported nothing about ANY table — the file failed
 -- precisely in the state it exists to detect. A missing table is reported by
 -- the `expected` CTE above; this half only answers "and is it locked down".
-where to_regclass('public.'||t.tbl) is not null
-  and (has_table_privilege('authenticated', 'public.'||t.tbl, 'INSERT')
-   or has_table_privilege('authenticated', 'public.'||t.tbl, 'UPDATE')
-   or has_table_privilege('authenticated', 'public.'||t.tbl, 'DELETE'));
+-- `case`, not a bare `and`: SQL specifies no WHERE-clause evaluation order, so
+-- relying on to_regclass sorting first is a planner cost heuristic, not a
+-- guarantee. A cheaper rewrite of the OR flips it back to the aborting form.
+where case
+        when to_regclass('public.'||t.tbl) is null then false
+        else has_table_privilege('authenticated', 'public.'||t.tbl, 'INSERT')
+          or has_table_privilege('authenticated', 'public.'||t.tbl, 'UPDATE')
+          or has_table_privilege('authenticated', 'public.'||t.tbl, 'DELETE')
+          -- anon was never checked, and both migrations revoke from it too.
+          or has_table_privilege('anon', 'public.'||t.tbl, 'INSERT')
+          or has_table_privilege('anon', 'public.'||t.tbl, 'UPDATE')
+          or has_table_privilege('anon', 'public.'||t.tbl, 'DELETE')
+      end
+union all
+-- SELECT is the privilege 0029's revoke exists to protect ("cannot quietly hand
+-- a tenant read access to another desk's live nonce"), and nothing checked it.
+select 'service-role-only table is readable by a tenant', t.tbl
+from (values ('connect_nonces'),('ingested_events')) as t(tbl)
+where case
+        when to_regclass('public.'||t.tbl) is null then false
+        else has_table_privilege('authenticated', 'public.'||t.tbl, 'SELECT')
+          or has_table_privilege('anon', 'public.'||t.tbl, 'SELECT')
+      end
+union all
+-- 0028's policy SHAPE. Grants intact + policy replaced with `using (true)` is a
+-- cross-tenant read that every check above reports clean.
+select 'channel_accounts policy is not select-only tenant-scoped', coalesce(p.polname::text, '(none)')
+from (select 1) x
+left join pg_policy p on p.polrelid = to_regclass('public.channel_accounts')
+where to_regclass('public.channel_accounts') is not null
+  and (p.polname is null
+       or p.polcmd <> 'r'
+       or pg_get_expr(p.polqual, p.polrelid) not like '%current_tenant_id()%');
 
 -- ---------------------------------------------------------------------------
 -- Third check: PARTITIONS.

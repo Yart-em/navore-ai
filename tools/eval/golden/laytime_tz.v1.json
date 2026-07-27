@@ -3,6 +3,7 @@
  "version": 1,
  "description": "SOW X7/X9 `laytime-tz`. Port-local calendars, the curated holiday table, and the UU/EIU axis — the arithmetic that turns an SoF into a demurrage invoice. PROVENANCE: allowed_hours is qty/rate*24 by definition; every used_hours is the wall-clock span minus the excluded days named in the case. Two cases are deliberately PAIRED (UTC vs Pacific/Auckland, port_country vs none) so a green run proves the variable is used rather than that a number came out — an unpaired timezone case passes whether or not port_tz is read at all. LIMIT: single-port only; reversible laytime across load and discharge is not covered here.",
  "min_cases": 3,
+ "strata": ["adversarial", "random", "true_negative"],
  "schema_version": "laytime.v2",
  "frozen": false,
  "cases": [
@@ -679,6 +680,32 @@
    },
    "tenant_id": null,
    "note": "'heavy swell' is WEATHER, and this charter is not weather-working — so the stoppage counts and the owner keeps the full claim. Drop `swell` from the classifier and it becomes an `other` interruption that deducts anyway: 96h to 84h, half the demurrage, quietly."
+  },
+  {
+   "id": "lt-adv-14-a-non-weather-stoppage-still-deducts",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"wwd\":false,\"nor_tendered_at\":\"2026-03-10T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"commenced\",\"note\":null,\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-11T00:00:00Z\",\"type\":\"interruption_start\",\"note\":\"awaiting cargo documents\",\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-11T12:00:00Z\",\"type\":\"interruption_end\",\"note\":\"awaiting cargo documents\",\"region\":null,\"berth_seq\":null},{\"at\":\"2026-03-14T00:00:00Z\",\"type\":\"completed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}}",
+   "expected": {
+    "used_hours": 84
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "used_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The only NON-weather interruption in the set. lt-rnd-13's note claims its pair 'proves the classifier reads the note AND the clause', and it does not: every interruption case in the set carried the same 'heavy swell at berth' note, so hard-coding `const kind = \"weather\"` was green across all 25 cases. Only the opposite (always 'other') was caught, by lt-adv-08. Here the note has no weather word on a non-WWD charter, and the deduction rule is `kind === \"weather\" && !terms.wwd` -> skip. Read correctly: kind 'other' -> deducts 12 h -> 96 - 12 = 84. Hard-coded 'weather': skipped -> 96. Under the surviving bug every stoppage on a non-WWD charter - awaiting cargo, breakdown, strike, shifting - stops deducting, used_hours rises, and demurrage is over-claimed against the charterer."
   },
   {
    "id": "lt-rnd-13-swell-does-deduct-on-wwd",

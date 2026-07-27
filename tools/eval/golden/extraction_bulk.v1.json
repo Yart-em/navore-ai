@@ -3,6 +3,7 @@
   "version": 1,
   "description": "Seed set: field extraction with strict_fields hard-scored. Includes true negatives whose correct answer is all-null with a null_reason - the case that catches invention. Laycan years are stated absolutely only where the message context fixes them; the extractor receives no message date, so laycan fields are never strict_fields. Adversarial cases target invention: numbers that are not freight (IMO, invoice, phone), a rate RANGE where recording either end fabricates precision, two rates where one is historical, and a negative DA rebate. True negatives are market data and calendar mail — content full of numbers whose correct extraction is all-null with a null_reason.",
   "min_cases": 3,
+  "strata": ["adversarial", "correction", "random", "true_negative"],
   "schema_version": "facts.v1",
   "frozen": false,
   "cases": [

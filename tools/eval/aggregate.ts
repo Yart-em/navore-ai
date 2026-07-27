@@ -126,7 +126,49 @@ export const LANGUAGE_GATE_MIN_CASES = 3;
  * is worth overriding; publishing below k-anonymity or leaking a canary token
  * is not the kind of thing a hotfix gets to wave through.
  */
-export const UNOVERRIDABLE_GATES = ["publication_violations", "canary_token_leak", "no_identifier_leak"];
+export const UNOVERRIDABLE_GATES = [
+  "publication_violations",
+  "canary_token_leak",
+  /*
+   * `no_identifier_leak` used to be listed here and was DEAD: it is a FIELD
+   * name produced by withLeakScan, never a gate name, so it never matched
+   * anything in `failed`. A leak surfaced only as `accuracy` — which IS
+   * overridable — on every task except anonymizer, where it is folded into
+   * publication_violations by an `if (task === "anonymizer")`. So a leak on any
+   * of the other 14 tasks could be waved through at 2 a.m. The real gate is
+   * emitted below under this name.
+   */
+  "identifier_leak",
+  /*
+   * A run that scored nothing must not be overridable. Break-glass exists for
+   * "the gate is flaky at 2 a.m."; "there is no evidence in this run at all" is
+   * not a flake, and waiving it turns the override into a way to publish a
+   * green with zero cases behind it.
+   */
+  "cases_ran",
+  /*
+   * `set_strata_pinned` is deliberately NOT here. It is a hygiene gate about
+   * the set FILE — "this set does not declare which strata it promises" — not a
+   * statement that something dangerous happened or that nothing was tested. A
+   * 2 a.m. hotfix on a freshly drafted set should be able to wave it through
+   * with a justification on record; blocking it would just teach people that
+   * break-glass does not work.
+   */
+];
+
+/**
+ * Gate families where EVERY member is unoverridable, matched by `<prefix>:`.
+ * `min_cases:adversarial` is as much a "this was not tested" statement as
+ * `cases_ran` is, and listing each stratum by hand would rot.
+ */
+export const UNOVERRIDABLE_GATE_PREFIXES = ["min_cases"];
+
+export function isUnoverridable(gate: string): boolean {
+  return (
+    UNOVERRIDABLE_GATES.includes(gate) ||
+    UNOVERRIDABLE_GATE_PREFIXES.some((p) => gate === p || gate.startsWith(`${p}:`))
+  );
+}
 
 /** Thresholds are v0.2 starting values (§10) — each is reviewable, none is folklore. */
 export interface Thresholds {
@@ -207,11 +249,31 @@ export function gate(opts: GateOptions): GateReport {
   // finding whose own text said it was not tested.
   const floor = Math.max(1, t.min_stratum_cases ?? opts.set.min_cases);
   if (mode === "full") {
-    // Iterate the strata the SET declares, not the strata that happen to appear
-    // in the results. Otherwise a run that lost every adversarial case emits no
-    // adversarial gate at all, and the task-metric defaults below turn that
-    // silence into a green — the exact failure this harness exists to prevent.
-    const declared = new Set<string>(opts.set.cases.map((c) => c.stream));
+    /*
+     * Iterate the strata the SET declares, not the strata that happen to appear
+     * in the results. Otherwise a run that lost every adversarial case emits no
+     * adversarial gate at all, and the task-metric defaults below turn that
+     * silence into a green — the exact failure this harness exists to prevent.
+     *
+     * `set.strata` is the PINNED list and must win. Deriving it from
+     * `set.cases` — which is what this line used to do, under this same comment
+     * — only defends against the RESULTS losing a stratum (an adapter that
+     * crashed on all of them). It does nothing about the DATA FILE losing one:
+     * delete the cases and the stratum leaves `declared` with them, so no gate
+     * is emitted and the run is green. That is a one-file, green-and-silent
+     * edit that removes an entire adversarial suite.
+     */
+    const pinned = opts.set.strata ?? [];
+    const declared = new Set<string>(
+      pinned.length ? pinned : opts.set.cases.map((c) => c.stream),
+    );
+    f.push({
+      gate: "set_strata_pinned",
+      ok: pinned.length > 0,
+      detail: pinned.length
+        ? `set pins strata: ${[...pinned].sort().join(", ")}`
+        : "set pins no `strata` — deleting every case in a stratum would remove its gate silently",
+    });
     for (const stream of [...new Set([...declared, ...Object.keys(m.by_stream)])].sort()) {
       const n = m.by_stream[stream]?.n ?? 0;
       f.push({
@@ -379,6 +441,25 @@ export function gate(opts: GateOptions): GateReport {
     });
   }
 
+  /*
+   * An identifier leak fails the run on EVERY task, as its own named gate.
+   *
+   * withLeakScan already marks the case failed and appends a
+   * `no_identifier_leak` field score, but that only reached the gate layer as
+   * lost accuracy — overridable, and on a large set a single leak can sit
+   * inside the floor's slack. Confidentiality is not an accuracy budget.
+   */
+  const leaks = opts.results.filter((r) =>
+    r.field_scores.some((fs) => fs.field === "no_identifier_leak" && !fs.correct),
+  );
+  f.push({
+    gate: "identifier_leak",
+    ok: leaks.length === 0,
+    detail: leaks.length
+      ? `${leaks.length} case(s) leaked an identifier into the output: ${leaks.slice(0, 5).map((r) => r.case_id).join(", ")}`
+      : "no identifier leaked into any output",
+  });
+
   // --- canary honesty ------------------------------------------------------
   // Not a pass/fail: a statement of what this run could have seen, so a green
   // canary is never mistaken for a fine-regression check (§5).
@@ -398,7 +479,7 @@ export function gate(opts: GateOptions): GateReport {
     const missing = ["by", "justification", "follow_up"].filter(
       (k) => !String((bg as unknown as Record<string, unknown>)[k] ?? "").trim(),
     );
-    const blocked = failed.map((x) => x.gate).filter((g) => UNOVERRIDABLE_GATES.includes(g));
+    const blocked = failed.map((x) => x.gate).filter(isUnoverridable);
     if (missing.length) {
       report.findings.push({
         gate: "break_glass",

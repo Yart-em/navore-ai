@@ -295,6 +295,21 @@ async function main() {
     );
     process.exit(2);
   }
+  /*
+   * The --reference-only + --live refusal above was written as a FLAG check, so
+   * `--live --task laytime_tz` walked straight past it and exited 0 with a
+   * deliberately invalid API key — no model call, no spend, nothing proved
+   * about drift, and an artifact that looks like a clean canary run. The reason
+   * in that error message ("reference tasks have no model in them") is a
+   * property of the TASK, not of the flag that selected it.
+   */
+  if (live && only && REFERENCE_TASKS.includes(only)) {
+    console.error(
+      `\n--live cannot run '${only}': it is a reference task, so the run would spend nothing ` +
+        "and prove nothing about model drift. Drop --live, or name a task with a live adapter.",
+    );
+    process.exit(2);
+  }
   if (only && !TASKS.includes(only)) {
     console.error(`\nunknown task '${only}'. Known tasks: ${TASKS.join(", ")}`);
     process.exit(2);
@@ -386,7 +401,30 @@ async function main() {
     );
   }
   const skipFails = skipped.length > 0 && !has("allow-skip");
-  process.exit(failures || skipFails ? 1 : 0);
+
+  /*
+   * A run that scored NOTHING is not a pass, whatever the flags say.
+   *
+   * `--task <t> --allow-skip` exited 0 having run zero tasks, and the shape
+   * that matters is `--live --task <t> --allow-skip`: the README and the
+   * nightly workflow both describe the live canary as "a separate, live,
+   * blocking job", and written that way it goes green having made ZERO model
+   * calls. That is exactly what --live's refusal-to-replay guard exists to
+   * prevent, reached through a different door. A malformed --recorded file
+   * degrades to the same silent skip (`JSON.parse("null")` is falsy).
+   *
+   * `--allow-skip` means "some of these tasks may skip", never "all of them
+   * may". There is a per-run `cases_ran` gate; this is its CLI-level twin.
+   */
+  const ranNothing = ran === 0;
+  if (ranNothing) {
+    console.error(
+      `  0 task(s) ran. A run that scored nothing is not a pass — --allow-skip accepts SOME ` +
+        `skips, not a run with no evidence in it.` +
+        (live ? " Under --live this would be a canary that made no model calls." : ""),
+    );
+  }
+  process.exit(failures || skipFails || ranNothing ? 1 : 0);
 }
 
 if (require.main === module) {

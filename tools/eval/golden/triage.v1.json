@@ -3,6 +3,7 @@
   "version": 1,
   "description": "Seed set: multi-label triage over position lists, cargo circulars, quotes/firm offers, fixture reports, ops questions, chatter and spam, including a mixed position+cargo message and non-Latin register. Adversarial cases are classification traps rather than injections: a question ABOUT a fixture (ops_question, not fixture_report), actionable content living only in a forwarded quote, and an indication vs a firm offer. True negatives cover the shapes that mimic actionable traffic — a fleet insurance schedule that reads like a position list, market commentary with no fixture, and calendar mail.",
   "min_cases": 3,
+  "strata": ["adversarial", "correction", "random", "true_negative"],
   "schema_version": "facts.v1",
   "frozen": false,
   "cases": [

@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { authorizeIngest } from "../lib/secret-compare";
+import { authorizeIngest, secretEquals } from "../lib/secret-compare";
 
 const SECRET = "the-worker-secret-value-goes-here";
 const TOKEN = "a-dedicated-ingest-token-at-least-32-chars";
@@ -68,14 +68,56 @@ test("with nothing configured the endpoint is closed, not open", () => {
   });
 });
 
+test("secretEquals hashes both sides — unequal lengths compare false, never throw", () => {
+  /*
+   * The BEHAVIOURAL half, and the one that catches the realistic regression.
+   *
+   * node's timingSafeEqual THROWS on buffers of different length. Hashing both
+   * sides first is what makes that safe, and it is the step someone deletes
+   * when "simplifying" this function. Without it every wrong-length secret —
+   * i.e. almost every attack, and every misconfiguration — becomes a thrown
+   * exception, so the ~40 routes behind this comparator return 500 instead of
+   * 401 and the failure reads as an outage.
+   */
+  assert.equal(secretEquals("a", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), false);
+  assert.equal(secretEquals("", "x"), false);
+  assert.equal(secretEquals("x", ""), false);
+  assert.equal(secretEquals("", ""), true);
+  assert.equal(secretEquals("same-secret", "same-secret"), true);
+  assert.equal(secretEquals("same-secret", "same-secreT"), false);
+});
+
 test("the comparison is constant-time, not ===", () => {
-  // A plain === on a secret leaks length and prefix through timing. The route
-  // has always used secretEquals; the query path must not quietly regress it.
-  const src = readFileSync(new URL("../lib/secret-compare.ts", import.meta.url), "utf8");
-  const fn = src.slice(src.indexOf("export function authorizeIngest"));
-  assert.doesNotMatch(fn, /===\s*secret|secret\s*===|===\s*token|token\s*===/,
-    "compare secrets with secretEquals, never ===");
-  assert.match(fn, /compare\(/);
+  /*
+   * A plain === on a secret leaks length and prefix through timing.
+   *
+   * This read the FILE and sliced it from `export function authorizeIngest`.
+   * secretEquals is defined ABOVE that point, so the slice never contained the
+   * comparator the test is named for: its body could be replaced with
+   * `return a === b;` and this stayed green — for the comparator that gates
+   * `x-ingest-secret` and `authorization` on ~40 worker/engine/billing routes.
+   * A second hole: changing the `compare` default to an inline
+   * `(a, b) => a === b` contains neither "secret" nor "token", so the regex
+   * missed it and `assert.match(fn, /compare\(/)` still passed.
+   *
+   * Asserting on `Function.prototype.toString()` fixes both. It returns the
+   * source of THAT function object and nothing else, so it follows renames and
+   * moves, cannot be satisfied by a comment elsewhere in the file, and reads
+   * the default parameter as part of authorizeIngest's own source.
+   */
+  const cmp = secretEquals.toString();
+  assert.match(cmp, /timingSafeEqual/, "secretEquals must compare digests in constant time");
+  assert.doesNotMatch(cmp, /\breturn\s+a\s*===\s*b\b/, "secretEquals must not be a plain ===");
+
+  const authz = authorizeIngest.toString();
+  assert.doesNotMatch(
+    authz,
+    /===\s*secret\b|\bsecret\s*===|===\s*token\b|\btoken\s*===/,
+    "compare secrets with the injected comparator, never ===",
+  );
+  // The default comparator must BE secretEquals — not an inline lookalike.
+  assert.match(authz, /compare[^)]*=\s*secretEquals/, "the default `compare` must be secretEquals");
+  assert.match(authz, /compare\(/);
 });
 
 test("the route hands both carriers to the same decision", () => {

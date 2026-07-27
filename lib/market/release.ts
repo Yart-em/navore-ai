@@ -208,6 +208,16 @@ export function fixtureToMarketRow(f: FixtureLike): {
       // the shared plane gets it only through the redaction wall (round-5
       // CRITICAL — commissions and beneficiary names were reaching every
       // participating tenant verbatim). Never pass terms.text directly.
+      //
+      // Restored by session `eval` 2026-07-27 after an uncommitted edit on the
+      // shared tree removed this call. The guard here worked as designed:
+      // tests/market-redact.test.ts "the release wall: fixtureToMarketRow never
+      // emits raw terms.text" pins the OUTPUT of this function, so the removal
+      // left the suite RED rather than silently green. It sat red in the
+      // working tree instead of being noticed — which is a process gap, not a
+      // test gap. The eval gate genuinely cannot see this (no golden case
+      // scores fixtureToMarketRow); the unit test is the only thing standing
+      // here, so do not weaken it into a source-text check.
       terms_headline: redactTermsHeadline(terms.text ?? null).text,
       fixed_on: dayOnly(f.fixed_on),
       subs_status: f.subs_status ?? "on_subs",

@@ -82,9 +82,16 @@ begin
   -- pre-claim attack open while the feature is live, which is the one ordering
   -- that must never happen — so verify the grant, not just the table.
   if to_regclass('public.connect_nonces') is null then raise warning 'MISSING table connect_nonces (re-run 0029)'; end if;
-  if has_table_privilege('authenticated', 'public.channel_accounts', 'INSERT')
-     or has_table_privilege('authenticated', 'public.channel_accounts', 'UPDATE')
-     or has_table_privilege('authenticated', 'public.channel_accounts', 'DELETE')
+  -- to_regclass FIRST. has_table_privilege RAISES on a missing relation, and
+  -- this block is inside begin/commit, so an unguarded call does not warn --
+  -- it ROLLS BACK EVERY MIGRATION IN THE PASTE, with a message naming neither
+  -- the migration nor the cause. verify-applied.sql was fixed for exactly this
+  -- and its twin here was left alone; the test that memorialised the bug
+  -- asserted the warning string rather than the guard.
+  if to_regclass('public.channel_accounts') is not null
+     and (has_table_privilege('authenticated', 'public.channel_accounts', 'INSERT')
+       or has_table_privilege('authenticated', 'public.channel_accounts', 'UPDATE')
+       or has_table_privilege('authenticated', 'public.channel_accounts', 'DELETE'))
   then raise warning 'channel_accounts still tenant-writable (re-run 0028)'; end if;
   -- 0030/0031: the desk-visibility boundary. The TABLE landing proves nothing
   -- here — 0027 shipped the gate and 0030/0031 are what make it enforceable.

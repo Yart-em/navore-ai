@@ -3,6 +3,7 @@
  "version": 1,
  "description": "SOW X6/X9 `sof-reconcile-v2`. Two OCR passes over one Statement of Facts, and the decision of which to believe. The output of this function is when the vessel berthed, which is when laytime starts, which is demurrage money — so the dangerous failure is not a crash but a confident `confirmed` built from two events that were never the same event. PROVENANCE: every expectation is derived from the matching rules in lib/pipeline/sof.ts (same-type beats nearer-other; one B event consumed once; berth_seq clash blocks; out-of-window same-type is a time_mismatch, not missing) — not recorded from a run. The tolerance boundary is pinned from BOTH sides, because a one-sided boundary case passes whichever way the comparison is written. LIMIT: reconciliation only; the OCR read itself is a model task and is not scored here.",
  "min_cases": 3,
+ "strata": ["adversarial", "random", "true_negative"],
  "schema_version": "sof.v2",
  "frozen": false,
  "cases": [

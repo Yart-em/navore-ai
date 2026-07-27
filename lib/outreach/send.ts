@@ -57,9 +57,16 @@ export function resolveTarget(
 ): SendTarget | null {
   if (!contact || !accounts) return null;
   const list = Array.isArray(accounts) ? accounts : [accounts];
-  // A row with no channel is pre-0028 data or a caller that did not select the
-  // column; treat it as email, which is the only channel we send on.
-  const on = (ch: string) => list.find((a) => (a.channel ?? "email") === ch) ?? null;
+  /*
+   * NO FALLBACK. `channel ?? "email"` made an account with the column
+   * unselected impersonate an email account — so a caller that forgot to select
+   * it would send through a personal WhatsApp account id, which is precisely
+   * the mismatch two lines above say this function exists to prevent, and the
+   * ban risk /connect promises against. `channel` is `not null` in 0002; an
+   * absent one means the CALLER is wrong, and the safe reading of a wrong
+   * caller is "no account on this channel".
+   */
+  const on = (ch: string) => list.find((a) => a.channel === ch) ?? null;
 
   const email = contact.channel_ids?.email?.[0];
   const emailAccount = on("email");
@@ -102,6 +109,8 @@ export interface SendStats {
   sent: number;
   skipped_no_target: number;
   already_sent: number;
+  /** Skipped because WHATSAPP_OUTBOUND_ENABLED is off, not because of missing data. */
+  skipped_whatsapp_gated?: number;
   errors: string[];
   not_configured: boolean;
 }
@@ -121,7 +130,23 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
     .limit(limit * 2);
   if (error) throw new Error(`approved fetch: ${error.message}`);
 
-  for (const row of (rows ?? []).slice(0, limit)) {
+  /*
+   * The budget counts ATTEMPTS THAT COULD SEND, not rows examined.
+   *
+   * A skipped row is never mutated — status stays `approved`, `sent_at` stays
+   * null — so it is re-fetched every hour at the same position in a stable
+   * `order("id")`. With `.slice(0, limit)` the worker then scans the same
+   * unsendable rows forever and never reaches a sendable one: outbound stops
+   * dead, with `sent: 0` and no errors, which reads as an idle desk rather than
+   * a wedged one. The `limit * 2` fetch above was written to absorb skips and
+   * the slice threw the headroom away.
+   *
+   * WHATSAPP_OUTBOUND_ENABLED made this live: before the gate, wa-only rows
+   * sent and left the queue.
+   */
+  let attempted = 0;
+  for (const row of rows ?? []) {
+    if (attempted >= limit) break;
     stats.scanned++;
     if (!row.approved_by) {
       // the gate is mandatory: an approved row without a named human never sends
@@ -129,7 +154,23 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
       continue;
     }
     // never double-send: provider id on record means the provider already took it
-    const { data: fresh } = await db.from("outreach_log").select("sent_at, meta").eq("id", row.id).single();
+    const { data: fresh, error: freshErr } = await db
+      .from("outreach_log")
+      .select("sent_at, meta")
+      .eq("id", row.id)
+      .single();
+    /*
+     * THREE guarantees ride on this one read, and its error was discarded:
+     *   1. the never-double-send check — this read IS that mechanism,
+     *   2. the approved draft, without which the generic template goes out,
+     *   3. the merge base, without which the update destroys `meta.draft`.
+     * A transient failure made all three fail open at once, so the row would be
+     * re-sent, with the wrong body, erasing the record of what was approved.
+     */
+    if (freshErr) {
+      stats.errors.push(`${row.id}: pre-send read failed, refusing to send — ${freshErr.message}`);
+      continue;
+    }
     if (fresh?.sent_at || (fresh?.meta as { provider_message_id?: string } | null)?.provider_message_id) {
       stats.already_sent++;
       continue;
@@ -143,9 +184,15 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
     ]);
     const target = resolveTarget(contact, account);
     if (!target) {
+      // Distinguish the deliberate product gate from a missing contact record:
+      // both used to increment one counter, which is what made the wedge above
+      // undiagnosable from the audit log.
+      const waOnly = !contact?.channel_ids?.email?.[0] && Boolean(contact?.channel_ids?.wa?.[0]);
       stats.skipped_no_target++;
+      if (waOnly) stats.skipped_whatsapp_gated = (stats.skipped_whatsapp_gated ?? 0) + 1;
       continue;
     }
+    attempted++;
 
     // the send is what was PROPOSED — the stored draft, never a template
     const draft = (fresh?.meta as { draft?: { subject?: string; text?: string } } | null)?.draft;

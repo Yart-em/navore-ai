@@ -1,4 +1,5 @@
 import { AwsClient } from "aws4fetch";
+import { createHash } from "node:crypto";
 
 /**
  * Cloudflare R2 (S3-compatible) verbatim storage.
@@ -24,12 +25,38 @@ export interface RawStorable {
   raw: unknown;
 }
 
+/**
+ * One path segment, safe to interpolate into a URL.
+ *
+ * `providerEventId` is frequently the sender's own RFC822 Message-ID
+ * (lib/unipile.ts falls back to it), so it is chosen by whoever sent the mail.
+ * The key is concatenated into a URL and parsed by WHATWG rules, which means:
+ *
+ *   - `..` normalises away and ESCAPES THE TENANT PREFIX — one desk's verbatim
+ *     written under another desk's path,
+ *   - `?` and `#` truncate the key, so two different events collapse onto one
+ *     object and one message's verbatim silently overwrites another's while
+ *     both keep separate `messages` rows pointing at it.
+ *
+ * Percent-encoding is not enough: the parser decodes and re-normalises. So the
+ * segment is restricted to characters that cannot mean anything to a path, and
+ * anything else is replaced. Collisions are avoided by appending a short hash of
+ * the ORIGINAL value, so two ids that sanitise alike still get distinct objects.
+ */
+function safeSegment(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9._@+-]/g, "_").replace(/\.\.+/g, "_").slice(0, 120);
+  const digest = createHash("sha256").update(raw).digest("hex").slice(0, 12);
+  return `${cleaned || "unnamed"}.${digest}`;
+}
+
 /** Stores the verbatim event; returns the r2:// reference for messages.raw_ref. */
 export async function putRawObject(tenantScope: string, msg: RawStorable): Promise<string> {
   const accountId = process.env.R2_ACCOUNT_ID as string;
   const bucket = process.env.R2_BUCKET_RAW ?? "raw-messages";
   const month = msg.receivedAt.slice(0, 7); // yyyy-mm
-  const key = `raw/${tenantScope}/${msg.channel}/${month}/${msg.providerEventId}.json`;
+  // Every segment sanitised: tenantScope and channel are ours today, but a key
+  // that is only safe while three separate callers stay well-behaved is not safe.
+  const key = `raw/${safeSegment(tenantScope)}/${safeSegment(msg.channel)}/${month}/${safeSegment(msg.providerEventId)}.json`;
 
   const res = await r2Client().fetch(
     `https://${accountId}.r2.cloudflarestorage.com/${bucket}/${key}`,

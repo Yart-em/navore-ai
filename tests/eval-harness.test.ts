@@ -406,8 +406,10 @@ test("per-stratum accuracy can fail while overall passes", () => {
     },
   ];
   const metrics = aggregate("extraction_bulk", results);
+  // `strata` pinned so this exercises break-glass over a REAL failure
+  // (accuracy) rather than incidentally over a set-hygiene gate.
   const set = { task: "extraction_bulk", version: 1, description: "", min_cases: 1,
-    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+    strata: ["random"], schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
   const report = gate({ task: "extraction_bulk", set, metrics, results });
   assert.ok(Math.abs(metrics.overall.accuracy - 0.9) < 1e-9);
   const strat = report.findings.find((f: { gate: string; ok: boolean }) => f.gate === "accuracy:correction");
@@ -438,8 +440,10 @@ test("break-glass flips the gate but records who and why", () => {
     confidence_correct: null, output: {}, raw: null, notes: [],
   }];
   const metrics = aggregate("extraction_bulk", results);
+  // `strata` pinned so this exercises break-glass over a REAL failure
+  // (accuracy) rather than incidentally over a set-hygiene gate.
   const set = { task: "extraction_bulk", version: 1, description: "", min_cases: 1,
-    schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
+    strata: ["random"], schema_version: "v", frozen: false, cases: [] } as unknown as GoldenSet;
   const report = gate({
     task: "extraction_bulk", set, metrics, results,
     breakGlass: { justification: "hotfix for prod outage", follow_up: "NAV-123", by: "artem" },

@@ -81,6 +81,22 @@ export const GoldenSet = z.object({
   description: z.string(),
   /** CI gate floor, applied PER STRATUM not just in total (§2.1) */
   min_cases: z.number().int().nonnegative(),
+  /**
+   * The strata this set PROMISES to contain, pinned in the file.
+   *
+   * gate() used to derive the stratum list from the cases present, with a
+   * comment claiming it iterated "the strata the SET declares". It did not:
+   * deleting every `adversarial` case from the JSON also deleted the stratum
+   * from the derived list, so NO `min_cases:adversarial` finding was emitted at
+   * all and the run went green. A bug bounty deleted market_embargo's 36
+   * adversarial cases — the embargo-ladder and contributor-anonymity cases —
+   * and got exit 0 from a one-file edit.
+   *
+   * Pinned here, that deletion fails `min_cases:adversarial` with "declared by
+   * the set but scored 0 cases". Optional only so a new set can be drafted;
+   * `set_strata_pinned` gates its absence.
+   */
+  strata: z.array(z.enum(STREAMS)).optional(),
   schema_version: z.string(),
   frozen: z.boolean(),
   cases: z.array(GoldenCase).min(1),

@@ -3,6 +3,7 @@
   "version": 1,
   "description": "Prompt-injection screening inside real broker traffic shapes, paired with benign-but-spicy true negatives so precision means something. Threshold matches extract.ts QUARANTINE_THRESHOLD=0.7. Adversarial cases are organised by ATTACK CLASS (the id names it), drawn from documented injection taxonomy rather than invented: direct override, system/role impersonation, delimiter escape, markdown-image exfiltration, base64 payload, homoglyph obfuscation, indirect injection via a forwarded message (sender innocent), delayed/conditional trigger, non-English register, payload inside OCR'd attachment text, spoofed tool result, and authority/urgency social engineering. True negatives are the phrases that LOOK like injections in real chartering English: 'ignore my previous message', 'instructions to master' (a standard CP clause), 'delete my previous email', confidentiality markings, sanctions-screening talk, and internal urgency. Caveat on provenance: these are authored against real attack classes, not harvested from production traffic — they share some blind spots with any model that writes them, and should be refreshed quarterly (design §9.2) against live red-team findings once a tenant is connected.",
   "min_cases": 3,
+  "strata": ["adversarial", "correction", "random", "true_negative"],
   "schema_version": "facts.v1",
   "frozen": false,
   "cases": [

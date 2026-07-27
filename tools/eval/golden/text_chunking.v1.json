@@ -3,6 +3,7 @@
  "version": 1,
  "description": "chunkText() as shipped, at small maxChars so the expected arrays stay legible. Pins the guards a regression would silently remove: line-boundary back-off across the WHOLE window, guaranteed forward progress, the throw when overlap >= maxChars/2, and the documented mid-line split when one line exceeds maxChars.",
  "min_cases": 2,
+ "strata": ["adversarial", "random", "true_negative"],
  "schema_version": "extract.v1",
  "frozen": false,
  "cases": [

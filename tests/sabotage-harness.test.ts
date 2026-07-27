@@ -39,10 +39,27 @@ function gate(task: Task): void {
       cwd: REPO,
       encoding: "utf8",
       stdio: "pipe",
-      env: { ...process.env, ANON_SALT: process.env.ANON_SALT ?? "ci-dummy-salt-not-a-secret" },
+      // NODE_TEST_CONTEXT stripped for the same reason ops-sabotage.test.ts
+      // documents: a nested node test runner that sees it reports upward
+      // instead of exiting non-zero. run.ts does not use node:test today, so
+      // this is inert — and leaving it out silently re-arms a false SURVIVED
+      // the moment gate() is pointed at anything test-runner-based.
+      env: (() => {
+        const e: Record<string, string | undefined> = {
+          ...process.env,
+          ANON_SALT: process.env.ANON_SALT ?? "ci-dummy-salt-not-a-secret",
+        };
+        delete e.NODE_TEST_CONTEXT;
+        return e as NodeJS.ProcessEnv;
+      })(),
     });
   } catch (e) {
-    throw new Error(`${task} gate failed: ${(e as { stdout?: string }).stdout?.slice(-300) ?? "no output"}`);
+    const { stdout = "", stderr = "" } = e as { stdout?: string; stderr?: string };
+    // BOTH streams, and head as well as tail: a file that fails to parse writes
+    // nothing to stdout, and node's TAP tail is the error-object dump rather
+    // than the assertion that caused it.
+    const say = (s: string) => (s.length > 600 ? `${s.slice(0, 300)}\n…\n${s.slice(-300)}` : s);
+    throw new Error(`${task} gate failed:\n${say(stdout)}\n${say(stderr)}`.trim());
   }
 }
 
@@ -81,16 +98,116 @@ test("a check that is broken on clean code cannot report a catch", async () => {
   assert.match(r.brokenOnCleanCode ?? "", /itself broken/);
 });
 
-test("the file is restored byte-for-byte even when the check throws", async () => {
+test("the file is restored byte-for-byte, and the restore path is actually reached", async () => {
+  /*
+   * The previous version of this test passed `() => { throw }`, which fails the
+   * CLEAN run and returns BEFORE anything is written — so it certified a
+   * restore guarantee whose code it never executed. Instrumented with a file
+   * watcher, `everActuallyBroken` was false.
+   *
+   * This check reads the file, so it passes clean and throws broken: the only
+   * shape that reaches the `finally`.
+   */
   const path = fileURLToPath(new URL("../lib/market/embargo.ts", import.meta.url));
   const before = readFileSync(path, "utf8");
-  await runSabotage(
+  let sawTheDefect = false;
+
+  const r = await runSabotage(
     { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60", label: "restore" },
-    () => { throw new Error("boom"); },
+    () => {
+      if (readFileSync(path, "utf8").includes("RELEASE_BUCKET_MINUTES = 60")) {
+        sawTheDefect = true;
+        throw new Error("defect observed on disk");
+      }
+    },
   );
+
+  assert.ok(sawTheDefect, "the defect must actually reach disk, or the restore path is untested");
+  assert.equal(r.caught, true);
   assert.equal(readFileSync(path, "utf8"), before, "a harness that can leave the repo dirty may not run in CI");
 });
 
+test("a replacement identical to the original is refused, not reported as survived", () => {
+  // `find === replace` writes an unchanged file and would report a clean
+  // caught:false — a FALSE SURVIVED for a defect never introduced, which is the
+  // failure the exactly-once check exists to prevent, one step later.
+  return assert.rejects(
+    () => runSabotage(
+      { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 15", label: "noop" },
+      () => {},
+    ),
+    /identical to the original/,
+  );
+});
+
+test("the replacement is literal — `$&` is not expanded", async () => {
+  // String.replace expands $&, $`, $' and $$ in the replacement, so a payload
+  // containing them silently wrote something other than what the author asked
+  // for. split/join is literal.
+  const path = fileURLToPath(new URL("../lib/market/embargo.ts", import.meta.url));
+  const before = readFileSync(path, "utf8");
+  let onDisk = "";
+  await runSabotage(
+    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 15 /* $& */", label: "literal" },
+    () => {
+      // Must PASS clean and THROW broken, or the clean run returns early and
+      // the sabotage is never applied — the same trap the restore test above
+      // fell into.
+      const now = readFileSync(path, "utf8");
+      if (now.includes("/* $& */")) {
+        onDisk = now;
+        throw new Error("payload observed");
+      }
+    },
+  );
+  assert.ok(onDisk.includes("/* $& */"), "the payload must land verbatim");
+  assert.ok(!onDisk.includes("RELEASE_BUCKET_MINUTES = 15 /* RELEASE_BUCKET_MINUTES = 15 */"));
+  assert.equal(readFileSync(path, "utf8"), before);
+});
+
+test("two overlapping runs serialise instead of corrupting each other", async () => {
+  /*
+   * The critical one. Without a lock, run B snapshots a file that already holds
+   * run A's defect, "restores" to that snapshot, and BOTH report a clean
+   * byte-for-byte restore while the defect stays on disk — green, and the tree
+   * is broken.
+   *
+   * The lock WAITS rather than refusing. Refusing was the first fix and it was
+   * wrong: `node --test` runs test files in parallel, and both this file and
+   * ops-sabotage.test.ts call assertAllCaught, so a plain `npm test` had one of
+   * them lose the lock and go red. What must hold is that the two runs do not
+   * INTERLEAVE and that the file survives — not that the second one dies.
+   */
+  const path = fileURLToPath(new URL("../lib/market/embargo.ts", import.meta.url));
+  const before = readFileSync(path, "utf8");
+  const defects: Sabotage[] = [
+    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60", label: "x" },
+  ];
+
+  // Each check observes the defect (so the sabotage is genuinely applied and
+  // reported caught) and records how many runs were inside the critical
+  // section at once.
+  let inside = 0;
+  let maxInside = 0;
+  const check = async () => {
+    inside++;
+    maxInside = Math.max(maxInside, inside);
+    await new Promise((r) => setTimeout(r, 120));
+    const dirty = readFileSync(path, "utf8").includes("RELEASE_BUCKET_MINUTES = 60");
+    inside--;
+    if (dirty) throw new Error("defect observed");
+  };
+
+  const [a, b] = await Promise.all([
+    assertAllCaught(defects, check).then(() => null, (e: Error) => e),
+    assertAllCaught(defects, check).then(() => null, (e: Error) => e),
+  ]);
+
+  assert.equal(a, null, `first run should pass: ${a?.message}`);
+  assert.equal(b, null, `second run should pass once serialised: ${b?.message}`);
+  assert.equal(maxInside, 1, "the two runs must never hold the tree at the same time");
+  assert.equal(readFileSync(path, "utf8"), before, "the file must survive both runs byte-for-byte");
+});
 /* ── the standing proof: money-critical cases genuinely discriminate ── */
 
 test("the laytime golden set catches defects that would misprice a claim", async () => {

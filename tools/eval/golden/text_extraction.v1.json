@@ -3,6 +3,7 @@
   "version": 1,
   "description": "extractText() as shipped: which payload fields are joined, and stripHtml preserving block tags as LINE STRUCTURE — flattening them merges position-list rows into one mega-line and degrades chunkText to hard cuts.",
   "min_cases": 2,
+  "strata": ["adversarial", "random", "true_negative"],
   "schema_version": "extract.v1",
   "frozen": false,
   "cases": [

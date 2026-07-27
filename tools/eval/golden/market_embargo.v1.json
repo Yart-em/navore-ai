@@ -3,6 +3,7 @@
  "version": 1,
  "description": "Market-Execution-SOW X1/X9 `market-embargo`. Covers the four acceptance criteria verbatim: (a) nothing readable before release_at, (b) the contributor is never recoverable from a released row, (c) one fixture heard by five desks is ONE row with n=5, (d) a subs failure propagates. PROVENANCE: expectations are derived from the SOW's own ladder table and from the cited line of lib/market/*, never recorded from a run — 08:00 + 12h is 20:00 because the table says 12 hours. LIMIT: this scores the pure decisions (embargo arithmetic, the contributor-field guard, the identity keys, the subs transition). It does NOT exercise the release worker's DB pass or RLS, so a green run does not prove an unreleased row is unreadable THROUGH POSTGREST — that belongs in an RLS test.",
  "min_cases": 3,
+ "strata": ["adversarial", "random", "true_negative"],
  "schema_version": "market.v1",
  "frozen": false,
  "cases": [

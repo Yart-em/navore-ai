@@ -3,6 +3,7 @@
   "version": 1,
   "description": "Facet corroboration via noisyOr (resolve.ts:331): rows collapse by root signature FIRST, then combine weighted by source tier {0:0.4, 1:1.0, 2:0.7}, base_confidence defaulting to 0.5. Adversarial cases pin the clamping of out-of-range confidences.",
   "min_cases": 3,
+  "strata": ["adversarial", "correction", "random", "true_negative"],
   "schema_version": "resolve.v1",
   "frozen": false,
   "cases": [

@@ -3,6 +3,7 @@
  "version": 1,
  "description": "SOW X4/X9 `signals-weighting`. The five pure cores behind the timing verdict: timeDecayWeight (X4.1), weightedMomentum, computeNegoLead (X4.2), pressureRatio (X4.3), assembleVerdict (X4.4). PROVENANCE: every expected value here is derived from the rule \u2014 a half-life halves, 2*ln(2) is 1.386, a strictly-greater threshold is flat at the boundary \u2014 not recorded from a run. The one arithmetic case (sw-rnd-08) uses an enormous half-life so the weighting collapses to OLS and the answer is hand-checkable. That is deliberate: a set recorded from the implementation cannot tell you the implementation is wrong. LIMIT: no `correction` stream \u2014 no production traffic has been adjudicated yet, so this measures the rules as specified, not the rules as the market disagrees with them.",
  "min_cases": 3,
+ "strata": ["adversarial", "random", "true_negative"],
  "schema_version": "signals.v1",
  "frozen": false,
  "cases": [
@@ -938,6 +939,32 @@
    },
    "tenant_id": null,
    "note": "verdict.ts:131 clamps the pressure term at 0.25, so zero cargoes contributes 2*ln(0.25) = -2.77 rather than -Infinity: zero cargoes IS evidence, clamped rather than dropped. Paired with momentum +5 the score is +2.23 and the verdict is RISING. Without the clamp it would be -Infinity and FALLING, so this case distinguishes the two \u2014 direction alone could not, because a clamped and an unclamped zero both read 'falling' on their own. That is why the first version of this case, which asserted falling, proved nothing."
+  },
+  {
+   "id": "sw-adv-22-zero-pressure-alone-is-still-evidence",
+   "task": "signals_weighting",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-26T12:00:00.000Z\",\"fn\":\"assembleVerdict\",\"input\":{\"cell_id\":\"c1\",\"level\":{\"value\":30,\"sigma\":1,\"basis\":\"cell\",\"note\":\"\"},\"momentum\":null,\"nego_lead\":null,\"pressure\":{\"ratio\":0,\"cargoes\":0,\"tonnage\":5,\"note\":\"\"},\"event_risk\":null,\"hit_rate\":null}}",
+   "expected": {
+    "direction": "falling"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "direction"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "PRESSURE ONLY, ratio 0. sw-adv-21 pins one half of the clamp rule and its own note claims both: it catches clamp -> -Infinity (Math.max(ratio,0.25) -> ratio), because ln(0) is -Infinity and the direction flips. It does NOT catch clamp -> DROP (`if (ratio != null && ratio > 0)`), because sw-adv-21 also supplies momentum +5, so discarding the pressure term still scores 5 -> 'rising' and the case passes. The set had exactly one pressure-only case (sw-adv-11, ratio 2) and none with ratio 0 alone. Here every other slot is null, so the pressure term is the ONLY term: clamped, score = 2*ln(0.25) = -2.77 < -1.5 -> 'falling'; dropped, terms === 0 -> 'flat' and the stance becomes 'no timing edge - below the evidence floor'. That is precisely the state the clamp exists to prevent: a cell whose only signal is zero cargoes reads as no-signal instead of softening."
   },
   {
    "id": "sw-adv-22-score-is-a-sum-not-first-wins",

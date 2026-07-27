@@ -8,6 +8,7 @@ import {
   buildAccountRow,
   consumeConnectNonce,
   decideBind,
+  mergeIdentity,
   fetchUnipileAccount,
   isSuccess,
   parseNotify,
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
   }
 
   // WHAT: does Unipile actually know this account, under our API key?
-  let account: { id: string; type: string | null } | null;
+  let account: Awaited<ReturnType<typeof fetchUnipileAccount>>;
   try {
     account = await fetchUnipileAccount(notify.accountId);
     if (!account) {
@@ -120,7 +121,7 @@ export async function POST(req: NextRequest) {
     // most need to see is the one with somebody else's row.
     const { data: existing, error: readErr } = await db
       .from("channel_accounts")
-      .select("id, tenant_id, status")
+      .select("id, tenant_id, status, identity")
       .eq("provider", "unipile")
       .eq("provider_account_id", notify.accountId)
       .maybeSingle();
@@ -135,7 +136,7 @@ export async function POST(req: NextRequest) {
     if (decision.action === "insert") {
       const { error } = await db
         .from("channel_accounts")
-        .insert(buildAccountRow(tenantId, provider, notify.accountId));
+        .insert(buildAccountRow(tenantId, provider, notify.accountId, account));
       if (error && error.code !== "23505") throw new Error(error.message);
       if (error) {
         // Lost an insert race. The winner may be ANOTHER tenant, so re-read and
@@ -148,7 +149,7 @@ export async function POST(req: NextRequest) {
           // returning `connected: true` here would report a row that is not there.
           const retry = await db
             .from("channel_accounts")
-            .insert(buildAccountRow(tenantId, provider, notify.accountId));
+            .insert(buildAccountRow(tenantId, provider, notify.accountId, account));
           if (retry.error) throw new Error(retry.error.message);
         }
       }
@@ -162,7 +163,14 @@ export async function POST(req: NextRequest) {
           // Rows created before `identity` was written, and rows whose sign-in
           // we now know, get it backfilled — the connection page reads it to
           // tell Gmail from Outlook.
-          identity: buildAccountRow(tenantId, provider, notify.accountId).identity,
+          // MERGED, not replaced. Overwriting the column would wipe the
+          // own-origin addresses on every reconnect and silently re-open the
+          // echo chamber — harmless only while nothing populated them.
+          identity: mergeIdentity(existing.identity, {
+            hosted_provider: provider,
+            emails: account.emails,
+            handles: account.handles,
+          }),
         })
         .eq("id", existing.id)
         .eq("tenant_id", tenantId) // belt and braces: the id came from a global read

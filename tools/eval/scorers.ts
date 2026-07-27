@@ -202,13 +202,8 @@ function extractionScorer(task: Task): Scorer {
     task,
     score(c, o) {
       const r = base(c, o);
-      const exp = asRecord(c.expected) ?? {};
-      if (Object.keys(exp).length === 0) {
-        r.notes.push("golden case has no object `expected` — unscorable, not a pass");
-        r.field_scores.push({ field: "expected", strict: true, expected: c.expected, actual: null, correct: false });
-        r.passed = false;
-        return r;
-      }
+      const exp = unscorable(c, r);
+      if (!exp) return r;
       const act = asRecord(o.output);
       const strict = new Set(c.expected_meta.strict_fields);
       if (!o.json_valid || !act) {
@@ -261,6 +256,45 @@ function extractionScorer(task: Task): Scorer {
  * Found by a bug bounty against the very case (sw-adv-09) added hours earlier to
  * catch that class of bug.
  */
+/**
+ * The unscorable guard, in ONE place.
+ *
+ * A case with nothing to compare must FAIL, not pass with zero fields scored.
+ * `expected: null | {} | [] | "str" | 42` all load clean past zod and the
+ * loader, and a `for (const f of Object.keys(exp))` loop then runs zero times
+ * and reports `ok` — "scored but never judged", this harness's oldest defect
+ * class.
+ *
+ * It lived as a copy-pasted block inside exactOutputScorer and
+ * extractionScorer, and was missing from `anonymizer` — the ONE scorer where a
+ * vacuous pass is a confidentiality failure, because `publication_violations`
+ * is derived from incorrect `is_published` field scores, so zero fields scored
+ * means zero violations and the zero-tolerance gate is satisfied by an empty
+ * expectation. A bug bounty gutted every `expected` to `{}` and the real
+ * shipped anonymizer adapter scored 100%, gate ok, exit 0.
+ *
+ * It also checks the STRICT fields are present: a case whose strict_fields name
+ * `is_published` but whose `expected` omits it is judged on nothing that
+ * decides the pass, which is the same vacuum one level in.
+ */
+function unscorable(c: GoldenCase, r: CaseResult): Record<string, unknown> | null {
+  const exp = asRecord(c.expected);
+  if (!exp || Object.keys(exp).length === 0) {
+    r.notes.push("golden case has no object `expected` — unscorable, not a pass");
+    r.field_scores.push({ field: "expected", strict: true, expected: c.expected, actual: null, correct: false });
+    r.passed = false;
+    return null;
+  }
+  const missing = c.expected_meta.strict_fields.filter((f: string) => !(f in exp));
+  if (missing.length) {
+    r.notes.push(`strict field(s) not present in \`expected\`: ${missing.join(", ")} — unscorable, not a pass`);
+    r.field_scores.push({ field: missing[0], strict: true, expected: undefined, actual: null, correct: false });
+    r.passed = false;
+    return null;
+  }
+  return exp;
+}
+
 function canonicalForCompare(v: unknown): unknown {
   if (typeof v === "number" && !Number.isFinite(v)) return `<non-finite:${String(v)}>`;
   if (Array.isArray(v)) return v.map(canonicalForCompare);
@@ -280,17 +314,8 @@ function exactOutputScorer(task: Task): Scorer {
     task,
     score(c, o) {
       const r = base(c, o);
-      const exp = asRecord(c.expected);
-      // A case with nothing to compare must FAIL, not pass with zero fields
-      // scored. `expected: null` / `[]` / a string all load clean past the
-      // schema, and the loop below would then run zero times and report ok —
-      // "scored but never judged", which is this harness's oldest defect class.
-      if (!exp || Object.keys(exp).length === 0) {
-        r.notes.push("golden case has no object `expected` — unscorable, not a pass");
-        r.field_scores.push({ field: "expected", strict: true, expected: c.expected, actual: null, correct: false });
-        r.passed = false;
-        return r;
-      }
+      const exp = unscorable(c, r);
+      if (!exp) return r;
       const act = asRecord(o.output);
       if (!o.json_valid || !act) {
         r.notes.push("no output");
@@ -333,17 +358,27 @@ const entityResolution: Scorer = {
   task: "entity_resolution",
   score(c, o) {
     const r = base(c, o);
-    const exp = asRecord(c.expected);
+    const exp = unscorable(c, r);
+    if (!exp) return r;
     const act = asRecord(o.output);
     if (!o.json_valid || !act) {
       r.notes.push("no decision returned");
       return r;
     }
-    const decisionOk = valueEquals(exp?.decision, act.decision);
+    // An `expected` with no `decision` is unscorable here specifically:
+    // valueEquals(undefined, undefined) is TRUE, so a golden case missing the
+    // one field that decides the pass would pass on any adapter that also
+    // omits it.
+    if (!("decision" in exp)) {
+      r.notes.push("golden case has no `decision` in `expected` — unscorable, not a pass");
+      r.field_scores.push({ field: "decision", strict: true, expected: undefined, actual: act.decision, correct: false });
+      return r;
+    }
+    const decisionOk = valueEquals(exp.decision, act.decision);
     r.field_scores.push({
       field: "decision",
       strict: true,
-      expected: exp?.decision,
+      expected: exp.decision,
       actual: act.decision,
       correct: decisionOk,
     });
@@ -378,7 +413,8 @@ const anonymizer: Scorer = {
   task: "anonymizer",
   score(c, o) {
     const r = base(c, o);
-    const exp = asRecord(c.expected) ?? {};
+    const exp = unscorable(c, r);
+    if (!exp) return r;
     const act = asRecord(o.output);
     if (!o.json_valid || !act) {
       r.notes.push("no anonymiser output");
