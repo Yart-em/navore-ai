@@ -16,6 +16,20 @@ export const MARKET_TERMS_SUMMARY =
   "What any desk hears, every desk sees — vessel and cargo identity intact, on a published embargo ladder. " +
   "The only thing the market never learns is which firm told it.";
 
+/**
+ * Which headings describe what a firm GIVES UP, and so must carry the caution
+ * colour rather than the same grey as the benefits.
+ *
+ * It lives HERE, next to the text it classifies, because it had two homes: one
+ * in `MarketTermsGate.tsx` and a hand-copied twin in `tests/market-terms.test.ts`
+ * under a comment reading "kept in step with". They drifted the moment a
+ * heading was renamed — the component was updated, the test's copy was not, and
+ * the test went on asserting against a pattern the product no longer used. A
+ * convention is not an enforcement; this is the same seam that produced the
+ * duplicated seat vocabulary.
+ */
+export const CAUTION_HEADING = /risk|contribute|headline terms/i;
+
 export interface TermsSection {
   heading: string;
   body: string[];

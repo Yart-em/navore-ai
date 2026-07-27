@@ -3,12 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
 import { Icon } from "@/components/Icon";
-import { MARKET_TERMS, MARKET_TERMS_VERSION } from "@/lib/market/terms";
+import { MARKET_TERMS, MARKET_TERMS_VERSION, CAUTION_HEADING } from "@/lib/market/terms";
 
 type TermsSection = (typeof MARKET_TERMS)[number];
 
 /** Exported so the test can assert it still matches something. */
-export const CAUTION_HEADING = /risk|contribute/i;
+/**
+ * Re-exported for callers that already import from this component. The pattern
+ * itself lives in `lib/market/terms.ts`, next to the text it classifies —
+ * there were two hand-synced copies of it, and they drifted.
+ */
+export { CAUTION_HEADING } from "@/lib/market/terms";
 
 /**
  * X8.1 — the participation agreement, as a gate.

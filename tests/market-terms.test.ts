@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MARKET_TERMS, MARKET_TERMS_VERSION, MARKET_TERMS_SUMMARY } from "../lib/market/terms";
+import { MARKET_TERMS, MARKET_TERMS_VERSION, MARKET_TERMS_SUMMARY, CAUTION_HEADING} from "../lib/market/terms";
 
 /**
  * X8.1 says the participation agreement is "a signup gate, not a buried
@@ -12,16 +12,42 @@ import { MARKET_TERMS, MARKET_TERMS_VERSION, MARKET_TERMS_SUMMARY } from "../lib
  * the wording and the gate that renders it.
  */
 
-/** Kept in step with `CAUTION_HEADING` in components/MarketTermsGate.tsx. */
-const CAUTION_HEADING = /risk|contribute/i;
+/*
+ * IMPORTED, not re-typed. This file used to declare its own copy under a
+ * comment saying "kept in step with components/MarketTermsGate.tsx" — and it
+ * was not in step: a heading was renamed, the component's pattern was updated,
+ * and this copy went on asserting against a pattern the product no longer
+ * used. The test agreed with itself while disagreeing with the screen.
+ */
 
 test("the agreement still says what a firm gives up, and it is styled as such", () => {
   // The gate colours a section by matching its heading. Rename a heading and
   // the risk disclosure silently renders in the same grey as the benefits —
   // exactly the "buried clause" X8.1 forbids, and invisible to tsc.
   const flagged = MARKET_TERMS.filter((s) => CAUTION_HEADING.test(s.heading));
+  /*
+   * BY SECTION, not by count.
+   *
+   * This used to assert `flagged.length >= 2`, which the "contribute" and
+   * "risk" sections satisfied between them — so the headline-terms section,
+   * which discloses that an unmarked party name can reach the shared plane,
+   * rendered in the same grey as the benefits and the count never dropped
+   * below two. A threshold cannot tell you WHICH disclosure went unstyled.
+   *
+   * Each entry below is a thing a firm gives up. If a heading is renamed, fix
+   * the pattern — do not delete the entry.
+   */
+  for (const owed of [/contribute/i, /risk/i, /headline terms/i]) {
+    const section = MARKET_TERMS.find((s) => owed.test(s.heading));
+    assert.ok(section, `no section matches ${owed} — was it renamed or removed?`);
+    assert.ok(
+      CAUTION_HEADING.test(section.heading),
+      `"${section.heading}" describes what a firm gives up but renders in the same grey as the benefits — ` +
+      `add it to CAUTION_HEADING in lib/market/terms.ts`,
+    );
+  }
   assert.ok(
-    flagged.length >= 2,
+    flagged.length >= 3,
     `Only ${flagged.length} section heading(s) match the caution pattern ${CAUTION_HEADING}. ` +
     `Either a heading was renamed (update the pattern in BOTH this file and ` +
     `components/MarketTermsGate.tsx) or a section was dropped. Headings now: ` +
