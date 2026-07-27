@@ -482,7 +482,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "The round-1 HIGH, which this set could not see: reverting the rule to a plain `Date.parse` on both sides left all 15 cases green, under TZ=UTC and TZ=Pacific/Kiritimati alike. Every case here used offset-bearing times on BOTH sides, so the zone-less branch was never entered. SoF times are zone-less by nature — they are printed 'as stated' — and `Date.parse('2026-05-01T08:10:00')` is SERVER-LOCAL, so a mixed pair compared an instant against a local reading and the same OCR output flipped between confirmed and conflict by deployment machine or DST calendar. Ten minutes apart on the wall clock is inside tolerance, so this must CONFIRM. Under the defect it is 4h10m apart and becomes a conflict — a berthing time routed to human review because of where the server is."
+   "note": "The round-1 HIGH, which this set could not see: reverting the rule to a plain `Date.parse` on both sides left all 15 cases green, under TZ=UTC and TZ=Pacific/Kiritimati alike. Every case here used offset-bearing times on BOTH sides, so the zone-less branch was never entered. SoF times are zone-less by nature — they are printed 'as stated' — and `Date.parse('2026-05-01T08:10:00')` is SERVER-LOCAL, so a mixed pair compared an instant against a local reading and the same OCR output flipped between confirmed and conflict by deployment machine or DST calendar. Ten minutes apart on the wall clock is inside tolerance, so this must CONFIRM. Under the defect the gap becomes |hostOffset - 4h10m|, so it is caught on most hosts but NOT on one in UTC+3:10..+5:10 — which includes Asia/Dubai, the zone this case was authored in, where the whole set stayed 17/17 green with the defect applied. NO single mixed pair can be host-independent: the gap moves linearly with the host offset across a 26-hour range, so it crosses the 1-hour tolerance somewhere. sr-adv-14 carries a far-separated offset whose blind window is disjoint from this one; the PAIR is what covers every host, and neither case may be deleted without the other losing its guarantee."
   },
   {
    "id": "sr-adv-13-two-explicit-offsets-pair-on-the-instant",
@@ -511,6 +511,34 @@
    },
    "tenant_id": null,
    "note": "The other half, and the positive control for sr-adv-12: when BOTH sides carry an explicit offset the comparison must be on true instants, not wall clock. Otherwise 'compare on the wall clock' — the fix for sr-adv-12 — becomes its own bug. Both of these are 04:00Z, ten hours apart on the wall clock: a Singapore agent and a Houston agent typing the same moment in their own local time, which is exactly what two OCR reads of two agents' SoFs look like. Instants: one berthing, confirmed. Wall clock: ten hours apart, a conflict, and a laytime clock sent to human review over a timezone."
+  },
+  {
+   "id": "sr-adv-14-a-zone-less-print-pairs-on-the-wall-clock-western-offset",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00-07:00\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:10:00\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "sr-adv-12's WESTERN twin, and the reason that one is not enough on its own. Same shape — one explicit offset, one as-printed, ten minutes apart on the wall clock, so it must CONFIRM — but the explicit side is -07:00 instead of +04:00. Under the server-local defect the gap here is |hostOffset + 6h50m|, blind only on a host in UTC-7:50..-5:50, while sr-adv-12 is blind only on UTC+3:10..+5:10. The two windows are disjoint, so no host on earth hides the defect from both. This is a PAIR: deleting either leaves a band of timezones — including the one this repo is developed in — where a host-dependence bug ships green."
   }
  ]
 }

@@ -1198,7 +1198,7 @@ test("golden sets cannot shrink silently — per-stratum coverage ratchet", () =
    */
   const FLOORS: Record<string, Record<string, number>> = {
     anonymizer: { random: 3, correction: 3, true_negative: 3, adversarial: 4 },
-    cargo_funnel: { random: 3, true_negative: 3, adversarial: 12 },
+    cargo_funnel: { random: 3, true_negative: 3, adversarial: 14 },
     entity_resolution: { random: 3, correction: 3, true_negative: 3, adversarial: 3 },
     extraction_bulk: { random: 3, correction: 3, true_negative: 5, adversarial: 7 },
     fact_corroboration: { random: 3, correction: 3, true_negative: 3, adversarial: 3 },
@@ -1208,7 +1208,7 @@ test("golden sets cannot shrink silently — per-stratum coverage ratchet", () =
     laytime_tz: { random: 13, adversarial: 12, true_negative: 4 },
     market_embargo: { random: 12, adversarial: 38, true_negative: 5 },
     signals_weighting: { random: 14, adversarial: 16, true_negative: 6 },
-    sof_reconcile: { random: 3, adversarial: 11, true_negative: 3 },
+    sof_reconcile: { random: 3, adversarial: 12, true_negative: 3 },
     text_chunking: { random: 3, adversarial: 3, true_negative: 2 },
     text_extraction: { random: 3, adversarial: 3, true_negative: 2 },
     triage: { random: 6, correction: 3, true_negative: 6, adversarial: 6 },

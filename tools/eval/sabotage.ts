@@ -12,21 +12,74 @@
  */
 import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync, writeSync, statSync, rmSync, renameSync, linkSync } from "fs";
 import { fileURLToPath } from "url";
+import { realpathSync, accessSync, constants as fsConstants } from "fs";
+import { tmpdir } from "os";
+import { dirname, resolve } from "path";
 
 // fileURLToPath, never .pathname: this repo lives under a directory with a
 // space in it, and a URL pathname keeps the %20.
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 /*
- * Overridable so a test can use its OWN lock path. Without that, the test that
- * proves an unlocked process cannot delete a live holder's lock had to plant a
- * lock at the shared path — which every concurrently-running sabotage test then
- * correctly stole (its owner pid is dead by construction), making the test flaky
- * under `npm test` while passing standalone.
+ * Overridable so a test can use its OWN lock path — but ONLY under the OS temp
+ * directory.
  *
- * Not a production knob: nothing sets it outside tests, and the default is the
- * one real path.
+ * Unrestricted, this was a way to defeat machine-wide exclusion over a tree
+ * four sessions share: one process with the var and one without sit in the
+ * critical section simultaneously, each rewriting files under lib/, which is
+ * exactly the "run B snapshots run A's defect and restores TO it" corruption
+ * this lock exists to prevent. "Nothing sets it outside tests" was a statement
+ * about today's callers, not an enforced property — the var reaches here from
+ * any parent env, .env, or CI job config.
+ *
+ * Confining it to tmpdir means a stray or inherited value pointing anywhere
+ * real is IGNORED rather than obeyed, and the real lock still applies. The
+ * residual — two runs that both deliberately override to the same tmp path —
+ * is the test, and it does not mutate the tree.
  */
-const LOCK = process.env.SABOTAGE_LOCK ?? `${REPO}tools/eval/.sabotage.lock`;
+function resolveLockPath(): string {
+  const fallback = `${REPO}tools/eval/.sabotage.lock`;
+  const override = process.env.SABOTAGE_LOCK;
+  if (!override) return fallback;
+  /*
+   * realpath BOTH sides. On macOS `tmpdir()` is /var/folders/... while its real
+   * path is /private/var/folders/..., so comparing a resolved override against
+   * a realpath'd tmpdir rejected every legitimate temp path — which would have
+   * made the one test that uses this override pass VACUOUSLY, falling back to
+   * the repo lock while asserting about a file nothing touches.
+   *
+   * The directory is realpath'd rather than the file, because the lock itself
+   * does not exist yet.
+   */
+  const tmp = realpathSync(tmpdir());
+  const abs = resolve(override);
+  let realDir: string;
+  try {
+    realDir = realpathSync(dirname(abs));
+  } catch {
+    throw new Error(`SABOTAGE_LOCK=${override}: ${dirname(abs)} does not exist, so the lock could never be taken.`);
+  }
+  if (realDir !== tmp && !realDir.startsWith(`${tmp}/`)) {
+    console.error(
+      `  sabotage: ignoring SABOTAGE_LOCK=${override} — only paths under ${tmp} are honoured. ` +
+        "Pointing the lock elsewhere would let two runs mutate this shared tree at once.",
+    );
+    return fallback;
+  }
+  /*
+   * Validate the directory NOW. A non-existent or unwritable parent made
+   * `writeFileSync(tmp)` throw, the outer catch read LOCK, got ENOENT, and
+   * `continue`d past both the timeout check and the sleep — an unbounded
+   * 100%-CPU spin with no output. Measured at 85% of a core, still running
+   * after a minute.
+   */
+  try {
+    accessSync(realDir, fsConstants.W_OK);
+  } catch {
+    throw new Error(`SABOTAGE_LOCK=${override}: ${realDir} is not writable, so the lock could never be taken.`);
+  }
+  return abs;
+}
+const LOCK = resolveLockPath();
 
 export interface Sabotage {
   /** Repo-relative source file, e.g. "lib/engine/laytime/engine.ts". */
@@ -308,7 +361,23 @@ async function acquireLock(): Promise<void> {
         contents = readFileSync(LOCK, "utf8");
         age = Date.now() - statSync(LOCK).mtimeMs;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // released; retry at once
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+          /*
+           * Normally "released between the open and the read" — retry at once.
+           * But if OUR create is what keeps failing (an unwritable directory),
+           * this branch is reached every iteration and used to `continue` past
+           * both the timeout check and the sleep: an unbounded 100%-CPU spin
+           * with no output. The timeout still applies here.
+           */
+          if (Date.now() - started > LOCK_WAIT_MS) {
+            throw new Error(
+              `timed out after ${Math.round(LOCK_WAIT_MS / 60_000)} min trying to create ${LOCK}. ` +
+                "The lock keeps vanishing between create and read, which usually means its " +
+                "directory is not writable.",
+            );
+          }
+          continue;
+        }
         /*
          * EACCES / EPERM / EIO / EISDIR are PERMANENT. `continue` skipped both
          * the timeout check and the sleep, so an unreadable lock — e.g. one

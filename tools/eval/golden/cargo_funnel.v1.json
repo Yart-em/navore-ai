@@ -510,12 +510,16 @@
     "survivors_n": 1,
     "rate_bases": [
      "indicated"
+    ],
+    "tce_usd_day": [
+     27616
     ]
    },
    "expected_meta": {
     "strict_fields": [
      "rate_bases",
      "survivors_n",
+     "tce_usd_day",
      "threw"
     ],
     "banned_substrings": []
@@ -529,7 +533,7 @@
     "iaa_adjudicated": null
    },
    "tenant_id": null,
-   "note": "The positive control for cf-adv-09 and cf-adv-10. Without it, `return null` for every indicated rate — refusing to price anything ever — passes both of those, and the funnel silently stops using indicated rates at all. A USD lumpsum IS freight money: 1,350,000 / 45,000 mt = $30/mt, so this stem must come back `indicated`, not `none`."
+   "note": "The positive control for cf-adv-09 and cf-adv-10. Without it, `return null` for every indicated rate — refusing to price anything ever — passes both of those, and the funnel silently stops using indicated rates at all. A USD lumpsum IS freight money: 1,350,000 / 45,000 mt = $30/mt, so this stem must come back `indicated`, not `none`. And the NUMBER is pinned, not just the basis: `rate_bases: [\"indicated\"]` says a rate was accepted and nothing about its magnitude, so deleting the division shipped green from the very case written to control for mis-scaling — a $1,350,000/mt rate and a TCE of $1,995,894,228/day at the top of the board. 27616 is the same TCE the direct $30/mt case produces, which is the conversion checked against an independent path rather than against itself."
   },
   {
    "id": "cf-adv-12-a-zero-indicated-rate-does-not-block-the-cell-level",
@@ -562,6 +566,85 @@
    },
    "tenant_id": null,
    "note": "A non-positive indicated rate means 'none heard', never 'the price is zero'. Treated as a price it is falsy-but-present, so it both fails to price the stem AND suppresses the pooled cell level behind it — the stem lands unpriced and ranked last while a perfectly good lane level sat unused. Expected `cell`: the fallback must engage. Distinguishes all three bases in one case, since `none` is the bug and `indicated` would mean zero was taken as a price."
+  },
+  {
+   "id": "cf-adv-13-a-guaranteed-loss-ranks-below-an-unpriced-stem",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-01\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"loss-maker\",\"indicated_rate\":{\"value\":1,\"unit\":\"usd_per_mt\",\"currency\":\"USD\"}},{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"unpriced\",\"indicated_rate\":{\"value\":15000,\"unit\":\"usd_per_day\",\"currency\":\"USD\"}}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 2,
+    "ranked_keys": [
+     "unpriced",
+     "loss-maker"
+    ],
+    "rate_bases": [
+     "none",
+     "indicated"
+    ],
+    "tce_usd_day": [
+     null,
+     -15259
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "ranked_keys",
+     "rate_bases",
+     "survivors_n",
+     "tce_usd_day",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "A stem that is KNOWN to lose money must rank below one whose economics are merely unknown — losing $15,259/day is worse news than 'no rate heard', and a board that sorts on TCE alone puts the known loss above the unknown because -15,259 beats null in a naive comparator. Collapsing the loss-making tier back into the normal one left all 18 cases green: the counts do not move, only the order does. The two stems sit in DIFFERENT tiers here deliberately — within a tier the tie-break reads `confidence`, which no case in this set supplies, so `undefined - undefined` is NaN and V8 falls back to input order. Never pin ranked_keys for two same-tier stems; that would pin an order no comparator decided."
+  },
+  {
+   "id": "cf-adv-14-an-absent-currency-defaults-to-usd",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-01\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"no-ccy\",\"indicated_rate\":{\"value\":30,\"unit\":\"usd_per_mt\",\"currency\":null}}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "rate_bases": [
+     "indicated"
+    ],
+    "tce_usd_day": [
+     27616
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rate_bases",
+     "survivors_n",
+     "tce_usd_day",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "`ccy = ir.currency ?? \"USD\"` — dropping the default unprices every stem whose extraction did not print a currency, which is most of them: a broker's telex says '30 fio', not '30 USD/mt'. That failure is silent and total, and the set could not see it — cf-adv-10 pins the EUR case, so a currency check that is too STRICT passes it happily. This is the counterweight: absent means USD, and the stem prices at the same 27616 as the explicit-USD path."
   }
  ]
 }

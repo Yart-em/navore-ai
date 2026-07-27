@@ -736,6 +736,18 @@ export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
        */
       rate_bases: (rows.survivors ?? []).map((s) => s.rate_basis ?? null),
       ranked_keys: (rows.survivors ?? []).map((s) => s.stem_key ?? null),
+      /*
+       * The NUMBER, not just the basis. Pinning `rate_bases: ["indicated"]`
+       * says a rate was accepted; it says nothing about its magnitude — so
+       * deleting the lumpsum division (`ir.value / stem.qty_mt`) still shipped
+       * green from the very case written to control for mis-scaling. Measured
+       * under that defect: a $1,350,000/mt freight rate and a TCE of
+       * $1,995,894,228/day, at the top of the board.
+       *
+       * TCE is the money the broker actually reads, and it moves with any
+       * mis-scaling of the rate that feeds it.
+       */
+      tce_usd_day: (rows.survivors ?? []).map((s) => s.tce_usd_day ?? null),
     },
     json_valid: true,
     model_id: "cargo-funnel-reference",
