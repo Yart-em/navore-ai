@@ -86,9 +86,36 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     ) : null;
   }
 
-  const toggle = (s: Seat) =>
-    setPicked((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]));
+  return (
+    <OnboardingScreen
+      state={state}
+      picked={picked}
+      busy={busy}
+      error={error}
+      onToggle={(s) => setPicked((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]))}
+      onSave={(seats) => void save(seats)}
+    />
+  );
+}
 
+/**
+ * The screen, as a pure function of its state — split for the same reason as
+ * `UpdateCard`, `NegotiationResult`, `PrecisionPanel`, `RevisionList` and
+ * `OpsPayload`: `api()` throws 401 before it fetches, so a container can only
+ * ever be rendered in its error state for a visual check, and every state worth
+ * looking at is a different one.
+ */
+export function OnboardingScreen({
+  state, picked, busy, error, onToggle, onSave,
+}: {
+  state: OnboardingState;
+  picked: Seat[];
+  busy: boolean;
+  error: string | null;
+  onToggle: (s: Seat) => void;
+  onSave: (seats: Seat[]) => void;
+}) {
+  const toggle = onToggle;
   const opens = [...new Set(picked.flatMap((s) => SEAT_MEANING[s].opens))];
 
   return (
@@ -173,14 +200,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           <button
             className="btn ghost"
             disabled={busy || picked.length === 0 || !state.known}
-            onClick={() => void save(picked)}
+            onClick={() => onSave(picked)}
           >
             {busy ? "Saving…" : "Continue"}
           </button>
           {/* Skipping is allowed and RECORDED. An empty array with onboarded_at
               set is "asked and declined", which we must not mistake for "never
               asked" and prompt again forever. */}
-          <button className="btn quiet" disabled={busy} onClick={() => void save([])}>
+          <button className="btn quiet" disabled={busy} onClick={() => onSave([])}>
             Skip — I&apos;ll set this later
           </button>
         </div>
