@@ -19,23 +19,26 @@ export const MODELS = {
   triage: process.env.MODEL_TRIAGE ?? "google/gemini-2.5-flash-lite",
   extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-chat-v3.1",
   /*
-   * `kimi-k2` (undated) supports NEITHER `response_format` NOR
-   * `structured_outputs` — checked against the live model list, which is what
-   * the note above says to do and what nobody had done. Every call through
-   * `chatJson` demands a JSON schema, so this default could never work: the
-   * chat reply, seat inference and the copilot were all routed to a model
-   * physically incapable of the only request shape this client makes.
+   * VERIFY EVERY ID AGAINST THE LIVE MODEL LIST BEFORE CHANGING IT.
    *
-   * It failed as a 400 from whichever provider routing happened to pick, which
-   * reads as a provider problem, and once `require_parameters` was added it
-   * failed as a 404 — "no endpoints found" — which is the honest version of the
-   * same fact.
+   * The note above is not decoration. The default here was `moonshotai/kimi-k2`
+   * (undated), which supports NEITHER `response_format` NOR
+   * `structured_outputs` — and every call through `chatJson` demands a JSON
+   * schema, so chat reply, seat inference and the copilot were pointed at a
+   * model physically incapable of the only request shape this client makes. It
+   * surfaced as a 400 from whichever provider routing happened to pick, which
+   * reads as a provider fault rather than a model one.
    *
-   * `-0905` is the same family, dated, and supports both. Same 262k context,
-   * same $0.60/$2.50. Pinning the date also stops an undated alias changing
-   * capabilities under us again.
+   * `tests/openrouter.test.ts` now performs that check against the live list
+   * whenever OPENROUTER_API_KEY is present, so the next wrong id fails a test
+   * rather than a chat turn.
+   *
+   * kimi-k3: 1M context, structured outputs, $3.00/$15.00 — roughly 5x k2-0905
+   * on input and 6x on output, and this runs on EVERY desk turn plus seat
+   * inference. That is a deliberate quality-for-cost trade, not an oversight;
+   * `MODEL_BACKBONE` moves it back without a deploy if the bill argues.
    */
-  backbone: process.env.MODEL_BACKBONE ?? "moonshotai/kimi-k2-0905",
+  backbone: process.env.MODEL_BACKBONE ?? "moonshotai/kimi-k3",
 } as const;
 
 const CALL_TIMEOUT_MS = 20_000;

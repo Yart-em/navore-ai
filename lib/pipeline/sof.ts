@@ -17,6 +17,23 @@ import type { SoFEvent } from "@/lib/engine/laytime";
  * claim must be able to point at the pixels.
  */
 
+/**
+ * The two OCR readers, EXPORTED so nothing has to keep a second copy.
+ *
+ * `tests/openrouter.test.ts` verifies these against OpenRouter's live
+ * catalogue — image input, structured outputs, and two DIFFERENT vendors. It
+ * previously restated the defaults inline, so mutating them here changed
+ * nothing the test could see: a value asserted by hand in a second place is a
+ * value that drifts, and the drifting copy is the one nobody reads.
+ *
+ * Different vendors is the load-bearing part. Two readers exist to DISAGREE —
+ * a Statement of Facts is where laytime money comes from, and two models of one
+ * family agree on the same misreads, which is corroboration that corroborates
+ * nothing.
+ */
+export const SOF_OCR_A_DEFAULT = "google/gemini-2.5-flash";
+export const SOF_OCR_B_DEFAULT = "mistralai/mistral-large-2512";
+
 export const SOF_OCR_VERSION = "sof-ocr-v0.2";
 
 const EventSchema = z.object({
@@ -425,8 +442,8 @@ export async function parseSofDocument(
   imageRef: string,
   opts: { modelA?: string; modelB?: string; deskId?: string | null } = {},
 ): Promise<SoFParseResult> {
-  const modelA = opts.modelA ?? process.env.MODEL_SOF_OCR_A ?? "google/gemini-2.5-flash";
-  const modelB = opts.modelB ?? process.env.MODEL_SOF_OCR_B ?? "qwen/qwen3-vl-235b-a22b-instruct";
+  const modelA = opts.modelA ?? process.env.MODEL_SOF_OCR_A ?? SOF_OCR_A_DEFAULT;
+  const modelB = opts.modelB ?? process.env.MODEL_SOF_OCR_B ?? SOF_OCR_B_DEFAULT;
   const warnings: string[] = [];
   const warn = (m: string) => { warnings.push(m); };
 

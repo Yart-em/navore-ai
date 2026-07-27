@@ -21,6 +21,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { chatJson, MODELS } from "../lib/openrouter";
+import { SOF_OCR_A_DEFAULT, SOF_OCR_B_DEFAULT } from "../lib/pipeline/sof";
 
 const SCHEMA = { name: "reply", schema: { type: "object", properties: {} } };
 
@@ -218,22 +219,105 @@ test("a 404 from require_parameters is diagnosed as a MODEL capability, by name"
   assert.equal(hopeless.calls.length, 2, "two attempts, never a loop");
 });
 
-test("the default backbone can actually produce structured output", () => {
-  // The comment above MODELS says to VERIFY each id against the live model
-  // list. Nobody had, and the default was `moonshotai/kimi-k2`, which supports
-  // neither `response_format` nor `structured_outputs` — so every call through
-  // this client, whose only request shape is a JSON schema, was impossible.
-  //
-  // A unit test cannot query OpenRouter, so it pins the one property that made
-  // the old value wrong: an UNDATED alias can change capabilities underneath
-  // us, and this one did. The dated snapshot cannot.
+test("no model default is a known-incapable id", () => {
+  /*
+   * The offline half. It cannot ask OpenRouter what a model can do, so it
+   * asserts only what is knowable without the network: that no id we ship is
+   * one we have already been burned by.
+   *
+   * The previous version of this test asserted the backbone matched
+   * /-\d{4}$|\d+\.\d+/ — "pin a dated snapshot". That was a PROXY, and a bad
+   * one in both directions: it would have rejected `moonshotai/kimi-k3`, which
+   * is perfectly capable, and accepted any dated id that cannot do structured
+   * outputs at all. A guard that answers a different question than the one that
+   * failed is the shape this codebase keeps finding; the real check is below,
+   * against the live list.
+   */
+  const KNOWN_INCAPABLE = [
+    // Supports neither response_format nor structured_outputs. Was the
+    // backbone default, and made every chatJson call impossible.
+    "moonshotai/kimi-k2",
+    // Same shape, one version behind its capable sibling — an easy mistype
+    // when picking a Mistral doc reader.
+    "mistralai/mistral-small-3.1-24b-instruct",
+  ];
+  for (const [role, id] of Object.entries(MODELS)) {
+    assert.equal(
+      KNOWN_INCAPABLE.includes(id), false,
+      `MODELS.${role} = ${id} cannot produce JSON output — see the note on MODELS`,
+    );
+    assert.match(id, /^[\w.-]+\/[\w.-]+$/, `MODELS.${role} = ${id} is not an OpenRouter id`);
+  }
+});
+
+test("every model default really supports what we ask of it (live)", async (t) => {
+  /*
+   * THE CHECK THAT WOULD HAVE CAUGHT IT, and the only one that can.
+   *
+   * `chatJson`'s single request shape is a JSON schema, so every id in MODELS
+   * must support `response_format` AND `structured_outputs`. That is a fact
+   * about OpenRouter's catalogue, not about this repo, so it cannot be asserted
+   * offline — which is precisely why the wrong backbone survived: the file said
+   * "VERIFY against the live OpenRouter model list" and nothing did.
+   *
+   * Skipped without a key so CI and offline work stay green. That makes it a
+   * check, not a gate — run it before changing a model id, which is the moment
+   * it matters.
+   */
+  const key = process.env.OPENROUTER_API_KEY;
+  if (!key) return t.skip("OPENROUTER_API_KEY not set — capability check skipped");
+
+  const res = await fetch("https://openrouter.ai/api/v1/models", {
+    headers: { authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.ok(res.ok, `model list unreachable: ${res.status}`);
+  const catalogue = (await res.json()) as {
+    data: { id: string; supported_parameters?: string[];
+            architecture?: { input_modalities?: string[] } }[];
+  };
+  const find = (id: string) => catalogue.data.find((m) => m.id === id);
+
+  for (const [role, id] of Object.entries(MODELS)) {
+    const m = find(id);
+    assert.ok(m, `MODELS.${role} = ${id} is not in the OpenRouter catalogue`);
+    const sp = m!.supported_parameters ?? [];
+    assert.ok(
+      sp.includes("structured_outputs"),
+      `MODELS.${role} = ${id} has no structured_outputs — every chatJson call sends a schema`,
+    );
+    assert.ok(sp.includes("response_format"), `MODELS.${role} = ${id} has no response_format`);
+  }
+
+  // The SoF readers additionally have to SEE. A text-only model here fails at
+  // runtime on the first scanned statement of facts, which is the worst place
+  // to find out — laytime money is computed off what they read.
+  // The DEFAULTS AS SHIPPED, imported rather than restated. Written inline
+  // here once, and mutating `lib/pipeline/sof.ts` then changed nothing this
+  // test could see — it was checking its own copy.
+  const ocr = {
+    MODEL_SOF_OCR_A: process.env.MODEL_SOF_OCR_A ?? SOF_OCR_A_DEFAULT,
+    MODEL_SOF_OCR_B: process.env.MODEL_SOF_OCR_B ?? SOF_OCR_B_DEFAULT,
+  };
+  for (const [role, id] of Object.entries(ocr)) {
+    const m = find(id);
+    assert.ok(m, `${role} = ${id} is not in the OpenRouter catalogue`);
+    assert.ok(
+      (m!.architecture?.input_modalities ?? []).includes("image"),
+      `${role} = ${id} cannot take an image`,
+    );
+    assert.ok(
+      (m!.supported_parameters ?? []).includes("structured_outputs"),
+      `${role} = ${id} has no structured_outputs`,
+    );
+  }
+
+  // And they must be different VENDORS. Two readers exist to disagree; two
+  // models from one family agree on the same mistakes, which is corroboration
+  // that corroborates nothing.
+  const vendor = (id: string) => id.split("/")[0];
   assert.notEqual(
-    MODELS.backbone, "moonshotai/kimi-k2",
-    "that id cannot do JSON output at all — see the note on MODELS.backbone",
-  );
-  assert.match(
-    MODELS.backbone, /-\d{4}$|\d+\.\d+/,
-    `${MODELS.backbone} is an undated alias; pin a dated or versioned snapshot so its ` +
-    `capabilities cannot change under a deploy`,
+    vendor(ocr.MODEL_SOF_OCR_A), vendor(ocr.MODEL_SOF_OCR_B),
+    "the two SoF readers must come from different vendors to be independent",
   );
 });
