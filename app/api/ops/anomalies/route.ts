@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { excludePrivate, quarantineWindows } from "@/lib/ops/rates";
 import { authenticateOperator, fetchAllComplete, fetchAllPrivate, fetchUpTo, logOpsView, privateDenylist } from "@/lib/ops/auth";
 import { appendAuditLog } from "@/lib/audit";
 import { numberParam } from "@/lib/http-query";
@@ -696,27 +697,15 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       MESSAGE_SCAN,
     );
 
-    const kept = messages.filter((m) => !excludedMessageIds.has(m.id.toLowerCase()));
+    const kept = excludePrivate(messages, excludedMessageIds);
     const byId = new Map(kept.map((m) => [m.id, m]));
     const inWindow = (t: string) => new Date(t).getTime() >= windowStart.getTime();
-
-    // quarantine_spike: the denominator is messages that were actually SCREENED
-    // (processed), not messages received — an unprocessed backlog is extract's
-    // problem and would dilute the rate toward zero exactly when the queue backs
-    // up.
-    const qWindows = new Map<string, RateWindow>();
     const blank = (tenantId: string): RateWindow => ({
       tenantId, windowHits: 0, windowTotal: 0, baselineHits: 0, baselineTotal: 0,
       windowHours: SPIKE_WINDOW_HOURS, baselineHours: SPIKE_BASELINE_HOURS,
     });
-    for (const m of kept) {
-      if (!m.processed_at) continue;
-      const w = qWindows.get(m.tenant_id) ?? blank(m.tenant_id);
-      if (inWindow(m.received_at)) { w.windowTotal++; if (m.quarantined) w.windowHits++; }
-      else { w.baselineTotal++; if (m.quarantined) w.baselineHits++; }
-      qWindows.set(m.tenant_id, w);
-    }
-    events.push(...detectQuarantineSpike([...qWindows.values()], now));
+
+    events.push(...detectQuarantineSpike(quarantineWindows(kept, windowStart), now));
     determined.add("quarantine_spike");
 
     // extraction_failure_spike: `extraction_runs` carries no tenant, so the
