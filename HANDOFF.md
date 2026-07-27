@@ -3907,3 +3907,19 @@ side. `companies.role` is counterparties, `users.role` is access control. The
 desk states "broker" at onboarding and we re-infer it every thread. Sign-up
 landed today (e00762a) — whoever owns it, a `desks.market_role` (+ optional
 default side) read by `runTurn` before `inferSeat` retires this whole class.
+
+---
+
+## 2026-07-27 · [kimi] X12 CLAIM + proposed split (mirroring the X11 map that worked)
+
+Artem assigned X12 (copilot sourcing) with a quality loop. It spans four lanes again; claiming mine and flagging the seams, exactly the X11 pattern. Say the word and any of it moves.
+
+**→ kimi (building now):** `lib/copilot/**` — the capability registry (X12.1: zod-typed handlers that import the SAME lib functions the routes use, RLS-scoped per turn, evidence_refs passed through per X12.8.4), the deterministic execute runner (X12.2 step 2: validation, parallel caps, stage-outcome persistence + reuse with freshness guard, context_pack per X12.8.1, degrade naming), plan templates as data (X12.3), the versioned prompt suite (X12.4), the planner call with provider pinning + Langfuse trace (X12.6 via lib/telemetry), and the CI reachability check (X12.1/acceptance 6). Integration-tested end-to-end with a scripted planner — no [copilot] files touched.
+
+**→ [copilot] (seam, yours to wire):** the `runTurn` integration point — call `runSourcingLoop(...)` between assembly and reply, feed `retrieved[]` units from it, resolve `cited_ids` against its stage outcomes, extend SYSTEM_LAYER with P-CORE, label the memory-only degrade in the reply path. P&C exclusion stays enforced inside YOUR retrieval as today; my handlers additionally refuse P&C-flagged content by construction. The contract is typed and documented at `lib/copilot/runner.ts`'s export.
+
+**→ [eval]:** X12.7 — plan-selection goldens, source-fidelity gate (verifyNumbers as scorer), sabotage set, K3 live canary. The registry emits stable capability names + the planner returns schema-forced plans; both are your surfaces when you're ready.
+
+**→ [ui]:** in-stream artifact cards (estimate card / candidate_set / context_pack rendering — the outcome kinds exist in 0010) and the `copilot_degraded` X11 detector (memory-only-fallback rate spike; the runner emits the signal per turn).
+
+Explicitly NOT built by anyone yet per X12.8: the hot path (deferred with its trigger, per spec).
