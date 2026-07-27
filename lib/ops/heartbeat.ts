@@ -62,13 +62,13 @@ function boundErrors(raw: string[]): string[] {
  * worker's own stats shape; a throwing map degrades to nulls + a loud error
  * entry rather than losing the heartbeat entirely.
  */
-export function buildHeartbeatRow(
+export function buildHeartbeatRow<T>(
   worker: string,
   startedAt: Date,
   finishedAt: Date,
-  stats: Record<string, unknown> | null,
+  stats: T | null,
   thrown: unknown,
-  map: (stats: Record<string, unknown>) => HeartbeatMap,
+  map: (stats: T) => HeartbeatMap,
 ): HeartbeatRow {
   let m: HeartbeatMap = {};
   if (stats) {
@@ -102,7 +102,7 @@ export function buildHeartbeatRow(
  * exactly what the run produced. Callers stay one line:
  *   const stats = await withHeartbeat("watch", () => runWatchBatch(), watchMap);
  */
-export async function withHeartbeat<T extends Record<string, unknown>>(
+export async function withHeartbeat<T extends object>(
   worker: string,
   run: () => Promise<T>,
   map: (stats: T) => HeartbeatMap,
@@ -115,7 +115,7 @@ export async function withHeartbeat<T extends Record<string, unknown>>(
   } catch (e) {
     thrown = e;
   }
-  const row = buildHeartbeatRow(worker, startedAt, new Date(), stats, thrown, map as (s: Record<string, unknown>) => HeartbeatMap);
+  const row = buildHeartbeatRow(worker, startedAt, new Date(), stats, thrown, map);
   try {
     const { error } = await supabaseAdmin().from("worker_runs").insert(row);
     if (error) console.error(`[heartbeat:${worker}] worker_runs insert failed: ${error.message}`);
