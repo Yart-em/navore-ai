@@ -47,12 +47,27 @@ alter table extraction_runs       add column if not exists attempts integer not 
 alter table fixture_detection_runs add column if not exists attempts integer not null default 0;
 
 -- 5. enum CHECKs (convention: quote_indications_firmness_ck, chat_threads_kind_ck)
-alter table voyages add constraint voyages_status_ck
-  check (status in ('fixed','ballast','loading','laden','discharging','complete')) not valid;
-alter table voyages validate constraint voyages_status_ck;
+-- GUARDED. `add constraint` has no `if not exists`, so a re-run dies with
+-- 42710 — and because the apply file is one transaction, that failure rolls
+-- back every later migration in the paste, including the terms-version gate.
+-- 0043 already wraps its own copies of these two this way; this file was the
+-- original and was never fixed. Artem hit it applying 0039-0046.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'voyages_status_ck') then
+    alter table voyages add constraint voyages_status_ck
+      check (status in ('fixed','ballast','loading','laden','discharging','complete')) not valid;
+    alter table voyages validate constraint voyages_status_ck;
+  end if;
+end $$;
 
-alter table matching_candidates add constraint matching_candidates_kind_ck
-  check (kind in ('vessel','cargo')) not valid;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'matching_candidates_kind_ck') then
+    alter table matching_candidates add constraint matching_candidates_kind_ck
+      check (kind in ('vessel','cargo')) not valid;
+  end if;
+end $$;
 alter table matching_candidates validate constraint matching_candidates_kind_ck;
 
 -- 6. version-pinned consent

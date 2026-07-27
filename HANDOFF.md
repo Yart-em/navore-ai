@@ -2863,3 +2863,43 @@ returns **only problems**; an empty result is the pass.
 That is what the version pin is for: the previous text made promises the current
 one withdraws (see the round-5 entry), and consent to the old wording is not
 consent to the new. The gate offers re-acceptance.
+
+---
+
+## 2026-07-27 · [ui] One unguarded constraint took out eight migrations
+
+Artem applying 0039–0046 hit:
+
+```
+ERROR: 42710: constraint "voyages_status_ck" for relation "voyages" already exists
+```
+
+**0039 has two `add constraint` statements with no guard** (`voyages_status_ck`,
+`matching_candidates_kind_ck`). `alter table … add constraint` has **no
+`if not exists`** in Postgres, so a re-run dies — and because the apply file is
+a single `begin;`/`commit;`, that failure **rolled back every later migration in
+the paste**, including 0044's terms-version gate, whose absence silently empties
+the market plane. Nothing landed, so there is no partial state to repair.
+
+`0043`'s own header describes this exact hazard and wraps *its* copies of these
+two in a `pg_constraint` guard — but the original in 0039 was never fixed. Both
+are guarded now, same pattern.
+
+### The lint had the rule and only half the coverage
+
+`tests/migrations.test.ts` has *"every create policy is preceded by drop policy
+if exists (42710 class)"*. Constraints are the same error class and were not
+linted. **They are now** — `every add constraint is guarded (42710 class — the
+one that shipped)`, accepting either a preceding `drop constraint if exists`
+(0030's idiom) or a nearby `pg_constraint` existence guard (0043's).
+
+The lint's first draft false-positived on **0025**, which guards by COLUMN SET
+rather than by name — deliberately, because a name-only test never matches the
+auto-generated name Postgres gives an inline constraint. Widened the window and
+accepted that shape rather than "fixing" a migration that was already correct.
+Proven red against the real 0039 and green against the fix, not assumed.
+
+**`supabase/apply-pending.sql` regenerated (0039–0046, 829 lines). Please
+re-paste it — the previous one cannot get past line ~50.**
+
+**945 tests green. Build clean.**

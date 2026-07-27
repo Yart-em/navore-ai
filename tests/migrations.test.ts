@@ -86,6 +86,56 @@ test("every create policy is preceded by drop policy if exists (42710 class)", (
   assert.deepEqual(problems, []);
 });
 
+test("every add constraint is guarded (42710 class — the one that shipped)", () => {
+  /*
+   * `alter table … add constraint` has NO `if not exists` in Postgres, so a
+   * re-run dies with 42710 exactly like `create policy` does. The policy half
+   * of this rule was linted; the constraint half was not, and 0039 shipped two
+   * unguarded ones. Artem hit it applying 0039–0046: the apply file is a single
+   * transaction, so the failure rolled back EVERY later migration in the paste,
+   * including 0044's terms-version gate — whose absence silently empties the
+   * market plane. One unguarded constraint took out eight migrations.
+   *
+   * Two accepted spellings, both used in this repo:
+   *   - `drop constraint if exists <name>` earlier in the same file (0030), or
+   *   - wrapped in `if not exists (select 1 from pg_constraint where conname …)`
+   *     (0043).
+   */
+  const problems: string[] = [];
+  for (const { file, sql } of contents) {
+    if (Number(file.slice(0, 4)) < 7) continue;
+    const lines = sql.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/add\s+constraint\s+(\w+)/i);
+      if (!m) continue;
+      if (/^\s*(--|\*)/.test(lines[i])) continue;   // a comment describing one
+      const name = m[1];
+      const before = lines.slice(0, i).join("\n");
+      const dropped = new RegExp(`drop\\s+constraint\\s+if\\s+exists\\s+${name}\\b`, "i").test(before);
+      /*
+       * The `pg_constraint` guard must be NEAR it, not anywhere in the file —
+       * but "near" has to fit the real ones. 0025 tests by COLUMN SET rather
+       * than by name (deliberately: a name-only test never matches the
+       * auto-generated name Postgres gives an inline constraint), and that
+       * block runs 20 lines. So: a wider window, and accept either a name test
+       * or any `pg_constraint` existence test guarding this statement.
+       */
+      const window = lines.slice(Math.max(0, i - 24), i).join("\n");
+      const guarded =
+        new RegExp(`conname\\s*=\\s*'${name}'`, "i").test(window) ||
+        (/if\s+not\s+exists\s*\(/i.test(window) && /from\s+pg_constraint/i.test(window));
+      if (!dropped && !guarded) {
+        problems.push(`${file}:${i + 1}: add constraint ${name} with no drop-if-exists and no pg_constraint guard`);
+      }
+    }
+  }
+  assert.deepEqual(
+    problems, [],
+    "these die with 42710 on re-run and roll back every later migration in the apply file:\n  " +
+    problems.join("\n  "),
+  );
+});
+
 test("view-touching migrations (≥0007) re-assert security_invoker in the SAME file (X1.6/X9)", () => {
   // The class above only checks that SOME migration hardens each view. The
   // market-plane rule is stricter: the migration that create-or-replaces a
