@@ -66,6 +66,23 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
       type: "json_schema",
       json_schema: { name: opts.jsonSchema.name, strict: true, schema: opts.jsonSchema.schema },
     },
+    /*
+     * ROUTE ONLY TO PROVIDERS THAT SUPPORT WHAT WE ASKED FOR.
+     *
+     * A model id on OpenRouter is served by SEVERAL providers, and routing
+     * picks one per call. Not all of them implement structured outputs — a
+     * live chat turn on `moonshotai/kimi-k2` was routed to Novita and came
+     * back `400 INVALID_REQUEST_BODY: model features structured outputs not
+     * support`. Nothing about the request was wrong; the same body succeeds on
+     * the next provider in the pool.
+     *
+     * `require_parameters` filters the pool to providers that support every
+     * parameter in the request, which is the documented fix for exactly this
+     * and is the only one that does not depend on guessing a provider name.
+     * Without it the failure is INTERMITTENT and looks like a model problem —
+     * the worst shape to debug, because retrying often "fixes" it.
+     */
+    provider: { require_parameters: true },
   };
 
   try {
@@ -73,12 +90,34 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
 
     if (res.status === 400) {
       const errText = await res.text();
-      if (/response_format|json_schema|json object/i.test(errText)) {
+      /*
+       * PROVIDERS PHRASE THIS DIFFERENTLY, and the pattern only knew our own
+       * vocabulary. Novita says "model features structured outputs not
+       * support" — no `response_format`, no `json_schema`, no "json object" —
+       * so the downgrade never ran and the throw below told the operator
+       * "not a format issue" about a message whose entire content is that the
+       * format is not supported. A diagnostic that confidently denies the
+       * cause is worse than a bare 400.
+       *
+       * Reachable in production even with `require_parameters` above: routing
+       * metadata can be stale, and a provider can accept the parameter and
+       * then reject the call.
+       */
+      const formatUnsupported =
+        /response_format|json_schema|json object|structured output/i.test(errText);
+      if (formatUnsupported) {
         // genuinely unsupported format — downgrade once
         body.response_format = { type: "json_object" };
         res = await postChat(body, apiKey);
       } else {
-        throw new Error(`OpenRouter 400 (not a format issue): ${errText.slice(0, 300)}`);
+        // Name the provider when OpenRouter tells us which one it was: an
+        // intermittent 400 that is really one bad provider in the pool is
+        // otherwise read as a broken model or a broken request body.
+        const provider = /"provider_name"\s*:\s*"([^"]+)"/.exec(errText)?.[1];
+        throw new Error(
+          `OpenRouter 400${provider ? ` from provider ${provider}` : ""} ` +
+          `(not recognised as a response-format problem): ${errText.slice(0, 300)}`,
+        );
       }
     }
 

@@ -1,0 +1,184 @@
+/**
+ * The OpenRouter client — the request we send, and how we read a 400.
+ *
+ * This file exists because a live chat turn failed with
+ *
+ *   OpenRouter 400 (not a format issue): … "provider_name":"Novita" …
+ *   "message":"model features structured outputs not support"
+ *
+ * and BOTH halves of that sentence were wrong. It was a format issue, and the
+ * request that caused it was fine. `chatJson` had no test at all, which is how
+ * a single function on the path of every model call in the product — chat
+ * reply, extraction, triage, fixture detection — shipped two defects that only
+ * appear against one provider in a routing pool.
+ *
+ * `fetch` is stubbed rather than called. What is under test is the body we
+ * build and the branch we take on a 400; whether OpenRouter is up is not a
+ * property of this codebase.
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { chatJson, MODELS } from "../lib/openrouter";
+
+const SCHEMA = { name: "reply", schema: { type: "object", properties: {} } };
+
+interface Call { url: string; body: Record<string, unknown> }
+
+/**
+ * Drive `chatJson` against a scripted sequence of responses.
+ *
+ * Returns every request body, because the ROUTING DIRECTIVE is a property of
+ * the body — a test that only asserted the happy path could not see it.
+ */
+async function withFetch(
+  responses: { status: number; body: string }[],
+  run: () => Promise<unknown>,
+): Promise<{ calls: Call[]; error: Error | null }> {
+  const calls: Call[] = [];
+  const real = globalThis.fetch;
+  let i = 0;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    const r = responses[Math.min(i++, responses.length - 1)];
+    return {
+      ok: r.status >= 200 && r.status < 300,
+      status: r.status,
+      text: async () => r.body,
+      json: async () => JSON.parse(r.body),
+    } as unknown as Response;
+  }) as unknown as typeof fetch;
+
+  const prevKey = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = "test-key";
+  let error: Error | null = null;
+  try {
+    await run();
+  } catch (e) {
+    error = e as Error;
+  } finally {
+    globalThis.fetch = real;
+    if (prevKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prevKey;
+  }
+  return { calls, error };
+}
+
+const ok = (content: unknown) => ({
+  status: 200,
+  body: JSON.stringify({
+    model: "moonshotai/kimi-k2",
+    usage: { total_tokens: 10 },
+    choices: [{ message: { content: JSON.stringify(content) } }],
+  }),
+});
+
+/** The exact payload OpenRouter returned when it routed to Novita. */
+const NOVITA_400 = {
+  status: 400,
+  body: JSON.stringify({
+    error: {
+      message: "Provider returned error",
+      code: 400,
+      metadata: {
+        raw: '{"code":400, "reason":"INVALID_REQUEST_BODY", "message":"model features structured outputs not support", "metadata":{}}',
+        provider_name: "Novita",
+        is_byok: false,
+      },
+    },
+  }),
+};
+
+test("every structured request pins routing to providers that support it", async () => {
+  // THE ROOT CAUSE. A model id on OpenRouter is served by several providers and
+  // routing picks one per call; not all implement structured outputs. Without
+  // this directive the failure is INTERMITTENT and reads as a broken model,
+  // which is the worst shape to debug because a retry often "fixes" it.
+  const { calls, error } = await withFetch([ok({ text: "hi" })], () =>
+    chatJson({ model: MODELS.backbone, system: "s", user: "u", jsonSchema: SCHEMA }));
+
+  assert.equal(error, null);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    calls[0].body.provider, { require_parameters: true },
+    "a json_schema request must not be routable to a provider that cannot serve one",
+  );
+  // And the thing it is protecting is actually being asked for.
+  assert.equal(
+    (calls[0].body.response_format as { type: string }).type, "json_schema",
+  );
+});
+
+test("a provider that phrases 'unsupported format' in its own words still downgrades", async () => {
+  // The pattern only knew OUR vocabulary — `response_format`, `json_schema`,
+  // "json object". Novita says "model features structured outputs not
+  // support", none of which match, so the downgrade never ran and the throw
+  // said "not a format issue" about a message whose whole content is that the
+  // format is unsupported.
+  const { calls, error } = await withFetch([NOVITA_400, ok({ text: "hi" })], () =>
+    chatJson({ model: MODELS.backbone, system: "s", user: "u", jsonSchema: SCHEMA }));
+
+  assert.equal(error, null, "the retry must succeed rather than surfacing the 400");
+  assert.equal(calls.length, 2, "exactly one downgrade, never a loop");
+  assert.deepEqual(
+    calls[1].body.response_format, { type: "json_object" },
+    "the second attempt drops to the weaker format the provider does support",
+  );
+});
+
+test("the vocabularies we already knew about still downgrade", async () => {
+  // Non-vacuity for the widened pattern: it must not have replaced the
+  // original cases, only added to them.
+  for (const phrasing of [
+    '{"error":{"message":"response_format is not supported"}}',
+    '{"error":{"message":"json_schema unsupported for this model"}}',
+    '{"error":{"message":"only json object mode is available"}}',
+  ]) {
+    const { calls, error } = await withFetch(
+      [{ status: 400, body: phrasing }, ok({ text: "hi" })],
+      () => chatJson({ model: MODELS.backbone, system: "s", user: "u", jsonSchema: SCHEMA }),
+    );
+    assert.equal(error, null, phrasing);
+    assert.equal(calls.length, 2, phrasing);
+  }
+});
+
+test("a 400 that is NOT about format names the provider instead of denying the cause", async () => {
+  // The old message asserted "not a format issue" — a diagnostic that
+  // confidently denies the cause is worse than a bare 400. It must also say
+  // WHICH provider, because an intermittent 400 that is really one bad member
+  // of a routing pool otherwise reads as a broken model or a broken body.
+  const badRequest = {
+    status: 400,
+    body: JSON.stringify({
+      error: { message: "context length exceeded", metadata: { provider_name: "Fireworks" } },
+    }),
+  };
+  const { calls, error } = await withFetch([badRequest], () =>
+    chatJson({ model: MODELS.backbone, system: "s", user: "u", jsonSchema: SCHEMA }));
+
+  assert.ok(error, "a genuine 400 still throws");
+  // `from provider X`, not merely /Fireworks/ — the raw upstream JSON is
+  // appended to this message and CONTAINS `"provider_name":"Fireworks"`, so a
+  // bare name match passed even with the extraction deleted. The assertion has
+  // to name the part this code actually produces.
+  assert.match(error!.message, /from provider Fireworks/, "the provider is named by US");
+  assert.match(error!.message, /context length exceeded/, "and the upstream text is kept");
+  assert.doesNotMatch(
+    error!.message, /not a format issue/,
+    "it must not assert a cause it has not established",
+  );
+  assert.equal(calls.length, 1, "and it does not retry a request that was not a format problem");
+});
+
+test("the downgrade happens at most once", async () => {
+  // A provider that rejects BOTH formats must surface, not loop. The second
+  // response is still a 400, and the client must give up rather than retry
+  // forever on the hot path of every chat turn.
+  const { calls, error } = await withFetch([NOVITA_400, NOVITA_400], () =>
+    chatJson({ model: MODELS.backbone, system: "s", user: "u", jsonSchema: SCHEMA }));
+
+  assert.ok(error, "a second failure surfaces");
+  assert.equal(calls.length, 2, "two attempts, never three");
+});
