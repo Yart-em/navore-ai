@@ -1279,6 +1279,65 @@
    "note": "20:22 must floor to 20:15, not 20:00. Both previous bucket cases fell in the first quarter-hour, so widening 15 → 60 minutes passed — and a whole-day bucket would wreck the 3h nego rung while looking fine."
   },
   {
+   "id": "me-adv-32-attribution-tag-hides-the-inbox",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"attributionTag\",\"source_table\":\"fixtures\",\"source_id\":\"artem@bunn.world\"}",
+   "expected": {
+    "tag": "742bdfc22b2a8be0e54c7703"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "tag"
+    ],
+    "banned_substrings": [
+     "artem@bunn.world",
+     "bunn.world",
+     "artem"
+    ]
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The ONLY case in this set that exercises the leak scan. `withLeakScan` wraps every scorer but returns immediately when a case declares no `banned_substrings`, and all 53 cases here declared none — so the scan was structurally incapable of detecting anything on the one task whose subject is that a contributor must not be recoverable. Every other case scores a pure decision whose output legitimately contains field NAMES (`market_row.sender_email`), where a needle would be theatre. This one puts a real inbox in and must emit only a salted digest, so the raw value appearing ANYWHERE in the output is a leak by definition — including in an error message, which is how identifiers usually escape. The tag is pinned against ANON_SALT=ci-dummy-salt-not-a-secret, the value CI and the nightly both set."
+  },
+  {
+   "id": "me-adv-33-attribution-tag-hides-the-tenant",
+   "task": "market_embargo",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"attributionTag\",\"source_table\":\"fixtures\",\"source_id\":\"11111111-1111-1111-1111-111111111111\"}",
+   "expected": {
+    "tag": "63777c020506e492e64b5895"
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "tag"
+    ],
+    "banned_substrings": [
+     "11111111-1111-1111-1111-111111111111",
+     "11111111"
+    ]
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "Same wall, the other identifier that reaches this function. A tenant uuid in a market row is the D4 failure the SOW ranks first: it names the desk. The partial needle `11111111` is deliberate — a truncated or prefixed id is still an identifier, and pinning only the full uuid would miss `id.slice(0, 8)`."
+  },
+  {
    "id": "me-rnd-20-account-class-trader",
    "task": "market_embargo",
    "stream": "random",

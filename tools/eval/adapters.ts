@@ -57,7 +57,7 @@ import {
   type MarketDataClass,
 } from "../../lib/market/embargo";
 import { accountClass, assertNoContributorFields } from "../../lib/market/contributor";
-import { fixtureKey, reduceRateClaims, vesselKey } from "../../lib/market/identity";
+import { attributionTag, fixtureKey, reduceRateClaims, vesselKey } from "../../lib/market/identity";
 import { fixtureEventTime, nextSubsStatus } from "../../lib/market/release";
 import { computeLaytime, computeReversibleLaytime } from "../../lib/engine/laytime/engine";
 import { isHolidayDate } from "../../lib/engine/laytime/holidays";
@@ -464,6 +464,24 @@ export const marketEmbargoAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
           new Date(p.now as string),
         ),
       };
+      break;
+    /*
+     * The contributor tag, and the ONLY case in this set that can exercise the
+     * leak scan. `withLeakScan` wraps every scorer, but it returns immediately
+     * when a case declares no `banned_substrings` — and market_embargo, the
+     * contributor-anonymity task, declared none across all 53 cases. So the
+     * scan was structurally incapable of detecting anything on the one task
+     * whose whole subject is that a contributor must not be recoverable.
+     *
+     * Everything else here scores pure decisions whose outputs legitimately
+     * contain field NAMES (`market_row.sender_email`), where a needle would be
+     * theatre. This one takes a real identifier in and must emit only a salted
+     * digest, so the raw value appearing anywhere in the output is a leak by
+     * definition. Calls the shipped function — the harness never re-implements
+     * a pipeline rule.
+     */
+    case "attributionTag":
+      output = { tag: attributionTag(p.source_table as string, p.source_id as string) };
       break;
     case "releaseBucket":
       output = { bucket: releaseBucket(new Date(p.now as string)).toISOString() };
