@@ -113,8 +113,20 @@ export function checkPassword(password: string, email?: string | null): Password
     {
       id: "not-email",
       label: "Different from your email address",
-      // Only a real rule once we know the email; absent, it cannot fail.
-      ok: local.length < 3 || !pw.toLowerCase().includes(local),
+      /*
+       * Five characters, not three. At three this is a substring test against
+       * a fragment, and it rejected ordinary passphrases for reasons it would
+       * not explain: `ops@…` refused "chops-and-changes", `art@…` refused
+       * "laycan-charterparty" and "quarterly-tonnage-list", `man@…` refused
+       * "management-review". In this domain "chart", "charter" and "cargo" are
+       * exactly what people reach for, and the message only says "different
+       * from your email address" — leaving them to guess which fragment
+       * offends.
+       *
+       * What the rule is actually for is the password that IS the account name.
+       * Five characters keeps that and drops the false positives.
+       */
+      ok: local.length < 5 || !pw.toLowerCase().includes(local),
     },
   ];
 
@@ -133,9 +145,28 @@ export function checkPassword(password: string, email?: string | null): Password
  */
 export function cleanDeskName(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  // eslint-disable-next-line no-control-regex
-  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return cleaned.length ? cleaned : null;
+  const cleaned = raw
+    // C0 and DEL, plus the C1 block — the same reasoning as the newline: a name
+    // with these in it breaks every log line, CSV and ops roster it touches.
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    /*
+     * Zero-width and bidi controls. U+200B..U+200D and U+FEFF are INVISIBLE, so
+     * a name made only of them passed the non-empty check and stored as a
+     * "name" nobody can see or type. U+202A..U+202E are bidi overrides: a
+     * single U+202E reverses the rendering of every line it appears in, so one
+     * desk name could scramble an entire ops roster.
+     */
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  /*
+   * Cut by CODE POINT, not by UTF-16 unit. `.slice(80)` splits a surrogate
+   * pair, and the lone half degrades to U+FFFD by the time it is stored — the
+   * name comes back with a replacement character the user never typed.
+   */
+  const capped = [...cleaned].slice(0, 80).join("");
+  return capped.length ? capped : null;
 }
 
 /**

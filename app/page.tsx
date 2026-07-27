@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Shell, type ThreadSummary, type ViewKey } from "@/components/Shell";
 import { ThreadView, type Turn } from "@/components/ThreadView";
 import { InboxView } from "@/components/InboxView";
@@ -10,7 +10,8 @@ import { NegotiationView } from "@/components/NegotiationView";
 import type { Seat } from "@/lib/ui/seats";
 import { PrecisionView } from "@/components/PrecisionView";
 import { SignIn } from "@/components/SignIn";
-import { SignUp, provisionDesk } from "@/components/SignUp";
+import { SignUp, provisionDesk, pendingDeskName, clearPendingDeskName } from "@/components/SignUp";
+import { RequestReset } from "@/components/ResetPassword";
 import { Onboarding } from "@/components/Onboarding";
 import { useToast } from "@/components/Primitives";
 import { api, ApiError, currentSession, hasTenantClaim, isConfigured, supabaseBrowser } from "@/lib/ui/client";
@@ -33,9 +34,14 @@ export default function App() {
    */
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean | null>(null);
   /** Which auth screen the signed-out visitor is looking at. */
-  const [authMode, setAuthMode] = useState<"in" | "up">("in");
+  const [authMode, setAuthMode] = useState<"in" | "up" | "reset">("in");
+  /** Carried between the auth screens so nobody retypes their address. */
+  const [authEmail, setAuthEmail] = useState("");
   /** Provisioning state for a session whose token has no tenant_id claim. */
   const [provisioning, setProvisioning] = useState<"idle" | "working" | "failed">("idle");
+  /** Provisioning worked but the token still has no tenant_id claim — a
+   *  different problem with a different fix, so it gets its own message. */
+  const [claimMissing, setClaimMissing] = useState(false);
   const [seats, setSeats] = useState<Seat[]>([]);
   const [view, setView] = useState<ViewKey>("threads");
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
@@ -73,7 +79,13 @@ export default function App() {
    * instance this session of two correct halves with a dead join.
    */
   useEffect(() => {
-    if (!signedIn) { setNeedsOnboarding(null); setSeats([]); return; }
+    if (!signedIn) {
+      setNeedsOnboarding(null); setSeats([]);
+      // …and the provisioning screen, or the next user to sign in on this
+      // browser inherits the previous one's "working"/"failed" state.
+      setProvisioning("idle"); setClaimMissing(false);
+      return;
+    }
     let live = true;
     void (async () => {
       try {
@@ -147,28 +159,77 @@ export default function App() {
    * Also covers a sign-up whose provisioning failed part-way, and is safe to
    * re-run: the server side is idempotent and never creates a second tenant.
    */
+  /*
+   * ONE attempt, tracked in a ref — NOT in the dependency array.
+   *
+   * The first version of this effect listed `provisioning` in its deps and then
+   * called `setProvisioning("working")` inside itself. React therefore tore the
+   * effect down (running `live = false`) the moment that state landed, which is
+   * BEFORE the fetch resolved — so every line after the first `await` was dead
+   * code and the screen sat on "Setting up your desk…" forever. Success and
+   * failure alike; the failure screen was unreachable.
+   *
+   * A ref is the right guard because the question is "have we already tried in
+   * this session", which is not render state and must not re-trigger the
+   * effect. The deps are `[signedIn]` only, so nothing this effect sets can
+   * restart it — which is also what makes the unbounded-retry loop impossible.
+   */
+  const provisionAttempted = useRef(false);
+
   useEffect(() => {
-    if (!signedIn || provisioning !== "idle") return;
+    if (!signedIn) { provisionAttempted.current = false; return; }
+    if (provisionAttempted.current) return;
     const db = supabaseBrowser();
     if (!db) return;
-    let live = true;
+    provisionAttempted.current = true;
+
+    /*
+     * Finish sign-up for a session that has no tenant yet.
+     *
+     * This is what makes the confirm-email path work at all. With confirmation
+     * ON, `signUp` returns NO session, so the sign-up screen cannot provision —
+     * there is nothing to authenticate the call with. The user confirms, signs
+     * in, and lands here with a valid token carrying no `tenant_id` claim.
+     *
+     * Without this they would see a fully rendered, completely EMPTY product:
+     * RLS keys off that claim, so every table returns zero rows and nothing
+     * looks broken. That is the worst failure on this path, because it looks
+     * like a working app with no data rather than an error anyone reports.
+     */
+    let cancelled = false;
     void (async () => {
       const { data } = await db.auth.getSession();
       const token = data.session?.access_token;
-      if (!token || hasTenantClaim(token)) return;   // already provisioned
-      if (!live) return;
+      if (cancelled || !token || hasTenantClaim(token)) return;   // already provisioned
       setProvisioning("working");
       try {
-        await provisionDesk(token, null);
+        await provisionDesk(token, pendingDeskName());
         // The claim only appears in a token minted AFTER the users row exists.
-        await db.auth.refreshSession();
-        if (live) setProvisioning("idle");
+        const refreshed = await db.auth.refreshSession();
+        if (cancelled) return;
+        /*
+         * Re-check, and do not report success unless the claim actually
+         * arrived. Provisioning can succeed while the claim never appears —
+         * that is precisely what happens when the Supabase custom access-token
+         * hook is not configured, which SignIn.tsx documents as a real
+         * misconfiguration ("sign-in works but every view is empty"). Retrying
+         * cannot fix it, so it gets its own terminal message rather than
+         * another attempt.
+         */
+        if (hasTenantClaim(refreshed.data.session?.access_token)) {
+          clearPendingDeskName();
+          setClaimMissing(false);
+          setProvisioning("idle");
+        } else {
+          setClaimMissing(true);
+          setProvisioning("failed");
+        }
       } catch {
-        if (live) setProvisioning("failed");
+        if (!cancelled) { setClaimMissing(false); setProvisioning("failed"); }
       }
     })();
-    return () => { live = false; };
-  }, [signedIn, provisioning]);
+    return () => { cancelled = true; };
+  }, [signedIn]);
 
   /** A P&C claim is one-way, so the rail only ever needs to learn `true`. */
   const onThreadPrivate = useCallback((threadId: string) => {
@@ -228,9 +289,21 @@ export default function App() {
 
   if (!ready) return <div style={{ padding: 40, color: "var(--ink-meta)" }}>Loading…</div>;
   if (!isConfigured() || !signedIn) {
-    return authMode === "up"
-      ? <SignUp onSignIn={() => setAuthMode("in")} />
-      : <SignIn onSignUp={() => setAuthMode("up")} />;
+    const go = (mode: "in" | "up" | "reset") => (email?: string) => {
+      if (email) setAuthEmail(email);
+      setAuthMode(mode);
+    };
+    if (authMode === "up") {
+      return <SignUp initialEmail={authEmail} onSignIn={go("in")} onReset={go("reset")} />;
+    }
+    if (authMode === "reset") {
+      return (
+        <AuthFrame>
+          <RequestReset initialEmail={authEmail} onSignIn={go("in")} />
+        </AuthFrame>
+      );
+    }
+    return <SignIn initialEmail={authEmail} onSignUp={go("up")} onForgot={go("reset")} />;
   }
   if (provisioning === "working") {
     return <div style={{ padding: 40, color: "var(--ink-meta)" }}>Setting up your desk…</div>;
@@ -242,15 +315,42 @@ export default function App() {
      * blank, and nobody can tell why.
      */
     return (
-      <div style={{ padding: 40, maxWidth: 460 }}>
-        <h2 style={{ marginTop: 0 }}>Your desk is not set up yet</h2>
-        <p className="note" style={{ color: "var(--ink-meta)" }}>
-          Your account exists, but creating its desk did not finish, so every view here would be
-          empty. This is safe to retry.
-        </p>
-        <button className="btn primary" onClick={() => setProvisioning("idle")} style={{ marginTop: 12 }}>
-          Try again
-        </button>
+      <div style={{ padding: 40, maxWidth: 480 }}>
+        <h2 style={{ marginTop: 0 }}>Your desk is not ready</h2>
+        {claimMissing ? (
+          <p className="note" style={{ color: "var(--ink-meta)" }}>
+            Your desk was created, but your session token still carries no <b>tenant_id</b> claim —
+            so every view here would read zero rows. That claim comes from the Supabase custom
+            access token hook. Retrying will not fix it until that hook is configured; signing out
+            and back in after it is will.
+          </p>
+        ) : (
+          <p className="note" style={{ color: "var(--ink-meta)" }}>
+            Your account exists, but creating its desk did not finish, so every view here would be
+            empty. This is safe to retry.
+          </p>
+        )}
+        <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+          <button
+            className="btn primary"
+            onClick={() => {
+              // Clear the ref too: it is the once-only guard, so without this
+              // the button changes the screen and retries nothing.
+              provisionAttempted.current = false;
+              setClaimMissing(false);
+              setProvisioning("idle");
+            }}
+          >
+            Try again
+          </button>
+          {/* A way OUT. Without this the screen is a trap: the Shell carries
+              every other link and only renders once provisioning resolves, so
+              a permanently failing provision left no route anywhere — not even
+              to sign out and try another account. */}
+          <button className="btn ghost" onClick={() => { void supabaseBrowser()?.auth.signOut().then(() => window.location.assign("/")); }}>
+            Sign out
+          </button>
+        </div>
       </div>
     );
   }
@@ -300,5 +400,20 @@ export default function App() {
       </Shell>
       {toastNode}
     </>
+  );
+}
+
+/** The same shell the sign-in and sign-up screens use, so the reset step does
+ *  not look like a different product. */
+function AuthFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
+      <div style={{ width: "100%", maxWidth: 380 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 22 }}>
+          <span className="wordmark">Navore<i>.</i></span>
+        </div>
+        {children}
+      </div>
+    </div>
   );
 }

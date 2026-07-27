@@ -12,8 +12,16 @@ import { supabaseBrowser, isConfigured } from "@/lib/ui/client";
  * spinner: missing NEXT_PUBLIC_SUPABASE_* env, and the tenant_id-claim hook
  * that must be configured before any signed-in user can read a single row.
  */
-export function SignIn({ onSignUp }: { onSignUp?: () => void }) {
-  const [email, setEmail] = useState("");
+export function SignIn({
+  onSignUp,
+  onForgot,
+  initialEmail = "",
+}: {
+  onSignUp?: (email?: string) => void;
+  onForgot?: (email?: string) => void;
+  initialEmail?: string;
+}) {
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -153,7 +161,18 @@ export function SignIn({ onSignUp }: { onSignUp?: () => void }) {
             onChange={(e) => setEmail(e.target.value)} disabled={!configured || busy}
             style={inputStyle}
           />
-          <label className="eyebrow" htmlFor="pw" style={{ marginTop: 12, display: "block" }}>Password</label>
+          <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginTop: 12 }}>
+            <label className="eyebrow" htmlFor="pw">Password</label>
+            {/* Every recovery flow in the reference set starts here (Refero:
+                Airtable 1532, Runway 1325, Appwrite 6059, Wise 347, Descript
+                2094). Without it a forgotten password is a permanent lockout
+                from the firm's desk, fixable only by hand in the dashboard. */}
+            {onForgot ? (
+              <button type="button" className="btn quiet" onClick={() => onForgot(email.trim())} style={{ padding: "2px 6px", fontSize: 11 }}>
+                Forgot?
+              </button>
+            ) : null}
+          </div>
           <input
             id="pw" type="password" autoComplete="current-password" required value={password}
             aria-invalid={errFromForm && Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
@@ -169,7 +188,7 @@ export function SignIn({ onSignUp }: { onSignUp?: () => void }) {
         {onSignUp ? (
           <p className="note" style={{ marginTop: 14, textAlign: "center" }}>
             No account yet?{" "}
-            <button type="button" className="btn quiet" onClick={onSignUp} style={{ padding: "2px 6px" }}>
+            <button type="button" className="btn quiet" onClick={() => onSignUp(email.trim())} style={{ padding: "2px 6px" }}>
               Create one
             </button>
           </p>

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { excludePrivate, quarantineWindows } from "@/lib/ops/rates";
+import { loadPrivateDenylist } from "@/lib/ops/auth";
 import { authenticateOperator, fetchAllComplete, fetchAllPrivate, fetchUpTo, logOpsView, privateDenylist } from "@/lib/ops/auth";
 import { appendAuditLog } from "@/lib/audit";
 import { numberParam } from "@/lib/http-query";
@@ -228,34 +229,6 @@ const chunksOf = <T,>(xs: T[], n: number): T[][] => {
  * than none, because everything downstream would then filter with it and report
  * the result as filtered.
  */
-async function resolvePrivateDenylist(db: SupabaseClient): Promise<Set<string>> {
-  /*
-   * PAGED, not capped at 5 000. PostgREST truncates at `db-max-rows` long
-   * before that, so the cap was decorative — and this denylist feeds BOTH the
-   * release_lag P&C join and the rate detectors' message exclusion, so a short
-   * list propagates into `ops_incidents.facts` counts that 0048 promises never
-   * include P&C-excluded rows. Note the evidence scan 280 lines below DID check
-   * its saturation; this one, the input to everything, did not.
-   */
-  const threads = await fetchAllPrivate<{ id: string; linked_refs: unknown }>(
-    "chat_threads",
-    (after, limit) => {
-      let q = db.from("chat_threads").select("id, linked_refs").eq("private", true).order("id").limit(limit);
-      if (after) q = q.gt("id", after);
-      return q as never;
-    },
-  );
-  const flaggedSets: { id: string }[][] = await Promise.all(
-    (["fixtures", "cargo_orders", "negotiations", "evidence"] as const).map((t) =>
-      fetchAllPrivate<{ id: string }>(t, (after, limit) => {
-        let q = db.from(t).select("id").eq("private", true).order("id").limit(limit);
-        if (after) q = q.gt("id", after);
-        return q as never;
-      }),
-    ),
-  );
-  return privateDenylist(threads, flaggedSets.flatMap((rows) => rows.map((x) => x.id)));
-}
 
 /**
  * Run every detector whose inputs this route can fetch, and record — per
@@ -868,7 +841,7 @@ export async function GET(req: NextRequest) {
   const nowIso = iso(now);
 
   try {
-    const denylist = await resolvePrivateDenylist(db);
+    const denylist = await loadPrivateDenylist(db);
 
     // Prior OPEN incidents. If this read fails the cycle is abandoned before it
     // writes anything: folding against an empty prior would reset every

@@ -3,7 +3,7 @@ import {
   authenticateOperator,
   fetchAllPrivate,
   logOpsView,
-  privateDenylist,
+  loadPrivateDenylist,
   isPrivateDerivative,
   redactAuditRow,
   type OpsAuditEntry,
@@ -150,46 +150,9 @@ export async function GET(req: NextRequest) {
      * its timestamp feeds `users[].last_seen_at`, which is exactly the
      * "this broker was active at 03:12" metadata this file says it prevents.
      */
-    const privateThreads = await fetchAllPrivate<{ id: string; tenant_id: string; linked_refs?: unknown }>(
-      "chat_threads",
-      (after, limit) => {
-        let q = db.from("chat_threads").select("id, tenant_id, linked_refs")
-          .in("tenant_id", tenantIds).eq("private", true).order("id").limit(limit);
-        if (after) q = q.gt("id", after);
-        return q as never;
-      },
-    );
-
-    /**
-     * THE EXCLUSION IS JOINED IN, NOT ASSUMED.
-     *
-     * `PATCH /api/chat/threads` cascades `private` to `evidence`, `fixtures` and
-     * `negotiations` — the three rows the release worker reads. `audit_log` is
-     * in neither that cascade nor any other, so a P&C-flagged thread's activity
-     * is fully visible as metadata to anything that reads the ledger and stops
-     * there. HANDOFF flags this as the hole in X11.1 worth closing early; this
-     * is where it closes.
-     *
-     * Both directions are collected, because they are written by different
-     * routes and neither implies the other: a thread flagged through the chat
-     * hatch (whose cascade may have partially failed), and a row flagged
-     * directly through `/api/market/private` with no thread at all.
-     */
-    // A FAILED EXCLUSION QUERY IS NOT AN EMPTY EXCLUSION, and neither is a
-    // TRUNCATED one — `fetchAllPrivate` throws on the first, pages past the
-    // second, and refuses only when it can no longer promise completeness.
-    const flaggedSets: { id: string }[][] = await Promise.all(
-      PRIVATE_ROW_TABLES.map((table) =>
-        fetchAllPrivate<{ id: string }>(table, (after, limit) => {
-          let q = db.from(table).select("id").in("tenant_id", tenantIds).eq("private", true)
-            .order("id").limit(limit);
-          if (after) q = q.gt("id", after);
-          return q as never;
-        }),
-      ),
-    );
-    const flaggedIds = flaggedSets.flatMap((rows) => rows.map((x) => x.id));
-    const denylist = privateDenylist(privateThreads, flaggedIds);
+    // ONE loader — the four near-identical copies each let the denylist be
+    // built EMPTY at the call site with every `.eq("private", true)` intact.
+    const denylist = await loadPrivateDenylist(db, { tenantIds });
 
     /**
      * Activity window. With a tenant filter the window is that tenant's own

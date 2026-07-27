@@ -626,6 +626,27 @@ export function auditTenantFilter(tenantId: string): string | null {
   return `tenant_id.eq.${tenantId},tool_call->>tenant_id.eq.${tenantId}`;
 }
 
+/**
+ * Is this ROW on the denylist, by any of the id columns it carries?
+ *
+ * The flows funnel's own exclusion — a FOURTH inline copy of this rule, which
+ * nothing called and therefore nothing tested. Both
+ * `if (!true && rowExcluded(…)) continue;` and dropping the `.filter()`
+ * outright were green, and `!true &&` is a spelling the short-circuit lint does
+ * not enumerate. The funnel counts every stage of every desk's pipeline, so a
+ * dead exclusion here reports P&C-flagged deals as ordinary throughput.
+ *
+ * Lower-cased on both sides, like `privateDenylist` stores them.
+ */
+export function rowExcluded(row: Record<string, unknown>, keys: readonly string[], denylist: Set<string>): boolean {
+  if (denylist.size === 0) return false;
+  for (const k of keys) {
+    const v = row[k];
+    if (typeof v === "string" && denylist.has(v.toLowerCase())) return true;
+  }
+  return false;
+}
+
 /** The tenant a row is attributable to, from the payload the ledger carries. */
 export function tenantOfRow(row: { tool_call?: unknown }): string | null {
   const tc = row.tool_call && typeof row.tool_call === "object" ? (row.tool_call as Record<string, unknown>) : {};

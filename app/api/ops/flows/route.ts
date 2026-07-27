@@ -5,6 +5,7 @@ import {
   fetchAllPrivate,
   logOpsView,
   loadPrivateDenylist,
+  rowExcluded,
   isPrivateDerivative,
   projectApprovalIndex,
 } from "@/lib/ops/auth";
@@ -177,7 +178,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const denylist = await loadDenylist(db, tenantIds);
+    const denylist = await loadPrivateDenylist(db, { tenantIds });
     const approvals = await approvalTimestamps(db, denylist);
 
     /**
@@ -247,15 +248,6 @@ async function earliest(
 }
 
 /** Is this row (or a deal row it points at) inside the P&C denylist? */
-function excluded(row: Record<string, unknown>, keys: string[], denylist: Set<string>): boolean {
-  if (denylist.size === 0) return false;
-  for (const k of keys) {
-    const v = row[k];
-    if (typeof v === "string" && denylist.has(v.toLowerCase())) return true;
-  }
-  return false;
-}
-
 /** Build one stage result from an `earliest` outcome. */
 function stageFrom(
   stage: string,
@@ -277,7 +269,7 @@ function stageFrom(
     };
   }
   for (const row of res.rows) {
-    if (excluded(row, opts.idKeys, opts.denylist)) continue;
+    if (rowExcluded(row, opts.idKeys, opts.denylist)) continue;
     const at = row[tsCol];
     if (typeof at !== "string") continue;
     return { stage, status: "reached", at, source, approximate: opts.approximate ?? false, note: opts.note ?? null };
@@ -411,7 +403,7 @@ function approvalStage(
       note: "the query for this stage failed, so nothing is known about it — this is NOT 'not reached'.",
     };
   }
-  const usable = res.rows.filter((r) => !excluded(r, ["id", "cargo_order_id"], denylist));
+  const usable = res.rows.filter((r) => !rowExcluded(r, ["id", "cargo_order_id"], denylist));
   if (usable.length === 0) {
     const windowFull = res.rows.length >= APPROVAL_ROWS;
     return {
@@ -578,13 +570,6 @@ async function approvalTimestamps(db: SupabaseClient, denylist: Set<string>): Pr
  * degrades to `unknown` and leaves the rest of the funnel useful — this one
  * fails the whole request.
  */
-async function loadDenylist(db: SupabaseClient, tenantIds: string[]): Promise<Set<string>> {
-  // Keyset, not offset: `.order()` fixes the sort, not the offset, so a row
-  // flagged private DURING the walk shifts every later row right by one and the
-  // walk skips exactly one — a silent hole in a confidentiality filter.
-  // ONE loader — see lib/ops/auth.ts. Returning an empty Set here was green.
-  return loadPrivateDenylist(db, { tenantIds });
-}
 
 /**
  * The envelope. UNCONDITIONAL — every field on every response, including the

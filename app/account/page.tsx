@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { ChangePassword } from "@/components/ChangePassword";
-import { currentSession, isConfigured } from "@/lib/ui/client";
+import { SignIn } from "@/components/SignIn";
+import { currentSession, isConfigured, supabaseBrowser } from "@/lib/ui/client";
 
 /**
  * Account settings.
@@ -22,13 +23,31 @@ export default function AccountPage() {
   const [email, setEmail] = useState<string | null>(null);
   const [hasPassword, setHasPassword] = useState<boolean | null>(null);
   const [providers, setProviders] = useState<string[]>([]);
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
 
   useEffect(() => {
     let live = true;
-    void currentSession().then((s) => {
+    void (async () => {
+      const session = await currentSession();
       if (!live) return;
-      setEmail(s?.user?.email ?? null);
-      const ids = (s?.user?.identities ?? []).map((i) => i.provider);
+      if (!session) { setSignedIn(false); setHasPassword(false); return; }
+      setSignedIn(true);
+
+      /*
+       * `getUser()`, not the session's cached user.
+       *
+       * A session restored from localStorage carries whatever user payload was
+       * stored at sign-in, and `identities` may be absent from it — which would
+       * make this report "no password" for an account that has one, the exact
+       * misdiagnosis the note below says this check exists to prevent, reached
+       * by a different route. getUser() asks the server.
+       */
+      const db = supabaseBrowser();
+      const { data } = (await db?.auth.getUser()) ?? { data: { user: null } };
+      if (!live) return;
+      const user = data.user ?? session.user;
+      setEmail(user.email ?? null);
+      const ids = (user.identities ?? []).map((i) => i.provider);
       setProviders(ids);
       /*
        * `identities` is the honest source. `app_metadata.provider` reports only
@@ -37,14 +56,23 @@ export default function AccountPage() {
        * how they last arrived.
        */
       setHasPassword(ids.includes("email"));
-    });
+    })();
     return () => { live = false; };
   }, []);
 
   if (!isConfigured()) {
     return <Frame><p className="note">Supabase is not configured, so account settings are unavailable.</p></Frame>;
   }
-  if (hasPassword === null) return <Frame><p className="note" style={{ color: "var(--ink-meta)" }}>Loading…</p></Frame>;
+  if (signedIn === null || hasPassword === null) {
+    return <Frame><p className="note" style={{ color: "var(--ink-meta)" }}>Loading…</p></Frame>;
+  }
+  /*
+   * Signed out, this page used to render "Not signed in" above a card claiming
+   * the account "signs in with a single sign-on provider" — two falsehoods and
+   * no way to sign in. `/connect` gets this right four lines into its file; the
+   * same guard belongs here.
+   */
+  if (!signedIn) return <SignIn />;
 
   return (
     <Frame>

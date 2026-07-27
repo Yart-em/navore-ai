@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   projectLedger, projectTenantActions, projectApprovalIndex, privateDenylist, tenantOfRow,
-  loadPrivateDenylist, PRIVATE_ROW_TABLES,
+  loadPrivateDenylist, PRIVATE_ROW_TABLES, rowExcluded,
 } from "../lib/ops/auth";
 import { readdirSync } from "node:fs";
 
@@ -190,7 +190,20 @@ test("no ops route asks for the rows it is NOT trying to exclude", () => {
       );
     }
   }
-  assert.ok(seen >= 4, `expected the P&C exclusion queries to be found, saw ${seen} — this scan has gone blind`);
+  /*
+   * The floor tracks the real topology, and it has moved three times: 7 when
+   * every route carried its own loader, 5 when the paging moved to lib/, and 2
+   * now that the four near-identical loaders are ONE — `loadPrivateDenylist`'s
+   * shared `scoped()` plus the anomalies evidence scan. Each drop was caught by
+   * this assertion rather than by a review, which is the entire point of having
+   * a floor.
+   *
+   * Two is thin, and it is not what protects the exclusion: the behavioural
+   * tests above build the denylist from a fake database, and the wiring test
+   * below pins every route's denylist to the loader's result. This one only
+   * catches an inverted predicate.
+   */
+  assert.ok(seen >= 2, `expected the P&C exclusion queries to be found, saw ${seen} — this scan has gone blind`);
 });
 
 test("no guard anywhere is short-circuited by a literal", () => {
@@ -261,14 +274,31 @@ test("the denylist is BUILT from the database, not merely constructed empty", as
   const db = {
     from(table: string) {
       const filters: Record<string, unknown> = {};
+      let selected: string | undefined;
       seen.push({ table, filters });
-      const rows =
-        table === "chat_threads" ? [{ id: T, linked_refs: { negotiation_id: NEG } }]
-        : table === "fixtures" ? [{ id: FIX }]
-        : [];
+      /*
+       * The fake returns ONLY THE COLUMNS ASKED FOR.
+       *
+       * It used to return `{id, linked_refs}` for chat_threads whatever
+       * `.select()` requested, so dropping `linked_refs` from the select list
+       * was invisible here — while in production PostgREST returns only `id`
+       * and every negotiation, fixture, cargo order and estimate reached
+       * through a flagged thread's linked_refs drops off the denylist. A stub
+       * that ignores the query is a stub that cannot see a query regression.
+       */
+      const full: Record<string, Record<string, unknown>[]> = {
+        chat_threads: [{ id: T, linked_refs: { negotiation_id: NEG } }],
+        fixtures: [{ id: FIX }],
+      };
+      const project = (r: Record<string, unknown>) => {
+        const cols = (selected ?? "").split(",").map((c) => c.trim()).filter(Boolean);
+        if (cols.length === 0 || cols.includes("*")) return r;
+        return Object.fromEntries(cols.filter((c) => c in r).map((c) => [c, r[c]]));
+      };
       const chain: Record<string, unknown> = {};
       const self = () => chain;
-      chain.select = self; chain.order = self; chain.limit = self;
+      chain.select = (cols: string) => { selected = cols; return chain; };
+      chain.order = self; chain.limit = self;
       chain.eq = (k: string, v: unknown) => { filters[k] = v; return chain; };
       chain.in = (k: string, v: unknown) => { filters[k] = v; return chain; };
       chain.gt = self;
@@ -280,7 +310,7 @@ test("the denylist is BUILT from the database, not merely constructed empty", as
        * so precisely.
        */
       chain.then = (res: (v: unknown) => unknown) => {
-        const data = exhausted.has(table) ? [] : rows;
+        const data = exhausted.has(table) ? [] : (full[table] ?? []).map(project);
         exhausted.add(table);
         return res({ data, error: null });
       };
@@ -304,4 +334,79 @@ test("the denylist is BUILT from the database, not merely constructed empty", as
     assert.equal(x.filters.private, true, `${x.table} did not filter on private=true`);
     assert.equal(x.filters.tenant_id, "t1", `${x.table} was not scoped to the asking tenant`);
   }
+});
+
+test("every ops route's denylist IS the loaded one", () => {
+  /*
+   * The unit was closed and the WIRING was left. At all four call sites,
+   *
+   *     const denylist = await loadPrivateDenylist(db, …)
+   *   → const denylist = new Set<string>()
+   *
+   * was green. No literal short-circuit, no `.eq("private", …)` change — both
+   * lints pass, `loadPrivateDenylist` is perfect and simply not called, and
+   * every projection does its job faithfully on nothing. Every P&C-flagged deal
+   * becomes visible in a cross-tenant operator view while every envelope
+   * reports the exclusion held.
+   *
+   * This is a source assertion and it is narrow on purpose: it pins the one
+   * line that binds a tested loader to a tested projection. The pieces on
+   * either side of it are covered behaviourally above.
+   */
+  const routes = (readdirSync(join(ROOT, "app/api/ops"), { recursive: true, withFileTypes: true } as never) as unknown as
+    { name: string; parentPath: string }[]).filter((f) => f.name === "route.ts");
+  assert.ok(routes.length >= 4, `expected the ops routes, saw ${routes.length}`);
+
+  let bound = 0;
+  for (const f of routes) {
+    const src = readFileSync(join(f.parentPath, f.name), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    if (!/\bdenylist\b/.test(src)) continue;
+    const name = f.parentPath.slice(ROOT.length + 1);
+    assert.match(
+      src, /const denylist = await loadPrivateDenylist\(/,
+      `${name}: its denylist is not the awaited loader result — it can be an empty Set with every ` +
+      `\`.eq("private", true)\` intact, and nothing else in the suite would notice`,
+    );
+    bound++;
+  }
+  assert.ok(bound >= 4, `expected 4 ops routes to build a denylist, saw ${bound} — this scan has gone blind`);
+});
+
+test("the FLOWS funnel excludes a flagged row by any id column it carries", () => {
+  /*
+   * A fourth inline copy of the exclusion rule lived in the flows route, and
+   * nothing called it — so `if (!true && excluded(…)) continue;` and dropping
+   * the `.filter()` outright were both green. `!true &&` is also a spelling the
+   * short-circuit lint does not enumerate, which is exactly why that lint's
+   * comment calls itself a tripwire.
+   *
+   * The funnel counts every stage of every desk's pipeline, so a dead exclusion
+   * here reports P&C-flagged deals as ordinary throughput.
+   */
+  const ID = "aaaaaaaa-1111-4111-8111-111111111111";
+  const CARGO = "bbbbbbbb-2222-4222-8222-222222222222";
+  const deny = privateDenylist([], [ID, CARGO]);
+
+  assert.equal(rowExcluded({ id: ID }, ["id"], deny), true, "flagged by its own id");
+  assert.equal(rowExcluded({ id: "other", cargo_order_id: CARGO }, ["id", "cargo_order_id"], deny), true,
+    "or by a linked id the cascade reached");
+  assert.equal(rowExcluded({ id: "other" }, ["id", "cargo_order_id"], deny), false, "an unflagged row passes");
+
+  // Case cannot decide it — ids arrive from route params and worker payloads.
+  assert.equal(rowExcluded({ id: ID.toUpperCase() }, ["id"], deny), true);
+
+  // A key the caller does not name is not consulted: the caller decides which
+  // columns of ITS row are ids, and a row carrying a flagged id under an
+  // unlisted key must not be excluded by accident.
+  assert.equal(rowExcluded({ other_id: ID }, ["id"], deny), false);
+
+  // An empty denylist excludes nothing — and must not throw on odd shapes.
+  assert.equal(rowExcluded({ id: ID }, ["id"], new Set()), false);
+  assert.equal(rowExcluded({ id: 42, nested: { id: ID } }, ["id", "nested"], deny), false);
+
+  // And the route must use the shared, tested rule rather than a local copy.
+  const flows = readFileSync(join(ROOT, "app/api/ops/flows/route.ts"), "utf8");
+  assert.match(flows, /rowExcluded\(/, "the funnel must use the shared exclusion");
+  assert.ok(!/function excluded\(/.test(flows), "and must not keep a private copy of it");
 });

@@ -154,7 +154,7 @@ export async function GET(req: NextRequest) {
     // still true of a database whose audit_log page query timed out.
     const chain = await verifyChain(db, since);
 
-    const denylist = await loadDenylist(db, tenantFilter);
+    const denylist = await loadPrivateDenylist(db, { tenantId: tenantFilter });
 
     let q = db
       .from("audit_log")
@@ -392,22 +392,6 @@ async function verifyChain(db: SupabaseClient, since: string | null): Promise<Ch
  * partly-filtered result as a filtered one. There is no version of this route
  * that answers with a denylist it knows is incomplete.
  */
-async function loadDenylist(db: SupabaseClient, tenantFilter: string | null): Promise<Set<string>> {
-  /*
-   * PAGED, not capped. The previous form set its saturation guard at 2 000
-   * against a query PostgREST truncates at `db-max-rows` (1 000 by default), so
-   * `length >= 2000` could never fire: the denylist came back short and the
-   * envelope reported that the filter had held. See `fetchAllPrivate`.
-   */
-  // Keyset, not offset: `.order()` fixes the sort, not the offset, so a row
-  // flagged private DURING the walk shifts every later row right by one and the
-  // walk skips exactly one — a silent hole in a confidentiality filter.
-  // ONE loader, in lib/ops/auth.ts, because this was the last untested link:
-  // returning an empty Set here was green in every route while every
-  // `.eq("private", true)` stayed intact and `projectLedger` did its job
-  // perfectly on nothing.
-  return loadPrivateDenylist(db, { tenantId: tenantFilter });
-}
 
 /**
  * The envelope. UNCONDITIONAL — every field, on every response, whatever the

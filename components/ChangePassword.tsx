@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { supabaseBrowser } from "@/lib/ui/client";
 import { checkPassword } from "@/lib/auth/password";
+import { RuleList } from "./ResetPassword";
 
 /**
  * Change your password.
@@ -104,14 +105,23 @@ export function ChangePassword({ email, onDone }: { email: string; onDone?: () =
       <h2 style={{ marginTop: 0 }}>Change password</h2>
 
       {done && !err ? (
+        /*
+         * "We signed them out", not "they are signed out". GoTrue's _signOut
+         * swallows 401/403/404 from /logout and returns {error: null}, so a
+         * refusal is indistinguishable from success here — and that is the
+         * LIKELY failure, since the access token may already have been
+         * invalidated by the password change that just ran. Claiming a
+         * guarantee we cannot observe is the kind of promise this codebase
+         * keeps learning not to make.
+         */
         <div className="banner" role="status" style={{ borderRadius: 10, marginBottom: 14 }}>
-          Password changed. Your other devices have been signed out.
+          Password changed, and we signed out your other devices.
         </div>
       ) : null}
 
       <label className="eyebrow" htmlFor="cp-current" style={{ display: "block" }}>Current password</label>
       <input
-        id="cp-current" type={show ? "text" : "password"} autoComplete="current-password" required
+        id="cp-current" type="password" autoComplete="current-password" required
         value={current} onChange={(e) => setCurrent(e.target.value)} disabled={busy} style={inputStyle}
       />
 
@@ -119,30 +129,20 @@ export function ChangePassword({ email, onDone }: { email: string; onDone?: () =
       <div style={{ position: "relative" }}>
         <input
           id="cp-next" type={show ? "text" : "password"} autoComplete="new-password" required
-          aria-describedby="cp-rules"
+          aria-describedby={touched ? "cp-rules" : undefined}
           value={next} onChange={(e) => { setNext(e.target.value); setTouched(true); }}
           disabled={busy} style={{ ...inputStyle, paddingRight: 64 }}
         />
         <button
           type="button" className="btn quiet" onClick={() => setShow((s) => !s)}
-          aria-label={show ? "Hide passwords" : "Show passwords"}
+          aria-label={show ? "Hide new password" : "Show new password"} aria-pressed={show}
           style={{ position: "absolute", right: 6, top: 9, fontSize: 11, padding: "3px 7px" }}
         >
           {show ? "Hide" : "Show"}
         </button>
       </div>
 
-      {touched ? (
-        <ul id="cp-rules" style={{ listStyle: "none", padding: 0, margin: "10px 0 0", display: "grid", gap: 3 }}>
-          {check.rules.map((r) => (
-            <li key={r.id} className="note" style={{ color: r.ok ? "var(--ink-ok, var(--ink-meta))" : "var(--ink-meta)" }}>
-              <span aria-hidden="true" style={{ display: "inline-block", width: 16 }}>{r.ok ? "✓" : "•"}</span>
-              {r.label}
-              <span className="sr-only">{r.ok ? " — met" : " — not met yet"}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {touched ? <RuleList id="cp-rules" check={check} /> : null}
 
       <label className="eyebrow" htmlFor="cp-confirm" style={{ marginTop: 12, display: "block" }}>Confirm new password</label>
       <input

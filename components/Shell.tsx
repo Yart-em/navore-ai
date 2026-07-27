@@ -138,7 +138,10 @@ export function Shell({
           {/* Its own door, for the same reason /connect has one: "go change your
               password" has to be followable without hunting through tabs. */}
           <a href="/account" className="btn quiet" style={{ display: "inline-flex", gap: 6, padding: "6px 8px", marginBottom: 4 }}>
-            <Icon name="check" />
+            {/* Not "check": that glyph is already Match quality in this same
+                rail, and two entries sharing an icon costs the rail its
+                scannability. */}
+            <Icon name="anchor" />
             <span>Account &amp; password</span>
           </a>
           <SessionBadge />

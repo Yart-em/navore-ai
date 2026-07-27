@@ -111,3 +111,46 @@ export async function provisionTenantForUser(
 
   return { status: "created", tenantId, deskId };
 }
+
+/**
+ * Resolve the caller's identity from a bearer token, or refuse.
+ *
+ * Extracted so the route cannot hold the user id in a MUTABLE variable. An
+ * audit defeated the previous arrangement by inserting
+ *
+ *     const forged = (body as {user_id?: string})?.user_id;
+ *     if (forged) userId = forged;
+ *
+ * between the verification and the call — turning the route into a
+ * cross-tenant write primitive while every test stayed green, because the test
+ * inspected the SOURCE TEXT of the call site and that text was untouched.
+ *
+ * The identity is `const` inside a discriminated union now, so that edit does
+ * not compile. Which is the point: this is the one property in the feature that
+ * must not depend on a reviewer noticing.
+ */
+export type VerifiedCaller =
+  | { ok: true; userId: string; email: string | null }
+  | { ok: false; status: 401 | 503; error: string };
+
+export async function verifyAccessToken(
+  authClient: { auth: { getUser: (t: string) => Promise<{ data: { user: { id: string; email?: string | null } | null } | null; error: unknown }> } },
+  token: string,
+  retryable: (e: { name?: string; status?: unknown } | null | undefined) => boolean,
+): Promise<VerifiedCaller> {
+  try {
+    const { data, error } = await authClient.auth.getUser(token);
+    if (error) {
+      // An auth OUTAGE is a 503, never a 401 — read-auth.ts states the rule:
+      // telling a client its token is bad during our downtime makes every
+      // client sign its user out in response to our outage.
+      if (retryable(error as { name?: string; status?: unknown })) return { ok: false, status: 503, error: "auth service unavailable — retry" };
+      return { ok: false, status: 401, error: "invalid or expired token" };
+    }
+    const user = data?.user;
+    if (!user?.id) return { ok: false, status: 401, error: "invalid or expired token" };
+    return { ok: true, userId: user.id, email: user.email ?? null };
+  } catch {
+    return { ok: false, status: 503, error: "auth service unreachable — retry" };
+  }
+}

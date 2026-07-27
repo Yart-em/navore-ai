@@ -3,7 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { bearerToken, isRetryableAuthError } from "@/lib/read-auth";
-import { provisionTenantForUser } from "@/lib/auth/provision";
+import { provisionTenantForUser, verifyAccessToken } from "@/lib/auth/provision";
 
 export const runtime = "nodejs";
 
@@ -37,36 +37,37 @@ export const runtime = "nodejs";
  */
 
 export async function POST(req: NextRequest) {
-  const url = process.env.SUPABASE_URL;
-  const anonKey = process.env.SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !anonKey) {
-    return NextResponse.json({ error: "not configured (SUPABASE_URL / SUPABASE_ANON_KEY)" }, { status: 500 });
-  }
-
+  /*
+   * The TOKEN first, then configuration.
+   *
+   * Both orders "work", but answering an unauthenticated stranger with
+   * "not configured (SUPABASE_SERVICE_ROLE_KEY)" tells them which of our
+   * secrets is missing. A caller with no token learns only that they need one.
+   */
   const token = bearerToken(req.headers.get("authorization"));
   if (!token) {
     return NextResponse.json({ error: "Authorization: Bearer <supabase access token> required" }, { status: 401 });
   }
 
+  const url = process.env.SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    return NextResponse.json({ error: "not configured (SUPABASE_URL / SUPABASE_ANON_KEY)" }, { status: 500 });
+  }
+  // supabaseAdmin() THROWS without this, which Next renders as an HTML 500 —
+  // a JSON client gets an unparseable body instead of the message above.
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return NextResponse.json({ error: "not configured (SUPABASE_SERVICE_ROLE_KEY)" }, { status: 500 });
+  }
+
   const auth = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-  let userId: string;
-  let email: string | null;
-  try {
-    const { data, error } = await auth.auth.getUser(token);
-    if (error) {
-      // An auth OUTAGE is a 503, never a 401 — the same rule read-auth.ts
-      // states: telling a client its token is bad during our downtime makes
-      // every client sign its user out in response to our outage.
-      if (isRetryableAuthError(error)) return NextResponse.json({ error: "auth service unavailable — retry" }, { status: 503 });
-      return NextResponse.json({ error: "invalid or expired token" }, { status: 401 });
-    }
-    if (!data?.user?.id) return NextResponse.json({ error: "invalid or expired token" }, { status: 401 });
-    userId = data.user.id;
-    email = data.user.email ?? null;
-  } catch {
-    return NextResponse.json({ error: "auth service unreachable — retry" }, { status: 503 });
-  }
+  /*
+   * The identity, as a CONST inside a discriminated union — see
+   * verifyAccessToken for why it is not a mutable local any more.
+   */
+  const caller = await verifyAccessToken(auth, token, isRetryableAuthError);
+  if (!caller.ok) return NextResponse.json({ error: caller.error }, { status: caller.status });
 
   let body: unknown = {};
   try {
@@ -77,12 +78,12 @@ export async function POST(req: NextRequest) {
   const deskName = (body as { desk_name?: unknown } | null)?.desk_name;
 
   const db = supabaseAdmin();
-  const result = await provisionTenantForUser(db, userId, email, deskName);
+  const result = await provisionTenantForUser(db, caller.userId, caller.email, deskName);
 
   if (result.status === "error") {
     // The message names a table and a Postgres error; that belongs in our logs,
     // not in a response to a browser.
-    console.error(`provision failed for ${userId}: ${result.error}`);
+    console.error(`provision failed for ${caller.userId}: ${result.error}`);
     return NextResponse.json({ error: "could not create your desk — please retry" }, { status: 500 });
   }
 
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
     await appendAuditLog(db, "tenant.provisioned", {
       tenant_id: result.tenantId,
       desk_id: result.deskId,
-      user_id: userId,
+      user_id: caller.userId,
     }).catch(() => {});
   }
 
