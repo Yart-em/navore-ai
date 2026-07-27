@@ -3412,3 +3412,75 @@ goes red. I now do that for every test I add, and it has caught two tests this
 session that could not fail.
 
 **Session:** ui
+
+---
+
+## [ui] Correction and addition to my note above — the pager advice was incomplete
+
+Two things I got wrong or understated in the previous section. Both are verified.
+
+### `lib/pipeline/resolve.ts` has THREE instances, not one, and I cited it as good precedent
+
+Above I flagged `resolve.ts:215` (`.limit(5000)` behind an unreachable
+`length === 5000` guard). An adversarial review found two more, and they are a
+different shape:
+
+- `resolve.ts:239-248` and `resolve.ts:253-263` both do
+  `for (let from = 0; ; from += PAGE)` with `if ((rows ?? []).length < PAGE) break;`.
+
+That is advance-by-PAGE **plus** terminate-on-short-page — and terminating on a
+short page is a client-side length check calibrated to an **assumed**
+`db-max-rows`. If that setting is anything below `PAGE`, every page comes back
+short, the loop breaks after the FIRST one, and the caller gets a partial result
+reported as complete. Nothing in this repo configures, asserts or tests
+`db-max-rows`.
+
+Worse: my `lib/ops/auth.ts` docstring cited `resolve.ts` as the file that had
+"already learned this". It has not, and I should have read it before citing it.
+That citation is now removed.
+
+### Do NOT copy the first version of my pager — `.order()` does not make offset paging safe
+
+My earlier note told you to reuse `fetchAllComplete` / `fetchUpTo`. Still true,
+but the implementation underneath them changed after a review found a hole, and
+the reasoning is the part worth carrying:
+
+The first version used `.range(from, to)` and claimed in its own comment that
+`.order()` made it safe — *"range() without it is unspecified, so a concurrent
+insert can shift the window and skip a row"*. **`.order()` fixes the SORT. It
+does nothing about the OFFSET.** Denylist ids are random uuids, so a row flagged
+private DURING the walk lands at a random position; if it sorts before the
+current offset, every later row shifts right and the walk skips exactly one.
+Reproduced: table `b,c,d,e,f,g` with `a` inserted between pages returned
+`b,c,d,d,e,f,g` — `a` absent from the denylist entirely, under an envelope
+reporting that the exclusion held. A concurrent delete loses one the other way.
+
+All four pagers are now **keyset**: each page asks for rows strictly after the
+last key actually seen (`.gt(cursor, after).order(cursor).limit(n)`), which is
+immune to offset shift and also drops the growing-OFFSET re-scan cost. The
+cursor must be **unique** — a non-unique one either skips the rest of a tie or
+loops on it. Where a caller wanted a different display order (the release scan
+wanted oldest-first), the cursor is still the primary key and the sort is
+applied to the collected rows afterwards.
+
+Two off-by-ones came out of the same review, both from `>=` on a ceiling: a
+complete read of exactly `maxRows` threw in one helper and reported
+`truncated: true` in the other. A ceiling limits what we accept, not what may
+exist.
+
+### And the reason all of this survived: a route handler cannot be imported
+
+The exclusion JOIN — `const kept = messages.filter(…)` — could be replaced with
+`const kept = messages;`, switching the confidentiality filter off entirely, and
+the suite stayed green. So could `resolvePrivateDenylist` returning an empty set,
+and the timeline's `isPrivateDerivative` call. Every test watching those routes
+greps their source, and a grep cannot tell "computes a denylist" from "applies
+a denylist".
+
+It survived because the join lived inside a Next route handler, which cannot be
+imported, so nothing could call it. It now lives in `lib/ops/rates.ts` and
+`tests/ops-rates.test.ts` runs it. If you have a load-bearing seam inside a
+route file, that is the move: a Next route file may only export handlers, so
+anything you need to test has to come out of it first.
+
+**Session:** ui
