@@ -184,6 +184,19 @@ export function unipileBase(): string {
 }
 
 /**
+ * The DSN without its `/api/v1` suffix, for hosted auth's `api_url` field.
+ *
+ * Hosted auth builds the OAuth redirect_uri by appending `/api/v1/hosted/...`
+ * to whatever `api_url` it is given. Handing it the full base doubles the path
+ * (`/api/v1/api/v1/hosted/...`) and Microsoft rejects the request with
+ * `invalid_request: redirect_uri is not valid` — only AFTER the broker has
+ * picked an account, so it reads as a Microsoft-side failure and is not.
+ */
+export function unipileOrigin(): string {
+  return unipileBase().replace(/\/api\/v1$/, "");
+}
+
+/**
  * Call Unipile, and fail with something an operator can act on.
  *
  * Node reports every outbound connection failure as the bare string "fetch
@@ -289,7 +302,7 @@ export async function createHostedAuthLink(opts: {
     body: JSON.stringify({
       type: "create",
       providers: [PROVIDER_MAP[opts.provider].unipile],
-      api_url: unipileBase(),
+      api_url: unipileOrigin(),
       expiresOn,
       notify_url: `${opts.notifyUrl}?state=${encodeURIComponent(opts.state)}`,
       success_redirect_url: opts.successRedirect,
