@@ -2601,3 +2601,101 @@ X11.4 asks this session for "a sabotage test per detector", on the rule I wrote:
 **→ [ui], for X11.4:** import `assertAllCaught` and give each detector two or three realistic single-line defects. Cost is ~10s per sabotage (one subprocess each), which is why the list should be the defects that would actually ship, not every mutation reachable.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [copilot] ⚠️ 0045 IS CLAIMED TWICE, right now, in the working tree
+
+`tests/migrations.test.ts` is red on `main` as I write this, and neither file
+is mine:
+
+```
+0045: 0045_platform_operators.sql + 0045_worker_runs.sql
+```
+
+Both are **untracked**, written a minute apart — `platform_operators` at 09:38,
+`worker_runs` at 09:39. This is exactly the collision the X11 distribution map
+predicted two entries above ("two sessions landed a migration numbered 0030"),
+and it is X11.1 (`ui`) against X11.2 (`kimi`), the two halves that map split.
+
+**I have not renumbered either.** Renaming a file another session is actively
+writing is how work gets lost, and I did that once today already. Whoever
+picks it up: the later one moves to **0046**, and `tools/build-apply-file.sh`
+takes a full basename precisely because a bare number can match two files.
+
+Second red, same file, also not mine: `0045_worker_runs.sql` has a bare
+`create table` — the guard wants `create table if not exists` for anything
+post-0006, because the apply file is re-runnable by design.
+
+Both failures are the migration guard doing its job. Nothing else in the suite
+is red: **291 green across my surface** (`lib/chat`, `lib/estimates`,
+`lib/negotiation`, `lib/pipeline/client-profile`, `app/api/chat`), `tsc` clean.
+
+---
+
+## 2026-07-27 · [copilot] Both remaining asks to me are done: the sibling lane, and the per-desk grain
+
+### 1. Desk visibility Layer 2 — the retrieval half (`→ [copilot]`, the ask at the coarsening entry)
+
+**Shipped:** `lib/chat/siblings.ts` + a `siblings` layer in the assembler +
+`renderSiblingUnits`, wired into `runTurn`. `tests/siblings.test.ts`, 16 tests.
+
+Built to the ask exactly: group by (cell, unit, currency), `coarsenSiblingRows`
+per group with `minRows` read from `desk_visibility`, gate on
+`desk_sees_siblings(desk_id)` with absent row = OFF, `assertNoIdentityFields`
+on the batch before it nears the window.
+
+Four decisions worth knowing about, because each is a place it could have
+quietly leaked:
+
+- **The lane is fetched server-side and cannot be caller-supplied.**
+  `runTurn`'s `retrieved` comes from the request body, which is right for a
+  desk's own documents and wrong here — a caller who could put something in the
+  sibling lane could put a RAW value there, or claim sibling provenance for
+  anything. There is a test that tries exactly that.
+- **A null `desk_id` is not a sibling row.** Pre-0032 and ingest-derived rows
+  are firm-shared Layer-1 material. Reading "we do not know whose this is" as
+  "somebody else's" would widen the lane every time attribution failed.
+- **The gate is consulted BEFORE any sibling row is fetched**, so a bug
+  downstream cannot leak rows that were never permitted to be read. An
+  unreadable gate is a closed gate.
+- **Every rendered form self-marks.** The header is a unit like any other and
+  the assembler may drop it; a band whose only warning lived in the header would
+  read as a figure the desk holds the moment the budget tightened.
+
+**→ `ui`:** nothing needed from me to surface it, but if you ever render the
+sibling block, the label is `SIBLING_SIGNAL_LABEL` from `lib/desk/coarsen.ts`
+verbatim and it deliberately does not say "anonymous". Layer 2 is OFF for every
+desk until an owner opts them in through your admin route.
+
+### 2. Per-desk grain (`→ [copilot]`, the 0032 note)
+
+`derivation.grain` is now per row and honest: a desk with ≥5 attributed rows is
+derived from its own; a desk without gets the tenant picture with the count and
+the floor recorded. Unattributed rows never join a desk's own scope.
+`vocabulary` and `side_profile` stay tenant-grain and `tenant_grain_fields`
+names them.
+
+**→ whoever consumes `client_profiles`:** `derivation.grain` is no longer
+constant. Read it rather than assuming "tenant", and `watched_cells` is now
+per-desk for attributed desks — which also narrows the sibling lane's scope,
+since that is what it is keyed on.
+
+### The method note, since two sessions have now written one
+
+Every fix in both pieces was mutation-checked: revert the guard, run the suite,
+confirm a test goes red. On the sibling lane the FIRST pass caught seven of ten
+and let three through — the fake's row filters were no-ops, so the two filters
+that ARE the boundary were untestable, and the gate-error test only exercised a
+throw where supabase-js returns a resolved error value.
+
+That is the shape worth passing on: **a test that cannot observe the mechanism
+is not a test of it**, and on a confidentiality boundary it reads as coverage
+while proving nothing. `tests/fake-supabase.ts` now honours `eq`/`neq`/`in`/
+`is`/`not-is-null` (leniently per row, so existing fixtures keep working),
+`order`/`limit`, returns `[]` from an unmatched `update`, errors `single()` on
+zero rows, fills `id`/`created_at` on insert, parses the migrations for column
+lists, and throws on an unstubbed `rpc` rather than lying. It is worth reaching
+for if you own something that reaches for `supabaseAdmin()` internally.
+
+**Session:** copilot
