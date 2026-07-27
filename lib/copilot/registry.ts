@@ -98,6 +98,11 @@ const tonnage_search: Capability = {
     const range = a.area ? matchRange(a.area) : null;
     const rangePorts = range ? rangeMemberPorts(range) : null;
     const gaps: string[] = [];
+    // an area the grammar does not know must NOT silently become "unfiltered
+    // global results labeled with the area" — that is a constraint claimed
+    // applied that was never applied (round-1 HIGH). Named, and the result
+    // is honestly global.
+    if (a.area && !range) gaps.push(`"${a.area}" is not in the range grammar (known: skaw-passero, continent, usg, ecsa, wci, danube) — results are UNFILTERED, not area-scoped`);
     const out: Record<string, unknown>[] = [];
     const evidence_refs: string[] = [];
 
@@ -116,7 +121,8 @@ const tonnage_search: Capability = {
         source: "own", imo: r.imo, vessel: r.vessel_name, class: r.vessel_class, dwt: r.dwt,
         confidence: r.combined_confidence, n_evidence: r.n_evidence, last_seen_at: r.last_seen_at,
       });
-      if (r.subject_key) evidence_refs.push(String(r.subject_key));
+      // subject_key is a LOGICAL key ('imo:123'), not an evidence row id — it is
+      // not pushed to evidence_refs (the traceability chain needs table row ids).
     }
 
     // released market tonnage (market_read policy: released + participation)
@@ -192,7 +198,8 @@ const cargo_search: Capability = {
     qErr("open_cargo_current", ownErr);
     for (const r of own ?? []) {
       out.push({ source: "own", subject_key: r.subject_key, confidence: r.combined_confidence, n_evidence: r.n_evidence, last_seen_at: r.last_seen_at });
-      if (r.subject_key) evidence_refs.push(String(r.subject_key));
+      // subject_key is a LOGICAL key ('imo:123'), not an evidence row id — it is
+      // not pushed to evidence_refs (the traceability chain needs table row ids).
     }
     let mq = ctx.db.from("market_cargoes")
       .select("commodity, qty_mt, load_port, disch_port, laycan_from, laycan_to, terms_headline, corroboration_n, released_at")
@@ -309,7 +316,7 @@ const vessel_lookup: Capability = {
       summary: `${v.name ?? `IMO ${imo}`} (${v.vessel_class ?? "class unknown"}, ${v.dwt ?? "?"} dwt) — sanctions: ${v.sanctions_status ?? "unknown"}; ${(fixes ?? []).length} fixture(s) on our ledger`,
       payload: { found: true, vessel: v, position_checks: checks ?? [], fixtures: fixes ?? [] },
       evidence_refs: (fixes ?? []).map((f) => String(f.id)),
-      gaps: [],
+      gaps: (checks ?? []).length === 0 ? ["no position checks on record for this vessel (or unreadable at this scope pre-0053)"] : [],
     };
   },
 };
@@ -375,27 +382,39 @@ const market_read: Capability = {
       .maybeSingle();
     qErr("market_index_snapshots", snapErr);
 
-    // pressure: released cargoes vs tonnage on the lane's load region
+    // pressure: released cargoes vs tonnage on the lane's load region.
+    // A null region must NEVER match another null — unresolvable port text
+    // would otherwise compute "lane stats" over exactly the garbage subset
+    // (round-1 HIGH). No resolvable lane → the slot says so, empty.
     const loadRegion = resolveRegion(load);
     const dischRegion = resolveRegion(disch);
-    const [cargoesR, tonnageR] = await Promise.all([
-      ctx.db.from("market_cargoes").select("load_port, disch_port").eq("is_released", true).limit(5000),
-      ctx.db.from("market_tonnage").select("open_port, vessel_class").eq("is_released", true).limit(5000),
-    ]);
-    qErr("market_cargoes", cargoesR.error);
-    qErr("market_tonnage", tonnageR.error);
-    const cargN = (cargoesR.data ?? []).filter((c) => resolveRegion(c.load_port as string | null) === loadRegion && (!dischRegion || resolveRegion(c.disch_port as string | null) === dischRegion)).length;
-    const tonN = (tonnageR.data ?? []).filter((t) => resolveRegion(t.open_port as string) === loadRegion && (!t.vessel_class || String(t.vessel_class).toLowerCase() === cls)).length;
+    let pressure: { cargoes: number; tonnage: number; ratio: number | null; note: string } | null = null;
+    if (loadRegion) {
+      const [cargoesR, tonnageR] = await Promise.all([
+        ctx.db.from("market_cargoes").select("load_port, disch_port").eq("is_released", true).limit(5000),
+        ctx.db.from("market_tonnage").select("open_port, vessel_class").eq("is_released", true).limit(5000),
+      ]);
+      qErr("market_cargoes", cargoesR.error);
+      qErr("market_tonnage", tonnageR.error);
+      const cargN = (cargoesR.data ?? []).filter((c) => resolveRegion(c.load_port as string | null) === loadRegion && (!dischRegion || resolveRegion(c.disch_port as string | null) === dischRegion)).length;
+      const tonN = (tonnageR.data ?? []).filter((t) => resolveRegion(t.open_port as string) === loadRegion && (!t.vessel_class || String(t.vessel_class).toLowerCase() === cls)).length;
+      pressure = { cargoes: cargN, tonnage: tonN, ratio: pressureRatio(cargN, tonN), note: pressureNote(cargN, tonN) };
+    } else {
+      gaps.push("lane not resolvable to a region — pressure is withheld, not computed over the unresolvable tail");
+    }
 
     if (!snap) gaps.push(`no published level yet for this cell — pressure is shown, the level is absent (never interpolated)`);
     return {
-      summary: snap
-        ? `${cls} ${loadRegion ?? ""}${dischRegion ? `→${dischRegion}` : ""}: level ${snap.level} (${snap.n_contributors} contributors, ${snap.computed_at.slice(0, 10)}); pressure ${pressureNote(cargN, tonN)}`
-        : `${cls} ${loadRegion ?? ""}: no published level; pressure ${pressureNote(cargN, tonN)}`,
+      summary: [
+        snap
+          ? `${cls} ${loadRegion ?? ""}${dischRegion ? `→${dischRegion}` : ""}: level ${snap.level} (${snap.n_contributors} contributors, ${snap.computed_at.slice(0, 10)})`
+          : `${cls} ${loadRegion ?? ""}: no published level`,
+        pressure ? `pressure ${pressure.note}` : "pressure withheld (lane unresolved)",
+      ].join("; "),
       payload: {
         covered: true, cell_id: cell.cellId, vessel_class: cls, load_region: loadRegion, disch_region: dischRegion,
         level: snap?.level ?? null, level_at: snap?.computed_at ?? null, n_contributors: snap?.n_contributors ?? 0,
-        pressure: { cargoes: cargN, tonnage: tonN, ratio: pressureRatio(cargN, tonN), note: pressureNote(cargN, tonN) },
+        pressure,
       },
       evidence_refs: [],
       gaps,
@@ -460,24 +479,35 @@ const timing_verdict: Capability = {
       qErr(name, r.error);
     }
     if (predsR.error) gaps.push(`hit-rate unreadable at this scope (${predsR.error.message}) — the verdict quotes its level without its record`);
+    // A null region must NEVER match another null (unresolvable port text
+    // would compute the lane's numbers over exactly the garbage subset —
+    // round-1 HIGH). No resolvable lane → the lane-scoped slots say so.
+    const laneScoped = loadRegion != null;
+    if (!laneScoped) gaps.push("lane not resolvable to a region — nego-lead and pressure slots are withheld, not computed over the unresolvable tail");
     const inLane = (load: string | null, disch: string | null) =>
-      resolveRegion(load) === loadRegion && (!dischRegion || resolveRegion(disch) === dischRegion);
-    const levels = (negosR.data ?? [])
+      laneScoped && resolveRegion(load) === loadRegion && (!dischRegion || resolveRegion(disch) === dischRegion);
+    const levels = laneScoped ? (negosR.data ?? [])
       .filter((n) => inLane(n.load_port as string | null, n.disch_port as string | null))
       .flatMap((n) => ((n.levels ?? []) as { value?: number; unit?: string; occurred_at?: string }[]))
       .filter((l) => typeof l.value === "number" && l.occurred_at && l.unit === "usd_per_mt")
-      .map((l) => ({ value: l.value as number, at: String(l.occurred_at) }));
-    const laneDones = (donesR.data ?? []).filter((d) => inLane(d.load_port as string | null, d.disch_port as string | null));
+      .map((l) => ({ value: l.value as number, at: String(l.occurred_at) })) : [];
+    const laneDones = laneScoped ? (donesR.data ?? []).filter((d) => inLane(d.load_port as string | null, d.disch_port as string | null)) : [];
     const lastDone = laneDones.length
       ? { value: laneDones[0].rate_value as number, at: String(laneDones[0].fixed_on ?? laneDones[0].released_at) }
       : null;
     const negoLead = levels.length || laneDones.length ? computeNegoLead(levels, lastDone) : null;
-    if (!negoLead) gaps.push("no negotiation activity on this lane — the nego-lead slot is empty, not guessed");
-    const cargN = (cargoesR.data ?? []).filter((c) => inLane(c.load_port as string | null, c.disch_port as string | null)).length;
-    const tonN = (tonnageR.data ?? []).filter((t) => resolveRegion(t.open_port as string) === loadRegion && (!t.vessel_class || String(t.vessel_class).toLowerCase() === cls)).length;
-    const cellRoute = (risksR.data ?? []).filter((r) => typeof r.severity === "number");
-    const eventRisk = cellRoute.length
-      ? { severity_sum: cellRoute.reduce((x, r) => x + (r.severity as number), 0), topics: [...new Set(cellRoute.map((r) => String(r.event_type ?? "risk")))] }
+    if (laneScoped && !negoLead) gaps.push("no negotiation activity on this lane — the nego-lead slot is empty, not guessed");
+    const cargN = laneScoped ? (cargoesR.data ?? []).filter((c) => inLane(c.load_port as string | null, c.disch_port as string | null)).length : 0;
+    const tonN = laneScoped ? (tonnageR.data ?? []).filter((t) => resolveRegion(t.open_port as string) === loadRegion && (!t.vessel_class || String(t.vessel_class).toLowerCase() === cls)).length : 0;
+    // route-scoped event risk — the cell's route only, never the world's
+    // (the same bug the verdict route already fixed once, round-1 HIGH)
+    const { data: cellRow, error: cellRowErr } = await ctx.db.from("market_cells").select("route_id").eq("id", cell.cellId).maybeSingle();
+    qErr("market_cells", cellRowErr);
+    const cellRisks = (risksR.data ?? []).filter(
+      (r) => typeof r.severity === "number" && (cellRow?.route_id == null || (r.route_id as number | null) === (cellRow.route_id as number | null)),
+    );
+    const eventRisk = cellRisks.length
+      ? { severity_sum: cellRisks.reduce((x, r) => x + (r.severity as number), 0), topics: [...new Set(cellRisks.map((r) => String(r.event_type ?? "risk")))] }
       : null;
     const evaluated = (predsR.data ?? []).filter((p) => p.hit !== null);
     const hitRate = evaluated.length ? { hits: evaluated.filter((p) => p.hit === true).length, n: evaluated.length } : null;
@@ -493,7 +523,7 @@ const timing_verdict: Capability = {
         },
         momentum: momentum.slope_pct_week != null ? momentum : null,
         nego_lead: negoLead,
-        pressure: { ratio: pressureRatio(cargN, tonN), cargoes: cargN, tonnage: tonN, note: pressureNote(cargN, tonN) },
+        pressure: laneScoped ? { ratio: pressureRatio(cargN, tonN), cargoes: cargN, tonnage: tonN, note: pressureNote(cargN, tonN) } : null,
         event_risk: eventRisk,
         hit_rate: hitRate,
         now: ctx.now,
@@ -620,7 +650,7 @@ const voyage_status: Capability = {
     const a = voyage_status.input.parse(args) as { imo?: number | null; voyage_id?: string | null };
     let q = ctx.db.from("voyages").select("*").order("created_at", { ascending: false }).limit(5);
     if (a.voyage_id) q = q.eq("id", a.voyage_id);
-    else if (a.imo) q = q.eq("imo", a.imo).neq("status", "complete");
+    else if (a.imo) q = q.eq("vessel_imo", a.imo).neq("status", "complete");
     else q = q.neq("status", "complete");
     const { data: voyages, error } = await q;
     qErr("voyages", error);
@@ -630,7 +660,7 @@ const voyage_status: Capability = {
     const out: Record<string, unknown>[] = [];
     for (const v of voyages ?? []) {
       const row = v as Record<string, unknown>;
-      const imo = row.imo as number | null;
+      const imo = row.vessel_imo as number | null;
       const { data: pos, error: posErr } = imo
         ? await ctx.db.from("vessel_positions").select("lat, lon, speed_kn, course_deg, observed_at").eq("imo", imo).order("observed_at", { ascending: false }).limit(1).maybeSingle()
         : { data: null, error: null };
@@ -685,7 +715,13 @@ import { renderProfileDigest } from "@/lib/chat/prompt";
 
 /** thread ids marked P&C in this tenant — the exclusion every comms read applies. */
 async function privateThreadIds(db: SupabaseClient): Promise<Set<string>> {
-  const { data, error } = await db.from("chat_threads").select("id").eq("private", true).limit(1000);
+  // Bound: 10k P&C threads per tenant. Past it the tail would leak into
+  // comms reads — the honest posture is to refuse rather than leak silently;
+  // the count query below tells the two apart.
+  const { count, error: cErr } = await db.from("chat_threads").select("id", { count: "exact", head: true }).eq("private", true);
+  qErr("chat_threads", cErr);
+  if ((count ?? 0) > 10_000) throw new CapabilityError(`tenant has ${count} P&C threads — past the exclusion bound; refusing to filter incompletely`);
+  const { data, error } = await db.from("chat_threads").select("id").eq("private", true).limit(10_000);
   qErr("chat_threads", error);
   return new Set((data ?? []).map((t) => t.id as string));
 }
@@ -722,8 +758,12 @@ const thread_search: Capability = {
       } catch { /* a missing raw is a gap, not a failure */ }
     }
     const q = a.query?.toLowerCase();
-    const matched = (threads as unknown as Record<string, unknown>[])
-      .filter((t) => !q || JSON.stringify(t).toLowerCase().includes(q) || (snippets.get(String(t.thread_ref ?? t.id)) ?? "").toLowerCase().includes(q))
+    // CommsThread shape (lib/inbox/unified): {thread_key, channels, last_at,
+    // n_messages, unread, own_origin_last} — NOT thread_ref/messages. The
+    // snippet map is keyed by the messages' thread_ref, which IS thread_key.
+    type ThreadRow = { thread_key?: string; n_messages?: number; channels?: unknown; last_at?: string };
+    const matched = (threads as ThreadRow[])
+      .filter((t) => !q || JSON.stringify(t).toLowerCase().includes(q) || (snippets.get(String(t.thread_key)) ?? "").toLowerCase().includes(q))
       .slice(0, a.limit);
     const gaps: string[] = [];
     if (matched.length === 0) gaps.push(q ? `no threads mention "${a.query}" in reachable comms` : "no comms threads on record");
@@ -731,11 +771,11 @@ const thread_search: Capability = {
     return {
       summary: matched.length
         ? matched.map((t) => {
-            const ref = String(t.thread_ref ?? t.id);
-            return `${ref} (${(t.messages as unknown[] | undefined)?.length ?? "?"} msgs)${snippets.has(ref) ? ` — “${snippets.get(ref)!.slice(0, 120)}…”` : ""}`;
+            const ref = String(t.thread_key);
+            return `${ref} (${t.n_messages ?? "?"} msgs)${snippets.has(ref) ? ` — “${snippets.get(ref)!.slice(0, 120)}…”` : ""}`;
           }).join("; ")
         : `no threads match${q ? ` "${a.query}"` : ""}`,
-      payload: { threads: matched, snippets: Object.fromEntries(snippets) },
+      payload: { threads: matched as unknown as Record<string, unknown>[], snippets: Object.fromEntries(snippets) },
       evidence_refs: [],
       gaps,
     };
@@ -763,7 +803,7 @@ const inbox_read: Capability = {
     const { threads, unassigned } = groupThreads(visible.map((m) => ({ ...(m as Record<string, unknown>), read_at: null })) as never);
     const top = (threads as unknown[]).slice(0, a.limit);
     return {
-      summary: `${(threads as unknown[]).length} thread(s) (${(unassigned as unknown[]).length} unassigned); newest: ${top.map((t) => String((t as Record<string, unknown>).thread_ref ?? (t as Record<string, unknown>).id)).join(", ") || "none"}`,
+      summary: `${(threads as unknown[]).length} thread(s) (${(unassigned as unknown[]).length} unassigned); newest: ${top.map((t) => String((t as Record<string, unknown>).thread_key)).join(", ") || "none"}`,
       payload: { threads: top, unassigned_count: (unassigned as unknown[]).length, total: (threads as unknown[]).length },
       evidence_refs: [],
       gaps: priv.size > 0 ? [`${priv.size} thread(s) are P&C-marked and excluded by construction`] : [],
@@ -791,7 +831,19 @@ const client_profile: Capability = {
     if (!data) {
       return { summary: "no derived profile yet — the profile worker derives one from the desk's traffic", payload: { found: false }, evidence_refs: [], gaps: ["profile not derived yet (nightly worker)"] };
     }
-    const digest = renderProfileDigest(data as never);
+    // renderProfileDigest expects the normalized digest shape — raw columns
+    // are nullable, and an un-normalized row throws TypeError inside the
+    // digest (round-1 MEDIUM). Normalize exactly as the turn's loader does.
+    const row = data as Record<string, unknown>;
+    const digest = renderProfileDigest({
+      desk_id: ctx.deskId,
+      lanes: Array.isArray(row.lanes) ? row.lanes : [],
+      cargoes: Array.isArray(row.cargoes) ? row.cargoes : [],
+      active_inquiries: Array.isArray(row.active_inquiries) ? row.active_inquiries : [],
+      watched_ports: Array.isArray(row.watched_ports) ? row.watched_ports : [],
+      watched_cells: Array.isArray(row.watched_cells) ? row.watched_cells : [],
+      vocabulary: row.vocabulary && typeof row.vocabulary === "object" ? row.vocabulary : {},
+    } as never);
     return {
       summary: digest || "profile present but empty",
       payload: { found: true, profile: data as Record<string, unknown>, digest },
@@ -846,7 +898,8 @@ import { fetchInsurancePrelude } from "@/lib/engine/voyage-v2/ap-table";
 import { ecsa, suez, baltic } from "@/lib/engine/voyage-v2/fixtures";
 import { routeBetween } from "@/lib/engine/routing";
 import { runMatchingFunnel } from "@/lib/engine/matching/funnel";
-import { runCargoFunnel, type VesselSpec, type CargoStem } from "@/lib/engine/matching/cargo-funnel";
+import { buildTonnagePool } from "@/lib/engine/matching/pool";
+import { runCargoFunnel, CLASS_PRESET, type VesselSpec, type CargoStem } from "@/lib/engine/matching/cargo-funnel";
 import { toCandidate } from "@/lib/engine/matching/candidates";
 import { computeLaytime, LaytimeError } from "@/lib/engine/laytime";
 import type { LaytimeInput } from "@/lib/engine/laytime";
@@ -854,14 +907,6 @@ import { toLaytimeEvents, reconcileReads } from "@/lib/pipeline/sof";
 import { decomposeImpact } from "@/lib/engine/signals/model";
 import type { VoyageProfile, PooledEstimate } from "@/lib/engine/signals/model";
 import { cellTrendFeeds, feedsToDeltas } from "@/lib/signals/feeds";
-
-const CLASS_PRESET: Record<string, () => Parameters<typeof estimate>[0]> = {
-  supramax: ecsa,
-  ultramax: suez,
-  panamax: suez,
-  kamsarmax: suez,
-  handysize: baltic,
-};
 
 const run_estimate: Capability = {
   name: "run_estimate",
@@ -890,6 +935,11 @@ const run_estimate: Capability = {
     const preset = (CLASS_PRESET[cls] ?? ecsa)();
     const assumed: string[] = [];
     if (!CLASS_PRESET[cls]) assumed.push(`no preset for class "${cls}" — supramax particulars (assumed)`);
+    // the suez preset stands in for ultramax; anything else mapped onto it is
+    // a substitution and is NAMED (the funnel's own convention, cargo-funnel.ts)
+    if (CLASS_PRESET[cls] && CLASS_PRESET[cls] === suez && cls !== "ultramax") {
+      assumed.push(`class "${cls}" priced on ultramax particulars (assumed)`);
+    }
     const load = matchPortCode(a.load_port) ?? a.load_port.toUpperCase();
     const disch = matchPortCode(a.disch_port) ?? a.disch_port.toUpperCase();
     const open = a.open_port ? (matchPortCode(a.open_port) ?? a.open_port.toUpperCase()) : load;
@@ -912,10 +962,14 @@ const run_estimate: Capability = {
     const insurance = await fetchInsurancePrelude(st.v.dwt);
     const result = estimate(st, { insurance });
     const best = result.modes[result.modes.best];
+    // no rate given: lead with the BREAKEVEN — printing the negative TCE
+    // first and disclaiming it second is a nonsense number in the lead slot
+    const headline = a.rate_value != null
+      ? `TCE $${Math.round(best.tce).toLocaleString("en-US")}/day, breakeven $${Math.round(best.beFreight * 100) / 100}/mt over ${Math.round(best.days * 10) / 10} d`
+      : `BREAKEVEN $${Math.round(best.beFreight * 100) / 100}/mt over ${Math.round(best.days * 10) / 10} d (no rate given — no TCE, by design)`;
     return {
       summary:
-        `estimate ${load}→${disch} ${a.qty_mt}mt (${cls}): TCE $${Math.round(best.tce).toLocaleString("en-US")}/day, ` +
-        `breakeven $${Math.round(best.beFreight * 100) / 100}/mt over ${Math.round(best.days * 10) / 10} d` +
+        `estimate ${load}→${disch} ${a.qty_mt}mt (${cls}): ${headline}` +
         (assumed.length ? ` — ${assumed.join("; ")}` : ""),
       payload: { estimate: result as unknown as Record<string, unknown>, inputs: { vessel_class: cls, dwt: st.v.dwt, load_port: load, disch_port: disch, qty_mt: a.qty_mt, rate_value: a.rate_value ?? null, open_port: open }, assumed },
       evidence_refs: [],
@@ -948,17 +1002,9 @@ const run_matching: Capability = {
     };
     const load = matchPortCode(a.load_port) ?? a.load_port.toUpperCase();
     const disch = a.disch_port ? (matchPortCode(a.disch_port) ?? a.disch_port.toUpperCase()) : undefined;
-    // pool: own open tonnage (registry columns unknown at this layer — toCandidate tolerates nulls)
-    const { data: rows, error } = await ctx.db.from("open_tonnage_current")
-      .select("subject_key, imo, vessel_name, vessel_class, dwt, last_seen_at, combined_confidence, current_score")
-      .order("last_seen_at", { ascending: false })
-      .limit(200);
-    qErr("open_tonnage_current", error);
-    const pool = (rows ?? []).map((r) => toCandidate(
-      { subject_key: r.subject_key, imo: r.imo, vessel_name: r.vessel_name, vessel_class: r.vessel_class, dwt: r.dwt, last_seen_at: r.last_seen_at, combined_confidence: r.combined_confidence, current_score: r.current_score } as never,
-      null,
-      null,
-    ));
+    // the shared market-wide pool — the SAME builder the matching route uses
+    // (own ∪ released ∪ AIS-inferred, registry-enriched, positions resolved)
+    const { pool, counts } = await buildTonnagePool(ctx.db, ctx.tenantId);
     const funnel = runMatchingFunnel(
       {
         qty_mt: a.qty_mt, load_port: load, disch_port: disch,
@@ -978,7 +1024,8 @@ const run_matching: Capability = {
         candidate_set: funnel.survivors.slice(0, 10) as unknown as Record<string, unknown>[],
         dropped: funnel.dropped as unknown as Record<string, unknown>[],
         stages: funnel.stages as unknown as Record<string, unknown>,
-        requirement: { qty_mt: a.qty_mt, load_port: load, disch_port: disch ?? null, laycan: [a.laycan_from, a.laycan_to] },
+        requirement: { qty_mt: a.qty_mt, load_port: load, disch_port: disch ?? null, laycan: [a.laycan_from, a.laycan_to], commodity: a.commodity ?? null },
+        pool_counts: counts,
       },
       evidence_refs: [],
       gaps,
@@ -1033,6 +1080,29 @@ const run_cargo_matching: Capability = {
         confidence: 0.5, pool_source: "market",
       });
     }
+    // per-stem cell levels (X3.2, the route's own enrichment): an unpriced
+    // stem gets its lane's pooled level, or the funnel ranks NOTHING by TCE
+    // and "TCE-ranked stems" is a label with no content (round-1 MEDIUM)
+    const cls = (a.vessel_class ?? "supramax").toLowerCase();
+    const maps = await loadCellMaps(ctx.db);
+    const levelByCell = new Map<number, number>();
+    for (const s of stems) {
+      const cell = resolveCell(maps, cls, s.load_port, s.disch_port);
+      if (!cell) continue;
+      if (!levelByCell.has(cell.cellId)) {
+        const { data: snap, error: snapErr } = await ctx.db.from("market_index_snapshots")
+          .select("level")
+          .eq("market_cell_id", cell.cellId)
+          .eq("is_published", true)
+          .order("computed_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        qErr("market_index_snapshots", snapErr);
+        if (snap?.level != null) levelByCell.set(cell.cellId, snap.level as number);
+      }
+      const lv = levelByCell.get(cell.cellId);
+      if (lv != null) s.cell_rate = { value: lv, note: `pooled cell level (${cell.grain})` };
+    }
     const funnel = runCargoFunnel(vessel, stems, { now: ctx.now });
     const gaps: string[] = [];
     if (stems.length === 0) gaps.push("no usable stems on the released plane — own-order stems need structured laycans the view does not carry yet");
@@ -1062,27 +1132,41 @@ const run_laytime: Capability = {
     "laytime/demurrage math — computeLaytime on SoF events (from a parsed document or given inline) against the CP terms. " +
     "Events the engine cannot compute on are surfaced, never swallowed; an unsupported clause throws to the human lane, never a guess.",
   input: z.object({
-    sof_document_id: z.string().uuid().nullish(),
+    /** required — the document is the audit trail; inline events are not accepted */
+    sof_document_id: z.string().uuid(),
     terms: z.record(z.string(), z.unknown()),
     cargo_qty_mt: z.number().positive(),
   }),
   handler: async (args, ctx) => {
-    const a = run_laytime.input.parse(args) as { sof_document_id?: string | null; terms: Record<string, unknown>; cargo_qty_mt: number };
-    let events: { at: string; type: string; note?: string; berth_seq?: number | null }[] = [];
+    const a = run_laytime.input.parse(args) as { sof_document_id: string; terms: Record<string, unknown>; cargo_qty_mt: number };
     const gaps: string[] = [];
-    const evidence_refs: string[] = [];
-    if (a.sof_document_id) {
-      const { data: doc, error } = await ctx.db.from("sof_documents").select("ocr_reads").eq("id", a.sof_document_id).maybeSingle();
-      qErr("sof_documents", error);
-      if (!doc) throw new CapabilityError(`sof_document ${a.sof_document_id} not found at this tenant`);
-      const reads = (doc.ocr_reads ?? {}) as { a?: { events?: unknown[] }; b?: { events?: unknown[] } };
-      const { confirmed } = reconcileReads((reads.a?.events ?? []) as never, (reads.b?.events ?? []) as never);
-      const converted = toLaytimeEvents(confirmed as never);
-      events = converted.events as never;
-      if (converted.dropped.length) gaps.push(`${converted.dropped.length} event(s) the engine cannot compute on — shown, not deducted (X6.1)`);
-      evidence_refs.push(a.sof_document_id);
-    } else {
-      throw new CapabilityError("run_laytime needs a sof_document_id (inline events are not accepted — the document is the audit trail)");
+    const evidence_refs: string[] = [a.sof_document_id];
+    const { data: doc, error } = await ctx.db.from("sof_documents").select("ocr_reads").eq("id", a.sof_document_id).maybeSingle();
+    qErr("sof_documents", error);
+    if (!doc) throw new CapabilityError(`sof_document ${a.sof_document_id} not found at this tenant`);
+    const reads = (doc.ocr_reads ?? {}) as { a?: { events?: unknown[] } | null; b?: { events?: unknown[] } | null };
+    // a degraded document (one model family failed at parse time) has no
+    // corroboration — its events are unconfirmed BY DESIGN, and computing on
+    // them would present single-read guesses as two-read truth
+    if (!reads.a?.events || !reads.b?.events) {
+      return {
+        summary: "this SoF document was parsed in degraded (single-read) mode — its events are unconfirmed by design; resolve the read first",
+        payload: { degraded_document: true },
+        evidence_refs,
+        gaps: ["degraded single-read document — nothing is confirmed, laytime not computed on it"],
+      };
+    }
+    const { confirmed } = reconcileReads(reads.a.events as never, reads.b.events as never);
+    const converted = toLaytimeEvents(confirmed as never);
+    const events = converted.events;
+    if (converted.dropped.length) gaps.push(`${converted.dropped.length} event(s) the engine cannot compute on — shown, not deducted (X6.1)`);
+    if (events.length === 0) {
+      return {
+        summary: "no confirmed events in this document — the two reads agree on nothing; the conflict lane is where this gets resolved",
+        payload: { no_confirmed_events: true },
+        evidence_refs,
+        gaps: [...gaps, "zero confirmed events — laytime not computed"],
+      };
     }
     try {
       const result = computeLaytime({ terms: a.terms as unknown as LaytimeInput["terms"], cargo_qty_mt: a.cargo_qty_mt, events } as LaytimeInput);
@@ -1234,7 +1318,13 @@ const propose_outreach: Capability = {
       };
     }
     // draft-first: a PROPOSED row, never a send. approval is the desk's.
-    const { data: row, error } = await ctx.db.from("outreach_log")
+    // The WRITE goes through the service client with the tenant stamped
+    // explicitly — the same path /api/outreach/propose uses (0026 revokes
+    // authenticated inserts on outreach_log; every write path is service-role
+    // by design). X12.1's no-service-role rule governs READS; a draft
+    // proposal is the one sanctioned write, and it keeps the route's.
+    const { supabaseAdmin } = await import("@/lib/supabase-admin");
+    const { data: row, error } = await supabaseAdmin().from("outreach_log")
       .insert({
         tenant_id: ctx.tenantId,
         desk_id: ctx.deskId,

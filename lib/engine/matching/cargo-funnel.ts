@@ -123,7 +123,7 @@ export interface CargoFunnelOptions {
   cellRateNote?: string;
 }
 
-const CLASS_PRESET: Record<string, () => EstimateInput> = {
+export const CLASS_PRESET: Record<string, () => EstimateInput> = {
   supramax: ecsa,
   ultramax: suez,
   panamax: suez,
