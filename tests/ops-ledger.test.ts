@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   projectLedger, projectTenantActions, projectApprovalIndex, privateDenylist, tenantOfRow,
+  loadPrivateDenylist, PRIVATE_ROW_TABLES,
 } from "../lib/ops/auth";
 import { readdirSync } from "node:fs";
 
@@ -165,12 +166,19 @@ test("no ops route asks for the rows it is NOT trying to exclude", () => {
    * everything EXCEPT the flagged deals, while the envelope reports that it
    * held.
    */
-  const dir = join(ROOT, "app/api/ops");
-  const files = readdirSync(dir, { recursive: true, withFileTypes: true } as never) as unknown as
-    { name: string; parentPath: string }[];
+  /*
+   * `lib/ops/auth.ts` is in scope because the denylist loaders MOVED there —
+   * and the `seen >= 4` floor below is what caught that: the scan silently
+   * dropped from 7 matches to 5 when they left `app/api/ops`, which is exactly
+   * how a lint goes blind without going red.
+   */
+  const files = [
+    ...(readdirSync(join(ROOT, "app/api/ops"), { recursive: true, withFileTypes: true } as never) as unknown as
+      { name: string; parentPath: string }[]).filter((f) => f.name === "route.ts"),
+    { name: "auth.ts", parentPath: join(ROOT, "lib/ops") },
+  ];
   let seen = 0;
   for (const f of files) {
-    if (f.name !== "route.ts") continue;
     const src = readFileSync(join(f.parentPath, f.name), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     for (const m of src.matchAll(/\.eq\("private",\s*([^)]+)\)/g)) {
@@ -182,7 +190,7 @@ test("no ops route asks for the rows it is NOT trying to exclude", () => {
       );
     }
   }
-  assert.ok(seen >= 7, `expected the P&C exclusion queries to be found, saw ${seen} — this scan has gone blind`);
+  assert.ok(seen >= 4, `expected the P&C exclusion queries to be found, saw ${seen} — this scan has gone blind`);
 });
 
 test("no guard anywhere is short-circuited by a literal", () => {
@@ -203,9 +211,97 @@ test("no guard anywhere is short-circuited by a literal", () => {
   for (const r of roots) {
     for (const f of walk(join(ROOT, r))) {
       const code = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-      const m = /(^|[^\w.])(false\s*&&|&&\s*false\b|\|\|\s*true\b|if\s*\(\s*false\s*\))/.exec(code);
-      if (m) offenders.push(`${f.slice(ROOT.length + 1)}: ${m[2]}`);
+      /*
+       * Widened after `0 &&` and `length === -1` walked straight past the first
+       * version. This is a TRIPWIRE, not a guarantee — it can only ever catch
+       * the spellings it enumerates, and the durable answer is the behavioural
+       * tests above that call the projections and the denylist loader. It is
+       * kept because the one spelling it started with was the one actually used
+       * against this codebase, twice.
+       */
+      /*
+       * The zero must be a STANDALONE literal. A first attempt at widening this
+       * matched the `0` in `p.cargoes.length > 0 &&` across six healthy files —
+       * the fourth over-broad lint this session, and the shape that gets a good
+       * rule deleted. The lookbehind excludes anything that makes the zero the
+       * right-hand side of a comparison or an expression.
+       *
+       * This is a TRIPWIRE, not a guarantee: it can only catch the spellings it
+       * enumerates. The durable answer is the behavioural tests above, which
+       * call the projections and the denylist loader. It is kept because the
+       * one spelling it started with is the one actually used against this
+       * codebase, twice.
+       */
+      const m = /(false\s*&&|&&\s*false\b|!1\s*&&|\|\|\s*true\b|if\s*\(\s*(?:false|0)\s*\)|(?<![>=<!+\-*/%\w.$]\s{0,4})0\s*&&)/.exec(code);
+      if (m) offenders.push(`${f.slice(ROOT.length + 1)}: ${m[0].trim()}`);
     }
   }
   assert.deepEqual(offenders, [], `a guard is disabled by a constant:\n  ${offenders.join("\n  ")}`);
+});
+
+test("the denylist is BUILT from the database, not merely constructed empty", async () => {
+  /*
+   * The last untested link in the exclusion chain, and the one that made every
+   * other guarantee vacuous:
+   *
+   *   return privateDenylist(threads.slice(0, 0), flagged.slice(0, 0));
+   *
+   * was green in every route. So was the softer `const flagged: string[] = []`,
+   * which is WORSE — it discloses some flagged deals while looking correct.
+   * Both leave every `.eq("private", true)` intact and contain no literal
+   * short-circuit, so both lints pass, and `projectLedger` does its job
+   * perfectly on an empty Set.
+   */
+  const T = "aaaaaaaa-1111-4111-8111-111111111111";
+  const NEG = "bbbbbbbb-2222-4222-8222-222222222222";
+  const FIX = "cccccccc-3333-4333-8333-333333333333";
+  const seen: { table: string; filters: Record<string, unknown> }[] = [];
+  const exhausted = new Set<string>();
+
+  const db = {
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      seen.push({ table, filters });
+      const rows =
+        table === "chat_threads" ? [{ id: T, linked_refs: { negotiation_id: NEG } }]
+        : table === "fixtures" ? [{ id: FIX }]
+        : [];
+      const chain: Record<string, unknown> = {};
+      const self = () => chain;
+      chain.select = self; chain.order = self; chain.limit = self;
+      chain.eq = (k: string, v: unknown) => { filters[k] = v; return chain; };
+      chain.in = (k: string, v: unknown) => { filters[k] = v; return chain; };
+      chain.gt = self;
+      /*
+       * Exhaustion tracked per TABLE, not per `from()` call: the loader builds
+       * a fresh query object for every page, so a per-call flag re-serves page
+       * one forever. The pager's ascending-cursor check caught that
+       * immediately — the fake was the thing that was wrong, and the guard said
+       * so precisely.
+       */
+      chain.then = (res: (v: unknown) => unknown) => {
+        const data = exhausted.has(table) ? [] : rows;
+        exhausted.add(table);
+        return res({ data, error: null });
+      };
+      return chain;
+    },
+  };
+
+  const deny = await loadPrivateDenylist(db as never, { tenantId: "t1" });
+
+  assert.ok(deny.has(T.toLowerCase()), "the flagged thread itself must be on the denylist");
+  assert.ok(deny.has(NEG.toLowerCase()), "and everything its linked_refs cascade to");
+  assert.ok(deny.has(FIX.toLowerCase()), "and rows flagged directly, with no thread at all");
+
+  // Every cascade table must actually be read — dropping one silently stops
+  // excluding a whole class of flagged row.
+  for (const t of ["chat_threads", ...PRIVATE_ROW_TABLES]) {
+    assert.ok(seen.some((x) => x.table === t), `${t} was never scanned — its flagged rows are not excluded`);
+  }
+  // And each scan must select the FLAGGED rows, scoped to the caller.
+  for (const x of seen) {
+    assert.equal(x.filters.private, true, `${x.table} did not filter on private=true`);
+    assert.equal(x.filters.tenant_id, "t1", `${x.table} was not scoped to the asking tenant`);
+  }
 });

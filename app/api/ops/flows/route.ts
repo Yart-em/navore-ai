@@ -4,7 +4,7 @@ import {
   authenticateOperator,
   fetchAllPrivate,
   logOpsView,
-  privateDenylist,
+  loadPrivateDenylist,
   isPrivateDerivative,
   projectApprovalIndex,
 } from "@/lib/ops/auth";
@@ -582,28 +582,8 @@ async function loadDenylist(db: SupabaseClient, tenantIds: string[]): Promise<Se
   // Keyset, not offset: `.order()` fixes the sort, not the offset, so a row
   // flagged private DURING the walk shifts every later row right by one and the
   // walk skips exactly one — a silent hole in a confidentiality filter.
-  const scoped = (table: string, cols: string) =>
-    (after: string | null, limit: number) => {
-      let q = db.from(table).select(cols).in("tenant_id", tenantIds).eq("private", true)
-        .order("id").limit(limit);
-      if (after) q = q.gt("id", after);
-      return q;
-    };
-
-  /*
-   * PAGED. The saturation guard this replaced sat at 2 000 against a query
-   * PostgREST truncates at `db-max-rows` (1 000 by default), so it could never
-   * fire — the denylist silently came back short while the envelope reported
-   * that the exclusion had held. `fetchAllPrivate` throws on a failed page, so
-   * a partial read still refuses rather than filtering with a short list.
-   */
-  const threads = await fetchAllPrivate<{ id: string; linked_refs?: unknown }>(
-    "chat_threads", scoped("chat_threads", "id, linked_refs") as never,
-  );
-  const rowSets: { id: string }[][] = await Promise.all(
-    PRIVATE_ROW_TABLES.map((t) => fetchAllPrivate<{ id: string }>(t, scoped(t, "id") as never)),
-  );
-  return privateDenylist(threads, rowSets.flatMap((rows) => rows.map((x) => x.id)));
+  // ONE loader — see lib/ops/auth.ts. Returning an empty Set here was green.
+  return loadPrivateDenylist(db, { tenantIds });
 }
 
 /**

@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { bearerToken, parseJwtClaims } from "@/lib/read-auth";
+import { bearerToken, isRetryableAuthError, parseJwtClaims } from "@/lib/read-auth";
 
 /**
  * The operator trust boundary (Market-Execution-SOW X11.1).
@@ -96,9 +96,9 @@ export async function authenticateOperator(authorization: string | null): Promis
   try {
     const { data, error } = await anon.auth.getUser(token);
     if (error) {
-      const retryable = error.name === "AuthRetryableFetchError"
-        || (typeof error.status === "number" && (error.status >= 500 || error.status === 429));
-      if (retryable) return { ok: false, status: 503, error: "auth service unavailable — retry" };
+      // The SAME predicate the tenant read surface uses — it was two copies,
+      // and only one of them was ever tested.
+      if (isRetryableAuthError(error)) return { ok: false, status: 503, error: "auth service unavailable — retry" };
       return { ok: false, status: 401, error: "invalid or expired token" };
     }
     /**
@@ -630,6 +630,53 @@ export function auditTenantFilter(tenantId: string): string | null {
 export function tenantOfRow(row: { tool_call?: unknown }): string | null {
   const tc = row.tool_call && typeof row.tool_call === "object" ? (row.tool_call as Record<string, unknown>) : {};
   return typeof tc.tenant_id === "string" && tc.tenant_id ? tc.tenant_id : null;
+}
+
+/**
+ * The tables a P&C claim cascades to, alongside the flagged thread itself.
+ *
+ * One list, because it was FOUR — copied into every ops route — and a list that
+ * exists four times is a list that will eventually differ in one of them, in
+ * the direction of a table that stops being excluded.
+ */
+export const PRIVATE_ROW_TABLES = ["fixtures", "cargo_orders", "negotiations", "evidence"] as const;
+
+/**
+ * Build the P&C denylist from the database. THE input to every exclusion.
+ *
+ * Extracted because it was the last untested link in the chain: every route had
+ * its own copy, and
+ *
+ *     return privateDenylist(threads.slice(0, 0), flagged.slice(0, 0));
+ *
+ * was green in all of them — as was the softer `const flagged: string[] = []`,
+ * which is worse, because it discloses SOME flagged deals while looking
+ * correct. Both leave every `.eq("private", true)` intact and contain no
+ * literal short-circuit, so both new lints pass and `projectLedger` does its
+ * job perfectly on an empty Set.
+ *
+ * Scope is optional: `tenantId` for a single-desk read, `tenantIds` for a page
+ * of them, neither for the platform-wide sweep the anomaly cycle needs.
+ */
+export async function loadPrivateDenylist(
+  db: SupabaseClient,
+  scope: { tenantId?: string | null; tenantIds?: readonly string[] } = {},
+): Promise<Set<string>> {
+  const scoped = (table: string, cols: string) => (after: string | null, limit: number) => {
+    let q = db.from(table).select(cols).eq("private", true).order("id").limit(limit);
+    if (scope.tenantId) q = q.eq("tenant_id", scope.tenantId);
+    if (scope.tenantIds) q = q.in("tenant_id", scope.tenantIds as string[]);
+    if (after) q = q.gt("id", after);
+    return q;
+  };
+
+  const threads = await fetchAllPrivate<{ id: string; linked_refs?: unknown }>(
+    "chat_threads", scoped("chat_threads", "id, linked_refs") as never,
+  );
+  const rowSets: { id: string }[][] = await Promise.all(
+    PRIVATE_ROW_TABLES.map((t) => fetchAllPrivate<{ id: string }>(t, scoped(t, "id") as never)),
+  );
+  return privateDenylist(threads, rowSets.flatMap((rows) => rows.map((x) => x.id)));
 }
 
 export function privateDenylist(

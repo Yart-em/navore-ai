@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRetryableAuthError } from "../lib/read-auth";
 import {
   authenticateOperator,
   privateDenylist,
@@ -196,7 +197,7 @@ test("an auth-service outage is a 503 and never a 401, and a failed allowlist re
   // dropping the session, so an outage that reads as a bad token logs the
   // operator out during the incident they opened the cockpit to look at.
   const src = opsAuthSrc();
-  assert.match(src, /AuthRetryableFetchError[\s\S]{0,200}status: 503/);
+  assert.match(src, /isRetryableAuthError\(error\)\) return \{ ok: false, status: 503/);
   assert.match(src, /catch \{\s*\n?\s*return \{ ok: false, status: 503/);
   // supabase-js RESOLVES on a query error, so an undestructured error would land
   // silently in the 403 branch: fail-closed, but it tells a real operator they
@@ -595,6 +596,24 @@ test("the tenant filter reads BOTH homes of a tenant id", () => {
     "lib/audit.ts changed shape — the two-sided filter is calibrated to what it writes",
   );
   assert.match(opsRouteSrc(), /auditTenantFilter\(tenantFilter\)/, "the route must use the shared predicate");
+  /*
+   * APPLIED, not merely computed. `q = q.or(pred)` → `void pred` was green:
+   * the helper is still called, the 400-on-bad-uuid still fires, and
+   * `logOpsView` still records `tenant_filter: <uuid>` — while the predicate is
+   * never attached to the query. Every "show me tenant X's timeline" then
+   * returns the WHOLE platform's audit_log, under an envelope saying it was
+   * filtered.
+   *
+   * Same asymmetry as the neutered exclusion, one layer up: the helper was
+   * tested, its application was not.
+   */
+  for (const [name, file] of [["activity", "app/api/ops/activity/route.ts"], ["tenants", "app/api/ops/tenants/route.ts"]] as const) {
+    const code = read(file).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    assert.match(
+      code, /const pred = auditTenantFilter\(tenantFilter\);[\s\S]{0,300}?\.or\(pred\)/,
+      `${name} computes the tenant predicate but never attaches it — the read is unscoped while reporting otherwise`,
+    );
+  }
 });
 
 /** A fake table that behaves like PostgREST: keyset filter, then a server cap. */
@@ -984,4 +1003,43 @@ test("logOpsView REFUSES on a failed append — an unlogged operator read is not
     !("tenant_id" in (rows[0] as { tool_call: Record<string, unknown> }).tool_call),
     "an unscoped sweep must not be attributed to a tenant",
   );
+});
+
+test("an auth failure is classified by WHOSE fault it is, and the rule is not invertible", () => {
+  /*
+   * Only the DELETION of this rule was caught. Narrowing it to
+   * `AuthRetryableFetchError` alone, narrowing it to 429 alone, and INVERTING
+   * it (`if (!retryable) return 503`) were all green — on the ops surface AND
+   * on every tenant read surface, because the predicate existed twice and only
+   * one copy was reachable from a test.
+   *
+   * The inversion is the rule backwards: an expired token returns 503 so the
+   * client retries forever, and a real GoTrue outage returns 401 so every
+   * client drops its session — a gate that logs out the only people who can see
+   * what is happening, during the incident where that matters most.
+   */
+  // The service's fault → retry.
+  assert.equal(isRetryableAuthError({ name: "AuthRetryableFetchError" }), true, "a fetch failure is an outage");
+  assert.equal(isRetryableAuthError({ name: "AuthApiError", status: 500 }), true);
+  assert.equal(isRetryableAuthError({ name: "AuthApiError", status: 503 }), true);
+  assert.equal(isRetryableAuthError({ name: "AuthApiError", status: 429 }), true, "rate limiting is transient");
+
+  // The token's fault → do not retry, and do not tell the client to.
+  assert.equal(isRetryableAuthError({ name: "AuthApiError", status: 401 }), false, "an expired token is not an outage");
+  assert.equal(isRetryableAuthError({ name: "AuthApiError", status: 403 }), false);
+  assert.equal(isRetryableAuthError({ name: "AuthApiError", status: 400 }), false);
+  assert.equal(isRetryableAuthError({ name: "AuthApiError" }), false, "no status is not evidence of an outage");
+  assert.equal(isRetryableAuthError(null), false);
+  assert.equal(isRetryableAuthError(undefined), false);
+  // A non-numeric status must not be compared as one.
+  assert.equal(isRetryableAuthError({ name: "X", status: "500" as unknown }), false);
+
+  // BOTH surfaces must use it — the copies are what let one go untested.
+  for (const f of ["lib/read-auth.ts", "lib/ops/auth.ts"]) {
+    const code = read(f).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    assert.match(
+      code, /if \(isRetryableAuthError\(error\)\) return \{ ok: false, status: 503/,
+      `${f} must classify through the shared predicate, in the un-inverted direction`,
+    );
+  }
 });

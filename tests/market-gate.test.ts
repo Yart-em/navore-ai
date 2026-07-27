@@ -95,6 +95,21 @@ test("both halves are required — neither alone opens the gate", async () => {
   );
 });
 
+test("the consent row is read from `tenants`, scoped to the ASKING tenant", async () => {
+  /*
+   * `maybeSingle()` ignored `from()` and every `.eq()`, so two mutations were
+   * invisible: dropping `.eq("id", tenantId)` — after which ANY tenant's
+   * acceptance satisfies ANY other tenant's gate — and reading the consent from
+   * `desks` instead of `tenants` entirely.
+   */
+  const db = stubDb({ inboxes: 1, ...ACCEPTED });
+  await marketAccess(db, "t1");
+  const seen = (db as unknown as { seen: { table: string; filters: Record<string, unknown> }[] }).seen;
+  const consent = seen.find((r) => r.table === "tenants");
+  assert.ok(consent, "consent must be read from `tenants` — no other table carries the acceptance");
+  assert.equal(consent.filters.id, "t1", "and from the ASKING tenant's row, or one firm's consent opens another's gate");
+});
+
 test("a SUPERSEDED consent closes the gate", async () => {
   /*
    * Consent is to a specific document. Dropping the version comparison was

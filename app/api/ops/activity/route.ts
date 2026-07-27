@@ -4,7 +4,7 @@ import {
   authenticateOperator,
   fetchAllPrivate,
   logOpsView,
-  privateDenylist,
+  loadPrivateDenylist,
   projectLedger,
   auditTenantFilter,
 } from "@/lib/ops/auth";
@@ -402,22 +402,11 @@ async function loadDenylist(db: SupabaseClient, tenantFilter: string | null): Pr
   // Keyset, not offset: `.order()` fixes the sort, not the offset, so a row
   // flagged private DURING the walk shifts every later row right by one and the
   // walk skips exactly one — a silent hole in a confidentiality filter.
-  const scoped = (table: string, cols: string) => (after: string | null, limit: number) => {
-    let q = db.from(table).select(cols).eq("private", true).order("id").limit(limit);
-    if (tenantFilter) q = q.eq("tenant_id", tenantFilter);
-    if (after) q = q.gt("id", after);
-    return q;
-  };
-
-  const threads = await fetchAllPrivate<{ id: string; linked_refs?: unknown }>(
-    "chat_threads", scoped("chat_threads", "id, linked_refs") as never,
-  );
-  const rowSets: { id: string }[][] = await Promise.all(
-    PRIVATE_ROW_TABLES.map((t) => fetchAllPrivate<{ id: string }>(t, scoped(t, "id") as never)),
-  );
-
-  const flagged = rowSets.flatMap((rows) => rows.map((x) => x.id));
-  return privateDenylist(threads, flagged);
+  // ONE loader, in lib/ops/auth.ts, because this was the last untested link:
+  // returning an empty Set here was green in every route while every
+  // `.eq("private", true)` stayed intact and `projectLedger` did its job
+  // perfectly on nothing.
+  return loadPrivateDenylist(db, { tenantId: tenantFilter });
 }
 
 /**

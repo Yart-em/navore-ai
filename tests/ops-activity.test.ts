@@ -321,7 +321,17 @@ test("audit_log_verify() actually exists in the migrations under that name", () 
 
 test("the P&C exclusion is joined in, and a saturated denylist is a refusal", () => {
   for (const [name, src] of [["activity", activitySrc()], ["flows", flowsSrc()]] as const) {
-    assert.match(src, /privateDenylist\(/, `${name} does not build a denylist`);
+    /*
+     * The loaders were four near-identical copies and are now ONE
+     * (`loadPrivateDenylist` in lib/ops/auth.ts) — extracted because returning
+     * an empty Set from any of them was green in every route while every
+     * `.eq("private", true)` stayed intact. `tests/ops-ledger.test.ts` now
+     * calls it against a stub db.
+     */
+    assert.match(
+      src, /privateDenylist\(|loadPrivateDenylist\(/,
+      `${name} does not build a denylist`,
+    );
     /*
      * The exclusion may be applied INLINE or through one of the shared
      * projections — all three routes now delegate, which is what made the
@@ -333,7 +343,16 @@ test("the P&C exclusion is joined in, and a saturated denylist is a refusal", ()
       src, /isPrivateDerivative\(|project(Ledger|TenantActions|ApprovalIndex)\(/,
       `${name} does not apply the P&C exclusion to its ledger rows`,
     );
-    assert.match(src, /chat_threads/, `${name} must read the flagged threads, not just the flagged rows`);
+    /*
+     * The cascade tables and `chat_threads` are read by the shared loader now,
+     * so this rule moved with them: `tests/ops-ledger.test.ts` asserts every
+     * one of them is actually scanned, by running the loader against a stub and
+     * checking which tables it touched. Dropping a table there fails; dropping
+     * it here would only have failed a grep.
+     */
+    const auth = read("lib/ops/auth.ts");
+    assert.match(auth, /"chat_threads"/, "the flagged threads must be read, not just the flagged rows");
+    assert.match(auth, /PRIVATE_ROW_TABLES/, `${name}'s denylist must cover the cascade tables`);
     // audit_log is in no cascade, so a flagged thread's activity is fully
     // visible to anything that reads the ledger and stops there.
     /*
@@ -343,8 +362,9 @@ test("the P&C exclusion is joined in, and a saturated denylist is a refusal", ()
      * denylist silently came back short while the envelope reported it held.
      * The invariant now is that the exclusion is fetched to exhaustion.
      */
+    // The paging lives in the shared loader now; the rule follows it.
     assert.match(
-      src, /fetchAllPrivate</,
+      src.includes("loadPrivateDenylist") ? auth : src, /fetchAllPrivate</,
       `${name} must page its denylist to exhaustion — a bare .limit() is truncated by ` +
       `db-max-rows before any client-side check can see it`,
     );
@@ -454,8 +474,15 @@ test("every query is bounded, and the bound is a named constant", () => {
      * under-filters — and the route would then report that it had filtered.
      * Those queries page to exhaustion instead, so they carry no `.limit()`.
      */
+    /*
+     * The floor dropped from 3 to 1 when the four denylist scans moved into the
+     * shared loader — they are still paged, just not in this file. The count is
+     * a smoke test for "a bound got dropped", and `tests/ops-auth.test.ts`
+     * carries the real rule (no ops route may cap a P&C exclusion, and every
+     * `.limit()` guarded above db-max-rows is rejected).
+     */
     assert.ok(
-      limits.length + paged >= 3,
+      limits.length + paged >= 1,
       `${name} has almost no bounded or paged queries — did a bound get dropped?`,
     );
     for (const l of limits) {

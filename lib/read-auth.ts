@@ -21,6 +21,26 @@ import { marketAccess, type MarketAccess } from "@/lib/market/participation";
  *     token hook (0001 `current_tenant_id()`).
  */
 
+/**
+ * Is this auth failure the SERVICE's fault, or the token's?
+ *
+ * One predicate, exported, because it existed twice — here and in
+ * `lib/ops/auth.ts` — and an adversarial round found that only its DELETION was
+ * caught. Narrowing it to just `AuthRetryableFetchError`, narrowing it to just
+ * 429, and INVERTING it outright (`if (!retryable) return 503`) were all green,
+ * on both the ops surface and every tenant read surface.
+ *
+ * The inversion is the whole rule backwards: a genuinely expired token returns
+ * 503 so the client retries it forever, and a real GoTrue outage returns 401 so
+ * every client drops its session — a gate that removes the only people who can
+ * see what is happening, during the incident where that matters most.
+ */
+export function isRetryableAuthError(error: { name?: string; status?: unknown } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.name === "AuthRetryableFetchError") return true;
+  return typeof error.status === "number" && (error.status >= 500 || error.status === 429);
+}
+
 export interface ReadAuthOk {
   ok: true;
   tenantId: string;
@@ -103,9 +123,7 @@ export async function authenticateRead(authorization: string | null): Promise<Re
   try {
     const { data, error } = await db.auth.getUser(token);
     if (error) {
-      const retryable = error.name === "AuthRetryableFetchError"
-        || (typeof error.status === "number" && (error.status >= 500 || error.status === 429));
-      if (retryable) return { ok: false, status: 503, error: "auth service unavailable — retry" };
+      if (isRetryableAuthError(error)) return { ok: false, status: 503, error: "auth service unavailable — retry" };
       return { ok: false, status: 401, error: "invalid or expired token" };
     }
     userOk = Boolean(data?.user);

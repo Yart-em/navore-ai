@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { MARKET_TERMS, MARKET_TERMS_VERSION, MARKET_TERMS_SUMMARY, CAUTION_HEADING} from "../lib/market/terms";
 
 /**
@@ -110,19 +111,34 @@ test("the version is bumped whenever the text is, and the summary is not empty",
  * deliberate steps, which is the point — a customer has to re-accept.
  */
 const TERMS_FINGERPRINT: Record<string, string> = {
-  "market-terms-2026-07-27.4": "83b7b3f4",
+  "market-terms-2026-07-27.4": "4216224b4d32ff0d3cba3ee5a2cb4f45",
 };
 
-function djb2(s: string): string {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = (((h << 5) + h) ^ s.charCodeAt(i)) >>> 0;
-  return h.toString(16).padStart(8, "0");
+/*
+ * SHA-256, not a rolling 32-bit hash.
+ *
+ * The first version of this used djb2-xor, and an adversarial round broke it in
+ * 0.16 SECONDS: djb2 is a per-character bijection, so a meet-in-the-middle over
+ * a 12-character suffix finds a second preimage instantly. The executed attack
+ * changed the firm-negotiation embargo on a SIGNED agreement from 3 hours to 30
+ * minutes, appended twelve invisible codepoints (NBSP, ZWJ, ZWNJ, BOM,
+ * MONGOLIAN VOWEL SEPARATOR) to another section, and the fingerprint came out
+ * byte-identical with the whole suite green. No version bump, no migration, no
+ * re-consent, and the padding renders as nothing on screen.
+ *
+ * A tamper-evident seal that can be forged faster than it can be computed is
+ * worse than none: it converts "nobody checked" into "something checked and
+ * approved". `node:crypto` is in the standard library; there was never a reason
+ * to hand-roll this.
+ */
+function fingerprint(s: string): string {
+  return createHash("sha256").update(s, "utf8").digest("hex").slice(0, 32);
 }
 
 test("the agreement text cannot change without a version bump", () => {
   const text = MARKET_TERMS_SUMMARY + "\u0000" +
     MARKET_TERMS.map((s) => `${s.heading}\u0001${s.body.join("\u0002")}`).join("\u0003");
-  const actual = djb2(text);
+  const actual = fingerprint(text);
   const expected = TERMS_FINGERPRINT[MARKET_TERMS_VERSION];
 
   assert.ok(
