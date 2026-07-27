@@ -17,7 +17,27 @@ import { fileURLToPath } from "node:url";
 
 const MIGRATIONS = resolve(dirname(fileURLToPath(import.meta.url)), "../supabase/migrations");
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
-const contents = files.map((f) => ({ file: f, sql: readFileSync(join(MIGRATIONS, f), "utf8") }));
+/**
+ * `sql` is the file verbatim. `code` is the file with SQL comments removed.
+ *
+ * Every structural lint below must read `code`. Reading `sql` means a lint can
+ * be tripped by the COMMENT THAT EXPLAINS IT — 0049 documents the out-of-band
+ * recipe for a large table ("create index ... on only evidence") in prose, and
+ * the idempotency lint failed the migration for its own documentation. That is
+ * the third time this class has bitten this session, and a lint that goes red
+ * on correct code is one somebody deletes, taking the real rule with it.
+ *
+ * Deliberately naive about string literals: a `--` inside a quoted string would
+ * be over-stripped. No migration here puts one there, and for a lint that
+ * trade is right — the alternative is a SQL parser.
+ */
+const stripSqlComments = (sql: string) =>
+  sql.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "");
+
+const contents = files.map((f) => {
+  const sql = readFileSync(join(MIGRATIONS, f), "utf8");
+  return { file: f, sql, code: stripSqlComments(sql) };
+});
 
 test("migration numbers are unique", () => {
   const seen = new Map<string, string>();
@@ -32,8 +52,8 @@ test("migration numbers are unique", () => {
 
 test("no STABLE casts inside index expressions (42P17)", () => {
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
-    const idxBlocks = sql.match(/create\s+(unique\s+)?index\s+if\s+not\s+exists\s+\w+\s+on\s+[^;]+/gi) ?? [];
+  for (const { file, sql, code } of contents) {
+    const idxBlocks = code.match(/create\s+(unique\s+)?index\s+if\s+not\s+exists\s+\w+\s+on\s+[^;]+/gi) ?? [];
     for (const block of idxBlocks) {
       // a type cast inside the index's expression list — date/timestamp → text
       // is STABLE (DateStyle-dependent) and 42P17 at apply time
@@ -49,7 +69,7 @@ test("create-or-replace views are hardened with security_invoker by the last mig
   // For each view: an `alter view … security_invoker = true` must exist in
   // SOME migration (0009 legitimately re-hardened 0004's view later).
   const views = new Set<string>();
-  for (const { sql } of contents) {
+  for (const { sql, code } of contents) {
     for (const m of sql.matchAll(/create\s+or\s+replace\s+view\s+(\w+)/gi)) views.add(m[1]);
   }
   const problems: string[] = [];
@@ -69,7 +89,7 @@ test("every create policy is preceded by drop policy if exists (42710 class)", (
   // "policy already exists" and rolls back the whole transaction (happened
   // live on 0011/0014/0017).
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
+  for (const { file, sql, code } of contents) {
     const num = Number(file.slice(0, 4));
     if (num < 7) continue;
     const lines = sql.split("\n");
@@ -211,7 +231,7 @@ test("every add constraint is guarded (42710 class — the one that shipped)", (
    *     (0043).
    */
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
+  for (const { file, sql, code } of contents) {
     if (Number(file.slice(0, 4)) < 7) continue;
     const lines = sql.split("\n");
     for (let i = 0; i < lines.length; i++) {
@@ -251,7 +271,7 @@ test("view-touching migrations (≥0007) re-assert security_invoker in the SAME 
   // view must re-assert security_invoker in the same file, or the replace
   // silently runs as owner until someone remembers (the 0004→0009 incident).
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
+  for (const { file, sql, code } of contents) {
     const num = Number(file.slice(0, 4));
     if (num < 7) continue;
     const views = new Set<string>();
@@ -271,8 +291,8 @@ test("view-touching migrations (≥0007) re-assert security_invoker in the SAME 
 
 test("no ON CONFLICT without an explicit column target (42P10 class)", () => {
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
-    const bare = sql.match(/on\s+conflict\s+do\s+(nothing|update)/gi) ?? [];
+  for (const { file, sql, code } of contents) {
+    const bare = code.match(/on\s+conflict\s+do\s+(nothing|update)/gi) ?? [];
     for (const b of bare) {
       problems.push(`${file}: bare "${b}" — ON CONFLICT needs an explicit column list (partial unique indexes cannot be inferred)`);
     }
@@ -300,7 +320,7 @@ test("IANA zones in port-tz migrations are real (the Asia/Ho_Chi_Minh_City class
   // throws LaytimeError on first wall-basis use at that port. Validate every
   // zone literal in update statements against Intl — deterministic in CI.
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
+  for (const { file, sql, code } of contents) {
     if (!/port_tz|tz_name/.test(sql)) continue;
     for (const m of sql.matchAll(/set\s+tz_name\s*=\s*'([^']+)'/gi)) {
       const zone = m[1];
@@ -318,10 +338,10 @@ test("post-0006 migrations are idempotent (the apply-file era)", () => {
   // 0001–0006 are applied history; from 0007 onward every DDL must survive a
   // re-run, because the consolidated apply file wraps them in one transaction.
   const problems: string[] = [];
-  for (const { file, sql } of contents) {
+  for (const { file, sql, code } of contents) {
     const num = Number(file.slice(0, 4));
     if (num < 7) continue;
-    const ddl = sql.match(/(create\s+(table|index|unique\s+index)\s+(?!if\s+not\s+exists))/gi) ?? [];
+    const ddl = code.match(/(create\s+(table|index|unique\s+index)\s+(?!if\s+not\s+exists))/gi) ?? [];
     for (const d of ddl) problems.push(`${file}: non-idempotent DDL: ${d}`);
   }
   assert.deepEqual(problems, []);
