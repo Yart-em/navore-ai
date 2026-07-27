@@ -32,9 +32,9 @@ export interface ParsedDsn {
   projectId: string;
 }
 
-/** `https://<key>@<host>/<project>` → parts. Null on anything unexpected. */
+/** `https://<key>@<host>[:port]/<project>` → parts. Null on anything unexpected. */
 export function parseSentryDsn(dsn: string): ParsedDsn | null {
-  const m = /^https:\/\/([0-9a-f]+)@([0-9A-Za-z.-]+)\/(\d+)$/.exec(dsn.trim());
+  const m = /^https:\/\/([0-9a-f]+)@([0-9A-Za-z.-]+(?::\d+)?)\/(\d+)$/.exec(dsn.trim());
   return m ? { publicKey: m[1], host: m[2], projectId: m[3] } : null;
 }
 

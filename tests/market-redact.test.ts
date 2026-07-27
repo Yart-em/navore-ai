@@ -155,3 +155,42 @@ test("the keyword-phone regex is linear on whitespace-run input (was a cron-stal
   const ms = performance.now() - t0;
   assert.ok(ms < 500, `took ${ms.toFixed(1)}ms — quadratic backtracking is back`);
 });
+
+// ---------- round-2 bounty regressions ----------
+
+test("LOWERCASE beneficiary payloads die (the round-2 HIGH: fix over-corrected)", () => {
+  for (const s of ["acct cargill", "a/c bunge", "c/o vitol"]) {
+    assert.equal(redactTermsHeadline(s).text, null, `leak: ${s}`);
+  }
+  // end-to-end through the real release channel
+  const row = fixtureToMarketRow({
+    imo: 9439566, detected_vessel: { name: "TEST VESSEL", dwt: 82000 },
+    rate: { value: 12.5, unit: "$/mt", currency: "USD" },
+    terms: { text: "12.50 1/5 aug, 3.75% ttl comm, acct cargill", load_port: "santos", disch_port: "qingdao", laycan_from: "2026-08-01" },
+    fixed_on: "2026-07-20",
+  })!;
+  assert.equal(row.fields.terms_headline, "12.50 1/5 aug");
+});
+
+test("severed GENERIC markers carry too: 'account of, Cargill' / 'care of, Vitol'", () => {
+  assert.equal(redactTermsHeadline("account of, Cargill").text, null);
+  assert.equal(redactTermsHeadline("care of, Vitol").text, null);
+  assert.equal(redactTermsHeadline("for the account of, Cofco, 12.50 fio").text, "12.50 fio");
+});
+
+test("chained bare markers: 'comm, acct, Cargill' leaves nothing", () => {
+  assert.equal(redactTermsHeadline("comm, acct, Cargill").text, null);
+});
+
+test("the email regex is linear on unbroken alnum runs (second ReDoS, pre-existing)", () => {
+  const evil = "tel " + "7".repeat(65536);
+  const t0 = performance.now();
+  redactTermsHeadline(evil);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 500, `took ${ms.toFixed(1)}ms — quadratic backtracking is back`);
+});
+
+test("emails still redact after the ReDoS fix (function kept, not just defused)", () => {
+  const r = redactTermsHeadline("fio, contact ops@example-chartering.com for details");
+  assert.equal(r.text, "fio, contact [redacted] for details");
+});

@@ -106,3 +106,45 @@ async function withEnvAsync(vars: Record<string, string | undefined>, fn: () => 
   for (const k of Object.keys(vars)) { saved[k] = process.env[k]; if (vars[k] === undefined) delete process.env[k]; else process.env[k] = vars[k]; }
   try { await fn(); } finally { for (const k of Object.keys(vars)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
 }
+
+// ---------- round-2: chatJson error trace carries the ACTUAL model + billed usage ----------
+
+test("chatJson: a rerouted model returning garbage is traced once, as itself, with its usage", async () => {
+  const calls: { url: string; body?: string }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: { body?: string }) => {
+    const url = String(input);
+    calls.push({ url, body: init?.body });
+    if (url.includes("openrouter.ai")) {
+      return new Response(JSON.stringify({
+        model: "actual/rerouted-9000",
+        usage: { prompt_tokens: 10, completion_tokens: 1290, total_tokens: 1300 },
+        choices: [{ message: { content: "NOT VALID JSON {" } }],
+      }), { status: 200 });
+    }
+    return new Response("ok", { status: 200 }); // langfuse
+  }) as typeof fetch;
+  const saved = { k: process.env.OPENROUTER_API_KEY, p: process.env.LANGFUSE_PUBLIC_KEY, s: process.env.LANGFUSE_SECRET_KEY };
+  process.env.OPENROUTER_API_KEY = "test-key";
+  process.env.LANGFUSE_PUBLIC_KEY = "pk";
+  process.env.LANGFUSE_SECRET_KEY = "sk";
+  try {
+    const { chatJson } = await import("../lib/openrouter");
+    await assert.rejects(chatJson({
+      model: "requested/model-1", system: "s", user: "u",
+      jsonSchema: { name: "t", schema: {} }, trace: { feature: "extraction", tenantId: "t-1" },
+    }), /Unexpected token/);
+    // exactly ONE generation trace: not the old success+error double
+    const traces = calls.filter((c) => c.url.includes("langfuse"));
+    assert.equal(traces.length, 1);
+    const gen = JSON.parse(traces[0].body!).batch[0];
+    assert.equal(gen.body.model, "actual/rerouted-9000"); // the culprit, not the requested model
+    assert.equal(gen.body.level, "ERROR");
+    assert.deepEqual(gen.body.usage, { input: 10, output: 1290, total: 1300, unit: "TOKENS" }); // billed tokens are not lost
+  } finally {
+    globalThis.fetch = realFetch;
+    if (saved.k === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = saved.k;
+    if (saved.p === undefined) delete process.env.LANGFUSE_PUBLIC_KEY; else process.env.LANGFUSE_PUBLIC_KEY = saved.p;
+    if (saved.s === undefined) delete process.env.LANGFUSE_SECRET_KEY; else process.env.LANGFUSE_SECRET_KEY = saved.s;
+  }
+});

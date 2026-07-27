@@ -53,6 +53,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
   const startedAt = new Date();
   let actualModel: string | undefined;
+  let actualUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
 
   const body: Record<string, unknown> = {
     model: opts.model,
@@ -86,6 +87,13 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     }
 
     const payload = await res.json();
+    // Hoisted BEFORE the content checks: the actual (possibly rerouted) model
+    // id and the billed usage must reach the ERROR trace too — a rerouted
+    // model returning garbage is otherwise blamed on the requested model,
+    // and billed tokens on failed calls vanish from the cost view.
+    const modelId = payload.model ?? opts.model;
+    actualModel = modelId;
+    actualUsage = payload.usage;
     const content = payload.choices?.[0]?.message?.content;
     if (!content) throw new Error("OpenRouter returned empty content");
 
@@ -93,8 +101,6 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     // and tracing success-then-error would record ONE call twice (a 100%
     // parse failure reading as 50% in the cost view).
     const data = JSON.parse(content) as T;
-    const modelId = payload.model ?? opts.model;
-    actualModel = modelId;
     if (opts.trace) {
       void traceLlmGeneration({
         feature: opts.trace.feature, model: modelId, startedAt,
@@ -108,7 +114,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
       void traceLlmGeneration({
         feature: opts.trace.feature, model: actualModel ?? opts.model, startedAt,
         latencyMs: Date.now() - startedAt.getTime(), tenantId: opts.trace.tenantId,
-        error: (e as Error).message,
+        usage: actualUsage, error: (e as Error).message,
       });
     }
     throw e;

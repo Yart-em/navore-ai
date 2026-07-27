@@ -145,7 +145,24 @@ export async function withHeartbeat<T extends object>(
     threw = true;
     thrown = e;
   }
-  const row = buildHeartbeatRow(worker, startedAt, new Date(), stats, threw, thrown, map);
+  // The builder is pure, but it reads the worker's stats object — a poisoned
+  // getter on `errors` would throw here, OUTSIDE the insert try, converting
+  // good work into a 500 and losing the row. A builder failure degrades to a
+  // minimal row that still records the run (and the builder's own failure).
+  let row: HeartbeatRow;
+  try {
+    row = buildHeartbeatRow(worker, startedAt, new Date(), stats, threw, thrown, map);
+  } catch (e) {
+    row = {
+      worker,
+      started_at: startedAt.toISOString(),
+      finished_at: new Date().toISOString(),
+      ok: !threw,
+      rows_claimed: null, rows_processed: null, rows_failed: null,
+      errors: boundErrors([...(threw ? [`run threw: ${errorText(thrown)}`] : []), `heartbeat builder threw: ${errorText(e)}`]),
+      cursor_before: null, cursor_after: null, stats: null,
+    };
+  }
   let insertFailure: string | null = null;
   try {
     const { error } = await supabaseAdmin().from("worker_runs").insert(row);

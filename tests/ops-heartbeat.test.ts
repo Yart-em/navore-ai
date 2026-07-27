@@ -124,3 +124,13 @@ test("the stats BLOB's errors array is bounded too, not just the typed column", 
   const slim = { processed: 1, errors: ["one"] };
   assert.equal(buildHeartbeatRow("w", T0, T1, slim, false, null, () => ({})).stats, slim);
 });
+
+test("a poisoned stats getter cannot convert good work into a 500 (round-2)", async () => {
+  const poisoned = {
+    processed: 1,
+    get errors(): string[] { throw new Error("poisoned getter"); },
+  };
+  // the run's own result still returns; the degraded row records the builder failure
+  const stats = await withHeartbeat("w", async () => poisoned, (s) => ({ processed: s.processed }));
+  assert.equal(stats.processed, 1);
+});
