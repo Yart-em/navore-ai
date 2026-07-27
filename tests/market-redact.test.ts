@@ -206,3 +206,29 @@ test("punctuation-armed explicit markers die: a/c. c/o: A/C. a/c-", () => {
   const r = redactTermsHeadline("a/cargo handling note");
   assert.equal(r.text, "a/cargo handling note");
 });
+
+// ---------- round-4 bounty regressions ----------
+
+test("dash-terminated bare markers carry: 'a/c-, Bunge' leaks nothing (round-4)", () => {
+  for (const s of ["a/c-, Bunge", "acct-, Cargill", "c/o-, Vitol", "a/c.., Bunge"]) {
+    assert.equal(redactTermsHeadline(s).text, null, `leak: ${s}`);
+  }
+  assert.equal(redactTermsHeadline("12.50 fio, a/c-, Bunge").text, "12.50 fio");
+  // end-to-end: the wall must not LAUNDER a toxic line into a clean-looking one
+  const row = fixtureToMarketRow({
+    imo: 9439566, detected_vessel: { name: "TEST VESSEL", dwt: 82000 },
+    rate: { value: 12.5, unit: "$/mt", currency: "USD" },
+    terms: { text: "12.50 fio, a/c-, Bunge", load_port: "santos", disch_port: "qingdao", laycan_from: "2026-08-01" },
+    fixed_on: "2026-07-20",
+  })!;
+  assert.equal(row.fields.terms_headline, "12.50 fio");
+});
+
+test("doubled punctuation and spaced slashes die too", () => {
+  assert.equal(redactTermsHeadline("a/c..bunge").text, null);
+  assert.equal(redactTermsHeadline("a / c bunge").text, null);
+  assert.equal(redactTermsHeadline("c / o vitol").text, null);
+  // 'a / cargo' is protected — \b after the c
+  const r = redactTermsHeadline("a / cargo handling note");
+  assert.equal(r.text, "a / cargo handling note");
+});

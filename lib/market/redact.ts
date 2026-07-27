@@ -46,7 +46,7 @@ const RE_COMMISSION = /\b(?:ttl\.?\s*comms?|add?\.?\s*comms?|adcoms?|comm?iss?io
  *  standard telegraphic style, and "a/c-bunge" is the same beneficiary with
  *  worse hygiene (round-3: a (?=\s|$) lookahead let both sail through).
  *  \b alone protects embedded tokens ("a/cargo" never matches). */
-const RE_BENEFICIARY_EXPLICIT = /\b(?:acct\.?s?|a\/c|c\/o)\b(?:[.:–—-](?=\s|\w|$)|(?=\s|$))/i;
+const RE_BENEFICIARY_EXPLICIT = /\b(?:acct\.?s?|a\s*\/\s*c|c\s*\/\s*o)\b(?:[.:–—-]+(?=\s|\w|$)|(?=\s|$))/i;
 /** GENERIC beneficiary markers — "account of X" vs "account of weather": the
  *  same words are legitimate commercial English, so these drop only when what
  *  follows looks like a party name (capitalised, or an ALL-CAPS recap). */
@@ -60,7 +60,7 @@ const RE_NAMING = /\b(?:charterers?|chrtrs?|owners?|ownrs?|principals?)\s*[:=]/i
  *  fail-closed by design: "commission, laycan 1-5" loses the laycan too —
  *  a clean clause lost is a shame, a commission amount or a name leaked is
  *  a breach. Chained markers re-arm ("comm, acct, Cargill"). */
-const RE_BARE_MARKER = /^\s*(?:acct\.?s?|a\/c|c\/o|account(?:\s+of)?|for\s+(?:the\s+)?account(?:\s+of)?|care\s+of|comm?iss?ions?|comms?|address\s+comms?|brokerage|add?\.?\s*comms?|adcoms?)\s*[.:]?\s*$/i;
+const RE_BARE_MARKER = /^\s*(?:acct\.?s?|a\s*\/\s*c|c\s*\/\s*o|account(?:\s+of)?|for\s+(?:the\s+)?account(?:\s+of)?|care\s+of|comm?iss?ions?|comms?|address\s+comms?|brokerage|add?\.?\s*comms?|adcoms?)\s*[.:–—-]*\s*$/i;
 
 /** GENERIC marker + what follows. "account of Cargill" is a beneficiary;
  *  "account of weather" is not. All-caps telegraphic recaps always count. */
