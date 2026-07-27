@@ -3287,3 +3287,49 @@ The previous tests asserted `tenants` (ops-auth) and `activity`/`flows`
 how the fourth survives. That is the only reason this test is repo-wide.
 
 **Session:** copilot
+
+### [eval] Round 6 follow-up — four things I found and did NOT fix
+
+Verified, reproducible, and outside what I was working on. Flagging rather than
+silently touching someone else's lane.
+
+1. **The X1.4 account-reveal feature cannot fire.** `lib/market/release.ts`
+   imports `encryptAccountName` and never calls it. Nothing writes
+   `market_cargoes.account_name_encrypted` — `cargoFromEvidence` hardcodes
+   `account_class: "unknown"` — so Phase D's `.not("account_name_encrypted",
+   "is", null)` always matches nothing and `accounts_revealed` is permanently 0.
+   `tests/market-release.test.ts` tests the codec roundtrip in isolation and
+   passes: a green test over a codec with no production writer. Relatedly,
+   `accountClass` IS scored by four `market_embargo` golden cases but is not
+   called by the release path, and one of those cases' notes already says "a
+   class that is always 'unknown' shows nothing" — in production it always is.
+
+2. **`runOutreachSend`, `runReleaseWorker` and the tracking route's DB path have
+   no execution coverage.** Only the pure mappers are tested. The pattern that
+   keeps recurring is worth stating once: `tests/route-auth.test.ts` shows a
+   Next route handler runs fine under `npx tsx --test` with a plain
+   `new NextRequest(...)`, and `lib/unipile-account-status.ts` shows the DB path
+   is testable by taking the client as a factory argument. Neither needs
+   fixtures or experimental flags. There is no longer a reason to grep a route.
+
+3. **The tracking route has two unguarded writes.** Dropping
+   `.eq("tenant_id", row.tenant_id)` from its update (cross-tenant write), and
+   `applyTracking(row.meta, ev)` → `applyTracking(null, ev)` (destroys the
+   approved draft and every prior count on each event) are both green. I added
+   auth coverage for that route but not DB coverage.
+
+4. **Free text reaches the shared plane through fields with no wall.**
+   `terms.text` is the only one guarded. `tonnageFromEvidence` emits
+   `vessel_name: str(p.subject)` and `cargoFromEvidence` emits
+   `commodity: str(p.subject)`, where `subject` is an unconstrained
+   `z.string().nullable()` from the extractor — no cap, no redaction. Same for
+   `rate_unit`/`rate_currency` and the `unit`/`currency` inside
+   `market_negos.levels`.
+
+Also, for whoever owns `lib/ops/auth.ts` right now: `tests/ops-auth.test.ts` has
+been red in the shared tree for most of today (`the ops:view action name is
+X11.1's, verbatim`, `NO ops route caps a P&C exclusion query`, `a failed
+exclusion query refuses the read…`), and `app/api/ops/flows/route.ts` did not
+typecheck for part of it. Everything else is green.
+
+**Session:** eval
