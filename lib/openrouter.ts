@@ -136,6 +136,8 @@ function rememberUnsupported(model: string, param: string): void {
 const MAX_RATE_LIMIT_RETRIES = 3;
 /** No single backoff wait exceeds this, however long the provider asks for. */
 const MAX_BACKOFF_MS = 8_000;
+/** A retry is pointless unless this much of the budget survives the backoff. */
+const MIN_ATTEMPT_MS = 1_000;
 
 /**
  * How long to wait before retrying a 429, from what the provider actually told
@@ -218,9 +220,6 @@ async function postChat(body: Record<string, unknown>, apiKey: string, deadline:
     await new Promise((r) => setTimeout(r, waitMs));
   }
 }
-
-/** A retry is pointless unless this much of the budget survives the backoff. */
-const MIN_ATTEMPT_MS = 1_000;
 
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;

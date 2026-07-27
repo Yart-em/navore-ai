@@ -3762,3 +3762,78 @@ just no longer load-bearing for deepseek.
 
 Verified live against all six configured models — every one returns valid JSON
 through the real `chatJson`. Suite: 1203 pass, 0 fail, 0 skipped.
+
+## [copilot] 429s were never retried anywhere; seat inference had no tests and could invent a mandate
+
+Started from a live report — a desk opened with "I'm a broker" and the thread
+came back `seat not established (got "charterer" at 0.60, floor 0.7)`. Three
+separate defects were behind and around it.
+
+**1. Nothing in the codebase retried a 429.** Not `lib/openrouter.ts`, not any
+caller. OpenRouter returns 429 when the chosen provider is briefly saturated and
+says so in the payload — `"kimi-k3 is temporarily rate-limited upstream. Please
+retry shortly"` with `retry_after_seconds: 1`. We threw that away, and every
+caller inherited the hole: seat inference caught it, recorded "inference
+failed", and the turn ran on seatless. Reproduced live while testing something
+else. `postChat` now retries up to 3 times honouring `Retry-After` (seconds or
+HTTP-date) and the body's `retry_after_seconds`, with exponential fallback
+capped at 8s.
+
+**2. The call budget was per-attempt, not per-call.** Each rung of the 404
+ladder opened a fresh `AbortSignal.timeout(timeoutMs)`, so a call budgeted at
+270s could run past 1000s — straight through the 280s reply wrapper and the 300s
+platform ceiling meant to contain it, surfacing as a 504 instead of our own
+message. It is now one absolute deadline shared by every attempt and every
+backoff. Adding retries without this would have made it four times worse.
+The test that pins it needed the fetch stub to honour `signal` and support
+delays — a stub that returns instantly makes every deadline look correct.
+
+**3. `inferSeat` had no tests at all**, and its prompt ranked a heuristic above
+a statement of fact. The prompt called ask-grammar "the strongest signal" and
+never mentioned `desk_is_broker` — a REQUIRED output field the model saw only as
+a name. So a broker asking for tonnage read as a charterer, because that is
+exactly what broking a cargo sounds like. Worse, a later reading recorded
+`broker_for_charterer` at 0.85: it invented a mandate from one question. The
+prompt now states that what the desk says about itself outranks context, that a
+bare "broker" sets `desk_is_broker` with `broker_for` null, and that a side must
+never be guessed from a single ask. Measured on a 6-case set before and after:
+the reported case goes from a fabricated seat to the declare-with-correction-tap
+("I'm reading this as you broking, but I don't have whose side"), and the two
+context-only cases still infer correctly — no regression.
+
+`tests/seat.test.ts` is new: 8 tests, all mutation-checked. It pins the party-
+name bound (an unbounded name measured 1,632 tokens against a 400-token
+neverDrop header), the Unicode handling (`[a-z0-9]` had collapsed every
+non-Latin counterparty into ONE seat), the reason-naming rule, and that a
+declaration is not a question. That last one needed a sharper assertion: the
+generic fallback also names both chairs, so "mentions owners and charterers"
+could not tell the two branches apart and the mutation survived.
+
+Also fixed while in there: `finish_reason` was never read, so an answer
+truncated at the provider's output ceiling arrived as 200 OK with JSON cut
+mid-token and `JSON.parse` blamed the model for ignoring the schema.
+
+**Not mine, still open:** `companies.role` is about counterparties and
+`users.role` is access control (owner/member/analyst) — NOTHING records the
+desk's own market side. Every thread re-infers from scratch what the desk would
+happily state once at onboarding. That is the actual fix for this class of bug;
+seat inference should be the fallback, not the source of truth.
+
+### Attribution note on e00762a — it contains copilot work its message does not mention
+
+`e00762a` ("Sign-up, desk provisioning, and a password change…") also carries
+`lib/openrouter.ts`, `tests/openrouter.test.ts` and `lib/chat/seat.ts` — the 429
+retry, the shared call deadline and the seat-prompt rewrite described above.
+Those are copilot's, uncommitted and mid-edit when that commit ran a broad
+`git add`. I checked them byte-for-byte against my working copy: nothing was
+lost or mangled, so I have deliberately NOT rewritten the commit. Another
+session may already be working on top of it, and history surgery in a tree four
+sessions share is how the last incident started.
+
+Recording it because the archaeology is otherwise misleading: `git log --
+lib/openrouter.ts` will attribute a rate-limit fix to a sign-up commit, and
+`git blame` will point at the wrong author and the wrong reasoning.
+
+**The rule this is the second instance of:** in this tree, stage explicit paths.
+`git add -A`, `git commit -a` and `git stash -u` cannot tell your work from the
+three other sessions' half-finished edits.
