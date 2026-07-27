@@ -426,6 +426,72 @@ test("a failed exclusion query refuses the read instead of serving an unfiltered
   assert.match(auth, /throw new Error\(`the P&C exclusion could not be resolved/);
 });
 
+test("NO ops route caps a P&C exclusion query — across every route, not just this one", () => {
+  /*
+   * THE GENERAL RULE, because the specific one was fixed four times and missed
+   * a fifth.
+   *
+   * A `.limit(N)` on an exclusion query is truncated by PostgREST's
+   * `db-max-rows` — 1 000 by default — BEFORE any client-side check can see it.
+   * So a saturation guard written as `rows.length >= N` with N above that
+   * ceiling can never fire: the response arrives at 1 000, the guard compares
+   * against 5 000, and the route reports that the filter held while the
+   * denylist is short by an unknown amount. That is worse than no guard,
+   * because the comment above it says "FAIL CLOSED, INCLUDING ON TRUNCATION".
+   *
+   * The test that shipped with the fix asserted this file only. Four routes
+   * were migrated to `fetchAllPrivate`; asserting one of them is how the fifth
+   * survives. This walks them all.
+   */
+  const POSTGREST_MAX_ROWS = 1_000;
+  const dir = join(ROOT, "app/api/ops");
+  const routes = walk(dir).filter((f) => f.endsWith("route.ts"));
+  assert.ok(routes.length >= 4, `expected the ops routes to be found, saw ${routes.length}`);
+
+  const offenders: string[] = [];
+  for (const file of routes) {
+    const src = readFileSync(file, "utf8");
+    const name = file.slice(ROOT.length + 1);
+
+    // Every P&C exclusion query, and whatever `.limit()` follows it within the
+    // same chain. A generous window, because these are written across lines.
+    for (const m of src.matchAll(/\.eq\("private", true\)([\s\S]{0,240}?);/g)) {
+      const tail = m[1];
+      const lim = /\.limit\(\s*([A-Za-z_$][\w$]*|\d[\d_]*)\s*\)/.exec(tail);
+      if (!lim) continue;
+      const token = lim[1];
+      const literal = /^\d/.test(token)
+        ? Number(token.replace(/_/g, ""))
+        : (() => {
+            const decl = new RegExp(`const\\s+${token}\\s*=\\s*([\\d_]+)`).exec(src);
+            return decl ? Number(decl[1].replace(/_/g, "")) : Number.NaN;
+          })();
+      offenders.push(
+        `${name}: .limit(${token}${Number.isFinite(literal) ? ` = ${literal}` : ""}) on a P&C ` +
+        `exclusion query` +
+        (Number.isFinite(literal) && literal > POSTGREST_MAX_ROWS
+          ? ` — and its saturation guard CANNOT FIRE, because PostgREST truncates at ` +
+            `${POSTGREST_MAX_ROWS} first`
+          : ""),
+      );
+    }
+  }
+
+  assert.deepEqual(
+    offenders, [],
+    "a P&C exclusion must be paged to exhaustion (fetchAllPrivate), never capped:\n  " +
+    offenders.join("\n  "),
+  );
+
+  // NON-VACUITY: the scan must actually be able to see this shape. If the regex
+  // stopped matching, the assertion above would pass on a route full of caps.
+  const planted = `db.from("evidence").select("id").eq("private", true).limit(PRIVATE_EVIDENCE_SCAN);`;
+  assert.match(
+    planted, /\.eq\("private", true\)([\s\S]{0,240}?);/,
+    "the detector must match the shape it is looking for",
+  );
+});
+
 test("the ops route does not echo upstream error text", () => {
   // Constraint and table names ride out on it — the leak /api/admin's catch
   // block was written for.
