@@ -86,6 +86,60 @@ test("every create policy is preceded by drop policy if exists (42710 class)", (
   assert.deepEqual(problems, []);
 });
 
+test("every plpgsql FOR-loop variable is declared (42601 class)", () => {
+  /*
+   * `for x in select … loop` requires `x` to be a RECORD (or a list of
+   * scalars). An undeclared bare name is 42601 — *"loop variable of loop over
+   * rows must be a record variable"* — raised when the block is COMPILED, i.e.
+   * at apply time, not when the file is written. Inside the one-transaction
+   * apply file that rolls back every migration in the paste.
+   *
+   * This shipped in `tools/build-apply-file.sh`'s verification block: three
+   * `for` loops were added to a `do $$ begin` with no `declare` at all. Artem
+   * hit it immediately after the 42710 constraint fix cleared — two different
+   * apply-time-only errors, back to back, in the same file.
+   *
+   * The builder is linted alongside the migrations because it EMITS SQL that
+   * every apply runs, so a syntax error there is as live as one in a migration.
+   */
+  const sources = [
+    ...contents,
+    {
+      file: "tools/build-apply-file.sh",
+      sql: readFileSync(new URL("../tools/build-apply-file.sh", import.meta.url), "utf8"),
+    },
+  ];
+
+  const problems: string[] = [];
+  for (const { file, sql } of sources) {
+    // Split on DO-block openers so a variable declared in one block is not
+    // credited to a loop in another.
+    const blocks = sql.split(/do\s+\$\$/i).slice(1);
+    for (const block of blocks) {
+      const body = block.split(/\$\$/)[0];
+      const declared = new Set<string>();
+      const decl = /\bdeclare\b([\s\S]*?)\bbegin\b/i.exec(body);
+      if (decl) {
+        for (const m of decl[1].matchAll(/^\s*(\w+)\s+/gm)) declared.add(m[1].toLowerCase());
+      }
+      for (const m of body.matchAll(/\bfor\s+(\w+)\s+in\b/gi)) {
+        const v = m[1].toLowerCase();
+        // `for i in 1..n` is an integer loop and needs no declaration.
+        const tail = body.slice(m.index ?? 0, (m.index ?? 0) + 80);
+        if (/\bin\s+(reverse\s+)?[\w.()]+\s*\.\./i.test(tail)) continue;
+        if (!declared.has(v)) {
+          problems.push(`${file}: \`for ${m[1]} in …\` with no \`declare ${m[1]} record;\``);
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    problems, [],
+    "these raise 42601 when the block is compiled at apply time, rolling back the whole paste:\n  " +
+    [...new Set(problems)].join("\n  "),
+  );
+});
+
 test("every add constraint is guarded (42710 class — the one that shipped)", () => {
   /*
    * `alter table … add constraint` has NO `if not exists` in Postgres, so a

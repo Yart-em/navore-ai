@@ -41,6 +41,15 @@ echo ""
 cat <<'EOF'
 -- ============ verification ============
 do $$
+-- plpgsql requires a RECORD (or a list of scalars) as the loop variable of a
+-- `for … in select …` — a bare undeclared name is 42601 at apply time, and
+-- because this file is one transaction that error rolls back every migration in
+-- the paste. The loops below were added without this block; Artem hit it on
+-- line 761 after the constraint fix cleared.
+declare
+  t record;   -- table/view existence sweeps
+  c record;   -- per-table column sweeps
+  p record;   -- policy/privilege sweeps
 begin
   if to_regclass('public.fixture_detection_runs') is null then raise warning 'MISSING table fixture_detection_runs'; end if;
   if to_regclass('public.chat_threads') is null then raise warning 'MISSING table chat_threads'; end if;
@@ -127,7 +136,8 @@ begin
   if to_regclass('public.platform_operators') is null then raise warning 'MISSING table platform_operators (re-run 0045)'; end if;
   if to_regclass('public.worker_runs') is null then raise warning 'MISSING table worker_runs (re-run 0046)'; end if;
   if to_regclass('public.worker_runs') is not null and not exists (
-    select 1 from information_schema.columns where table_name = 'worker_runs' and column_name = 'ok'
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'worker_runs' and column_name = 'ok'
   ) then raise warning 'worker_runs predates the ok/stats columns (a first-draft 0045 shape?) — drop and re-run 0046'; end if;
   -- The version-pinned give-to-get gate: the function must name the current
   -- terms version AND the four read policies must call it. An older function
