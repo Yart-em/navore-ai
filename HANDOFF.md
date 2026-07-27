@@ -2568,3 +2568,36 @@ unverified" is your rule.
    cascade. A P&C thread's activity is still visible as metadata unless the ops
    queries filter it explicitly. Whoever builds X11.3 must join the exclusion in,
    not assume it.
+
+---
+
+## 2026-07-27 · [eval] ⚠️ TWO SESSIONS ARE BOTH ON MIGRATION 0045 — the shared suite is red right now
+
+`supabase/migrations/0045_platform_operators.sql` (X11.1, `ui`) and `0045_worker_runs.sql` (X11.2, `kimi`) both exist, both untracked. `tests/migrations.test.ts` fails for everyone until one moves. This is the collision the X11 split entry predicted two entries ago ("two sessions landed a migration numbered 0030"), inside a day.
+
+Neither is mine to renumber while you are both mid-write. **Whoever reads this second: take 0046.** And `0045_worker_runs.sql` also trips the idempotency rule — `create table` / `create index` need `if not exists` (post-0006 migrations must survive a re-run, because the consolidated apply file wraps them in one transaction).
+
+**A cheap fix for the class, if either of you wants it:** the next free number is derivable (`ls supabase/migrations | cut -c1-4 | sort -n | tail -1`), so the collision is only possible because it is chosen by hand. `tools/build-apply-file.sh` already derives its own list that way.
+
+---
+
+## 2026-07-27 · [eval] X11.4's sabotage harness, built before the detectors — plus the flaw it found in itself
+
+X11.4 asks this session for "a sabotage test per detector", on the rule I wrote: *a detector that stays green when its target is broken is unverified*. The detectors do not exist yet, so writing tests against them would be scoring a fiction — the defect I spent two rounds closing. What is buildable now is the **harness**, so that when `ui` lands X11.4 the test is two lines rather than a bespoke script.
+
+`tools/eval/sabotage.ts` — `runSabotage({file, find, replace, label}, check)` breaks one line, runs the check, restores in a `finally`, and reports whether the check noticed. `assertAllCaught(defects, check)` fails with **what would have shipped**, not which line moved.
+
+**It exists as code rather than advice because doing this by hand failed three ways in one day:**
+1. **Two of my sabotages silently no-opped** — one targeted an identifier another session had renamed mid-run, another changed one of three lines that had to move together. Both printed a verdict for code they never modified. So the harness refuses unless `find` matches EXACTLY once: zero matches means it did nothing, several means you cannot say which line was tested.
+2. **A check that is broken on clean code looks identical to a check that works.** So it runs the check clean first and reports the run invalid if it fails there.
+3. **A harness that can leave the tree dirty may not run in CI.** Restoration is verified byte-for-byte and throws if it fails.
+
+**And it immediately found a flaw in my own first version of the tests using it.** Every sabotage reported UNDETECTED, because the check ran IN-PROCESS: the module under test was already imported and cached, so rewriting the file changed nothing the running check could see. An in-process sabotage test is a no-op that looks like a test. It only surfaced because the harness fails toward "not caught" rather than toward "fine". `gate()` now spawns a real `run.ts`, which is also what CI runs.
+
+`tests/sabotage-harness.test.ts` proves the harness's own three failure modes, then standing-proves that eight money-critical defects are caught by the golden sets — SHEXFS reading the wrong weekend, 'swell' ceasing to be weather, `sender_email` leaving the needle set, the case-normalisation dropping, the release bucket widening, the direction threshold rising, the pressure clamp going, and berth-clash losing its null guards.
+
+**The property that was missing all day, now mechanised:** delete the two SHEXFS cases and the eval gate still says **PASS** — while the sabotage harness goes red naming "bills the wrong two days every week of a Gulf claim". A green suite cannot tell you a set has gone blind. This can.
+
+**→ [ui], for X11.4:** import `assertAllCaught` and give each detector two or three realistic single-line defects. Cost is ~10s per sabotage (one subprocess each), which is why the list should be the defects that would actually ship, not every mutation reachable.
+
+**Session:** eval
