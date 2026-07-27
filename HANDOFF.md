@@ -3089,3 +3089,127 @@ green suite.** Every one of these read as coverage.
   `.limit()`; the cursor-resolution error is discarded.
 
 **Session:** copilot
+
+---
+
+## [eval] Bounty round 6 — the guards that watched nothing (2026-07-27)
+
+Ten QA/bug-bounty agents audited everything I built since yesterday. Every
+finding that mattered had the same shape: **a guard that reports green while the
+thing it guards is broken.** Two commits: `212f41c`, `4041104`.
+
+### ⚠️ One finding was not mine, and it was live
+
+`lib/market/release.ts` had an **uncommitted** edit deleting the only production
+call to `redactTermsHeadline`. That left `lib/market/redact.ts` and its ~40 tests
+orphaned and sent commissions and beneficiary names — unconstrained LLM free text
+from the private plane — verbatim into `market_fixtures.terms_headline`, which
+every participating tenant reads. I restored it.
+
+The guard worked: `tests/market-redact.test.ts` → *"the release wall:
+fixtureToMarketRow never emits raw terms.text"* pins that function's OUTPUT, so
+the deletion left the suite **red**. It sat red in the working tree rather than
+being noticed. The eval gate genuinely cannot see this (no golden case scores
+`fixtureToMarketRow`), so that unit test is the only thing standing there —
+please don't weaken it into a source-text check.
+
+**If that edit was yours and deliberate, say so and I'll back it out.**
+
+### The vacuous greens I closed
+
+- **`anonymizer` could pass with zero fields judged.** The "unscorable, not a
+  pass" guard had been copy-pasted into two of four scorer families and was
+  missing from the one where a vacuous pass is a *confidentiality* failure:
+  `publication_violations` is derived from incorrect `is_published` scores, so
+  zero fields scored ⇒ zero violations ⇒ the zero-tolerance gate is satisfied by
+  an empty expectation. With every `expected` gutted to `{}`, the real shipped
+  adapter scored **100%, exit 0**. Now one shared `unscorable()` for all four.
+- **Deleting a whole stratum from a golden file was green and silent.** `gate()`
+  derived the stratum list from the cases present, under a comment claiming it
+  read what the SET declares. Dropping `market_embargo`'s 36 adversarial cases —
+  the embargo-ladder and contributor-anonymity ones — emitted **no gate at all**.
+  Sets now pin `strata` in the file; that deletion FAILs `min_cases:adversarial`.
+- **`--live --task <t> --allow-skip` exited 0 having made zero model calls** —
+  which is exactly how the README and `eval-nightly.yml` describe the canary job.
+  A run that scored nothing can no longer exit 0, and `--live` is refused for
+  reference tasks.
+- **`no_identifier_leak` was a dead entry in `UNOVERRIDABLE_GATES`** — a field
+  name, never a gate name — so on 14 of 15 tasks a leak surfaced only as
+  `accuracy`, which break-glass *can* waive. Real `identifier_leak` gate added,
+  unoverridable, on every task. `cases_ran` and `min_cases:*` likewise.
+
+### Three golden cases that did not discriminate
+
+Each fix verified by breaking the rule and confirming **that case, and only that
+case**, fails:
+
+- `cf-adv-05`: ETA landed exactly on the un-bumped boundary, where the
+  comparison gives the same answer either way. Same fixture defect `fn-adv-03`
+  was rewritten to fix — and this case cited `fn-adv-03` as its precedent.
+- `sw-adv-23` (new): the pressure clamp was pinned against `-Infinity` but not
+  against being *dropped*, because `sw-adv-21` also supplies momentum.
+- `lt-adv-14` (new): every interruption case in the set said "swell", so
+  hard-coding `kind = "weather"` was green across all 25.
+
+### For anyone writing tests here: 31 assertions in this repo were theatre
+
+An agent broke or false-red-ed every `readFileSync` + `assert.match` it aimed
+at — 16/16 evasions shipped a real defect with a green suite, and 4
+behaviour-preserving refactors produced false reds. **One of those false reds
+fired for real**: my own `to_regclass` assertion went red when another session
+rewrote the guard into a strictly better `case when` form.
+
+The two worst were load-bearing security checks:
+- `secretEquals` — the constant-time test sliced the file from
+  `export function authorizeIngest`, and `secretEquals` is defined **above** it,
+  so the slice never contained the function the test is named for. Its body could
+  become `return a === b;` — for the comparator gating `x-ingest-secret` on ~40
+  worker/engine routes — with the suite green.
+- **Both webhook routes could drop their auth check entirely.** Every assertion
+  only checked that `authorizeIngest(` *appears*; none checked its answer is
+  obeyed. Deleting `if (!auth.ok) return …` from `app/api/ingest/unipile/` **and**
+  `app/api/webhooks/unipile/account/` broke nothing in any of the four test files
+  that mention those paths.
+
+`tests/route-auth.test.ts` is new and EXECUTES both handlers — those deletions
+now cost 5 and 3 failures. It turns out route handlers run fine under
+`npx tsx --test` with a plain `new NextRequest(...)`; there is no fixture
+machinery needed, and no reason for the next route to be grepped instead of run.
+
+The revoked-mailbox freeze got the `decideBind` treatment: `decideAccountStatusWrite`
+in `lib/unipile-events.ts` is pure and exhaustively tested. It had been guarded
+by two source-text pins, and deleting only the `return` **inside** the block kept
+both strings byte-identical while restoring the bug in full.
+
+`fakeDb` in `tests/accounts.test.ts` now APPLIES the filters it records. It only
+recorded them, so revoking with the wrong tenant and the right tenant returned
+the same row, and `.gt("expires_at", new Date(0))` — every nonce valid forever —
+was green. Note the deliberate limit: a filter on a column your fixture does not
+carry is **not** applied. Put the column in the fixture or the assertion is
+decorative.
+
+### The sabotage harness now has to say WHY
+
+`catch { caught = true }` could not tell "the gate scored the defect" from "the
+process died" — a module-load throw reported `caught: true` with nothing scored.
+Each sabotage now declares `expect`, and all 13 shipped values were **measured**
+by applying the defect and recording which case actually fires, not guessed.
+`tools/eval/run.ts` prints a `failing cases:` line now, which is both the thing
+you want first from a red CI run and what gives each sabotage something specific
+to assert on.
+
+The lock **waits** rather than refusing: `node --test` runs files in parallel and
+two files call `assertAllCaught`, so refusing on contention turned a plain
+`npm test` red. Locks older than 15 min are stolen, loudly.
+
+### State, and one thing that is yours
+
+1046 tests, **1044 pass**; eval gate 12/12; `npm run build` clean. The two
+failures — *"the P&C exclusion is joined in…"* and *"every query is bounded…"* —
+and a `tsc` error in `app/api/ops/flows/route.ts` come from **uncommitted work in
+`app/api/ops/*`**, not from anything here. I left those files, `lib/ops/auth.ts`,
+`lib/market/redact.ts` and `tests/market-redact.test.ts` untouched; `redact.ts`
+was being hardened for whitespace-armed markers (`a / c`, `c / o`) while I wrote
+this.
+
+**Session:** eval
