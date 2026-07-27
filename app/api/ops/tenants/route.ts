@@ -6,10 +6,12 @@ import {
   privateDenylist,
   isPrivateDerivative,
   redactAuditRow,
-  type OpsAuditEntry,
-} from "@/lib/ops/auth";
+  type OpsAuditEntry, mapLimit} from "@/lib/ops/auth";
 import { numberParam } from "@/lib/http-query";
 import { marketAccess } from "@/lib/market/participation";
+
+/** In-flight `marketAccess` reads. Two queries each, so this is ~2× statements. */
+const PARTICIPATION_CONCURRENCY = 8;
 import { MARKET_TERMS_VERSION } from "@/lib/market/terms";
 
 export const runtime = "nodejs";
@@ -232,8 +234,12 @@ export async function GET(req: NextRequest) {
      * locked-out desk is fine — while the desk sits looking at an empty market.
      * The page limit is what keeps the cost bounded.
      */
+    // Bounded: `marketAccess` is two queries per tenant, and a full page is 100
+    // tenants — 200 simultaneous statements from a single ops request, which is
+    // enough to starve the pool the tenant-facing app is using. The page limit
+    // bounds the work done, not the work done AT ONCE.
     const participation = new Map(
-      await Promise.all(tenantIds.map(async (id) => [id, await marketAccess(db, id)] as const)),
+      await mapLimit(tenantIds, PARTICIPATION_CONCURRENCY, async (id) => [id, await marketAccess(db, id)] as const),
     );
 
     const body = tenants.map((t) => ({

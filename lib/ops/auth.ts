@@ -362,6 +362,36 @@ async function fetchAllPages<T>(
   }
 }
 
+/**
+ * Map with a BOUNDED number of in-flight requests.
+ *
+ * `Promise.all(ids.map(...))` reads as "run these", but with a page of 100
+ * tenants and a `marketAccess()` that issues two queries each, it means 200
+ * simultaneous statements from one request — enough to exhaust a Supabase
+ * connection pool and take down the tenant-facing app to render an ops screen.
+ * The page limit bounds the WORK; it does nothing to bound the CONCURRENCY,
+ * and those are different problems.
+ *
+ * Order is preserved, so callers can still zip results against their input.
+ */
+export async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 export function fetchAllPrivate<T>(
   label: string,
   page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,

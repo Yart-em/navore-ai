@@ -12,6 +12,7 @@ import {
   PRIVATE_BY_CONSTRUCTION_ACTIONS,
   OPS_VIEW_ACTION,
   fetchAllPrivate,
+  mapLimit,
 } from "../lib/ops/auth";
 
 /**
@@ -661,4 +662,40 @@ test("the pager does not loop forever when a page returns nothing", async () => 
   });
   assert.deepEqual(rows, []);
   assert.equal(requests, 1, "an empty first page ends the walk immediately");
+});
+
+test("mapLimit bounds concurrency, preserves order, and finishes the work", async () => {
+  /*
+   * `Promise.all(ids.map(...))` reads as "run these" and means "run all of
+   * these AT ONCE". With a page of 100 tenants and a marketAccess() that issues
+   * two queries each, the tenants tab fired 200 simultaneous statements from a
+   * single request — enough to exhaust the connection pool the tenant-facing
+   * app is using, in order to render an ops screen. The page limit bounds the
+   * work; it does nothing to bound the concurrency.
+   */
+  const items = Array.from({ length: 50 }, (_, i) => i);
+  let inFlight = 0;
+  let peak = 0;
+  const out = await mapLimit(items, 8, async (n) => {
+    inFlight++; peak = Math.max(peak, inFlight);
+    await new Promise((r) => setImmediate(r));
+    inFlight--;
+    return n * 2;
+  });
+  assert.ok(peak <= 8, `concurrency limit exceeded: ${peak} in flight`);
+  assert.ok(peak > 1, "the limiter must still run work in parallel, not serialise it");
+  // Order preserved, so callers can zip results against their input.
+  assert.deepEqual(out, items.map((n) => n * 2));
+
+  // Edge cases that would otherwise hang or throw.
+  assert.deepEqual(await mapLimit([], 8, async () => 1), []);
+  assert.deepEqual(await mapLimit([1, 2], 100, async (n) => n), [1, 2]);
+  assert.deepEqual(await mapLimit([1, 2], 0, async (n) => n), [1, 2], "a zero limit must not deadlock");
+
+  // A rejection must propagate — swallowing it would report a partial ops view
+  // as complete, which is this whole session's failure class.
+  await assert.rejects(() => mapLimit([1, 2, 3], 2, async (n) => {
+    if (n === 2) throw new Error("boom");
+    return n;
+  }), /boom/);
 });
