@@ -409,3 +409,25 @@ test("the envelope does not claim the error tail is free of tenant content", () 
     "the cited interpolation must still exist, or the envelope's warning needs rewording",
   );
 });
+
+test("a failed orphan-heartbeat read reports unknown, never a confident zero", () => {
+  /*
+   * L7. The failure path returned `rows: []`, which renders as "0 / none" — a
+   * POSITIVE claim ("we looked, there are none") produced by a query that
+   * failed. The error reached the operator only through the top-level
+   * `degraded` list, several panels away from the confident zero contradicting
+   * it. This is the substitution the whole tab exists to prevent, committed by
+   * the tab.
+   *
+   * `null` is the honest value: the renderer shows it as unknown, not clean.
+   */
+  const src = routeSrc();
+  const fn = src.slice(src.indexOf("async function loadOrphanHeartbeats"), src.indexOf("Release-cursor lag"));
+  assert.ok(fn.length > 100, "could not locate loadOrphanHeartbeats");
+  assert.match(fn, /if \(error\) return \{ rows: null/,
+    "a failed read must not return an empty list — an empty list is a claim");
+  assert.ok(
+    !/if \(error\) return \{ rows: \[\]/.test(fn),
+    "rows: [] on the error path renders a failed query as a healthy zero",
+  );
+});

@@ -113,8 +113,46 @@ test("the success half and the failure half are equally visible", () => {
   assert.match(ok, /eval_canary/, "a panel that succeeded must be visible");
   assert.match(ok, /ran|4/);
 
-  const failed = render("pipeline", { view: "pipeline", eval_canary: null });
+  /*
+   * A null panel means "this could not be established". It used to render as
+   * `eval_canary: null` in the grey · -joined meta line — a failed panel
+   * presented as trivia, beside actual trivia. It belongs with the other things
+   * the view could not establish.
+   */
+  const failed = render("pipeline", { view: "pipeline", eval_canary: null, signals_hit_rate: null });
   assert.match(failed, /eval_canary/, "a panel that failed must be at least as visible");
+  assert.match(failed, /not established/, "a null panel must say it could not be established");
+  assert.ok(!/eval_canary: null/.test(failed), "a failed panel must not render as the word 'null'");
+
+  /*
+   * But a null the route WITHHELD on purpose is a decision, not a failure.
+   * `/api/ops/activity` nulls `attribution` on a saturated read — because
+   * `scan − matched` would count P&C-withheld entries exactly — and explains it
+   * in `attribution_withheld`. Filing that under "could not establish"
+   * misreports a deliberate act as a broken one.
+   */
+  const withheld = render("activity", {
+    view: "activity", entries: [],
+    attribution: null,
+    attribution_withheld: "withheld on a saturated read: the difference would count excluded entries",
+  });
+  assert.match(withheld, /withheld on a saturated read/, "the explanation must render");
+  assert.ok(
+    !/attribution: not established/.test(withheld),
+    "a deliberate withholding must not be reported as a failure to establish",
+  );
+});
+
+test("a null value never crashes the payload render", () => {
+  /*
+   * `typeof null === "object"`, so treating null as non-empty without guarding
+   * the object branch sends `Object.keys(null)` a null and takes down the whole
+   * screen — every tab, not just the field. Found by the test above the moment
+   * the null rule was introduced.
+   */
+  assert.doesNotThrow(() => render("pipeline", {
+    view: "pipeline", a: null, b: { x: null }, c: [null], d: {}, e: [], f: undefined,
+  }));
 });
 
 test("every row is titled by a field the route actually returns", () => {

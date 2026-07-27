@@ -809,7 +809,17 @@ async function loadOrphanHeartbeats(db: SupabaseClient) {
     .not("worker", "in", `(${known.join(",")})`)
     .order("started_at", { ascending: false })
     .limit(ORPHAN_SCAN);
-  if (error) return { rows: [], error: `orphan_heartbeats: ${error.message}` };
+  /*
+   * `rows: null` on failure, NOT `rows: []`.
+   *
+   * An empty array renders as "0 / none", which is a POSITIVE claim — "we
+   * looked, there are no orphan heartbeats" — made from a query that failed.
+   * That is the exact substitution this whole tab exists to prevent, and the
+   * error only reached the operator via the top-level `degraded` list, several
+   * panels away from the confident zero it contradicts. `null` means "we could
+   * not tell", which the renderer shows as unknown rather than as clean.
+   */
+  if (error) return { rows: null, error: `orphan_heartbeats: ${error.message}` };
   const seen = new Map<string, string>();
   for (const r of (data ?? []) as { worker: string; started_at: string }[]) {
     if (!seen.has(r.worker)) seen.set(r.worker, r.started_at);

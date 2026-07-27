@@ -214,7 +214,7 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
    * which costs the real caveats too.
    */
   const CAVEAT_KEY = /caveat|undetermined|degraded|not_implemented|truncated|unknown|stale|warning|error|failed/i;
-  const NOTICE_KEY = /exclusion|redaction|semantics|silence|dedup|auto_resolve|coverage|partial_reads|_note$|^note$/i;
+  const NOTICE_KEY = /exclusion|redaction|semantics|silence|dedup|auto_resolve|coverage|partial_reads|withheld|_note$|^note$/i;
   /*
    * The VALUE decides too, not just the key. `window` on a saturated activity
    * read reads "TRUNCATED: … older matching activity exists beyond it. Narrow
@@ -223,15 +223,42 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
    * line while the bare `truncated: true` flag got the banner.
    */
   const saysTruncated = (v: unknown) => typeof v === "string" && /\bTRUNCATED\b/.test(v);
+  /*
+   * `null` is deliberately NOT empty: a null panel means "this could not be
+   * established", which must reach the caveat banner rather than being dropped
+   * as nothing to say. `undefined` is absence and stays empty.
+   *
+   * The `v !== null` guard on the last clause is load-bearing — `typeof null`
+   * is `"object"`, so removing null from the first clause without adding it
+   * here sends `Object.keys(null)` a null and crashes the whole payload render.
+   */
   const empty = (v: unknown) =>
-    v == null || v === false ||
+    v === undefined || v === false ||
     (Array.isArray(v) && v.length === 0) ||
-    (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
+    (typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v as object).length === 0);
 
   const isNotice = (k: string, v: unknown) => NOTICE_KEY.test(k) && !CAVEAT_KEY.test(k) && !saysTruncated(v);
-  const isCaveat = (k: string, v: unknown) => !isNotice(k, v) && (CAVEAT_KEY.test(k) || saysTruncated(v));
+  /*
+   * A top-level NULL is "we could not establish this", and it belongs with the
+   * other things we could not establish.
+   *
+   * These routes return `null` for a panel whose query failed —
+   * `eval_canary`, `signals_hit_rate`, `position_checks`, `orphan_heartbeats`.
+   * As a scalar it rendered as `eval_canary: null` in the grey · -joined meta
+   * line: a failed panel presented as trivia, next to real trivia.
+   *
+   * Exception: a null the route WITHHELD on purpose, which announces itself
+   * with a sibling `<key>_withheld` explaining why. That is a decision, not a
+   * failure, and filing it under "could not establish" would misreport a
+   * deliberate act as a broken one.
+   */
+  const explained = (k: string) => data[`${k}_withheld`] != null;
+  const isCaveat = (k: string, v: unknown) =>
+    !isNotice(k, v) && (CAVEAT_KEY.test(k) || saysTruncated(v) || (v === null && !explained(k)));
 
-  const fmt = (k: string, v: unknown) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`;
+  const fmt = (k: string, v: unknown) =>
+    v === null ? `${k}: not established on this read`
+    : `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`;
   const caveats = Object.entries(data).filter(([k, v]) => isCaveat(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
   const notices = Object.entries(data).filter(([k, v]) => isNotice(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
 
