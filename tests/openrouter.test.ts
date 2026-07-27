@@ -184,39 +184,55 @@ test("the downgrade happens at most once", async () => {
   assert.equal(calls.length, 2, "two attempts, never three");
 });
 
-test("a 404 from require_parameters is diagnosed as a MODEL capability, by name", async () => {
-  // With `require_parameters` the pool is filtered to providers supporting
-  // every parameter sent, so "No endpoints found" means nothing serving this
-  // model can produce the JSON this client requires. OpenRouter's own message
-  // does not name the model, so an operator reads it as a routing outage and
-  // goes looking in the wrong place — which is exactly what happened.
+test("a 404 retries WITHOUT the routing filter before blaming the model", async () => {
+  /*
+   * THE REGRESSION THAT TOOK PRODUCTION DOWN FOR TWENTY MINUTES.
+   *
+   * `require_parameters` filters routing to endpoints ADVERTISING every
+   * parameter we send, and advertisement is not always complete.
+   * `moonshotai/kimi-k3` is served by one endpoint reporting
+   * `structured_outputs: true`, and the filtered request 404s while the
+   * IDENTICAL unfiltered request succeeds — measured against the live API, not
+   * reasoned about.
+   *
+   * So the filter is a preference. An unconditional one turns a single
+   * provider's bad advertisement into a total outage, which is exactly what it
+   * did: every chat turn and every seat inference failed.
+   */
   const noEndpoints = {
     status: 404,
-    body: JSON.stringify({
-      error: {
-        message: "No endpoints found that can handle the requested parameters.",
-        code: 404,
-      },
-    }),
+    body: JSON.stringify({ error: { message: "No endpoints found that can handle the requested parameters.", code: 404 } }),
   };
 
-  // A model that supports response_format but not json_schema recovers on the
-  // weaker format rather than failing.
-  const recovered = await withFetch([noEndpoints, ok({ text: "hi" })], () =>
-    chatJson({ model: "some/model", system: "s", user: "u", jsonSchema: SCHEMA }));
-  assert.equal(recovered.error, null, "one retry at json_object");
-  assert.equal(recovered.calls.length, 2);
-  assert.deepEqual(recovered.calls[1].body.response_format, { type: "json_object" });
+  // Rung 2: the FILTER was the obstacle. Same schema, no `provider`.
+  const unfiltered = await withFetch([noEndpoints, ok({ text: "hi" })], () =>
+    chatJson({ model: "moonshotai/kimi-k3", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.equal(unfiltered.error, null, "dropping the filter must recover the call");
+  assert.equal(unfiltered.calls.length, 2);
+  assert.equal(
+    unfiltered.calls[1].body.provider, undefined,
+    "the second attempt must carry NO provider filter",
+  );
+  assert.deepEqual(
+    (unfiltered.calls[1].body.response_format as { type: string }).type, "json_schema",
+    "and must NOT weaken the format before it has established the format was the problem",
+  );
 
-  // A model that supports NEITHER — which is what `moonshotai/kimi-k2` is —
-  // must say so, name itself, and point at the thing to look at.
-  const hopeless = await withFetch([noEndpoints, noEndpoints], () =>
+  // Rung 3: the FORMAT was the obstacle. Only after the filter was ruled out.
+  const downgraded = await withFetch([noEndpoints, noEndpoints, ok({ text: "hi" })], () =>
+    chatJson({ model: "some/model", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.equal(downgraded.error, null);
+  assert.equal(downgraded.calls.length, 3, "three rungs, never four");
+  assert.deepEqual(downgraded.calls[2].body.response_format, { type: "json_object" });
+
+  // Exhausted: name the model, and do not call it an outage.
+  const hopeless = await withFetch([noEndpoints, noEndpoints, noEndpoints], () =>
     chatJson({ model: "moonshotai/kimi-k2", system: "s", user: "u", jsonSchema: SCHEMA }));
   assert.ok(hopeless.error);
   assert.match(hopeless.error!.message, /moonshotai\/kimi-k2/, "the model is named");
+  assert.match(hopeless.error!.message, /filtered or unfiltered/);
   assert.match(hopeless.error!.message, /property of the model, not an outage/);
-  assert.match(hopeless.error!.message, /supported_parameters/, "and where to look");
-  assert.equal(hopeless.calls.length, 2, "two attempts, never a loop");
+  assert.equal(hopeless.calls.length, 3, "and it stops");
 });
 
 test("no model default is a known-incapable id", () => {

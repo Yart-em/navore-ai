@@ -155,18 +155,47 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
      * `response_format` without `json_schema`. If that is 404 too, the model
      * supports neither and the message says so by name.
      */
+    /*
+     * A 404 HERE IS A ROUTING-FILTER PROBLEM BEFORE IT IS A MODEL PROBLEM.
+     *
+     * `require_parameters` above filters the pool to endpoints advertising
+     * every parameter we sent. That fixed the real defect — routing to a
+     * provider that cannot do structured outputs and taking a 400 — but it is
+     * a filter over ADVERTISED capability, and advertisement is not always
+     * complete. `moonshotai/kimi-k3` is served by one endpoint that reports
+     * `structured_outputs: true`, and the filtered request still 404s while the
+     * identical unfiltered request succeeds. Measured, not assumed.
+     *
+     * So the filter is a PREFERENCE, and this is the ladder:
+     *
+     *   1. schema + filter   — the common case, and the one that avoids a
+     *                          wasted call to an incapable provider.
+     *   2. schema, no filter — the filter was the obstacle, not the format.
+     *   3. json_object       — the format was the obstacle.
+     *
+     * Three attempts only ever happen on a misconfigured model, and the throw
+     * at the end names it. An unconditional filter is a guard that turns one
+     * provider's bad advertisement into a total outage, which is what it just
+     * did in production.
+     */
     if (res.status === 404) {
       const errText = await res.text();
       if (/No endpoints found/i.test(errText)) {
-        if (body.response_format && (body.response_format as { type: string }).type === "json_schema") {
+        // Rung 2 — keep the schema, drop the filter.
+        delete body.provider;
+        res = await postChat(body, apiKey);
+
+        // Rung 3 — the format itself.
+        if (res.status === 404 || res.status === 400) {
           body.response_format = { type: "json_object" };
           res = await postChat(body, apiKey);
         }
-        if (res.status === 404) {
+
+        if (!res.ok) {
           throw new Error(
-            `OpenRouter 404: no provider serves "${opts.model}" with the JSON output this ` +
-            `call requires. That is a property of the model, not an outage — check ` +
-            `supported_parameters for response_format/structured_outputs and set the ` +
+            `OpenRouter ${res.status}: no provider serves "${opts.model}" with the JSON output ` +
+            `this call requires, filtered or unfiltered. That is a property of the model, not an ` +
+            `outage — check its endpoints for response_format/structured_outputs and set the ` +
             `matching MODEL_* env var to a variant that has them.`,
           );
         }
