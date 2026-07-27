@@ -285,6 +285,21 @@ function unscorable(c: GoldenCase, r: CaseResult): Record<string, unknown> | nul
     r.passed = false;
     return null;
   }
+  /*
+   * An EMPTY strict_fields is unscorable too. `strict = new Set([])` means
+   * `strictOk` never goes false, so the case passes unconditionally however
+   * wrong the output is — garbage output on extraction_bulk went 44.4% -> 100%,
+   * exit 0. The anonymizer already had the fallback that prevents this
+   * (`strict_fields.length ? … : ["is_published"]`); the extraction family did
+   * not. Every one of the 287 shipped cases declares at least one, so this
+   * refuses nothing real.
+   */
+  if (c.expected_meta.strict_fields.length === 0) {
+    r.notes.push("golden case declares no strict_fields — nothing decides the pass, unscorable");
+    r.field_scores.push({ field: "strict_fields", strict: true, expected: [], actual: null, correct: false });
+    r.passed = false;
+    return null;
+  }
   const missing = c.expected_meta.strict_fields.filter((f: string) => !(f in exp));
   if (missing.length) {
     r.notes.push(`strict field(s) not present in \`expected\`: ${missing.join(", ")} — unscorable, not a pass`);
@@ -481,6 +496,39 @@ const anonymizer: Scorer = {
  * and triage outputs can carry a vessel name or tenant id just as easily as the
  * anonymiser's can, and nothing was checking them.
  */
+/**
+ * A case that produced NO field scores cannot have been judged, so it must not
+ * pass — whatever the scorer's own bookkeeping says.
+ *
+ * `unscorable()` checks the SHAPE of `expected`; this checks the RESULT. They
+ * are different vacuums and the shape check does not imply the other:
+ * `expected: {confidence: 0.9}` with `strict_fields: ["confidence"]` satisfies
+ * every shape rule, and then `extractionScorer` skips `confidence` in its
+ * scoring loop — zero fields scored, `strictOk` still true, garbage output
+ * reported as 18/18 and exit 0.
+ *
+ * A postcondition is the right shape for this because it holds for scorers not
+ * yet written. The shape checks had to be added to each family by hand, and the
+ * one they were missed on was the confidentiality scorer.
+ */
+function withScoredSomething(s: Scorer): Scorer {
+  return {
+    task: s.task,
+    score(c, o) {
+      const r = s.score(c, o);
+      if (r.passed && r.field_scores.length === 0) {
+        r.passed = false;
+        r.notes.push(
+          "no field was scored — a case that judged nothing is not a pass. Check that the " +
+            "scorer's loop actually reaches the fields `expected` declares.",
+        );
+        r.field_scores.push({ field: "<nothing scored>", strict: true, expected: c.expected, actual: o.output, correct: false });
+      }
+      return r;
+    },
+  };
+}
+
 function withLeakScan(s: Scorer): Scorer {
   return {
     task: s.task,
@@ -570,5 +618,5 @@ const RAW_SCORERS: Record<Task, Scorer> = {
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */
 export const SCORERS: Record<Task, Scorer> = Object.fromEntries(
-  Object.entries(RAW_SCORERS).map(([k, v]) => [k, withLeakScan(v)]),
+  Object.entries(RAW_SCORERS).map(([k, v]) => [k, withLeakScan(withScoredSomething(v))]),
 ) as Record<Task, Scorer>;

@@ -221,7 +221,9 @@ function round(v: number): string {
 }
 
 /** Paired comparison of two stored runs — the honest way to read a delta. */
-export function compareRuns(aPath: string, bPath: string): string {
+export interface CompareResult { text: string; valid: boolean }
+
+export function compareRuns(aPath: string, bPath: string): CompareResult {
   const read = (p: string) => {
     const lines = readFileSync(p, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const header = lines[0];
@@ -232,20 +234,44 @@ export function compareRuns(aPath: string, bPath: string): string {
   const A = read(aPath);
   const B = read(bPath);
   const r = mcnemar(A.map, B.map);
+  /*
+   * A comparison can be meaningless in three ways, and all three used to print
+   * and exit 0:
+   *   - different golden-set fingerprints: the two runs did not answer the same
+   *     questions, so a flip is not a regression;
+   *   - different TASKS entirely;
+   *   - a case set that only OVERLAPS. McNemar silently intersects, so a 3-case
+   *     --canary artifact compared against a 53-case full run reported "same
+   *     golden-set fingerprint" with no note that 50 cases were seen by one
+   *     side only. The artifact header carries no canary marker, so that is
+   *     inferable from nothing but `n`.
+   */
+  const sameFingerprint = A.header.golden_set_fingerprint === B.header.golden_set_fingerprint;
+  const sameTask = A.header.task === B.header.task;
+  const onlyA = [...A.map.keys()].filter((id) => !B.map.has(id)).length;
+  const onlyB = [...B.map.keys()].filter((id) => !A.map.has(id)).length;
+  const valid = sameFingerprint && sameTask && onlyA === 0 && onlyB === 0;
   const flipsAB = [...A.map].filter(([id, p]) => p && B.map.get(id) === false).map(([id]) => id);
   const flipsBA = [...A.map].filter(([id, p]) => !p && B.map.get(id) === true).map(([id]) => id);
-  return [
+  const text = [
     `\nA: ${A.header.model_id} (${A.header.task} v${A.header.golden_set_version})`,
     `B: ${B.header.model_id} (${B.header.task} v${B.header.golden_set_version})`,
-    A.header.golden_set_fingerprint !== B.header.golden_set_fingerprint
-      ? "  WARNING: different golden-set fingerprints — this comparison is not valid"
-      : "  same golden-set fingerprint",
+    sameFingerprint
+      ? "  same golden-set fingerprint"
+      : "  INVALID: different golden-set fingerprints — the two runs did not answer the same questions",
+    sameTask ? null : `  INVALID: different tasks (${A.header.task} vs ${B.header.task})`,
+    onlyA || onlyB
+      ? `  INVALID: case sets only overlap — ${onlyA} case(s) in A only, ${onlyB} in B only. ` +
+        "McNemar intersects silently, so this compares a subset without saying so."
+      : null,
     `  A-only wins: ${r.b}${flipsAB.length ? ` (${flipsAB.join(", ")})` : ""}`,
     `  B-only wins: ${r.c}${flipsBA.length ? ` (${flipsBA.join(", ")})` : ""}`,
     `  McNemar exact p=${r.p_value.toFixed(4)} on ${r.n_discordant} discordant pair(s) — ${
       r.significant ? `${r.winner} is better` : "no significant difference at this n"
     }`,
-  ].join("\n");
+  ].filter((l): l is string => l !== null).join("\n");
+
+  return { text, valid };
 }
 
 async function main() {
@@ -273,7 +299,15 @@ async function main() {
   }
   if (has("compare")) {
     const i = argv.indexOf("--compare");
-    console.log(compareRuns(argv[i + 1], argv[i + 2]));
+    const cmp = compareRuns(argv[i + 1], argv[i + 2]);
+    console.log(cmp.text);
+    // An invalid comparison exited 0 while printing its own warning. A caller
+    // scripting this — which is the only reason it takes file paths — read that
+    // as "no regression".
+    if (!cmp.valid) {
+      console.error("\n  refusing to report this comparison as a result: see INVALID above.");
+      process.exit(1);
+    }
     return;
   }
 
@@ -366,7 +400,25 @@ async function main() {
      */
     const liveAdapter = live && !reference ? LIVE_ADAPTERS[task] : undefined;
     if (live && !reference && !liveAdapter) {
-      console.log(`\n  note  ${task} has no live adapter — falling back to --recorded if supplied.`);
+      /*
+       * REFUSE, do not fall back.
+       *
+       * `--live --task triage --recorded perfect.json` printed this note and
+       * then replayed a file: zero model calls, an obviously invalid API key,
+       * PASS, exit 0. `ran === 1` so the ran-nothing guard does not fire, and
+       * the reference-task refusal does not cover it because triage is not a
+       * reference task. That is the same "a canary that silently became a
+       * replay" this flag's own guard exists to prevent, reached by the last
+       * remaining door.
+       *
+       * The artifact was at least honest — model_id records `replay`, not
+       * `live` — so only the exit code lied. That is the part CI reads.
+       */
+      console.error(
+        `\n--live cannot run '${task}': it has no live adapter, so this run would prove nothing ` +
+          "about model drift. Wire a live adapter, or drop --live and say --recorded plainly.",
+      );
+      process.exit(2);
     }
     const adapter = reference ?? liveAdapter ?? (recorded ? replayAdapter(recorded) : undefined);
     if (!adapter) {

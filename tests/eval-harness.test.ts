@@ -7,7 +7,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 
 // Must be the FIRST import: contributorHashHex fails closed without a salt, and
 // an inline `process.env.X ??=` here would be hoisted below the other imports.
@@ -1129,5 +1131,115 @@ test("the CI gate cannot shrink silently — every task that has ever gated stil
       existsSync(new URL(`../tools/eval/golden/${t}.v1.json`, import.meta.url)),
       `${t} has a reference adapter but no golden set`,
     );
+  }
+});
+
+test("--compare refuses to report an incomparable pair as a result", async () => {
+  /*
+   * It always exited 0 — including while printing its own
+   * "WARNING: different golden-set fingerprints — this comparison is not
+   * valid". A caller scripting this (the only reason it takes file paths) read
+   * that as "no regression".
+   *
+   * Three ways a comparison is meaningless, all previously silent-and-zero:
+   * different fingerprints, different tasks, and case sets that merely OVERLAP
+   * — McNemar intersects without saying so, so a 3-case --canary artifact
+   * against a 53-case full run reported "same golden-set fingerprint" with no
+   * hint that 50 cases were seen by one side only.
+   */
+  const { compareRuns } = await import("../tools/eval/run");
+  const dir = mkdtempSync(join(tmpdir(), "cmp-"));
+  const write = (name: string, header: Record<string, unknown>, cases: [string, boolean][]) => {
+    const p = join(dir, name);
+    writeFileSync(p, [
+      JSON.stringify({ kind: "eval_run", ...header }),
+      ...cases.map(([case_id, passed]) => JSON.stringify({ kind: "case_result", case_id, passed })),
+    ].join("\n"));
+    return p;
+  };
+  const base = { model_id: "m", task: "laytime_tz", golden_set_version: 1, golden_set_fingerprint: "fp1" };
+
+  try {
+    const a = write("a.jsonl", base, [["c1", true], ["c2", true]]);
+    assert.equal(compareRuns(a, write("b.jsonl", base, [["c1", true], ["c2", false]])).valid, true,
+      "a like-for-like comparison is still valid — this is not `always invalid`");
+
+    assert.equal(compareRuns(a, write("c.jsonl", { ...base, golden_set_fingerprint: "fp2" }, [["c1", true], ["c2", true]])).valid,
+      false, "different fingerprints: the runs did not answer the same questions");
+    assert.equal(compareRuns(a, write("d.jsonl", { ...base, task: "sof_reconcile" }, [["c1", true], ["c2", true]])).valid,
+      false, "different tasks");
+    const partial = compareRuns(a, write("e.jsonl", base, [["c1", true]]));
+    assert.equal(partial.valid, false, "a canary-sized subset is not a comparison");
+    assert.match(partial.text, /case sets only overlap/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("golden sets cannot shrink silently — per-stratum coverage ratchet", () => {
+  /*
+   * `strata` is pinned in the SAME FILE as the cases, so it is self-attested:
+   * deleting a stratum's cases AND its entry in `strata` leaves the file
+   * internally consistent and every gate green. The gate caught the one-region
+   * edit; it cannot catch the two-region one, and nothing else can either —
+   * all 15 sets are `"frozen": false` with no `fingerprint`, so the loader's
+   * drift check is dormant.
+   *
+   * The anchor has to live OUTSIDE the data file. This is that anchor.
+   *
+   * A RATCHET, not a snapshot: it asserts `>=`, so adding cases is free and
+   * never touches this test. Removing them fails HERE, in a different file,
+   * where the number has to be edited deliberately and shows up in review as
+   * "we are reducing coverage" rather than as a golden-set tidy-up.
+   *
+   * Deleting market_embargo's 38 adversarial cases — the embargo ladder and
+   * the contributor-anonymity suite — was a single-file, exit-0 edit before
+   * this existed.
+   */
+  const FLOORS: Record<string, Record<string, number>> = {
+    anonymizer: { random: 3, correction: 3, true_negative: 3, adversarial: 4 },
+    cargo_funnel: { random: 3, true_negative: 3, adversarial: 7 },
+    entity_resolution: { random: 3, correction: 3, true_negative: 3, adversarial: 3 },
+    extraction_bulk: { random: 3, correction: 3, true_negative: 5, adversarial: 7 },
+    fact_corroboration: { random: 3, correction: 3, true_negative: 3, adversarial: 3 },
+    fact_merge: { random: 2, adversarial: 3, true_negative: 2 },
+    funnel_v2: { random: 4, adversarial: 6, true_negative: 3 },
+    injection_screen: { adversarial: 14, true_negative: 12, random: 3, correction: 3 },
+    laytime_tz: { random: 13, adversarial: 9, true_negative: 4 },
+    market_embargo: { random: 12, adversarial: 38, true_negative: 5 },
+    signals_weighting: { random: 14, adversarial: 16, true_negative: 6 },
+    sof_reconcile: { random: 3, adversarial: 9, true_negative: 3 },
+    text_chunking: { random: 3, adversarial: 3, true_negative: 2 },
+    text_extraction: { random: 3, adversarial: 3, true_negative: 2 },
+    triage: { random: 6, correction: 3, true_negative: 6, adversarial: 6 },
+  };
+
+  const dir = new URL("../tools/eval/golden/", import.meta.url);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+  assert.equal(files.length, Object.keys(FLOORS).length, "a golden set file appeared or vanished");
+
+  for (const f of files) {
+    const set = JSON.parse(readFileSync(new URL(f, dir), "utf8")) as {
+      task: string; strata?: string[]; cases: { stream: string }[];
+    };
+    const floors = FLOORS[set.task];
+    assert.ok(floors, `${set.task} has no coverage floor — add one rather than leaving it unpinned`);
+
+    const counts: Record<string, number> = {};
+    for (const c of set.cases) counts[c.stream] = (counts[c.stream] ?? 0) + 1;
+
+    for (const [stream, min] of Object.entries(floors)) {
+      assert.ok(
+        (counts[stream] ?? 0) >= min,
+        `${set.task}.${stream}: ${counts[stream] ?? 0} cases, floor ${min}. Coverage may only go UP. ` +
+          "If this removal is deliberate, lower the number here and say why in the commit.",
+      );
+      // …and the set must still PIN the stratum, or the runtime gate goes quiet
+      // even though the cases are present.
+      assert.ok(
+        set.strata?.includes(stream),
+        `${set.task} holds ${stream} cases but does not pin that stratum in \`strata\``,
+      );
+    }
   }
 });
