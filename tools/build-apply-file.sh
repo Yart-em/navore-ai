@@ -204,7 +204,11 @@ EOF
 # genuinely varies is substituted here instead, after the file is written.
 # Fails loudly rather than shipping a check pinned to a placeholder.
 sed -i.bak "s/\${TERMS_VERSION}/${TERMS_VERSION}/g" "$OUT" && rm -f "$OUT.bak"
-if grep -q 'TERMS_VERSION' "$OUT"; then
+# The PLACEHOLDER, not the bare word: 0044 and 0050 both discuss
+# MARKET_TERMS_VERSION in their comments, so grepping the word alone failed a
+# build whose substitution had worked perfectly. Fourth time today that a check
+# has matched the prose describing it rather than the thing itself.
+if grep -qF '${TERMS_VERSION}' "$OUT"; then
   echo "FAILED to substitute TERMS_VERSION into $OUT — the verification block would check a placeholder" >&2
   exit 1
 fi
