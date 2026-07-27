@@ -28,31 +28,77 @@ import {
  * three questions a source-text scan of the route could not answer, and the
  * three that the whole freeze rests on.
  */
-function fakeDb(row: Record<string, unknown> | null) {
-  const ops: { op: string; table: string; payload?: Record<string, unknown>; filters: [string, string, unknown][] }[] = [];
+function fakeDb(
+  row: Record<string, unknown> | null,
+  opts: { readError?: string; writeError?: string } = {},
+) {
+  /*
+   * This is the SECOND fake in the repo, and round 6e fixed two defects in the
+   * other one (tests/accounts.test.ts) without carrying either here — in the
+   * same commit. The result was that the round-6 CRITICAL could be reassembled
+   * in two green edits to the very file written to prevent it:
+   *
+   *     .select("id, tenant_id, status")  ->  .select("id, tenant_id")
+   *     .neq("status", "revoked")         ->  .neq("status", "__nope__")
+   *
+   * Dropping `status` from the projection means PostgREST returns none, so
+   * `decideAccountStatusWrite({status: undefined}, …)` can never answer
+   * `frozen_revoked`, and the DB-level race guard stops excluding revoked rows
+   * too. Our own Disconnect then un-revokes the mailbox.
+   *
+   * So this models the two things that made those invisible:
+   *   - `.select()`'s COLUMN LIST, so a narrowed projection is observable;
+   *   - filter VALUES, which the test recorded and then discarded by mapping to
+   *     `${op}:${column}` — making `.eq("tenant_id", "<some constant>")` and
+   *     `.neq("status", "__nope__")` both pass.
+   * …plus injectable errors, because both `if (error) return 500` branches were
+   * unreachable and therefore deletable.
+   */
+  const ops: {
+    op: string;
+    table: string;
+    payload?: Record<string, unknown>;
+    filters: [string, string, unknown][];
+    columns: string[] | null;
+  }[] = [];
   const client = {
     from(table: string) {
-      const rec: (typeof ops)[number] = { op: "select", table, filters: [] };
+      const rec: (typeof ops)[number] = { op: "select", table, filters: [], columns: null };
       ops.push(rec);
       const b: Record<string, unknown> = {};
       const chain = () => b;
-      for (const m of ["eq", "neq", "is", "gt", "lt", "in", "not", "select", "order", "limit"]) {
+      for (const m of ["eq", "neq", "is", "gt", "gte", "lt", "lte", "in", "not", "select", "order", "limit"]) {
         b[m] = (a?: unknown, c?: unknown) => {
-          if (!["select", "order", "limit"].includes(m)) rec.filters.push([m, String(a), c]);
+          if (m === "select") {
+            rec.columns = typeof a === "string" ? a.split(",").map((s) => s.trim()).filter(Boolean) : null;
+          } else if (!["order", "limit"].includes(m)) {
+            rec.filters.push([m, String(a), c]);
+          }
           return chain();
         };
       }
+      // Only the SELECTED columns come back, as PostgREST does.
+      const project = () => {
+        if (!row) return null;
+        if (!rec.columns || rec.columns.includes("*")) return row;
+        const out: Record<string, unknown> = {};
+        for (const c of rec.columns) if (c in row) out[c] = row[c];
+        return out;
+      };
       b.insert = (payload: Record<string, unknown>) => {
         rec.op = "insert"; rec.payload = payload;
-        return Promise.resolve({ data: null, error: null });
+        return Promise.resolve({ data: null, error: opts.writeError ? { message: opts.writeError } : null });
       };
       b.update = (payload: Record<string, unknown>) => {
         rec.op = "update"; rec.payload = payload;
         return chain();
       };
-      b.maybeSingle = () => Promise.resolve({ data: row, error: null });
+      b.maybeSingle = () =>
+        Promise.resolve(
+          opts.readError ? { data: null, error: { message: opts.readError } } : { data: project(), error: null },
+        );
       b.then = (ok: (v: unknown) => unknown, err?: (e: unknown) => unknown) =>
-        Promise.resolve({ data: null, error: null }).then(ok, err);
+        Promise.resolve({ data: null, error: opts.writeError ? { message: opts.writeError } : null }).then(ok, err);
       return b;
     },
     rpc: () => Promise.resolve({ data: null, error: null }),
@@ -172,16 +218,39 @@ test("the status route refuses unknown accounts and never revives a revoked one"
   const upd = acct(live.db, "update")[0];
   assert.ok(upd, "a genuine status change must be written, or the feed is inert");
   assert.deepEqual(upd.payload, { status: "needs_reconnect" }, "writes the DECIDED status, not a constant");
-  const filters = upd.filters.map(([m, col]) => `${m}:${col}`);
-  assert.ok(filters.includes("eq:id"), "scoped to the row");
-  assert.ok(filters.includes("eq:tenant_id"), "service role bypasses RLS — this is the only tenant scope");
-  assert.ok(filters.includes("neq:status"), "check-then-act: a Disconnect committing mid-flight must lose");
+  /*
+   * VALUES, not just `${op}:${column}`. Mapping the value away made all of
+   * these green: `.eq("tenant_id", "<a constant uuid>")`, `.eq("id",
+   * account.tenant_id)`, `.eq("provider_account_id", "whatever")` — each
+   * matches zero rows, so the feed goes SILENTLY INERT, which is precisely the
+   * absence this endpoint exists to detect. And `.neq("status", "__nope__")`
+   * turns the race guard into a no-op while still "including neq:status".
+   */
+  const fv = upd.filters.map(([m, col, val]) => `${m}:${col}=${String(val)}`);
+  assert.ok(fv.includes("eq:id=row-1"), `scoped to the row: ${fv.join(", ")}`);
+  assert.ok(fv.includes("eq:tenant_id=t-1"), `service role bypasses RLS — this is the only tenant scope: ${fv.join(", ")}`);
+  assert.ok(fv.includes("neq:status=revoked"), `check-then-act must exclude REVOKED specifically: ${fv.join(", ")}`);
 
   // The lookup names the account it was told about, on the right provider.
   const read = live.db.ops.find((o) => o.table === "channel_accounts" && o.op === "select");
-  const rf = (read?.filters ?? []).map(([m, col]) => `${m}:${col}`);
-  assert.ok(rf.includes("eq:provider") && rf.includes("eq:provider_account_id"),
-    "an unscoped lookup lets a token holder steer a write at a row it never named");
+  const rf = (read?.filters ?? []).map(([m, col, val]) => `${m}:${col}=${String(val)}`);
+  assert.ok(
+    rf.includes("eq:provider=unipile") && rf.includes("eq:provider_account_id=acc-1"),
+    `an unscoped or misdirected lookup lets a token holder steer a write at a row it never named: ${rf.join(", ")}`,
+  );
+  /*
+   * The PROJECTION. Dropping `status` from `.select("id, tenant_id, status")`
+   * means decideAccountStatusWrite sees `{status: undefined}` and can never
+   * answer `frozen_revoked` — half of the two-edit reassembly of the round-6
+   * CRITICAL, and invisible while the fake returned the whole fixture.
+   */
+  assert.ok(read?.columns, "the lookup must name its columns");
+  for (const c of ["id", "tenant_id", "status"]) {
+    assert.ok(
+      read!.columns!.includes(c),
+      `the lookup must select \`${c}\` — without it the freeze decision is made on undefined: ${read!.columns!.join(", ")}`,
+    );
+  }
 
   // Every outcome answers identically, or the endpoint is an oracle over other
   // desks' account ids for anyone holding the query token.
@@ -371,4 +440,101 @@ test("the disconnect button's promise survives the vendor's own confirmation", (
     { action: "ack", reason: "frozen_revoked" },
     "our own DELETE must not be able to un-revoke the row it just revoked",
   );
+});
+
+test("the audit log is the endpoint's only observable, so it must actually be written", async () => {
+  /*
+   * Every outcome answers `{ok: true}` BY DESIGN — a distinguishable reply
+   * would be an oracle over other desks' account ids for anyone holding the
+   * query token. The justification for that is explicitly "the distinctions
+   * live in the audit log, where a desk can read them".
+   *
+   * Nothing asserted them. Stripping ALL THREE appendAuditLog calls left the
+   * full 1087-test suite green, as did mapping `frozen_revoked` to null (a
+   * frozen revoked mailbox leaving no trace at all), naming the wrong
+   * transition, and recording `to: "active"` regardless of what was written.
+   * An endpoint whose only output is a log, whose log is untested, has no
+   * tested output.
+   */
+  const { handleAccountStatus } = await import("../lib/unipile-account-status");
+  const SECRET = "s".repeat(48);
+  const run = async (row: Record<string, unknown> | null, body: unknown) => {
+    const db = fakeDb(row);
+    const prev = process.env.INGEST_WEBHOOK_SECRET;
+    process.env.INGEST_WEBHOOK_SECRET = SECRET;
+    try {
+      const res = await handleAccountStatus(
+        new NextRequest("https://navore.test/api/webhooks/unipile/account", {
+          method: "POST", headers: { "x-ingest-secret": SECRET }, body: JSON.stringify(body),
+        }),
+        () => db.client as never,
+      );
+      return { status: res.status, audits: db.ops.filter((o) => o.table === "audit_log") };
+    } finally {
+      if (prev === undefined) delete process.env.INGEST_WEBHOOK_SECRET;
+      else process.env.INGEST_WEBHOOK_SECRET = prev;
+    }
+  };
+  const actorOf = (a: { payload?: Record<string, unknown> }) => String(a.payload?.actor ?? "");
+
+  // An untracked account leaves a trace — otherwise a query-token flooder is
+  // invisible, and a genuine misconfiguration looks identical to silence.
+  const unknown = await run(null, { status: "CREDENTIALS", account_id: "ghost" });
+  assert.equal(unknown.audits.length, 1);
+  assert.match(actorOf(unknown.audits[0]), /unknown_account/);
+
+  // A frozen revoked row leaves a trace naming WHY it was ignored.
+  const frozen = await run({ id: "row-1", tenant_id: "t-1", status: "revoked" },
+    { status: "DELETED", account_id: "acc-1" });
+  assert.equal(frozen.audits.length, 1);
+  assert.match(actorOf(frozen.audits[0]), /status_ignored_revoked/);
+
+  // A real transition records the actual from/to, not a constant.
+  const moved = await run({ id: "row-1", tenant_id: "t-1", status: "active" },
+    { status: "CREDENTIALS", account_id: "acc-1" });
+  assert.equal(moved.audits.length, 1);
+  assert.match(actorOf(moved.audits[0]), /status_needs_reconnect/,
+    "the audit must name the transition that happened");
+  const call = moved.audits[0].payload?.tool_call as Record<string, unknown>;
+  assert.equal(call.from, "active");
+  assert.equal(call.to, "needs_reconnect", "the audit must not lie about what was written");
+  assert.equal(call.provider_account_id, "acc-1");
+});
+
+test("a database failure is a 500, never a silent 200 the vendor will not retry", async () => {
+  /*
+   * Both `if (error) return 500` branches were unreachable — the fake always
+   * resolved `{error: null}` — so both were deletable with a green suite.
+   *
+   * The read one matters most: without it a transient lookup failure falls
+   * through into the `!account` branch and is answered 200 ACK, so Unipile
+   * never retries and the event is lost. The write one answers 200 for a status
+   * change that did not happen.
+   */
+  const { handleAccountStatus } = await import("../lib/unipile-account-status");
+  const SECRET = "s".repeat(48);
+  const run = async (db: ReturnType<typeof fakeDb>) => {
+    const prev = process.env.INGEST_WEBHOOK_SECRET;
+    process.env.INGEST_WEBHOOK_SECRET = SECRET;
+    try {
+      return await handleAccountStatus(
+        new NextRequest("https://navore.test/api/webhooks/unipile/account", {
+          method: "POST", headers: { "x-ingest-secret": SECRET },
+          body: JSON.stringify({ status: "CREDENTIALS", account_id: "acc-1" }),
+        }),
+        () => db.client as never,
+      );
+    } finally {
+      if (prev === undefined) delete process.env.INGEST_WEBHOOK_SECRET;
+      else process.env.INGEST_WEBHOOK_SECRET = prev;
+    }
+  };
+
+  const readFailed = await run(fakeDb(null, { readError: "connection reset" }));
+  assert.equal(readFailed.status, 500, "a failed lookup must not be answered 200 — the event is then lost");
+
+  const writeFailed = await run(
+    fakeDb({ id: "row-1", tenant_id: "t-1", status: "active" }, { writeError: "deadlock detected" }),
+  );
+  assert.equal(writeFailed.status, 500, "a failed status write must not be reported as accepted");
 });

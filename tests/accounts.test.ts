@@ -84,12 +84,28 @@ function fakeDb(result: { data?: unknown; error?: { message: string; code?: stri
         return cell === val;
       case "neq":
         return cell !== val;
+      case "gte":
+        return (cell as number | string) >= (val as number | string);
+      case "lte":
+        return (cell as number | string) <= (val as number | string);
+      case "in":
+        return Array.isArray(val) && (val as unknown[]).includes(cell);
       case "gt":
         return (cell as number | string) > (val as number | string);
       case "lt":
         return (cell as number | string) < (val as number | string);
       default:
-        return true;
+        /*
+         * FAIL CLOSED. `return true` meant an op added to the builder but not
+         * here was RECORDED and never APPLIED — a filter that silently matches
+         * everything, which is the exact shape of vacuum this fake was rewritten
+         * to remove. Better to break loudly the day someone uses `or`/`match`
+         * than to hand them a test that cannot fail.
+         */
+        throw new Error(
+          `fakeDb: filter op "${op}" is recorded but not implemented in passes(). ` +
+            "Implement it — a filter that matches everything makes the test vacuous.",
+        );
     }
   };
 

@@ -30,9 +30,11 @@ export const runtime = "nodejs";
  * lives in request logs. The distinctions live in the audit log, where a desk
  * can read them and a stranger cannot.
  */
-const ACK = { ok: true } as const;
-
-
+/*
+ * The ACK constant that used to live here moved to lib/unipile-account-status.ts
+ * with the handler. It is the single reply every outcome gets, and the reason
+ * is above.
+ */
 export async function POST(req: NextRequest) {
   return handleAccountStatus(req, supabaseAdmin);
 }

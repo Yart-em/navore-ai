@@ -1241,6 +1241,25 @@ test("golden sets cannot shrink silently — per-stratum coverage ratchet", () =
         `${set.task} holds ${stream} cases but does not pin that stratum in \`strata\``,
       );
     }
+
+    /*
+     * ARMED cases are ratcheted too. `banned_substrings: []` on the 15 armed
+     * cases turns the identifier-leak scan off across the whole suite — the
+     * gate then prints "NOT TESTED" on all 12 tasks and exits 0 — and nothing
+     * anchored it: the count ratchet above counts cases per stratum, not
+     * whether they still carry a needle.
+     */
+    const armedFloor: Record<string, number> = { anonymizer: 13, market_embargo: 2 };
+    const floorArmed = armedFloor[set.task];
+    if (floorArmed !== undefined) {
+      const armed = (set.cases as { expected_meta?: { banned_substrings?: string[] } }[])
+        .filter((c) => (c.expected_meta?.banned_substrings ?? []).length).length;
+      assert.ok(
+        armed >= floorArmed,
+        `${set.task}: ${armed} case(s) declare a banned substring, floor ${floorArmed}. ` +
+          "Emptying them silently disarms the identifier-leak scan — the gate keeps printing ok.",
+      );
+    }
   }
 });
 

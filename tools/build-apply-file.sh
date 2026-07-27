@@ -10,6 +10,17 @@ cd "$(dirname "$0")/.."
 # VERIFIED migrations they did not CONTAIN — the DO block below asserts the
 # whole 0033-0043 era, so the default must reach it.
 MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk '$1+0 >= 21' | tr '\n' ' ')}
+
+# The terms version is READ FROM THE SOURCE OF TRUTH, never re-typed here.
+# It was hardcoded to `.3`, and the moment `lib/market/terms.ts` went to `.4`
+# this file's own verification block started warning that the gate was wrong
+# immediately after the migration correctly made it right — a check that cries
+# wolf about the exact failure it exists to detect is worse than no check,
+# because the next real warning gets waved through.
+TERMS_VERSION=$(sed -n 's/^export const MARKET_TERMS_VERSION = "\(.*\)";$/\1/p' lib/market/terms.ts)
+if [[ -z "$TERMS_VERSION" ]]; then
+  echo "could not read MARKET_TERMS_VERSION from lib/market/terms.ts" >&2; exit 1
+fi
 OUT=supabase/apply-pending.sql
 
 {
@@ -171,8 +182,8 @@ begin
   if not exists (
     select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = 'market_participation_ok'
-      and pg_get_functiondef(p.oid) like '%market-terms-2026-07-27.3%'
-  ) then raise warning 'market_participation_ok is NOT pinned to the current terms version — the market plane will return zero rows to every tenant (re-run 0044)'; end if;
+      and pg_get_functiondef(p.oid) like '%${TERMS_VERSION}%'
+  ) then raise warning 'market_participation_ok is NOT pinned to ${TERMS_VERSION} — the market plane will return zero rows to every tenant (apply the matching market_terms migration)'; end if;
   if to_regclass('public.platform_operators') is null
   then raise warning 'MISSING table platform_operators (re-run 0045)'; end if;
   -- Operator roster readable by tenants would be a target list of the accounts
@@ -187,4 +198,15 @@ end $$;
 commit;
 EOF
 } > "$OUT"
-echo "wrote $OUT ($(wc -l < "$OUT") lines)"
+
+# The verification heredoc is quoted (<<'EOF') on purpose — the SQL in it is
+# full of $$ and $-quoting that the shell must not touch. So the one value that
+# genuinely varies is substituted here instead, after the file is written.
+# Fails loudly rather than shipping a check pinned to a placeholder.
+sed -i.bak "s/\${TERMS_VERSION}/${TERMS_VERSION}/g" "$OUT" && rm -f "$OUT.bak"
+if grep -q 'TERMS_VERSION' "$OUT"; then
+  echo "FAILED to substitute TERMS_VERSION into $OUT — the verification block would check a placeholder" >&2
+  exit 1
+fi
+
+echo "wrote $OUT ($(wc -l < "$OUT") lines), terms pinned to $TERMS_VERSION"

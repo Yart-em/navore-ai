@@ -14,5 +14,5 @@ tools/routing-bakery/pub151/golden_refs.json
 # eval-harness run artifacts: regenerated on every run, never committed
 tools/eval/runs/
 supabase/apply-pending.sql
-tools/eval/.sabotage.lock
 .sabotage-probe-*.ts
+tools/eval/.sabotage.lock*

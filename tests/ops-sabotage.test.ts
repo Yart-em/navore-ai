@@ -21,6 +21,10 @@ import { assertAllCaught, type Sabotage } from "../tools/eval/sabotage";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 
+/** More failures than this means the suite died rather than caught something.
+ *  The widest shipped sabotage trips 5 tests; the whole file has ~43. */
+const COLLAPSE_FAILURES = 15;
+
 /**
  * The detectors' own suite, in a subprocess.
  *
@@ -61,8 +65,35 @@ function opsSuite(): void {
      */
     // eslint-disable-next-line no-control-regex
     const plain = (s: string) => s.replace(/\u001B\[[0-9;]*m/g, "");
-    const names = plain(stdout).split("\n").filter((l) => /^\s*(not ok \d+|✖)/.test(l));
-    const detail = names.length ? names.join("\n") : `${plain(stdout).slice(-300)}\n${plain(stderr).slice(-300)}`;
+    const out = plain(stdout);
+    const names = out.split("\n").filter((l) => /^\s*(not ok \d+|✖)/.test(l));
+
+    /*
+     * If the SUITE COLLAPSED, do not report test names at all.
+     *
+     * Every ops `expect` is a test NAME, and this function lists every failing
+     * test — so a defect that merely makes the named test THROW trips it
+     * without any detector having discriminated anything. Proven: one
+     * `throw new Error("boom")` at the top of `incidentKeyOf` matched 7 of 7
+     * distinct shipped expects. The round-6b `expect` mechanism moved that
+     * false CAUGHT from module-load time to call time; it did not remove it.
+     *
+     * A real sabotage breaks one rule: a handful of tests fail and the rest
+     * still pass. A crash takes everything. Withholding the names in the
+     * collapse case means no `expect` can match, so it is reported UNVERIFIED —
+     * which is the honest answer.
+     */
+    const passed = Number(/^[ℹ#]\s*pass (\d+)/m.exec(out)?.[1] ?? "0");
+    const failed = Number(/^[ℹ#]\s*fail (\d+)/m.exec(out)?.[1] ?? String(names.length));
+    if (passed === 0 || failed > COLLAPSE_FAILURES) {
+      throw new Error(
+        `ops-detect SUITE COLLAPSED (pass=${passed} fail=${failed}) — this is a crash, not a ` +
+          "detection, so the failing test names are withheld deliberately: a sabotage's `expect` " +
+          "must not be satisfied by everything dying at once.",
+      );
+    }
+
+    const detail = names.length ? names.join("\n") : `${out.slice(-300)}\n${plain(stderr).slice(-300)}`;
     throw new Error(`ops-detect suite failed:\n${detail}`);
   }
 }

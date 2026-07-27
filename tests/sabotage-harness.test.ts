@@ -366,8 +366,8 @@ test("an unlocked runSabotage process must not delete a live holder's lock", () 
       '  const p = "lib/market/embargo.ts";',
       '  await runSabotage(',
       '    { file: p, find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60",',
-      '      label: "no-lock", expect: "seen" },',
-      '    () => { if (readFileSync(p, "utf8").includes("= 60")) throw new Error("seen"); },',
+      '      label: "no-lock", expect: "defect seen on disk" },',
+      '    () => { if (readFileSync(p, "utf8").includes("= 60")) throw new Error("defect seen on disk"); },',
       '    { skipCleanRun: true },',
       '  );',
       '})();',
@@ -436,4 +436,48 @@ test("a sabotage with no `expect` is UNVERIFIED, never caught", () => {
     assert.equal(r.caught, false, "no `expect` proves nothing, so it cannot count as a catch");
     assert.match(r.unverified ?? "", /no `expect`/);
   });
+});
+
+test("an unreadable or half-written lock is treated as ALIVE, never stolen", async () => {
+  /*
+   * The worst bug this harness has had, and it was introduced by the fix for
+   * the previous one.
+   *
+   * `openSync(LOCK, "wx")` publishes a ZERO-BYTE file and writes the pid a
+   * moment later. `ownerAlive("")` parsed NaN and returned false ("treat as
+   * dead"), so a contender reading in that gap stole a LIVE lock. And the wait
+   * loop makes that gap a rendezvous rather than a lucky microsecond: every
+   * waiter calls openSync then readFileSync back-to-back the instant a holder
+   * releases. Measured on shipped code with no crash and no seeded stale lock,
+   * exclusion broke in 6 of 6 rounds at just TWO concurrent runs — the
+   * concurrency an ordinary `npm test` produces — and left the shared tree
+   * permanently corrupted in 2 of 6 rounds at four.
+   *
+   * Two fixes, both asserted here: the lock is created atomically WITH its
+   * contents (write a temp file, then `linkSync` it into place), and an
+   * unparseable owner now fails CLOSED.
+   */
+  const lock = fileURLToPath(new URL("../tools/eval/.sabotage.lock", import.meta.url));
+  rmSync(lock, { force: true });
+
+  // A zero-byte lock — exactly what the old create published — must NOT be
+  // stolen. It is young, so the age fallback cannot fire either; the run must
+  // wait, which we observe as "still waiting" after a beat.
+  writeFileSync(lock, "");
+  let finished = false;
+  const run = assertAllCaught(
+    [{ file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15",
+       replace: "RELEASE_BUCKET_MINUTES = 60", label: "wait", expect: "defect observed" }],
+    () => { throw new Error("defect observed"); },
+  ).then(() => { finished = true; }, () => { finished = true; });
+
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(finished, false, "an empty lock must be treated as a live holder, not stolen");
+
+  // Release it; the waiter then proceeds normally.
+  rmSync(lock, { force: true });
+  await run;
+  assert.equal(readFileSync(fileURLToPath(new URL("../lib/market/embargo.ts", import.meta.url)), "utf8")
+    .includes("RELEASE_BUCKET_MINUTES = 15"), true, "and the file is restored");
+  rmSync(lock, { force: true });
 });

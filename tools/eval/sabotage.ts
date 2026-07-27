@@ -10,7 +10,7 @@
  * live defects behind — including one that disarmed the contributor-anonymity
  * guard — while reporting green. Read before changing anything here.
  */
-import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync, writeSync, statSync, rmSync, renameSync } from "fs";
+import { readFileSync, writeFileSync, openSync, closeSync, unlinkSync, writeSync, statSync, rmSync, renameSync, linkSync } from "fs";
 import { fileURLToPath } from "url";
 
 // fileURLToPath, never .pathname: this repo lives under a directory with a
@@ -105,14 +105,20 @@ function restoreAll(): void {
  */
 function releaseLock(): void {
   if (!lockHeld) return;
-  lockHeld = false;
   try {
     // Re-read before unlinking: if another process stole this lock (we were
     // judged stale), the file on disk is THEIRS and deleting it would strand
     // them exactly as described above.
     if (readFileSync(LOCK, "utf8").startsWith(`${process.pid} `)) unlinkSync(LOCK);
+    lockHeld = false;
   } catch {
-    /* already gone, or unreadable — nothing safe left to do */
+    /*
+     * Ownership is dropped only on success. Clearing it first meant a failed
+     * unlink left our own pid in the file while we believed we held nothing —
+     * and since our pid is alive, the NEXT assertAllCaught in the same process
+     * (ops-sabotage.test.ts makes five sequential calls) would wait out the
+     * full timeout and throw. Staying "held" lets the next release retry.
+     */
   }
 }
 
@@ -163,7 +169,18 @@ const LOCK_STALE_MS = 3 * 60_000;
 /** Is the process that wrote this lock still alive? Signal 0 tests exactly that. */
 function ownerAlive(contents: string): boolean {
   const pid = Number.parseInt(contents.split(" ")[0] ?? "", 10);
-  if (!Number.isInteger(pid) || pid <= 0) return false; // unparseable => treat as dead
+  /*
+   * FAIL CLOSED on an unparseable lock. This used to `return false` ("treat as
+   * dead"), which combined catastrophically with the non-atomic create below:
+   * a contender reading a zero-byte lock got "", parsed NaN, declared the
+   * holder dead and stole a LIVE lock. Exclusion broke in 6 of 6 rounds at just
+   * two concurrent runs — the concurrency an ordinary `npm test` produces.
+   *
+   * An unreadable owner is now assumed ALIVE; genuine staleness is handled by
+   * the age fallback, which cannot fire in that window because the file is
+   * seconds old.
+   */
+  if (!Number.isInteger(pid) || pid <= 0) return true;
   /*
    * OUR OWN pid counts as ALIVE. An earlier version returned false here,
    * reasoning that a same-pid lock must be our own leftover — which broke
@@ -206,8 +223,24 @@ function trySteal(expected: string): boolean {
     // Confirm we moved the file we actually judged, not a fresh one written
     // between our read and our rename.
     const got = readFileSync(claim, "utf8");
+    if (got !== expected) {
+      /*
+       * PUT IT BACK. This used to `rmSync` unconditionally and then return
+       * false — destroying what may have been a fresh, LIVE lock written
+       * between our read and our rename. The loser then looped, found no lock
+       * (it had just deleted the winner's), and took it. That is what turned a
+       * two-process race into all eight running at once.
+       */
+      try {
+        linkSync(claim, LOCK);
+      } catch {
+        /* somebody already re-created it — theirs wins, which is correct */
+      }
+      rmSync(claim, { force: true });
+      return false;
+    }
     rmSync(claim, { force: true });
-    return got === expected;
+    return true;
   } catch {
     try {
       rmSync(claim, { force: true });
@@ -234,9 +267,28 @@ async function acquireLock(): Promise<void> {
   const started = Date.now();
   for (;;) {
     try {
-      const fd = openSync(LOCK, "wx");
-      writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
-      closeSync(fd);
+      /*
+       * ATOMIC, content included. `openSync(LOCK, "wx")` publishes a ZERO-BYTE
+       * file and writes the pid a moment later, so every waiter that read in
+       * that gap saw "" — and the loop makes contention a rendezvous for
+       * exactly that gap, because waiters call openSync and readFileSync
+       * back-to-back the instant a holder releases.
+       *
+       * Writing a temp file first and `linkSync`-ing it into place fixes it:
+       * link fails if the target exists (so it is still the mutual-exclusion
+       * primitive), and the content is complete before the name is visible.
+       */
+      const tmp = `${LOCK}.tmp.${process.pid}`;
+      writeFileSync(tmp, `${process.pid} ${new Date().toISOString()}\n`);
+      try {
+        linkSync(tmp, LOCK);
+      } finally {
+        try {
+          unlinkSync(tmp);
+        } catch {
+          /* best effort */
+        }
+      }
       lockHeld = true;
       return;
     } catch {
@@ -245,8 +297,22 @@ async function acquireLock(): Promise<void> {
       try {
         contents = readFileSync(LOCK, "utf8");
         age = Date.now() - statSync(LOCK).mtimeMs;
-      } catch {
-        continue; // released between the open and the read — retry immediately
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // released; retry at once
+        /*
+         * EACCES / EPERM / EIO / EISDIR are PERMANENT. `continue` skipped both
+         * the timeout check and the sleep, so an unreadable lock — e.g. one
+         * left by another user, the EPERM case ownerAlive reasons about — was
+         * an infinite 100%-CPU spin with no output and no way to time out.
+         */
+        if (Date.now() - started > LOCK_WAIT_MS) {
+          throw new Error(
+            `cannot read ${LOCK} (${(e as Error).message}). It is not going to become readable; ` +
+              "remove it by hand once you are sure no sabotage run is in flight.",
+          );
+        }
+        await new Promise((r) => setTimeout(r, LOCK_POLL_MS));
+        continue;
       }
 
       /*
@@ -254,11 +320,19 @@ async function acquireLock(): Promise<void> {
        * runs no handler, so the lock outlives the process every time. Recover
        * from it at once rather than making the next run wait out the timeout.
        */
+      /*
+       * Only a DEAD owner is stolen from. The condition was `dead || age >
+       * LOCK_STALE_MS`, so past the age threshold a LIVE, healthy holder was
+       * evicted with no liveness check at all — and `age` is just how long the
+       * holder has been running, since nothing refreshes the mtime. Liveness
+       * already recovers from crashes instantly, so the age fallback exists
+       * only for a recycled pid; it must AND with deadness, never OR.
+       */
       const dead = !ownerAlive(contents);
-      if (dead || age > LOCK_STALE_MS) {
+      if (dead) {
         if (trySteal(contents)) {
           console.error(
-            `  sabotage: stole ${LOCK} — ${dead ? "owner pid is gone" : `${Math.round(age / 60_000)} min old`}. ` +
+            `  sabotage: stole ${LOCK} — owner pid is gone (lock ${Math.round(age / 1000)}s old). ` +
               "A previous run died without restoring, so a DEFECT MAY BE LIVE in the working " +
               "tree right now: check `git status` and `git diff` on lib/ before trusting it.",
           );
@@ -349,11 +423,18 @@ export async function runSabotage(
        * module-load crash — using one as `expect` makes any death report CAUGHT.
        * Refuse the known-vacuous shapes rather than trusting the author.
        */
-      const VACUOUS = ["suite failed", "gate failed", "Error", "error", "failed"];
-      if (s.expect && VACUOUS.some((v) => s.expect === v)) {
+      /*
+       * SUBSTRING, not equality. `VACUOUS.some(v => s.expect === v)` compared by
+       * equality, so anything but the five literals slipped through — including
+       * `"ops-detect suite failed"`, the harness's OWN prefix, and `" failed"`.
+       * Each of those made a module-load crash (zero tests run) report CAUGHT.
+       */
+      const VACUOUS = /suite failed|gate failed|^\s*(error|failed|ok)\s*:?\s*$/i;
+      if (s.expect && (VACUOUS.test(s.expect) || s.expect.trim().length < 6)) {
         throw new Error(
           `sabotage "${s.label}": expect ${JSON.stringify(s.expect)} appears in the harness's own ` +
-            "failure text, so it would match a crash as readily as a catch. Name the case id or " +
+            "failure text (or is too short to be specific), so it would match a crash as readily " +
+            "as a catch. Name the case id or " +
             "the specific assertion the defect should trip.",
         );
       }

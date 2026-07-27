@@ -150,6 +150,13 @@ export const UNOVERRIDABLE_GATES = [
    */
   "identifier_leak",
   /*
+   * …and it belongs here for the SAME reason as the six below, which round 6d
+   * added while skipping this one: when no case declares a banned substring the
+   * gate prints "NOT TESTED — this scan cannot fail", and a gate that reports
+   * `ok` while blind is exactly the "no evidence in this run" shape that must
+   * not be waivable. Today 10 of 12 reference tasks print NOT TESTED.
+   */
+  /*
    * A run that scored nothing must not be overridable. Break-glass exists for
    * "the gate is flaky at 2 a.m."; "there is no evidence in this run at all" is
    * not a flake, and waiving it turns the override into a way to publish a

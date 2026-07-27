@@ -768,6 +768,36 @@
    "note": "The out-of-window clamp, also with NO coverage — dropping `Math.max(iv.from, start)` / `Math.min(iv.to, end)` left all 26 cases green, though the clamp is annotated in source as a round-2 bug-bounty fix. Every interruption in the set lay wholly inside [start, end). A stoppage recorded at anchorage BEFORE NOR is an ordinary SoF artefact, and it must deduct nothing: laytime had not started. Clamped: used 96, balance -48, i.e. 48 h on demurrage. Unclamped: the full 24 h deducts and balance becomes -24 — half the demurrage erased, $24,000 at this rate, in the owner's disfavour and behind a plausible audit line."
   },
   {
+   "id": "lt-adv-17-an-interruption-running-past-completion-is-cut-at-the-window",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"wwd\":true,\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-10T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-13T12:00:00Z\",\"type\":\"interruption_start\",\"note\":\"swell at berth\"},{\"at\":\"2026-03-15T12:00:00Z\",\"type\":\"interruption_end\",\"note\":\"swell at berth\"},{\"at\":\"2026-03-14T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 84,
+    "balance_hours": -36,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "balance_hours",
+     "excluded_hours",
+     "used_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The HIGH side of the out-of-window clamp. lt-adv-16 puts its interruption entirely BEFORE NOR, so it only exercises `Math.max(iv.from, start)`; dropping `Math.min(iv.to, end)` alone left the gate green. Here the stoppage starts inside the window and the SoF records its end 36 h after `completed` — routine, because the vessel stays at berth after cargo finishes and the agent logs the weather clearing, not the laytime clock. Clamped: only the 12 h inside the window deducts, used 96 - 12 = 84, balance -36 (36 h on demurrage). Unclamped: the whole 48 h deducts, used 48, balance 0 — the entire demurrage claim, $36,000 at this rate, erased behind an audit line that reads 'deduct 48.00 h'."
+  },
+  {
    "id": "lt-rnd-13-swell-does-deduct-on-wwd",
    "task": "laytime_tz",
    "stream": "random",

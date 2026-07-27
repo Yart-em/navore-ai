@@ -143,6 +143,15 @@ test("account webhook: no carrier is refused 401", async () => {
   assert.equal(res.status, 401);
 });
 
+test("account webhook: a wrong ?t= is refused 401", async () => {
+  // ingest and tracking both had this; the account route did not.
+  const { POST } = await import("../app/api/webhooks/unipile/account/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: SECRET, INGEST_QUERY_TOKEN: TOKEN }, () =>
+    POST(post(`${ACCOUNT}?t=nope`, {}, { status: "CREDENTIALS", account_id: "x" })),
+  );
+  assert.equal(res.status, 401);
+});
+
 test("account webhook: unconfigured auth is a 500, never an open door", async () => {
   const { POST } = await import("../app/api/webhooks/unipile/account/route");
   const res = await withEnv({ INGEST_WEBHOOK_SECRET: undefined, INGEST_QUERY_TOKEN: undefined }, () =>
