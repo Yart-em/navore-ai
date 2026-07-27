@@ -228,10 +228,30 @@ test("every /api/ops route authenticates as an operator and logs the read before
     // The append goes FIRST. /api/admin reports `audited: false` on a 200
     // because its write already committed; nothing is committed here yet, so
     // the stronger option is available and X11.1 asks for it.
-    const logAt = src.indexOf("logOpsView(");
-    const firstRead = src.indexOf('db\n      .from(') >= 0 ? src.indexOf('db\n      .from(') : src.indexOf('db.from(');
-    assert.ok(firstRead > 0, `${file}: expected a service-role read to order against`);
-    assert.ok(logAt < firstRead, `${file}: the ops:view entry must be appended BEFORE the first data query`);
+    /*
+     * Ordered WITHIN each exported handler, not across the whole file.
+     *
+     * The first draft scanned the file with `indexOf` and went red on
+     * `anomalies/route.ts`, which is correct: it defines its `gather` and
+     * `resolvePrivateDenylist` helpers ABOVE the handler, so their `db.from(`
+     * calls appear earlier in the text than a `logOpsView` that genuinely runs
+     * first at request time. A ratchet that fails a compliant route teaches
+     * people to delete ratchets.
+     */
+    for (const m of src.matchAll(/export async function (GET|POST|PATCH|DELETE)\s*\(/g)) {
+      const start = m.index ?? 0;
+      const next = [...src.matchAll(/export async function \w+\s*\(/g)]
+        .map((x) => x.index ?? 0).find((i) => i > start) ?? src.length;
+      const body = src.slice(start, next);
+      const logAt = body.indexOf("logOpsView(");
+      const readAt = body.search(/db[\s\n]*\.from\(|await (?:gather|collect|load)\w*\(/);
+      if (readAt < 0) continue;   // a handler that reads nothing needs no ordering
+      assert.ok(
+        logAt >= 0 && logAt < readAt,
+        `${file} ${m[1]}: the ops:view entry must be appended BEFORE the first data query — ` +
+        `nothing is committed yet, so a failed append can still be answered by disclosing nothing`,
+      );
+    }
   }
 });
 
