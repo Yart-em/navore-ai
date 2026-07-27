@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { captureException } from "@/lib/telemetry";
 
 /**
  * X11.2 — worker heartbeats. Every cron worker persists one `worker_runs` row
@@ -116,14 +117,26 @@ export async function withHeartbeat<T extends object>(
     thrown = e;
   }
   const row = buildHeartbeatRow(worker, startedAt, new Date(), stats, thrown, map);
+  let insertFailure: string | null = null;
   try {
     const { error } = await supabaseAdmin().from("worker_runs").insert(row);
-    if (error) console.error(`[heartbeat:${worker}] worker_runs insert failed: ${error.message}`);
+    if (error) insertFailure = error.message;
   } catch (e) {
     // Includes "Supabase is not configured" in local dev — the run's own
     // result still returns below; only the telemetry is missing.
-    console.error(`[heartbeat:${worker}] worker_runs insert threw: ${errorText(e)}`);
+    insertFailure = errorText(e);
   }
+  if (insertFailure) console.error(`[heartbeat:${worker}] worker_runs insert failed: ${insertFailure}`);
+
+  // X11.5: a crashed run reaches Sentry from this ONE place — every wrapped
+  // worker is covered with zero route edits, and the route's 500 path stays
+  // a response, not a second report. Insert failure goes too: a heartbeat
+  // that can't persist is exactly the silence X11.2 exists to kill.
+  if (thrown != null) void captureException(thrown, { route: `workers/${worker}` });
+  if (insertFailure) void captureException(new Error(`worker_runs insert failed: ${insertFailure}`), { route: `workers/${worker}` });
+  const mapError = row.errors.find((e) => e.startsWith("heartbeat map threw"));
+  if (mapError) void captureException(new Error(mapError), { route: `workers/${worker}` });
+
   if (thrown != null) throw thrown;
   return stats as T;
 }

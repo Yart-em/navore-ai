@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runBacktestEval } from "@/lib/signals/backtest";
+import { runBacktestEval, type EvalStats } from "@/lib/signals/backtest";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = open predictions taken this run,
+// processed = predictions evaluated against realized levels.
+const backtestEvalMap = (s: EvalStats) => ({ claimed: s.open_predictions, processed: s.evaluated, errors: s.errors });
 
 /** /api/workers/backtest-eval — predictions vs realized, hit rate as data (SOW F7). */
 export async function POST(req: NextRequest) {
@@ -13,7 +18,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runBacktestEval()) });
+    const stats = await withHeartbeat("backtest-eval", () => runBacktestEval(), backtestEvalMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -27,7 +33,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runBacktestEval()) });
+    const stats = await withHeartbeat("backtest-eval", () => runBacktestEval(), backtestEvalMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

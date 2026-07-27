@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runAnonymizer } from "@/lib/pipeline/anonymize";
+import { runAnonymizer, type AnonymizeStats } from "@/lib/pipeline/anonymize";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = anonymize candidates taken this run,
+// processed = rows published to the shared market plane.
+const anonymizeMap = (s: AnonymizeStats) => ({ claimed: s.candidates, processed: s.published, errors: s.errors });
 
 /**
  * /api/workers/anonymize — the only door to the shared market plane.
@@ -16,7 +21,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runAnonymizer()) });
+    const stats = await withHeartbeat("anonymize", () => runAnonymizer(), anonymizeMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -29,7 +35,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runAnonymizer()) });
+    const stats = await withHeartbeat("anonymize", () => runAnonymizer(), anonymizeMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

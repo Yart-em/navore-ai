@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runResolveBatch } from "@/lib/pipeline/resolve";
+import { runResolveBatch, type ResolveStats } from "@/lib/pipeline/resolve";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: resolve has no claim queue (claimed/failed stay
+// null, never 0); its work output is evidence_facets upserted.
+const resolveMap = (s: ResolveStats) => ({ processed: s.facets_upserted, errors: s.errors });
 
 /**
  * /api/workers/resolve — Zone 3 worker: entity resolution → common-root
@@ -17,7 +22,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runResolveBatch()) });
+    const stats = await withHeartbeat("resolve", () => runResolveBatch(), resolveMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -30,7 +36,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runResolveBatch()) });
+    const stats = await withHeartbeat("resolve", () => runResolveBatch(), resolveMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

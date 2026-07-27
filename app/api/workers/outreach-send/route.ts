@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runOutreachSend } from "@/lib/outreach/send";
+import { runOutreachSend, type SendStats } from "@/lib/outreach/send";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = approved drafts scanned, processed =
+// messages sent; per-row refusals land in errors — there is no dead-letter count.
+const outreachSendMap = (s: SendStats) => ({ claimed: s.scanned, processed: s.sent, errors: s.errors });
 
 /**
  * /api/workers/outreach-send — the only door from approved drafts to the
@@ -18,7 +23,7 @@ export async function POST(req: NextRequest) {
   }
   const body = (await req.json().catch(() => ({}))) as { limit?: number };
   try {
-    const stats = await runOutreachSend(Math.min(Math.max(body.limit ?? 10, 1), 25));
+    const stats = await withHeartbeat("outreach-send", () => runOutreachSend(Math.min(Math.max(body.limit ?? 10, 1), 25)), outreachSendMap);
     return NextResponse.json({ status: stats.not_configured ? "not_configured" : "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
@@ -33,7 +38,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    const stats = await runOutreachSend(10);
+    const stats = await withHeartbeat("outreach-send", () => runOutreachSend(10), outreachSendMap);
     return NextResponse.json({ status: stats.not_configured ? "not_configured" : "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

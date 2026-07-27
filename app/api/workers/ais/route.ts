@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runAisBatch } from "@/lib/ais/worker";
+import { runAisBatch, type AisStats } from "@/lib/ais/worker";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
+
+// X11.2 heartbeat projection: claimed = IMOs tracked this run, processed =
+// position fixes persisted; contradicts is a finding, not a failure.
+const aisMap = (s: AisStats) => ({ claimed: s.imos_tracked, processed: s.fixes, errors: s.errors });
 
 /**
  * /api/workers/ais — the AIS position layer (SOW F4). Tracks vessels with
@@ -18,7 +23,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    const stats = await runAisBatch();
+    const stats = await withHeartbeat("ais", () => runAisBatch(), aisMap);
     return NextResponse.json({ status: stats.not_configured ? "not_configured" : "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
@@ -33,7 +38,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    const stats = await runAisBatch();
+    const stats = await withHeartbeat("ais", () => runAisBatch(), aisMap);
     return NextResponse.json({ status: stats.not_configured ? "not_configured" : "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

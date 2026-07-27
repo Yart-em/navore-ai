@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { runSignalsFit } from "@/lib/pipeline/signals-fit";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { cargoTonnageFeeds, cellTrendFeeds, insuranceTrendFeeds } from "@/lib/signals/feeds";
 import { oilFeeds } from "@/lib/signals/market-feeds";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -47,6 +48,14 @@ async function runAll() {
   return { stats, feeds: feeds.length, feeds_written: written, oil_errors: oilErrors };
 }
 
+// X11.2 heartbeat projection: no claim queue — a full recompute plus feed
+// snapshots (claimed/failed stay null); processed = cells fitted, the fit's
+// named output (feed writes stay visible in the persisted stats blob).
+const signalsFitMap = (r: Awaited<ReturnType<typeof runAll>>) => ({
+  processed: r.stats.cells_fitted,
+  errors: [...r.stats.errors, ...r.oil_errors],
+});
+
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
@@ -54,7 +63,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runAll()) });
+    const result = await withHeartbeat("signals-fit", () => runAll(), signalsFitMap);
+    return NextResponse.json({ status: "ok", ...result });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -68,7 +78,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runAll()) });
+    const result = await withHeartbeat("signals-fit", () => runAll(), signalsFitMap);
+    return NextResponse.json({ status: "ok", ...result });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

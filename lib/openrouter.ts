@@ -12,6 +12,8 @@
  * OpenRouter model list; the eval suite earns each assignment.
  */
 
+import { traceLlmGeneration } from "@/lib/telemetry";
+
 export const MODELS = {
   injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "google/gemini-2.5-flash-lite",
   triage: process.env.MODEL_TRIAGE ?? "google/gemini-2.5-flash-lite",
@@ -27,6 +29,9 @@ interface ChatJsonOptions {
   user: string;
   jsonSchema: { name: string; schema: Record<string, unknown> };
   temperature?: number;
+  /** X11.5: presence opts the call into Langfuse generation tracing
+   *  (model/latency/tokens/tenant — never content). Absent = untraced. */
+  trace?: { feature: string; tenantId?: string };
 }
 
 async function postChat(body: Record<string, unknown>, apiKey: string): Promise<Response> {
@@ -46,6 +51,7 @@ async function postChat(body: Record<string, unknown>, apiKey: string): Promise<
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
+  const startedAt = new Date();
 
   const body: Record<string, unknown> = {
     model: opts.model,
@@ -60,29 +66,45 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     },
   };
 
-  let res = await postChat(body, apiKey);
+  try {
+    let res = await postChat(body, apiKey);
 
-  if (res.status === 400) {
-    const errText = await res.text();
-    if (/response_format|json_schema|json object/i.test(errText)) {
-      // genuinely unsupported format — downgrade once
-      body.response_format = { type: "json_object" };
-      res = await postChat(body, apiKey);
-    } else {
-      throw new Error(`OpenRouter 400 (not a format issue): ${errText.slice(0, 300)}`);
+    if (res.status === 400) {
+      const errText = await res.text();
+      if (/response_format|json_schema|json object/i.test(errText)) {
+        // genuinely unsupported format — downgrade once
+        body.response_format = { type: "json_object" };
+        res = await postChat(body, apiKey);
+      } else {
+        throw new Error(`OpenRouter 400 (not a format issue): ${errText.slice(0, 300)}`);
+      }
     }
+
+    if (!res.ok) {
+      throw new Error(`OpenRouter ${res.status}: ${(await res.text()).slice(0, 500)}`);
+    }
+
+    const payload = await res.json();
+    const content = payload.choices?.[0]?.message?.content;
+    if (!content) throw new Error("OpenRouter returned empty content");
+
+    const modelId = payload.model ?? opts.model;
+    if (opts.trace) {
+      void traceLlmGeneration({
+        feature: opts.trace.feature, model: modelId, startedAt,
+        latencyMs: Date.now() - startedAt.getTime(),
+        usage: payload.usage, tenantId: opts.trace.tenantId,
+      });
+    }
+    return { data: JSON.parse(content) as T, modelId };
+  } catch (e) {
+    if (opts.trace) {
+      void traceLlmGeneration({
+        feature: opts.trace.feature, model: opts.model, startedAt,
+        latencyMs: Date.now() - startedAt.getTime(), tenantId: opts.trace.tenantId,
+        error: (e as Error).message,
+      });
+    }
+    throw e;
   }
-
-  if (!res.ok) {
-    throw new Error(`OpenRouter ${res.status}: ${(await res.text()).slice(0, 500)}`);
-  }
-
-  const payload = await res.json();
-  const content = payload.choices?.[0]?.message?.content;
-  if (!content) throw new Error("OpenRouter returned empty content");
-
-  return {
-    data: JSON.parse(content) as T,
-    modelId: payload.model ?? opts.model,
-  };
 }

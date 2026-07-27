@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runReleaseWorker } from "@/lib/market/release";
+import { runReleaseWorker, type ReleaseStats } from "@/lib/market/release";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = candidate rows scanned across
+// evidence/fixtures/rounds, processed = rows released into the market plane.
+const releaseMap = (s: ReleaseStats) => ({ claimed: s.evidence_scanned + s.fixtures_scanned + s.rounds_scanned, processed: s.released, errors: s.errors });
 
 /**
  * POST /api/workers/release (manual, secret-gated) · GET (Vercel Cron).
@@ -18,7 +23,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runReleaseWorker()) });
+    const stats = await withHeartbeat("release", () => runReleaseWorker(), releaseMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -31,7 +37,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runReleaseWorker()) });
+    const stats = await withHeartbeat("release", () => runReleaseWorker(), releaseMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

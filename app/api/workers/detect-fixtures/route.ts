@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runFixtureDetectionBatch } from "@/lib/pipeline/detect-fixtures";
+import { runFixtureDetectionBatch, type DetectStats } from "@/lib/pipeline/detect-fixtures";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = messages claimed for detection this
+// run, processed = fixtures written, failed = dead-lettered messages.
+const detectFixturesMap = (s: DetectStats) => ({ claimed: s.claimed, processed: s.fixtures_written, failed: s.dead_letters, errors: s.errors });
 
 /**
  * POST /api/workers/detect-fixtures — fixture-detection trigger (HANDOFF §6.4).
@@ -23,7 +28,7 @@ export async function POST(req: NextRequest) {
   const limit = Math.min(Math.max(body.limit ?? 5, 1), 15);
 
   try {
-    const stats = await runFixtureDetectionBatch(limit);
+    const stats = await withHeartbeat("detect-fixtures", () => runFixtureDetectionBatch(limit), detectFixturesMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
@@ -41,7 +46,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const stats = await runFixtureDetectionBatch(5);
+    const stats = await withHeartbeat("detect-fixtures", () => runFixtureDetectionBatch(5), detectFixturesMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

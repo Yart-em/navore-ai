@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runExtractionBatch } from "@/lib/pipeline/extract";
+import { runExtractionBatch, type BatchStats } from "@/lib/pipeline/extract";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = messages taken from the extraction
+// queue, processed = evidence rows written, failed = dead-lettered messages.
+const extractMap = (s: BatchStats) => ({ claimed: s.claimed, processed: s.evidence_written, failed: s.dead_letters, errors: s.errors });
 
 /**
  * POST /api/workers/extract — Zone 2 cold-path trigger.
@@ -25,7 +30,7 @@ export async function POST(req: NextRequest) {
   const limit = Math.min(Math.max(body.limit ?? 10, 1), 25);
 
   try {
-    const stats = await runExtractionBatch(limit);
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(limit), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
@@ -43,7 +48,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const stats = await runExtractionBatch(10);
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(10), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

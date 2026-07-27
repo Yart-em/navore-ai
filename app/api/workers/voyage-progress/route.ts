@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runVoyageProgress } from "@/lib/voyage/progress";
+import { runVoyageProgress, type ProgressStats } from "@/lib/voyage/progress";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+// X11.2 heartbeat projection: claimed = active voyages taken this run,
+// processed = voyages advanced (events/projections stay in the stats blob).
+const voyageProgressMap = (s: ProgressStats) => ({ claimed: s.voyages_active, processed: s.progressed, errors: s.errors });
 
 /**
  * /api/workers/voyage-progress — X5.3 progress recompute: latest AIS fix →
@@ -18,7 +23,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runVoyageProgress()) });
+    const stats = await withHeartbeat("voyage-progress", () => runVoyageProgress(), voyageProgressMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -31,7 +37,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ status: "ok", ...(await runVoyageProgress()) });
+    const stats = await withHeartbeat("voyage-progress", () => runVoyageProgress(), voyageProgressMap);
+    return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
