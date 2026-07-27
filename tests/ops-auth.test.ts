@@ -559,17 +559,19 @@ test("fetchAllPrivate REFUSES on a failed page rather than returning a short lis
   assert.deepEqual(all, short);
 
   // A full page is followed by another request — the bug that started all of
-  // this was a single request treated as the whole table.
+  // this was a single request treated as the whole table. Backed by a real
+  // slice rather than a stub keyed on `from === 0`: that stub returned a
+  // non-empty page forever, which the corrected terminator quite rightly kept
+  // walking. A fake that cannot end is not a fake of a table.
+  const table = Array.from({ length: 1001 }, (_, i) => ({ id: `r${i}` }));
   let calls = 0;
-  const paged = await fetchAllPrivate<{ id: string }>("t", (from) => {
+  const paged = await fetchAllPrivate<{ id: string }>("t", (from, to) => {
     calls++;
-    return Promise.resolve(from === 0
-      ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `r${i}` })), error: null }
-      : { data: [{ id: "last" }], error: null });
+    return Promise.resolve({ data: table.slice(from, to + 1), error: null });
   });
-  assert.equal(calls, 2, "a saturated page must be followed by the next one");
+  assert.ok(calls >= 2, "a saturated page must be followed by the next one");
   assert.equal(paged.length, 1001);
-  assert.equal(paged[1000].id, "last", "rows past the first page must survive");
+  assert.equal(paged[1000].id, "r1000", "rows past the first page must survive");
 });
 
 test("NO ops route guards a .limit() with a threshold the database can never reach", () => {
@@ -612,4 +614,51 @@ test("NO ops route guards a .limit() with a threshold the database can never rea
     }
   }
   assert.deepEqual(offenders, [], offenders.join("\n  "));
+});
+
+test("the pager is correct for ANY server-side row cap, not just the one we assumed", async () => {
+  /*
+   * H3, and the most embarrassing bug of the round: the fix re-created the bug
+   * it was written to kill, two lines below the comment warning about it.
+   *
+   * `.range(from, from + 999)` ASKS for 1 000 rows; PostgREST clamps the
+   * response to `db-max-rows`. Terminating on `rows.length < PAGE` is a
+   * client-side length check calibrated to an ASSUMED value of that server
+   * setting — exactly what the helper's docstring says is impossible to do
+   * safely. Nothing in this repo configures, asserts or tests `db-max-rows`, so
+   * the assumption was never even checked.
+   *
+   * Simulated here as a fake table behind several server caps. The 500 case is
+   * the one that mattered: it returned 500 of 1 500 rows and called it a
+   * complete denylist.
+   */
+  const TOTAL = 1_500;
+  const table = Array.from({ length: TOTAL }, (_, i) => ({ id: `r${i}` }));
+
+  for (const serverCap of [1000, 500, 100, 1, 2000]) {
+    let requests = 0;
+    const rows = await fetchAllPrivate<{ id: string }>("cap", (from, to) => {
+      requests++;
+      // What PostgREST does: honour the range, then clamp to db-max-rows.
+      const span = table.slice(from, to + 1);
+      return Promise.resolve({ data: span.slice(0, serverCap), error: null });
+    });
+    assert.equal(
+      rows.length, TOTAL,
+      `with db-max-rows=${serverCap} the pager returned ${rows.length} of ${TOTAL} rows and reported it complete`,
+    );
+    assert.deepEqual(rows.map((r) => r.id), table.map((r) => r.id), `rows out of order or duplicated at cap ${serverCap}`);
+    assert.ok(requests > 1 || serverCap >= TOTAL, `cap ${serverCap} should have needed more than one request`);
+  }
+});
+
+test("the pager does not loop forever when a page returns nothing", async () => {
+  // The flip side of terminating on an empty page: it must actually terminate.
+  let requests = 0;
+  const rows = await fetchAllPrivate<{ id: string }>("empty", () => {
+    requests++;
+    return Promise.resolve({ data: [], error: null });
+  });
+  assert.deepEqual(rows, []);
+  assert.equal(requests, 1, "an empty first page ends the walk immediately");
 });

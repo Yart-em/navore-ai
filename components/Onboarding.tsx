@@ -38,6 +38,9 @@ interface OnboardingState {
   market_access: { allowed: boolean; inbox_connected: boolean; terms_accepted: boolean; determined?: boolean };
 }
 
+/** Local record of "asked and declined" for a user the server cannot record. */
+export const SKIP_KEY = "navore.onboarding.skipped";
+
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const [state, setState] = useState<OnboardingState | null>(null);
   const [picked, setPicked] = useState<Seat[]>([]);
@@ -51,6 +54,12 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     try {
       const r = await api<OnboardingState>("/api/onboarding");
       if (!live.current) return;
+      // A user we already asked, whose answer the roster cannot hold.
+      if (!r.known) {
+        let skipped = false;
+        try { skipped = window.localStorage.getItem(SKIP_KEY) === "1"; } catch { skipped = false; }
+        if (skipped) { onDone(); return; }
+      }
       setState(r);
       setPicked(r.seats ?? []);
       setError(null);
@@ -60,7 +69,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       // the user either. Show the error and let them continue.
       setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));
     }
-  }, []);
+  }, [onDone]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -76,10 +85,27 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
      * product. There is no state to persist for an empty selection by a user
      * we cannot write to, so we let them in.
      */
-    if (seats.length === 0 && !known) { onDone(); return; }
+    if (seats.length === 0 && !known) {
+      /*
+       * Remembered LOCALLY, because the server cannot remember it: the POST
+       * 404s for a user with no roster row, so `onboarded_at` can never be
+       * written and the page gate (`onboarded_at == null`) re-asks on every
+       * reload — forever. The docstring above calls that state "asked and
+       * declined" and says only "never asked" gets prompted again; without
+       * this, the one user who cannot be recorded was the one asked every
+       * single time. It is scoped to the browser, which is the right scope
+       * for a preference we are not allowed to persist.
+       */
+      try { window.localStorage.setItem(SKIP_KEY, "1"); } catch { /* private mode: ask again, do not crash */ }
+      onDone();
+      return;
+    }
     setBusy(true);
     try {
       await api("/api/onboarding", { method: "POST", body: JSON.stringify({ seats }) });
+      // The server can remember from here on; drop the local stand-in so it
+      // cannot outlive its reason.
+      try { window.localStorage.removeItem(SKIP_KEY); } catch { /* nothing to clean up */ }
       onDone();
     } catch (e) {
       if (live.current) setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));

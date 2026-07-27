@@ -47,6 +47,8 @@ export function OpsView() {
   const live = useRef(true);
   const seq = useRef(0);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  /** Which tab has keyboard focus, when that differs from the selected one. */
+  const [focused, setFocused] = useState<TabKey | null>(null);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async (key: TabKey, keepData = false) => {
@@ -117,17 +119,35 @@ export function OpsView() {
                 aria-selected={tab === t.key}
                 aria-controls="opspanel"
                 // Roving tabindex: one stop for the whole set, arrows within it.
-                tabIndex={tab === t.key ? 0 : -1}
+                tabIndex={(focused ?? tab) === t.key ? 0 : -1}
                 ref={(el) => { tabRefs.current[i] = el; }}
                 className={tab === t.key ? "chip copper" : "chip"}
                 style={tab === t.key ? { fontWeight: 600 } : undefined}
-                onClick={() => setTab(t.key)}
+                onClick={() => { setFocused(null); setTab(t.key); }}
+                /*
+                 * MANUAL activation: arrows move FOCUS, Enter/Space selects.
+                 *
+                 * Automatic activation on arrow is the ARIA default and is
+                 * wrong here — every tab change refetches, and the default tab
+                 * runs a full detection cycle at up to 60s that UPSERTS
+                 * ops_incidents, auto-resolves rows and appends an ops:view
+                 * audit entry. Holding ArrowRight for two seconds was ~60 key
+                 * repeats, so ~60 cycles and ~60 ledger rows. The `seq` guard
+                 * discards the responses; the writes all land. APG recommends
+                 * manual activation for exactly this, and this panel also
+                 * writes.
+                 */
                 onKeyDown={(e) => {
-                  const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-                  if (d === 0) return;
+                  const last = TABS.length - 1;
+                  const n =
+                    e.key === "ArrowRight" ? (i + 1) % TABS.length
+                    : e.key === "ArrowLeft" ? (i - 1 + TABS.length) % TABS.length
+                    : e.key === "Home" ? 0
+                    : e.key === "End" ? last
+                    : -1;
+                  if (n < 0) return;
                   e.preventDefault();
-                  const n = (i + d + TABS.length) % TABS.length;
-                  setTab(TABS[n].key);
+                  setFocused(TABS[n].key);
                   tabRefs.current[n]?.focus();
                 }}
               >
@@ -141,7 +161,7 @@ export function OpsView() {
           </button>
         </div>
 
-        <div id="opspanel" role="tabpanel" aria-labelledby={`opstab-${tab}`} tabIndex={-1}>
+        <div id="opspanel" role="tabpanel" aria-labelledby={`opstab-${tab}`} tabIndex={0}>
         {error ? (
           <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block", maxWidth: 900 }}>
             {error}
@@ -175,38 +195,65 @@ export function OpsView() {
  */
 export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, unknown> }) {
   /*
-   * `error`, `degraded` and `failed` are in here for a reason: pipeline's
-   * `degraded` array means "at least one sub-query failed", and it was
-   * rendering as an ordinary grey list beside `stage_order`.
-   */
-  const isCaveat = (k: string) =>
-    /caveat|note|warning|truncated|unknown|undetermined|degraded|error|failed|not_implemented|exclusion/i.test(k);
-  const caveats = Object.entries(data)
-    .filter(([k, v]) => isCaveat(k) && v != null && v !== false &&
-      !(Array.isArray(v) && v.length === 0) && !(typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0))
-    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
-
-  const lists = Object.entries(data)
-    .filter(([k, v]) => Array.isArray(v) && !isCaveat(k)) as [string, unknown[]][];
-  const scalars = Object.entries(data)
-    .filter(([k, v]) => !isCaveat(k) && (v == null || typeof v !== "object"));
-
-  /*
-   * OBJECTS. These matched neither bucket and were rendered NOWHERE, with no
-   * trace — the single worst defect this screen could have, because what they
-   * hold is the honesty half of every route:
-   *   anomalies → `detectors.undetermined` (which detectors could not evaluate)
-   *   activity  → `chain` (intact / broken / UNVERIFIABLE — the tamper signal)
-   *   pipeline  → release_lag, eval_canary, signals_hit_rate, position_checks
+   * THREE KINDS OF PROSE, and conflating two of them told the operator
+   * something false on every single load.
    *
-   * And the asymmetry was exactly backwards: a panel that SUCCEEDED returned an
-   * object and vanished; one that FAILED returned null, which is a scalar, and
-   * rendered as trivia in the grey meta line. Success invisible, failure as
-   * small print, under a header promising "a failed read is never rendered as a
-   * healthy system".
+   *   CAVEAT — "we could not establish this, now, on this read": a failed
+   *            sub-query, a detector that could not run, a truncated scan.
+   *   NOTICE — "this is how the view always behaves": the unconditional P&C
+   *            notice, the redaction policy, the chain legend.
+   *   DATA   — everything else.
+   *
+   * The caveat regex used to catch `exclusion`, which swallowed
+   * `private_exclusion` — whose text ends, verbatim, "This notice is
+   * unconditional and says nothing about whether anything was excluded."
+   * Rendering that under "What this view could not establish" asserts the exact
+   * opposite of what it says: that exclusion DID occur on this view. It is
+   * present on four of the five tabs, on every load, so the banner cried wolf
+   * permanently — and a banner that is always shouting is one nobody reads,
+   * which costs the real caveats too.
    */
+  const CAVEAT_KEY = /caveat|undetermined|degraded|not_implemented|truncated|unknown|stale|warning|error|failed/i;
+  const NOTICE_KEY = /exclusion|redaction|semantics|silence|dedup|auto_resolve|coverage|partial_reads|_note$|^note$/i;
+  /*
+   * The VALUE decides too, not just the key. `window` on a saturated activity
+   * read reads "TRUNCATED: … older matching activity exists beyond it. Narrow
+   * with ?since=/?until=" — the one sentence that tells the operator what to
+   * DO about it — and its key matches nothing, so it landed in the grey meta
+   * line while the bare `truncated: true` flag got the banner.
+   */
+  const saysTruncated = (v: unknown) => typeof v === "string" && /\bTRUNCATED\b/.test(v);
+  const empty = (v: unknown) =>
+    v == null || v === false ||
+    (Array.isArray(v) && v.length === 0) ||
+    (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
+
+  const isNotice = (k: string, v: unknown) => NOTICE_KEY.test(k) && !CAVEAT_KEY.test(k) && !saysTruncated(v);
+  const isCaveat = (k: string, v: unknown) => !isNotice(k, v) && (CAVEAT_KEY.test(k) || saysTruncated(v));
+
+  const fmt = (k: string, v: unknown) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`;
+  const caveats = Object.entries(data).filter(([k, v]) => isCaveat(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
+  const notices = Object.entries(data).filter(([k, v]) => isNotice(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
+
+  const classified = (k: string, v: unknown) => isCaveat(k, v) || isNotice(k, v);
+  /*
+   * A caveat- or notice-named key with a FALSY value was excluded from the
+   * caveat bucket (empty) and from the other three (classified) — it rendered
+   * nowhere at all. Benign today (`truncated: false`, `degraded: []`), but the
+   * next `unknown_vessels: []` would disappear with no trace, which is the
+   * exact defect this whole round is about. Reported as a quiet "clear" line
+   * rather than silently dropped.
+   */
+  const clear = Object.entries(data)
+    .filter(([k, v]) => classified(k, v) && empty(v))
+    .map(([k]) => k);
+  const lists = Object.entries(data)
+    .filter(([k, v]) => Array.isArray(v) && !classified(k, v)) as [string, unknown[]][];
+  const scalars = Object.entries(data)
+    .filter(([k, v]) => !classified(k, v) && (v == null || typeof v !== "object"));
+
   const objects = Object.entries(data)
-    .filter(([k, v]) => !isCaveat(k) && v != null && typeof v === "object" && !Array.isArray(v)) as [string, Record<string, unknown>][];
+    .filter(([k, v]) => !classified(k, v) && v != null && typeof v === "object" && !Array.isArray(v)) as [string, Record<string, unknown>][];
 
   return (
     <div style={{ maxWidth: 1100 }}>
@@ -228,6 +275,30 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
         </div>
       ) : null}
 
+      {clear.length > 0 ? (
+        <div className="note" style={{ color: "var(--ink-meta)", marginBottom: 10 }}>
+          clear: {clear.join(" · ")}
+        </div>
+      ) : null}
+
+      {notices.length > 0 ? (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="card-t">
+            <Icon name="doc" />
+            <span style={{ fontSize: 13, letterSpacing: "normal", textTransform: "none", color: "var(--silver)" }}>
+              How to read this view
+            </span>
+          </div>
+          {/* Deliberately NOT the caveat banner. These are unconditional — they
+              describe what the view always does, and presenting them as things
+              we could not establish is a claim about this particular read that
+              their own text denies. */}
+          <ul style={{ margin: "8px 0 0 18px", padding: 0 }}>
+            {notices.map((n) => <li key={n} className="note" style={{ margin: "4px 0" }}>{n}</li>)}
+          </ul>
+        </div>
+      ) : null}
+
       {objects.length > 0 ? (
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 18 }}>
           {objects.map(([key, obj]) => (
@@ -236,11 +307,7 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
               <div className="note" style={{ marginTop: 8 }}>
                 {Object.entries(obj).map(([k, v]) => (
                   <div key={k} style={{ margin: "3px 0" }}>
-                    <b>{k}:</b>{" "}
-                    {v == null ? <span style={{ color: "var(--ink-meta)" }}>—</span>
-                      : Array.isArray(v) ? (v.length === 0 ? "none" : v.map((x) => (typeof x === "object" ? JSON.stringify(x) : String(x))).join(", "))
-                      : typeof v === "object" ? <ObjectLines obj={v as Record<string, unknown>} />
-                      : String(v)}
+                    <b>{k}:</b> <Value v={v} depth={1} />
                   </div>
                 ))}
               </div>
@@ -279,33 +346,66 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
 }
 
 /** Severity/state colouring, derived from whatever the row happens to carry. */
-/** One more level, so a nested object is read rather than JSON-dumped. */
-function ObjectLines({ obj }: { obj: Record<string, unknown> }) {
+/**
+ * ONE renderer for any value, at any depth.
+ *
+ * There were three of these — an inline branch in the object card, a
+ * one-level-deep `ObjectLines`, and `ValueList` — and each fell back to
+ * `JSON.stringify(...).slice(...)` at a different depth and a different width.
+ * So `detectors.undetermined`, an array of `{detector, reason}` where `reason`
+ * is a full sentence, rendered as an uncapped run of raw JSON inside a 300px
+ * card: the single field the object bucket was ADDED for, arriving unreadable.
+ * A second cut survived at 80 characters one level lower.
+ *
+ * `depth` is a real bound, not decoration: payload shapes here are unversioned
+ * jsonb and a cycle or a deep nest would otherwise recurse until the render
+ * dies. At the limit it prints a shape summary rather than a truncated blob,
+ * because "3 keys" is honest where half an object is not.
+ */
+function Value({ v, depth = 0 }: { v: unknown; depth?: number }) {
+  if (v == null) return <span style={{ color: "var(--ink-meta)" }}>—</span>;
+  if (typeof v !== "object") return <>{String(v)}</>;
+
+  /*
+   * 4, not 3. At 3 the pipeline worker card rendered
+   * `error_tail: errors: (2 keys)` — the summary swallowed the actual error
+   * string, which is the one thing on that card an operator is looking for.
+   * The bound exists to stop a cycle or a pathological nest killing the
+   * render, not to ration depth, so it sits just below the deepest shape the
+   * routes actually return.
+   */
+  if (depth >= 4) {
+    const n = Array.isArray(v) ? v.length : Object.keys(v as object).length;
+    return <span style={{ color: "var(--ink-meta)" }}>({Array.isArray(v) ? `${n} items` : `${n} keys`})</span>;
+  }
+
+  if (Array.isArray(v)) {
+    if (v.length === 0) return <span style={{ color: "var(--ink-meta)" }}>none</span>;
+    return (
+      <span>
+        {v.slice(0, 8).map((x, i) => (
+          <span key={i}>{i > 0 ? "; " : ""}<Value v={x} depth={depth + 1} /></span>
+        ))}
+        {v.length > 8 ? <span style={{ color: "var(--ink-meta)" }}> · +{v.length - 8} more</span> : null}
+      </span>
+    );
+  }
+
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length === 0) return <span style={{ color: "var(--ink-meta)" }}>none</span>;
   return (
     <span>
-      {Object.entries(obj).map(([k, v], i) => (
+      {entries.map(([k, val], i) => (
         <span key={k} style={{ color: "var(--ink-meta)" }}>
-          {i > 0 ? " · " : ""}{k}: {v == null ? "—" : typeof v === "object" ? JSON.stringify(v).slice(0, 80) : String(v)}
+          {i > 0 ? " · " : ""}{k}: <Value v={val} depth={depth + 1} />
         </span>
       ))}
     </span>
   );
 }
 
-/** An array rendered as countable items rather than one truncated string. */
-function ValueList({ items }: { items: unknown[] }) {
-  return (
-    <span>
-      {items.slice(0, 8).map((x, i) => (
-        <span key={i} style={{ color: "var(--ink-meta)" }}>
-          {i > 0 ? " · " : ""}
-          {x != null && typeof x === "object" ? <ObjectLines obj={x as Record<string, unknown>} /> : String(x)}
-        </span>
-      ))}
-      {items.length > 8 ? <span style={{ color: "var(--ink-meta)" }}> · +{items.length - 8} more</span> : null}
-    </span>
-  );
-}
+/** How many fields a row card renders before it starts saying what it dropped. */
+const ROW_FIELDS = 14;
 
 function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
   if (row == null || typeof row !== "object") {
@@ -344,6 +444,15 @@ function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
     "action", "at", "first_seen",
   ]);
   const rest = Object.entries(r).filter(([k]) => !shown.has(k));
+  /*
+   * Failure-shaped and queue fields first, bulk series last. `sparkline` is 24
+   * objects and belongs at the end of a card, not in the middle of one.
+   */
+  const PRIORITY = /error|degraded|failed|stall|queue|dry|overdue|status|warning|unknown|not_reached/i;
+  const BULK = /sparkline|series|history|samples/i;
+  const rank = (k: string) => (PRIORITY.test(k) ? 0 : BULK.test(k) ? 2 : 1);
+  const ordered = [...rest].sort((a, b) => rank(a[0]) - rank(b[0]));
+  const dropped = Math.max(0, ordered.length - ROW_FIELDS);
 
   return (
     <div className="card" style={{ borderLeft: severity != null && severity >= 3 && !resolved ? "2px solid var(--ember)" : undefined }}>
@@ -374,13 +483,24 @@ function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
           * mid-token, which put `needs_reconnect` — a thing the route calls an
           * operator-visible incident — inside an unreadable blob.
           */}
-        {rest.slice(0, 12).map(([k, v]) => (
+        {/*
+          * The cut used to be a silent `slice(0, 12)`. A pipeline worker row
+          * carries 16 fields, and the four it dropped were `error_tail`,
+          * `queue`, `dry_last_run` and `degraded` — the per-worker error tail
+          * and the claim-queue depth, on the tab whose entire purpose is worker
+          * health, while the envelope shipped a paragraph explaining a field
+          * the screen could not show. `sparkline` (24 run objects) ate the
+          * budget and the cut landed exactly before `queue`.
+          *
+          * Ordered so the operational fields survive first, and whatever is
+          * still dropped SAYS SO — the row list two hundred lines up already
+          * does this ("showing 200 of N"); the card body simply never did.
+          */}
+        {ordered.slice(0, ROW_FIELDS).map(([k, v]) => (
           typeof v === "object" && v !== null ? (
             <div key={k} style={{ margin: "4px 0" }}>
               <b>{k}:</b>{" "}
-              {Array.isArray(v)
-                ? (v.length === 0 ? "none" : <ValueList items={v} />)
-                : <ObjectLines obj={v as Record<string, unknown>} />}
+              <Value v={v} depth={1} />
             </div>
           ) : (
             <span key={k} style={{ marginRight: 12 }}>
@@ -388,6 +508,11 @@ function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
             </span>
           )
         ))}
+        {dropped > 0 ? (
+          <div className="note" style={{ color: "var(--ink-meta)", marginTop: 4 }}>
+            +{dropped} more field{dropped === 1 ? "" : "s"} not shown
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -370,6 +370,9 @@ export function NegotiationView({ onFlag, seats = [] }: { onFlag: (s: string) =>
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const run = useCallback(async () => {
+    // Guarded in the FUNCTION, not only in `disabled`. An invariant enforced
+    // by markup holds until the first keyboard shortcut is added.
+    if (!seat) return;
     const text = message.trim();
     if (!text || busy) return;
     setBusy(true); setError(null);
@@ -465,9 +468,21 @@ export function NegotiationView({ onFlag, seats = [] }: { onFlag: (s: string) =>
             ))}
           </div>
           {!seat ? (
+            /*
+             * The reason is derived, not assumed. The single sentence that used
+             * to sit here — "your desk sits on more than one" — is true for
+             * exactly ONE of the four ways to arrive at an empty seat, and
+             * false for the commonest: a desk whose only seat is "broker",
+             * which is this product's core persona and picked exactly one seat.
+             * Telling a broker they picked too many is the same
+             * false-copy class the seat panel was just corrected for.
+             */
             <div className="note" style={{ marginTop: 8, color: "var(--ink-meta)" }}>
-              Pick a side before running the read — your desk sits on more than one, so we
-              will not guess which way to price the walk-away.
+              {seats.filter((x) => (ACTING_SEATS as readonly string[]).includes(x)).length > 1
+                ? "Pick a side — your desk sits on more than one, so we will not guess which way to price the walk-away."
+                : seats.includes("broker") && seats.length === 1
+                ? "Pick the side you are acting for on this deal. A broker works both, so there is no default to fall back on."
+                : "Pick a side before running the read — we do not know which one you are acting for, and guessing would price the walk-away the wrong way round."}
             </div>
           ) : null}
 

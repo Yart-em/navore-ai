@@ -17,6 +17,8 @@ export function SignIn() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  /** Whether `err` came from the password form or from an OAuth redirect. */
+  const [errFromForm, setErrFromForm] = useState(false);
   const configured = isConfigured();
 
   /**
@@ -35,7 +37,7 @@ export function SignIn() {
   async function oauth(provider: "google" | "azure") {
     const db = supabaseBrowser();
     if (!db || busy) return;
-    setBusy(true); setErr(null);
+    setBusy(true); setErr(null); setErrFromForm(false);
     const { error } = await db.auth.signInWithOAuth({
       provider,
       options: {
@@ -81,6 +83,7 @@ export function SignIn() {
     if (!code) return;
     const desc = q.get("error_description") ?? h.get("error_description") ?? "";
     const readable = desc.replace(/\+/g, " ");
+    setErrFromForm(false);
     setErr(
       `Sign-in failed: ${readable || code}` +
       (/provider|not enabled|unsupported/i.test(`${code} ${readable}`)
@@ -94,7 +97,7 @@ export function SignIn() {
     e.preventDefault();
     const db = supabaseBrowser();
     if (!db || busy) return;
-    setBusy(true); setErr(null);
+    setBusy(true); setErr(null); setErrFromForm(true);
     const { error } = await db.auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
     if (error) setErr(error.message);
@@ -146,14 +149,14 @@ export function SignIn() {
           <label className="eyebrow" htmlFor="email" style={{ display: "block" }}>Email</label>
           <input
             id="email" type="email" autoComplete="email" required value={email}
-            aria-invalid={Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
+            aria-invalid={errFromForm && Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
             onChange={(e) => setEmail(e.target.value)} disabled={!configured || busy}
             style={inputStyle}
           />
           <label className="eyebrow" htmlFor="pw" style={{ marginTop: 12, display: "block" }}>Password</label>
           <input
             id="pw" type="password" autoComplete="current-password" required value={password}
-            aria-invalid={Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
+            aria-invalid={errFromForm && Boolean(err)} aria-describedby={err ? "signin-err" : undefined}
             onChange={(e) => setPassword(e.target.value)} disabled={!configured || busy}
             style={inputStyle}
           />

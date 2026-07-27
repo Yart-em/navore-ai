@@ -325,7 +325,8 @@ async function fetchAllPages<T>(
   maxRows?: number,
 ): Promise<T[]> {
   const out: T[] = [];
-  for (let from = 0; ; from += PAGE) {
+  // `from` advances by the rows actually returned, not by PAGE — see below.
+  for (let from = 0; ; ) {
     const { data, error } = await page(from, from + PAGE - 1);
     // A failed page is NOT an empty page. Returning what we have would serve a
     // result short by an unknown amount while reporting that it was complete.
@@ -335,7 +336,26 @@ async function fetchAllPages<T>(
     if (typeof maxRows === "number" && out.length >= maxRows) {
       throw new Error(`${what} exceeded ${maxRows} rows — ${consequence}`);
     }
-    if (rows.length < PAGE) return out;
+    /*
+     * TERMINATE ON AN EMPTY PAGE, AND ADVANCE BY WHAT WE ACTUALLY GOT.
+     *
+     * The obvious `if (rows.length < PAGE) return out` re-created the very bug
+     * this helper exists to kill. `.range(from, from + 999)` ASKS for 1 000
+     * rows; PostgREST then clamps the response to `db-max-rows`. If that
+     * setting is anything below 1 000 — and nothing in this repo configures,
+     * asserts or tests it — then every page comes back short, the condition
+     * fires on the FIRST page, and we return a partial list while reporting it
+     * complete. A client-side length check calibrated to an assumed server
+     * setting is precisely what the docstring above warns against; it was
+     * reintroduced two lines below the warning.
+     *
+     * Advancing by `rows.length` instead of by `PAGE` makes the walk correct
+     * for ANY server-side cap: whatever the server chose to return is exactly
+     * what we skip next time. An empty page is the only honest terminator,
+     * because it is the only response that cannot have been truncated.
+     */
+    if (rows.length === 0) return out;
+    from += rows.length;
     if (out.length >= HARD_CEILING) {
       throw new Error(`${what} exceeded ${HARD_CEILING} rows — refusing rather than continuing. ${consequence}`);
     }
@@ -383,13 +403,17 @@ export async function fetchUpTo<T>(
   maxRows: number,
 ): Promise<{ rows: T[]; truncated: boolean }> {
   const out: T[] = [];
-  for (let from = 0; ; from += PAGE) {
+  // Advance by rows returned, terminate on empty — same reasoning as
+  // `fetchAllPages`: a short page means the server capped us, not that the
+  // table ended.
+  for (let from = 0; ; ) {
     const { data, error } = await page(from, from + PAGE - 1);
     if (error) throw new Error(`${what}: ${error.message} — ${consequence}`);
     const rows = data ?? [];
     out.push(...rows);
     if (out.length >= maxRows) return { rows: out.slice(0, maxRows), truncated: true };
-    if (rows.length < PAGE) return { rows: out, truncated: false };
+    if (rows.length === 0) return { rows: out, truncated: false };
+    from += rows.length;
   }
 }
 

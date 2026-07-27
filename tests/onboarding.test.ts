@@ -129,44 +129,50 @@ test("seats are READ, not just written — the framing promise is kept", () => {
    * `users.seats` was a write-only column: onboarding said the seat decides
    * whether a walk-away is a floor or a ceiling, and NOTHING read it. An owner
    * who picked "Owner" still got a CEILING, because the negotiation view
-   * hardcoded "charterer". The claim was false in the most expensive possible
-   * place — the wrong side of the number they are about to quote.
+   * hardcoded "charterer" — the wrong side of the number they were about to
+   * quote.
+   *
+   * The pure-function half is asserted BY CALLING IT. An earlier version of
+   * this test inspected the `useState` initializer, and a QA agent defeated it
+   * by moving the hardcoded "charterer" into the seeding effect one line below:
+   * the initializer was empty, `defaultActingFor` was still referenced, and the
+   * bug was fully restored. Source inspection cannot express "and no other line
+   * overrides it".
    */
   assert.equal(defaultActingFor(["owner"]), "owner");
   assert.equal(defaultActingFor(["charterer"]), "charterer");
   assert.equal(defaultActingFor(["operator"]), "operator");
   // A broker is a job, not a side.
   assert.equal(defaultActingFor(["broker"]), null, "broker alone names no side");
-  // Ambiguity must ASK, never guess: this is the case that used to silently
-  // pick charterer.
+  // Ambiguity must ASK, never guess: the case that used to pick charterer.
   assert.equal(defaultActingFor(["owner", "charterer"]), null);
+  assert.equal(defaultActingFor(["owner", "charterer", "operator"]), null);
   assert.equal(defaultActingFor([]), null);
+  // Order must not decide a side.
+  assert.equal(defaultActingFor(["broker", "owner"]), "owner");
+  assert.equal(defaultActingFor(["owner", "broker"]), "owner");
 
+  // The vocabulary must not be re-declared privately — that copy drifted and
+  // omitted a seat.
   const nv = read("components/NegotiationView.tsx");
-  assert.match(nv, /defaultActingFor/, "the negotiation view must seed its seat from the saved seats");
-  /*
-   * The presence of `defaultActingFor` somewhere in the file is NOT enough:
-   * the first version of this assertion stayed green while the seat state was
-   * reverted to a hardcoded "charterer", because the helper was still
-   * referenced further down. What matters is that no literal side is baked
-   * into the state itself.
-   */
-  const seatState = nv.match(/const \[seat, setSeat\] = useState<string>\(([^;]*)\);/);
-  assert.ok(seatState, "could not find the seat state — this test must be updated with it");
-  for (const side of ACTING_SEATS) {
-    assert.ok(
-      !new RegExp(`["']${side}["']`).test(seatState[1]),
-      `the seat state defaults to the literal "${side}" — it must come from the user's saved seats, ` +
-      `or be empty and ask. A hardcoded side prices an owner's walk-away as a ceiling.`,
-    );
-  }
-  assert.match(nv, /ACTING_SEATS/, "the seat chips must use the shared vocabulary, not a private copy");
-  assert.ok(
-    !/const SEATS = \[/.test(nv),
-    "NegotiationView must not redeclare the seat vocabulary — that copy drifted and omitted a seat",
-  );
+  assert.match(nv, /ACTING_SEATS/, "the seat chips must use the shared vocabulary");
+  assert.ok(!/const SEATS = \[/.test(nv), "NegotiationView must not redeclare the seat vocabulary");
   const page = read("app/page.tsx");
   assert.match(page, /seats=\{seats\}/, "page.tsx must pass the saved seats into the negotiation view");
+
+  // And no literal side may be baked in ANYWHERE in the seat wiring — not the
+  // initializer, not the effect. This is the assertion the agent's sabotage
+  // slipped past.
+  const wiring = nv.slice(nv.indexOf("const [seat, setSeat]"), nv.indexOf("const run ="))
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  for (const side of ACTING_SEATS) {
+    assert.ok(
+      !new RegExp(`setSeat\\(\\s*["']${side}["']`).test(wiring) &&
+      !new RegExp(`useState<string>\\([^)]*["']${side}["']`).test(wiring),
+      `a literal "${side}" is written into the seat state — it must come from the user's saved seats, ` +
+      `or stay empty and ask. A hardcoded side prices an owner's walk-away as a ceiling.`,
+    );
+  }
 });
 
 test("a user with no roster row is never trapped on the onboarding screen", () => {
@@ -227,4 +233,42 @@ test("the connect checklist reads the same predicate RLS enforces", () => {
   assert.match(src, /terms_accepted/);
   const route = read("app/api/onboarding/route.ts");
   assert.match(route, /auth\.marketAccess\(\)/, "the route must use the shared predicate");
+});
+
+test("a user the roster cannot record is not asked forever", () => {
+  /*
+   * M7. The lockout was fixed, but `app/page.tsx` gates on
+   * `onboarded_at == null`, and for a `known: false` user the POST 404s without
+   * writing — so `onboarded_at` can NEVER be set and the question returns on
+   * every reload. The component's own docstring says an answered-and-declined
+   * user is not prompted again; the one user the server cannot record was the
+   * one asked every single time.
+   */
+  const c = read("components/Onboarding.tsx");
+  assert.match(c, /SKIP_KEY/, "a decline the server cannot hold must be remembered somewhere");
+  assert.match(c, /localStorage\.setItem\(SKIP_KEY/, "the decline must be recorded on skip");
+  assert.match(c, /localStorage\.getItem\(SKIP_KEY/, "and honoured on the next load");
+  assert.match(c, /localStorage\.removeItem\(SKIP_KEY/,
+    "and cleared once the server CAN record it, so the local stand-in cannot outlive its reason");
+  // Private-mode browsers throw on localStorage; asking again is acceptable,
+  // crashing the first screen is not.
+  const uses = c.match(/try \{ *window\.localStorage/g) ?? [];
+  assert.ok(uses.length >= 2, "every localStorage access must be guarded — it throws in private mode");
+});
+
+test("the empty-seat prompt does not tell a broker they picked too many seats", () => {
+  /*
+   * M6: the single sentence "your desk sits on more than one" is true for one
+   * of the four ways to reach an empty seat, and false for the commonest — a
+   * desk whose only seat is "broker", which is this product's core persona and
+   * picked exactly ONE. Same false-copy class the seat panel was corrected for.
+   */
+  const nv = read("components/NegotiationView.tsx");
+  const block = nv.slice(nv.indexOf("{!seat ? ("), nv.indexOf("{!seat ? (") + 1600);
+  assert.match(block, /seats\.includes\("broker"\)/, "the broker case must be distinguished");
+  assert.match(block, /ACTING_SEATS/, "the 'more than one' branch must be derived from the actual seats");
+  assert.ok(
+    !/^\s*Pick a side before running the read — your desk sits on more than one/m.test(block),
+    "the unconditional 'more than one' sentence must not return",
+  );
 });
