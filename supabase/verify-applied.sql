@@ -212,3 +212,36 @@ where to_regclass('public.vessel_positions') is not null
     where table_schema = 'public'
       and table_name = 'vessel_positions'
       and column_name = c.col);
+
+-- ---------------------------------------------------------------------------
+-- Sixth check: 0039–0046, the X11 / market-terms batch.
+--
+-- The first one below is the reason this section exists. `market_participation_ok()`
+-- pins the ACCEPTED TERMS VERSION. Bumping `MARKET_TERMS_VERSION` in TypeScript
+-- without applying 0044 leaves every tenant holding superseded consent, so the
+-- gate returns false for all of them and the market plane returns ZERO ROWS —
+-- while the consent screen still reports the firm as participating. A silent
+-- empty market is indistinguishable from a quiet one, which is exactly the
+-- failure `lib/read-auth.ts` and 0036 were both written to prevent.
+-- ---------------------------------------------------------------------------
+select 'market_participation_ok not pinned to the current terms version — market plane returns zero rows to everyone' as problem,
+       'market-terms-2026-07-27.3' as expected_version
+where not exists (
+  select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.proname = 'market_participation_ok'
+    and pg_get_functiondef(p.oid) like '%market-terms-2026-07-27.3%'
+);
+
+select 'missing object' as problem, t.name as object, t.mig as migration
+from (values
+  ('platform_operators', '0045'),   -- X11.1 operator allowlist
+  ('worker_runs',        '0046')    -- X11.2 heartbeats; every heartbeat detector is blind without it
+) as t(name, mig)
+where to_regclass('public.' || t.name) is null;
+
+-- The operator roster must not be readable by a tenant JWT: it is a list of the
+-- accounts whose compromise reads every tenant on the platform.
+select 'platform_operators is reachable by a tenant JWT' as problem, priv as object
+from (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) as p(priv)
+where to_regclass('public.platform_operators') is not null
+  and has_table_privilege('authenticated', 'public.platform_operators', p.priv);

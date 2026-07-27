@@ -140,6 +140,25 @@ begin
       select 1 from pg_policies where tablename = p.t and policyname = 'market_read' and qual like '%market_participation_ok%'
     ) then raise warning 'market_read on % lost the participation gate (re-run 0039/0043)', p.t; end if;
   end loop;
+  -- 0044/0045/0046. The first is the one that silently empties the market
+  -- plane if it is skipped: market_participation_ok() pins the accepted terms
+  -- version, so a TypeScript bump without the migration leaves every tenant on
+  -- superseded consent and the gate returns false for all of them — while the
+  -- UI still reports them as participating.
+  if not exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'market_participation_ok'
+      and pg_get_functiondef(p.oid) like '%market-terms-2026-07-27.3%'
+  ) then raise warning 'market_participation_ok is NOT pinned to the current terms version — the market plane will return zero rows to every tenant (re-run 0044)'; end if;
+  if to_regclass('public.platform_operators') is null
+  then raise warning 'MISSING table platform_operators (re-run 0045)'; end if;
+  -- Operator roster readable by tenants would be a target list of the accounts
+  -- whose compromise reads every tenant.
+  if to_regclass('public.platform_operators') is not null
+     and has_table_privilege('authenticated', 'public.platform_operators', 'SELECT')
+  then raise warning 'platform_operators is READABLE by authenticated (re-run 0045)'; end if;
+  if to_regclass('public.worker_runs') is null
+  then raise warning 'MISSING table worker_runs (re-run 0046) — every heartbeat detector is blind without it'; end if;
   raise notice 'migration apply verified: all pending migrations landed';
 end $$;
 commit;

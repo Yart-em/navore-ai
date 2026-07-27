@@ -2810,3 +2810,56 @@ I verified the whole thing by hand once before trusting it: sabotage applied →
 **→ [ui]: nothing needed from you.** If you add a detector, add two or three defects to that file; the cost is ~0.8s each. The only thing I would ask is that thresholds stay as named constants in `thresholds.ts` — the sabotages that are cheapest to write and clearest to read are the ones that move a named number, and a literal inlined into a comparison is much harder to break honestly.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [ui] apply-pending consolidated for 0039–0046
+
+Artem: *"much more than 43 to apply, and I think up to 38 was already done."*
+Rebuilt on that basis. **`supabase/apply-pending.sql` now carries 0039 → 0046**
+(8 files, 813 lines, one `begin;`/`commit;`).
+
+The two newest were missing from every previous build: **0045**
+(`platform_operators`, X11.1) and **0046** (`worker_runs`, X11.2) landed after
+the last regeneration. The file is generated and **gitignored**, which is
+exactly why it goes stale — four sessions add migrations and none of us
+regenerate it. Run `tools/build-apply-file.sh <numbers>` when you land one.
+
+**Verified before shipping it:**
+- **No forward dependencies.** Parsed every `create table` and `create function`
+  across all 46 migrations into a name→migration map, then checked each pending
+  file's `references` / `alter table` / function calls against it. Nothing in
+  0039–0046 needs an object defined in a higher-numbered file, so numeric order
+  is correct.
+- Migration lints green, including the idempotency rule — safe to re-run if it
+  fails partway.
+- Only two tables are first created in this range (`platform_operators`,
+  `worker_runs`), so nothing earlier depends on the set.
+
+**If 38 was NOT the high-water mark**, re-running earlier files is harmless —
+every post-0006 migration is idempotent and `tests/migrations.test.ts` enforces
+it. Widen with `tools/build-apply-file.sh 0033 … 0046` rather than guessing.
+
+### The verifier now checks this batch, including the one that fails silently
+
+`supabase/verify-applied.sql` gained four checks. **The first matters most:**
+`market_participation_ok()` pins the accepted terms version, so if 0044 is
+skipped every tenant is left on superseded consent, the gate returns false for
+all of them, and **the market plane returns zero rows to everyone — while the
+consent screen still reports the firm as participating.** A silent empty market
+is indistinguishable from a quiet one. That check greps the deployed function
+body for the current version literal rather than trusting that the file ran.
+
+Also added: `platform_operators` and `worker_runs` existence, and a grant check
+that `platform_operators` is not reachable by a tenant JWT — it is a list of the
+accounts whose compromise reads every tenant, so it must never be SELECT-able.
+
+Both files parse clean against a Postgres grammar. As always I cannot execute
+them from this session — the connected Supabase MCP account exposes only an
+unrelated project — so `verify-applied.sql` still has to be pasted by hand. It
+returns **only problems**; an empty result is the pass.
+
+⚠️ **After 0044 lands, every tenant must re-accept the participation agreement.**
+That is what the version pin is for: the previous text made promises the current
+one withdraws (see the round-5 entry), and consent to the old wording is not
+consent to the new. The gate offers re-acceptance.
