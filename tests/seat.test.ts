@@ -186,3 +186,92 @@ test("the plain seats pass through unchanged", async () => {
     assert.equal(r.acting_for, seat);
   }
 });
+
+// ---------------------------------------------------------------------------
+// The seat must not be a gate, and internal handles must not reach the desk.
+// ---------------------------------------------------------------------------
+
+test("the seat question rides at ordinary weight, not above every obligation", async () => {
+  /*
+   * A desk asked "any vessels from Mersin to Mombasa, 30k grains?" and got two
+   * paragraphs about which chair they sit in before anything resembling an
+   * answer. The cause was here: the seat question was labelled "ASK FIRST" at
+   * weight 95, above every constraint, decision and commitment in the window.
+   *
+   * The seat matters where a number acquires a DIRECTION — a breakeven, a
+   * verdict, a stance. It does not matter for looking something up, and a
+   * broker sits on either side without that blocking anything.
+   */
+  const { renderStateUnits } = await import("../lib/chat/prompt");
+  const { emptyThreadState } = await import("../lib/chat/types");
+
+  const state = {
+    ...emptyThreadState("thread-1"),
+    open_questions: [{
+      id: "q_0d7747007bbb9718", slot: "acting_for", text: "Whose side are you on?",
+      source: "user_chat", stated_at: "2026-07-27T10:00:00.000Z",
+    }],
+    constraints: [{
+      id: "c_aaaaaaaaaaaaaaaa", slot: "laycan", text: "laycan 3-8 Aug",
+      source: "user_chat", stated_at: "2026-07-27T10:00:00.000Z",
+    }],
+  } as never;
+
+  const units = renderStateUnits(state);
+  const seat = units.find((u) => u.id === "q_0d7747007bbb9718")!;
+  const constraint = units.find((u) => u.id === "c_aaaaaaaaaaaaaaaa")!;
+  assert.ok(seat && constraint, "both items reached the window");
+
+  assert.ok(seat, "the seat question is still carried — it is deferred, not dropped");
+  assert.ok(
+    seat.weight <= constraint.weight,
+    `the seat must not outrank a constraint (seat ${seat.weight} vs constraint ${constraint.weight})`,
+  );
+  assert.doesNotMatch(
+    seat.forms.full ?? "", /ASK FIRST/,
+    "the label itself drove the behaviour — a question labelled ASK FIRST gets asked first",
+  );
+});
+
+test("internal window handles never reach the desk, and never become 'numbers'", async () => {
+  /*
+   * Taken verbatim from a live turn. The model copied an obligation id out of
+   * the window into its reply, and the desk was shown "(ASK FIRST
+   * q_0d7747007bbb9718.)" — an id they have never seen and cannot use.
+   *
+   * The cascade is the interesting part. `figures()` reads digit runs, so the
+   * digits INSIDE that id were reported as stated figures: "assistant stated
+   * 7747007, 9718 without listing them in used_numbers". A reader chasing that
+   * warning goes looking for a number-provenance bug that does not exist.
+   */
+  const { stripInternalHandles } = await import("../lib/chat/reply");
+
+  const leaked = "Two things before anything directional. 1) Whose side are we on " +
+    "for this one — charterers, owners, or operator? (ASK FIRST q_0d7747007bbb9718.)";
+  const out = stripInternalHandles(leaked);
+
+  assert.deepEqual(out.stripped, ["q_0d7747007bbb9718"], "the handle is reported, not silently eaten");
+  assert.doesNotMatch(out.text, /q_0d7747007bbb9718/, "and it is gone from what the desk reads");
+  assert.doesNotMatch(out.text, /7747007|9718/, "so its digits can no longer be read as figures");
+  assert.match(out.text, /charterers, owners, or operator/, "the actual sentence survives intact");
+  assert.doesNotMatch(out.text, /\(\s*\)|\s{2,}/, "and no empty bracket or double space is left behind");
+
+  // The bracketed form, as the window itself renders it.
+  const bracketed = stripInternalHandles("see [c_aaaaaaaaaaaaaaaa] and [m_bbbbbbbbbbbbbbbb]");
+  assert.equal(bracketed.stripped.length, 2, "every prefix itemId mints is covered");
+
+  /*
+   * WHAT MUST SURVIVE. Stage-outcome ids are uuids and are real citations —
+   * stripping one would silently break the chain this whole mechanism exists to
+   * protect. Ordinary words that merely contain an underscore must survive too.
+   */
+  const uuid = "3f12d48d-b725-491e-85f8-85b396f388c1";
+  const kept = stripInternalHandles(`per outcome ${uuid}, the form_deadbeef1234 field is fine`);
+  assert.equal(kept.stripped.length, 0, "no false positives");
+  assert.match(kept.text, new RegExp(uuid), "a real citation is untouched");
+  assert.match(kept.text, /form_deadbeef1234/, "a word boundary protects ordinary identifiers");
+
+  // A clean reply is returned unchanged, byte for byte.
+  const clean = "Nothing in this window is a tonnage list, so I cannot name a vessel.";
+  assert.equal(stripInternalHandles(clean).text, clean);
+});

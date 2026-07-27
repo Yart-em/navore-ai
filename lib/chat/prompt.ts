@@ -47,7 +47,9 @@ export const SYSTEM_LAYER = [
   "",
   "WHOSE SIDE — there is no neutral estimate:",
   "- Every verdict, breakeven and negotiation direction flips with the seat the desk is in.",
-  "- If an 'ASK FIRST' item is present, ask it before giving any directional advice, and say why.",
+  "- Answer the desk's actual question first. A 'seat (unconfirmed)' item is not a",
+  "  gate: raise it only where a figure would acquire a direction — a breakeven, a",
+  "  verdict, a negotiation stance — and then in one line, not as an interrogation.",
   "- If the seat is shown as INFERRED/UNCONFIRMED, state it plainly and invite correction:",
   "  \"acting for charterers on this one — correct me if you're covering owners.\"",
   "",
@@ -145,6 +147,16 @@ export function renderSiblingUnits(signals: CoarsenedSignal[]): Unit[] {
  * technically not dropped, practically forgotten. Denying the form makes the
  * narrowest possible outcome "the obligation, without its provenance".
  */
+/**
+ * The `kind` a seat question renders as.
+ *
+ * Exported so tests pin the LIVE label rather than a copy of it. A test that
+ * asserted `kind === "ASK FIRST"` kept passing after that label was retired —
+ * no unit could carry a kind that no longer existed, so the negation was
+ * trivially true and the assertion checked nothing.
+ */
+export const SEAT_UNIT_KIND = "seat (unconfirmed)";
+
 export function renderStateUnits(state: ThreadState): Unit[] {
   const units: Unit[] = [];
 
@@ -194,8 +206,20 @@ export function renderStateUnits(state: ThreadState): Unit[] {
     // The seat question outranks every other obligation: until it is answered
     // there is no side to frame a verdict for, so it is the one thing that
     // should be asked before anything else is said.
+    /*
+     * THE SEAT IS NOT A GATE. It used to be labelled "ASK FIRST" at weight 95 —
+     * above every constraint, decision and commitment — which is exactly how a
+     * desk asking "any vessels Mersin to Mombasa?" got two paragraphs about
+     * which chair they sit in before anything resembling an answer.
+     *
+     * The seat matters where a NUMBER acquires a direction: a breakeven, a
+     * verdict, a negotiation stance. It does not matter for looking something
+     * up, and a broker can sit on either side without that blocking anything.
+     * It rides at ordinary question weight now, and the instruction says to
+     * raise it at the point of calculation rather than at the door.
+     */
     const isSeat = q.slot === "acting_for";
-    units.push(obligation(q, isSeat ? "ASK FIRST" : "open question", isSeat ? 95 : 60, seq++));
+    units.push(obligation(q, isSeat ? SEAT_UNIT_KIND : "open question", 60, seq++));
   }
 
   if (state.entities.length > 0) {

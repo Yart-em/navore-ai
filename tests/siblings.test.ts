@@ -471,7 +471,17 @@ test("an elided sibling signal names neither its cell nor a way to retrieve it",
     system: SYSTEM_LAYER, profile: "", state: [], outcomes: [], turns: [],
     current: renderCurrentUnits("what's the market?", [], "m1"),
     siblings: renderSiblingUnits([1, 2, 3, 4, 5, 6].map(sig)),
-    budgetTokens: 830,
+    /*
+     * TIGHT ENOUGH TO FORCE DROPS, LOOSE ENOUGH TO BE FEASIBLE — and coupled to
+     * the size of the system layer, which is why it is not 830 any more.
+     * `assembleContext` refuses outright when the budget cannot hold the fixed
+     * layers plus the elision markers, so adding a line to the system prompt
+     * turned this test's magic number into a hard error rather than a weaker
+     * assertion. The `ctx.elisions.length > 0` check below is the real guard:
+     * if a future prompt edit pushes the fixed cost up again, raise this and
+     * that assertion still proves the budget is doing its job.
+     */
+    budgetTokens: 900,
   });
 
   const markers = ctx.elisions.map((e) => e.marker).join(" | ");

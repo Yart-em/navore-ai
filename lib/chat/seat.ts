@@ -41,6 +41,8 @@ export const SEAT_INFERENCE_VERSION = "seat-v1.0";
 
 /** At or above this we record the seat outright (still declared as inferred). */
 export const SEAT_MIN_CONFIDENCE = 0.7;
+/** Seat inference is cheap to lose and expensive to rush — see the call site. */
+export const SEAT_TIMEOUT_MS = 90_000;
 
 /**
  * Between this and SEAT_MIN_CONFIDENCE we have a usable guess but not a
@@ -98,12 +100,26 @@ const SYSTEM = [
   "",
   "`desk_is_broker` is a SEPARATE question from `acting_for`, and it is not",
   "optional. Set it true whenever our desk is broking rather than trading its own",
-  "book — including when you cannot tell whose side they cover, which is the",
-  "common case for a desk that has only said 'I'm a broker'. Then answer",
-  "acting_for 'broker' with broker_for null and let the confidence reflect that",
-  "the ROLE is clear even though the SIDE is not. Do not guess the side from a",
-  "single question: a broker's side is a fact about their mandate, not about what",
-  "they happen to be asking today, and inventing it inverts every number we give.",
+  "book — including when you cannot yet tell whose side they cover.",
+  "",
+  "WHICH SIDE A BROKER COVERS: READ THE DIRECTION OF THE ASK. Hunting tonnage —",
+  "'any ships for', 'what's open', 'where is she now', a position or vessel search",
+  "against a stated cargo — is a CHARTERER-side question. An owner with the ship",
+  "already knows where she is; the only reason they run that search is to see the",
+  "competing list, and in that moment they are looking at the market through a",
+  "charterer's eyes anyway. Treat it as strong evidence — around four in five —",
+  "not as proof. The mirror holds: offering a ship, quoting her open position or",
+  "naming a rate she can do is an OWNER-side question.",
+  "",
+  "So a desk that has said only 'I'm a broker' and then goes looking for tonnage",
+  "is broker_for 'charterer', with confidence that reflects a strong read rather",
+  "than a stated fact — roughly 0.75-0.85, never 0.95. Say so; do not withhold it",
+  "and do not dress it up. It is surfaced to the desk as a reading they can",
+  "correct in one word, and a stated reading they can reject beats an open",
+  "question they have to answer before we will help them.",
+  "",
+  "Leave broker_for null only when the direction genuinely is not there — a",
+  "greeting, a general market question, a thread with no cargo and no ship in it.",
   "",
   "Rules:",
   "- Answer 'unknown' with low confidence rather than guessing. A wrong seat inverts",
@@ -222,6 +238,15 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
       system: SYSTEM,
       user: transcript,
       jsonSchema: SEAT_SCHEMA,
+      /*
+       * ITS OWN BUDGET, because the default is 25s and the backbone does not
+       * reliably answer in 25s — a live turn died on exactly this
+       * ("inference failed: The operation was aborted due to timeout") while
+       * the reply beside it, holding a 270s budget, ran for 61s and was fine.
+       * That is the same twin-miss as the reply timeout: a widened budget that
+       * was not widened everywhere it is spent.
+       */
+      timeoutMs: SEAT_TIMEOUT_MS,
     });
     const parsed = SeatResult.parse(raw.data);
     const seat = toActingFor(parsed);

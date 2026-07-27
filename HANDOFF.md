@@ -3837,3 +3837,73 @@ lib/openrouter.ts` will attribute a rate-limit fix to a sign-up commit, and
 **The rule this is the second instance of:** in this tree, stage explicit paths.
 `git add -A`, `git commit -a` and `git stash -u` cannot tell your work from the
 three other sessions' half-finished edits.
+
+## [copilot] The seat stopped being a gate, and a test that could not fail
+
+Desk feedback, verbatim: *"I don't think we even need to ask each time… as long as
+I put that I am a broker at onboarding, then it's the main info. Broker can be
+from the shipowner side and from the charterer side, but it should not block
+anywhere."* And separately: *"if I am asking about the ship's position, 90%
+probability that I'm acting as a charterer — why would an owner ask this?"*
+
+**The gate was structural, not stylistic.** `renderStateUnits` rendered the seat
+question as `ASK FIRST` at weight 95 — above every constraint, decision and
+commitment in the window. Put an item labelled ASK FIRST in the highest-priority
+slot and the model opens with it; a desk that asked "any vessels Mersin to
+Mombasa, 30k grains?" got two paragraphs about which chair they sit in. It now
+renders as `SEAT_UNIT_KIND` at ordinary question weight, and both the system
+layer and the reply instruction say to raise it only where a figure acquires a
+direction — a breakeven, a verdict, a stance. Looking something up never needs it.
+
+**The ask-direction rule is now encoded, reversing my previous change.** I had
+told the model not to infer a broker's side from a single question. That threw
+away the strongest signal there is: hunting tonnage or positions is a
+charterer-side question at ~0.75-0.85, offering a ship is the owner-side mirror,
+and an owner running a tonnage search is looking through a charterer's eyes
+anyway. `broker_for` is guessed again — but as a stated reading the desk can
+correct in one word, never as a confirmed mandate.
+
+**Two more from the same trace.** `inferSeat` passed no `timeoutMs`, so it took
+the 25s default while the reply beside it held 270s — that is the live
+"inference failed: The operation was aborted due to timeout", and the same
+twin-miss as the reply budget. It has `SEAT_TIMEOUT_MS` now. And the model
+copied an obligation id out of the window into its reply — the desk was shown
+"(ASK FIRST q_0d7747007bbb9718.)" — which then cascaded: `figures()` read the
+digit runs INSIDE the id as stated figures, producing "assistant stated 7747007,
+9718 without listing them in used_numbers", and the citation checker flagged the
+same id as uncitable. One leak, three warnings, none naming the cause.
+`stripInternalHandles` is exported and removes them before all three checks.
+
+### A test that could not fail — and the class it belongs to
+
+Retiring `ASK FIRST` silently hollowed out `an answered seat question leaves the
+window`: it asserted `!units.some((u) => u.kind === "ASK FIRST")`, and once no
+unit could carry that kind the negation was true however the code behaved. It
+kept passing while checking nothing.
+
+`tests/no-hollow-assertions.test.ts` is new and catches the shape: a test
+comparing a DISCRIMINANT (`kind`/`slot`/`source`/…) against a literal no source
+file produces. It deliberately does not flag `doesNotMatch(view, /three separate
+desks/)` — those are tripwires where the needle's absence IS the property.
+
+The trick that makes it work, and the reason a first version found nothing:
+**comments are stripped before the check.** A retired label lives on in the
+comment explaining why it was retired, so "does this string appear in the
+source?" answers YES for exactly the values most likely to have been renamed.
+Validated by reintroducing the real bug — the hollow test still passes green,
+and the meta-test names it by file, line and cause.
+
+Swept the whole suite with it: no other instances. Also pinned the fix — labels
+tests compare against are exported constants now (`SEAT_UNIT_KIND`), so a rename
+breaks the test loudly instead of disarming it.
+
+Unrelated collateral: `tests/siblings.test.ts` had `budgetTokens: 830` chosen to
+force elisions. Adding lines to the system layer pushed the fixed cost past it
+and `assembleContext` refuses outright rather than eliding, so that number is now
+900 with the coupling written down.
+
+**Still not mine, still the real fix:** nothing records the desk's own market
+side. `companies.role` is counterparties, `users.role` is access control. The
+desk states "broker" at onboarding and we re-infer it every thread. Sign-up
+landed today (e00762a) — whoever owns it, a `desks.market_role` (+ optional
+default side) read by `runTurn` before `inferSeat` retires this whole class.
