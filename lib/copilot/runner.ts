@@ -6,6 +6,10 @@ import { PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } fr
 import { planRetrieval, PlannerError, type RetrievalPlanT } from "@/lib/copilot/planner";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 
+/** X12.2's wall-clock sub-budget per capability call (the turn already owns
+ *  the 280s reply timeout — a single hung call must degrade inside it). */
+export const CAPABILITY_TIMEOUT_MS = 45_000;
+
 /**
  * X12.2 step 2 — EXECUTE, the deterministic runner. The model proposes
  * (retrieval_plan); this code disposes: validates every call against the
@@ -57,6 +61,11 @@ export interface SourcingLoopResult {
   contextPackOutcomeId: string | null;
   /** units for the reply window — real stage-outcome ids, citable */
   retrieved: RetrievedUnit[];
+  /** EVERY outcome id persisted this turn (plans, packs, engine runs,
+   *  candidate sets, drafts — across a replan too): the turn's citation
+   *  eligibility set. First-plan ids survive a replan (round-1 HIGH: a
+   *  reassigned pack id orphaned real citations as "forged provenance"). */
+  outcomeIds: string[];
   /** one clarifying question, when the plan asks instead of fetching */
   clarify: string | null;
   /** memory-only degrade: the planner could not plan — named, never silent */
@@ -111,14 +120,21 @@ async function findReusableOutcome(
   const freshAfter = new Date(now.getTime() - freshnessHours * 3600_000).toISOString();
   const threads = [threadId];
   // deal-linked: other threads of this tenant sharing a linked ref (vessel imo,
-  // negotiation, cargo order) — §3.2's cross-inquiry reuse
+  // negotiation, cargo order) — §3.2's cross-inquiry reuse. P&C-flagged
+  // threads are NEVER in the pool: a flagged thread's pre-flag outcomes must
+  // not leak into sibling threads through the reuse path (round-1 HIGH).
   if (linkedRefs) {
     const keys = Object.entries(linkedRefs).filter(([, v]) => v != null);
     for (const [k, v] of keys) {
+      // jsonb containment is type-strict: a "9123456" string and a 9123456
+      // number are different values. Normalize numeric strings so reuse
+      // doesn't silently never-fire on a client that wrote the string form.
+      const vv = typeof v === "string" && /^\d+$/.test(v) ? Number(v) : v;
       const { data, error } = await db.from("chat_threads")
         .select("id")
         .eq("tenant_id", tenantId)
-        .contains("linked_refs", { [k]: v })
+        .eq("private", false)
+        .contains("linked_refs", { [k]: vv })
         .limit(10);
       if (error) break; // reuse is an optimization — a failed lookup must not fail the turn
       for (const t of data ?? []) {
@@ -185,6 +201,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         results: [],
         contextPackOutcomeId: null,
         retrieved: [],
+        outcomeIds: [planOutcome.id],
         clarify: null,
         degraded: { reason: `planner unavailable — answering from memory only (${reason})` },
         replanned: false,
@@ -193,7 +210,13 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     }
   }
 
-  // plan-level validation: the taxonomy guides, the runner enforces
+  // plan-level validation: the taxonomy guides, the runner enforces — for
+  // INJECTED plans too (they bypass planRetrieval's own checks). The XOR
+  // here matches the planner's: the question wins, calls drop with a note.
+  if (plan.clarify && plan.calls.length > 0) {
+    plan = { ...plan, calls: [], stretch: `${plan.stretch ?? ""} [clarify-XOR violated by the injected plan: calls dropped]`.trim() };
+    warnings.push("injected plan violated clarify-XOR — calls dropped, the question wins");
+  }
   const template = PLAN_TEMPLATES[plan.ask_type];
   if (!template) warnings.push(`plan named an unknown ask type "${plan.ask_type}" — proceeding without a template`);
 
@@ -221,6 +244,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       results: [],
       contextPackOutcomeId: null,
       retrieved: [],
+      outcomeIds: [planOutcome.id],
       clarify: plan.clarify,
       degraded: null,
       replanned: false,
@@ -233,36 +257,55 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   const prepared: Prepared[] = [];
   const dropped: ExecutedCall[] = [];
   let engineRuns = 0;
+  // calls past the cap are DROPPED AND NAMED — every other drop class is
+  // named per-call; the slice was the one silent class (round-1 MEDIUM)
+  for (const call of plan.calls.slice(MAX_CAPABILITY_CALLS)) {
+    dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the call cap (${MAX_CAPABILITY_CALLS})` });
+  }
+  if (plan.calls.length > MAX_CAPABILITY_CALLS) {
+    warnings.push(`plan had ${plan.calls.length} calls — capped at ${MAX_CAPABILITY_CALLS}; the dropped ones are named in the context pack`);
+  }
   for (const call of plan.calls.slice(0, MAX_CAPABILITY_CALLS)) {
     const cap = getCapability(call.capability);
     if (!cap) {
       dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `unknown capability — not in the registry` });
       continue;
     }
-    if (cap.class === "engine") {
-      engineRuns++;
-      if (engineRuns > MAX_ENGINE_RUNS) {
-        dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the engine cap (${MAX_ENGINE_RUNS}) — the cheapest read answered instead` });
-        continue;
-      }
-    }
     const parsed = cap.input.safeParse(call.args);
     if (!parsed.success) {
       dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `args rejected: ${parsed.error.issues[0]?.message ?? "invalid"}` });
       continue;
     }
+    // the engine cap counts VALIDATED calls; reuse is a READ and spends
+    // nothing (round-1 MEDIUM: a dead or reusable call used to burn the cap)
+    if (cap.class === "engine") {
+      engineRuns++;
+      if (engineRuns > MAX_ENGINE_RUNS) {
+        dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the engine cap (${MAX_ENGINE_RUNS}) — dropped, NOT substituted` });
+        continue;
+      }
+    }
     prepared.push({ capability: call.capability, args: call.args, why: call.why });
-  }
-  if (plan.calls.length > MAX_CAPABILITY_CALLS) {
-    warnings.push(`plan had ${plan.calls.length} calls — capped at ${MAX_CAPABILITY_CALLS}`);
   }
 
   const executed = await Promise.all(prepared.map(async (p): Promise<ExecutedCall> => {
     const cap = getCapability(p.capability)!;
-    const hash = argsHash(p.args);
-    // reuse before running (engine class only; reads are cheap and fresh-checked)
-    if (cap.class === "engine") {
-      const reused = await findReusableOutcome(input.db, input.tenantId, input.threadId, p.capability, hash, cap.freshnessHours, input.linkedRefs ?? null, now);
+    let hash: string;
+    try {
+      hash = argsHash(p.args);
+    } catch (e) {
+      // an injected plan can carry unhashable args (BigInt/circular) — one bad
+      // args object must not kill the whole loop (round-1 LOW)
+      return { capability: p.capability, args: p.args, status: "dropped", note: `args unhashable (${(e as Error).message}) — call dropped` };
+    }
+    // reuse before running — a READ, not a re-run (engine AND draft classes;
+    // a 0h freshness disables reuse by construction). P&C: reuse never fires
+    // on a flagged thread, and flagged threads are never in the linked pool —
+    // the handlers' boundary must not be bypassed by the reuse path (r1 HIGH)
+    if (cap.class === "engine" || cap.class === "draft") {
+      const reused = ctxBase.threadIsPrivate
+        ? null
+        : await findReusableOutcome(input.db, input.tenantId, input.threadId, p.capability, hash, cap.freshnessHours, input.linkedRefs ?? null, now);
       if (reused) {
         return {
           capability: p.capability, args: p.args, status: "reused",
@@ -273,7 +316,12 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       }
     }
     try {
-      const result = await cap.handler(p.args, { ...ctxBase, now });
+      // X12.2's wall-clock sub-budget: a hung capability degrades loudly
+      // inside the turn, never rides to the platform's 504 (round-1 MEDIUM)
+      const result = await Promise.race([
+        cap.handler(p.args, { ...ctxBase, now }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`capability timed out at ${CAPABILITY_TIMEOUT_MS / 1000}s`)), CAPABILITY_TIMEOUT_MS)),
+      ]);
       const kind = outcomeKindFor(p.capability);
       let outcomeId: string | undefined;
       if (kind) {
@@ -322,15 +370,36 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   // ---- 4. retrieved units for the reply window (real outcome ids — citable)
   const retrieved: RetrievedUnit[] = [];
   for (const r of results) {
-    if (r.status !== "ok" && r.status !== "reused") continue;
-    if (!r.result) continue;
-    retrieved.push({
-      id: r.outcomeId ?? contextPackOutcomeId ?? planOutcome.id,
-      kind: r.capability,
-      text: r.result.summary,
-      weight: r.status === "reused" ? 0.5 : 1,
-    });
+    if ((r.status === "ok" || r.status === "reused") && r.result) {
+      retrieved.push({
+        id: r.outcomeId ?? contextPackOutcomeId ?? planOutcome.id,
+        kind: r.capability,
+        text: r.result.summary,
+        weight: r.status === "reused" ? 0.5 : 1,
+      });
+      continue;
+    }
+    // X12.2 step 5 / H1: a failed or dropped capability is NAMED IN THE
+    // WINDOW, or the compose model presents only successes and the gap is
+    // invisible until the audit row. Half weight — visible, never dominant.
+    if ((r.status === "error" || r.status === "dropped") && r.note) {
+      retrieved.push({
+        id: contextPackOutcomeId ?? planOutcome.id,
+        kind: "gap",
+        text: `${r.capability}: unavailable — ${r.note}`,
+        weight: 0.3,
+      });
+    }
   }
+
+  // the full citation set: first plan + every pack + every per-call outcome —
+  // across a replan too (round-1 HIGH: reassigning the pack id orphaned the
+  // first plan's real citations as "forged provenance")
+  const outcomeIds = [
+    planOutcome.id,
+    ...(contextPackOutcomeId ? [contextPackOutcomeId] : []),
+    ...results.map((r) => r.outcomeId).filter((id): id is string => !!id),
+  ];
 
   // ---- 5. one re-plan, max (X12.2 step 3): a capability ERROR (not mere
   // emptiness) or a plan that produced nothing usable earns one revision
@@ -356,14 +425,25 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         // calls land on the reuse lookup, read re-runs are cheap by design
         const revised = await runSourcingLoop({ ...input, plan: revision.plan, planModelId: revision.modelId, now });
         // merge: the revision's results append (never replace) — the first
-        // plan's outcomes stay persisted and citable
+        // plan's outcomes stay persisted and citable, and its ids stay eligible
         results.push(...revised.results);
         retrieved.push(...revised.retrieved);
-        if (revised.contextPackOutcomeId) contextPackOutcomeId = revised.contextPackOutcomeId;
+        outcomeIds.push(...revised.outcomeIds);
         warnings.push(...revised.warnings);
       } else if (revision.plan.clarify) {
+        // the revision asked the question — the citation must name the plan
+        // that asked it, so the revision's plan is persisted BEFORE returning
+        // (round-1 MEDIUM: the reply used to cite the first plan, whose
+        // payload carries clarify: null)
+        const revisionOutcome = await recordOutcome(input.db, {
+          tenant_id: input.tenantId,
+          thread_id: input.threadId,
+          kind: "retrieval_plan",
+          payload: { ...revision.plan, model: revision.modelId, replanned_from: planOutcome.id, prompts_version: COPILOT_PROMPTS_VERSION },
+        });
         return {
-          planOutcomeId: planOutcome.id, plan, planModelId, results, contextPackOutcomeId, retrieved,
+          planOutcomeId: revisionOutcome.id, plan, planModelId, results, contextPackOutcomeId, retrieved,
+          outcomeIds: [...outcomeIds, revisionOutcome.id],
           clarify: revision.plan.clarify, degraded: null, replanned, warnings,
         };
       }
@@ -379,6 +459,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     results,
     contextPackOutcomeId,
     retrieved,
+    outcomeIds,
     clarify: null,
     degraded: null,
     replanned,

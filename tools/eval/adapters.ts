@@ -376,21 +376,35 @@ export const copilotPlansAdapter: Adapter = async (c: GoldenCase): Promise<Adapt
     window_summary?: string;
     prior_outcomes_summary?: string;
   };
-  const { plan, modelId } = await planRetrieval({
-    message: p.message,
-    windowSummary: p.window_summary ?? "(no thread content — a fresh thread on a new desk)",
-    catalogText: catalogText(),
-    priorOutcomesSummary: p.prior_outcomes_summary ?? "(none)",
-  });
-  return {
-    output: {
-      ask_type: plan.ask_type,
-      capabilities: [...new Set(plan.calls.map((x) => x.capability))].sort(),
-      clarify: plan.clarify != null,
-    },
-    json_valid: true,
-    model_id: modelId,
-  };
+  try {
+    const { plan, modelId } = await planRetrieval({
+      message: p.message,
+      windowSummary: p.window_summary ?? "(no thread content — a fresh thread on a new desk)",
+      catalogText: catalogText(),
+      priorOutcomesSummary: p.prior_outcomes_summary ?? "(none)",
+    });
+    return {
+      output: {
+        ask_type: plan.ask_type,
+        capabilities: [...new Set(plan.calls.map((x) => x.capability))].sort(),
+        clarify: plan.clarify != null,
+      },
+      json_valid: true,
+      model_id: modelId,
+      // the plan's free text rides along — the leak scan scans what the model wrote
+      raw: JSON.stringify(plan),
+    };
+  } catch (e) {
+    // A model-level failure (schema rejection, planner error) is a FAILED
+    // CASE, not an adapter exception — the exception channel is for wiring
+    // and environment, and one bad completion must not poison the run
+    // unwavably (round-1 MEDIUM). It scores like any wrong answer.
+    return {
+      output: { ask_type: null, capabilities: [], clarify: true, planner_error: (e as Error).message.slice(0, 200) },
+      json_valid: false,
+      model_id: "planner-error",
+    };
+  }
 };
 
 /** Live adapters, by task. Absent = that task has no live path yet. */

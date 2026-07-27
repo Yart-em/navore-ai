@@ -916,9 +916,16 @@ export function detectCopilotDegraded(rows: CopilotTurnRow_[], now: Date): OpsEv
   });
   if (inWindow.length < COPILOT_DEGRADED_MIN_TURNS) return out;
 
-  const degradedOf = (rs: CopilotTurnRow_[]): number => rs.filter((r) => (r.rows_failed ?? 0) > 0).length;
-  const rate = degradedOf(inWindow) / inWindow.length;
-  const baselineRate = inBaseline.length > 0 ? degradedOf(inBaseline) / inBaseline.length : 0;
+  const degradedOf = (rs: CopilotTurnRow_[]): number => rs.filter((r) => r.rows_failed === 1).length;
+  // the denominator counts COMPLETED, non-inspection turns only — crash rows
+  // (rows_failed null: a crash is Sentry's class) and skip_reply inspection
+  // turns (also null by the map's design) dilute nothing (round-1 MEDIUM:
+  // a crash storm or an eval run used to mute a real degrade)
+  const countedWindow = inWindow.filter((r) => r.rows_failed != null);
+  if (countedWindow.length < COPILOT_DEGRADED_MIN_TURNS) return out;
+  const baselineCounted = inBaseline.filter((r) => r.rows_failed != null);
+  const rate = degradedOf(countedWindow) / countedWindow.length;
+  const baselineRate = baselineCounted.length > 0 ? degradedOf(baselineCounted) / baselineCounted.length : 0;
   if (rate < COPILOT_DEGRADED_RATE) return out;
   if (rate < baselineRate + COPILOT_DEGRADED_BASELINE_DELTA) return out;
 
@@ -930,17 +937,17 @@ export function detectCopilotDegraded(rows: CopilotTurnRow_[], now: Date): OpsEv
     severity,
     title: `Copilot memory-only fallback at ${Math.round(rate * 100)}% of turns (baseline ${Math.round(baselineRate * 100)}%)`,
     note:
-      `${degradedOf(inWindow)} of ${inWindow.length} chat turns in the last ${COPILOT_DEGRADED_WINDOW_HOURS}h produced no reply — ` +
+      `${degradedOf(countedWindow)} of ${countedWindow.length} chat turns in the last ${COPILOT_DEGRADED_WINDOW_HOURS}h fell back to memory-only (sourcing degraded or no reply) — ` +
       `planner or provider trouble, against a ${Math.round(baselineRate * 100)}% 7-day baseline. ` +
       `The degrade ladder is working as designed (desks get memory-only answers, named); this incident says the ladder itself is being climbed unusually often. ` +
-      `Crash-class turns are excluded from this rate — they are worker_silent's and Sentry's class.`,
+      `Crash-class and inspection turns are excluded from this rate — crashes are Sentry's class, and an inspection run is not healthy traffic.`,
     observedAt: now.toISOString(),
     facts: {
-      turns_24h: inWindow.length,
-      degraded_24h: degradedOf(inWindow),
+      turns_24h: countedWindow.length,
+      degraded_24h: degradedOf(countedWindow),
       rate_24h: round3(rate),
       baseline_rate_7d: round3(baselineRate),
-      baseline_turns_7d: inBaseline.length,
+      baseline_turns_7d: baselineCounted.length,
     },
     sourceRefs: { table: "worker_runs", worker: "chat-turn" },
   }));

@@ -153,7 +153,11 @@ export async function POST(req: NextRequest) {
       skip_reply: skipReply,
     }), (r) => ({
       processed: 1,
-      failed: !skipReply && !r.reply ? 1 : 0,
+      // X12.6: the degrade count is the memory-only FALLBACK — sourcing
+      // degraded OR no reply at all. skip_reply writes null (excluded from
+      // the detector's denominator entirely — an inspection run must not
+      // read as healthy traffic).
+      failed: skipReply ? null : (r.sourcing_degraded || !r.reply ? 1 : 0),
       errors: r.warnings.slice(0, 10),
     }));
 

@@ -122,9 +122,12 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
     const parsed = RetrievalPlan.safeParse(raw.data);
     if (!parsed.success) throw new PlannerError(`plan schema rejection: ${parsed.error.issues[0]?.message ?? "invalid"}`);
     const plan = parsed.data;
-    // the XOR is structural, not advisory: clarify XOR calls
+    // the XOR, softened: the QUESTION wins. A model that sets both gets its
+    // calls dropped (named in stretch) rather than the whole turn degrading
+    // to memory-only on precisely the ambiguous asks clarify exists for.
     if (plan.clarify && plan.calls.length > 0) {
-      throw new PlannerError("plan set clarify AND calls — the rule is exactly one question XOR a plan");
+      plan.calls = [];
+      plan.stretch = `${plan.stretch ?? ""} [model violated clarify-XOR: calls dropped — the question wins]`.trim();
     }
     return { plan, modelId: raw.modelId };
   } catch (e) {

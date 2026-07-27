@@ -56,6 +56,22 @@ jobs:
           ANON_SALT: ci-dummy-salt-not-a-secret
         run: npx tsx tools/eval/run.ts --allow-skip
 
+      # X12.7 / D1: the live canary for the copilot's K3 slug + provider pin.
+      # The shell guard, not a step `if:` — secrets are not readable there.
+      # Missing key → a loud skip line, exit 0 (the deterministic suite above
+      # is the always-on gate). Working key → the plan-selection set runs
+      # against the live planner, blocking.
+      - name: Live canary — copilot plan-selection (K3)
+        env:
+          ANON_SALT: ci-dummy-salt-not-a-secret
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "OPENROUTER_API_KEY not in repo secrets — canary skipped"
+            exit 0
+          fi
+          npx tsx tools/eval/run.ts --live --canary --task copilot_plans
+
       - name: Upload eval artifacts
         if: always()
         uses: actions/upload-artifact@v4

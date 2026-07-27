@@ -360,6 +360,19 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     if (res.status === 404) {
       const errText = await res.text();
       if (/No endpoints found/i.test(errText)) {
+        // A caller-pinned provider (allow_fallbacks: false) makes this failure
+        // the POINT, not a rung to climb past: dropping the pin and retrying
+        // unpinned would misroute silently while payload.model still reads
+        // the requested slug — the exact drift the pin exists to catch (r1
+        // MEDIUM). Fail loudly instead, as the pin's own contract states.
+        if (opts.provider && (opts.provider as { allow_fallbacks?: boolean }).allow_fallbacks === false) {
+          throw new Error(
+            `OpenRouter 404 "No endpoints found" with a provider-pinned request ` +
+            `(${JSON.stringify(opts.provider)}): the pin is wrong, the endpoint is gone, or the ` +
+            `model cannot serve structured outputs at that provider. Refusing to unpin and ` +
+            `misroute silently — fix COPILOT_PROVIDER_ORDER or the env that set it: ${errText.slice(0, 200)}`,
+          );
+        }
         // Rung 2 — an unsupported optional hint is the likeliest cause.
         if ("temperature" in body) {
           delete body.temperature;

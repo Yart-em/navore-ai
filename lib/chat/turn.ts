@@ -135,6 +135,14 @@ export interface TurnResult {
   reply: AssistantReply | null;
   /** Whether the assistant turn reached the transcript. */
   assistant_message_id: string | null;
+  /**
+   * X12.6's degrade signal: the sourcing loop fell back to memory-only this
+   * turn (planner unavailable/failed). The chat-turn heartbeat writes this
+   * into worker_runs — the copilot_degraded detector reads the fallback rate
+   * from it, NOT from reply presence (a planner outage with a healthy reply
+   * path is the incident it exists to see).
+   */
+  sourcing_degraded: boolean;
   warnings: string[];
 }
 
@@ -434,6 +442,15 @@ export async function runTurn(
     input.skip_reply === true ||
     !process.env.OPENROUTER_API_KEY ||
     !input.user_message.trim();
+  const sourcingRequested = input.sourcing === undefined || input.sourcing === true;
+  const inspectSkipsSourcing =
+    input.skip_reply === true &&
+    sourcingRequested &&
+    !!process.env.OPENROUTER_API_KEY &&
+    input.user_message.trim().length > 0;
+  if (inspectSkipsSourcing) {
+    warnings.push("inspect mode: the sourcing loop did not run — the window is memory-only by request, not what a live turn would show");
+  }
   if (!sourcingOff) {
     try {
       sourcing = await runSourcingLoop({
@@ -459,18 +476,10 @@ export async function runTurn(
     }
   }
   const sourcedRetrieved = sourcing?.retrieved ?? [];
-  // The loop's outcomes are citable THIS turn: plan, context_pack, engine runs,
-  // candidate sets, drafts — without these ids the reply's citations to them
-  // would be dropped as forged provenance (turn.ts:574).
-  const sourcingOutcomeIds = new Set<string>(
-    sourcing
-      ? [
-          sourcing.planOutcomeId,
-          sourcing.contextPackOutcomeId,
-          ...sourcing.results.map((r) => r.outcomeId),
-        ].filter((id): id is string => !!id)
-      : [],
-  );
+  // The loop's outcomes are citable THIS turn: plans, packs, engine runs,
+  // candidate sets, drafts — across a replan too (the runner returns the full
+  // list; a reassigned id used to orphan real citations as forged provenance).
+  const sourcingOutcomeIds = new Set<string>(sourcing?.outcomeIds ?? []);
 
   const context = assembleContext({
     system: SYSTEM_LAYER,
@@ -692,6 +701,8 @@ export async function runTurn(
 
   return {
     message, state: finalState, context, conservation: compaction.report,
-    reply, assistant_message_id, warnings,
+    reply, assistant_message_id,
+    sourcing_degraded: sourcing?.degraded != null,
+    warnings,
   };
 }

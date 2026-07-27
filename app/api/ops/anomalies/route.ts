@@ -307,6 +307,11 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       .limit(2000);
     if (chatRunsErr) {
       miss("copilot_degraded", `worker_runs chat-turn read failed: ${chatRunsErr.message}`);
+    } else if ((chatRuns ?? []).length >= 2000) {
+      // Truncated input, undetermined detector — the route's own doctrine:
+      // a rate computed over a recent-biased tail is a guess, and
+      // `determined` (which drives auto-resolve) must never rest on one.
+      miss("copilot_degraded", `chat-turn read hit the 2000-row cap over 8d — the baseline window is truncated; not evaluated this cycle`);
     } else {
       events.push(...detectCopilotDegraded((chatRuns ?? []) as CopilotDegradedInput[], now));
       determined.add("copilot_degraded");
