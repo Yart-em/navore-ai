@@ -148,3 +148,129 @@ test("no desks is a warning and a clean exit, not an error", async () => {
   assert.equal(stats.errors.length, 0);
   assert.equal(fake.to("client_profiles").length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Per-desk grain (0032). Which picture a desk gets, and why.
+// ---------------------------------------------------------------------------
+
+const DESK_B = "44444444-4444-4444-8444-444444444444";
+
+const order = (id: string, deskId: string | null, load: string, disch: string) => ({
+  id, desk_id: deskId, load_port: load, disch_port: disch,
+  laycan_from: "2026-08-01", laycan_to: FUTURE, status: "active",
+  stem_qty: 55_000, terms: { cargo: "urea" },
+});
+
+function twoDesks(rows: Record<string, unknown>[]): FakeRows {
+  const base = busyTenant();
+  return {
+    ...base,
+    desks: [{ id: DESK, tenant_id: TENANT }, { id: DESK_B, tenant_id: TENANT }],
+    cargo_orders: rows,
+    estimates: [],
+    ports: [
+      { unlocode: "EGALY", name: "Alexandria", region_id: 1 },
+      { unlocode: "USNYC", name: "New York", region_id: 2 },
+      { unlocode: "BRSSZ", name: "Santos", region_id: 3 },
+      { unlocode: "CNSHA", name: "Shanghai", region_id: 4 },
+    ],
+    regions: [
+      { id: 1, name: "Med" }, { id: 2, name: "USAC" },
+      { id: 3, name: "ECSA" }, { id: 4, name: "FEast" },
+    ],
+  };
+}
+
+const profileFor = (fake: ReturnType<typeof fakeSupabase>, deskId: string) =>
+  fake.to("client_profiles")
+    .map((w) => w.row as Record<string, unknown>)
+    .find((r) => r.desk_id === deskId)!;
+
+test("a desk with enough attributed rows is derived from its OWN rows", async () => {
+  // 0032 put `desk_id` on the deal tables, so "every desk in this tenant shares
+  // one derived picture" stopped being true. Two desks trading different lanes
+  // must not read as one desk trading both — that is the shared picture wearing
+  // a per-desk label.
+  const rows = [
+    ...Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC")),
+    ...Array.from({ length: 5 }, (_, i) => order(`b${i}`, DESK_B, "BRSSZ", "CNSHA")),
+  ];
+  const fake = fakeSupabase(twoDesks(rows));
+  const stats = await runClientProfileDerivation(fake.db);
+
+  assert.equal(stats.errors.length, 0, stats.errors.join("; "));
+  assert.equal(stats.desks_own_grain, 2, "both desks cleared the floor");
+
+  const a = profileFor(fake, DESK);
+  const b = profileFor(fake, DESK_B);
+  assert.deepEqual(a.watched_ports, ["EGALY", "USNYC"]);
+  assert.deepEqual(b.watched_ports, ["BRSSZ", "CNSHA"]);
+  assert.equal((a.derivation as Record<string, unknown>).grain, "desk");
+  assert.equal((b.derivation as Record<string, unknown>).grain, "desk");
+  // And neither desk's active inquiries contain the other's stems.
+  const aIds = (a.active_inquiries as { id: string }[]).map((i) => i.id);
+  assert.equal(aIds.some((id) => id.startsWith("b")), false, "desk A must not hold desk B's stems");
+});
+
+test("a desk below the attribution floor gets the tenant picture, labelled as such", async () => {
+  // A two-order "desk profile" reads as specific and is noise — worse than the
+  // shared picture it replaces, which is at least honestly labelled. The count
+  // behind the decision is recorded so the choice is auditable.
+  const rows = [
+    ...Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC")),
+    order("b0", DESK_B, "BRSSZ", "CNSHA"),
+    order("b1", DESK_B, "BRSSZ", "CNSHA"),
+  ];
+  const fake = fakeSupabase(twoDesks(rows));
+  const stats = await runClientProfileDerivation(fake.db);
+
+  assert.equal(stats.desks_own_grain, 1, "only the attributed desk gets its own grain");
+  const b = profileFor(fake, DESK_B);
+  const d = b.derivation as Record<string, unknown>;
+  assert.equal(d.grain, "tenant");
+  assert.equal(d.attributed_rows, 2);
+  assert.match(String(d.grain_note), /floor 5/);
+  // The tenant picture is the union — which is exactly why it must not be
+  // labelled "desk".
+  assert.deepEqual(b.watched_ports, ["BRSSZ", "CNSHA", "EGALY", "USNYC"]);
+});
+
+test("unattributed rows are never folded into a desk's own picture", async () => {
+  // Rows written before 0032, and every ingest-derived row, carry a null desk.
+  // Treating "we do not know whose this is" as "this desk's" would widen what a
+  // desk IS every time attribution failed — the mirror of the mistake the
+  // sibling lane refuses about what a desk SEES.
+  const rows = [
+    ...Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC")),
+    ...Array.from({ length: 5 }, (_, i) => order(`u${i}`, null, "BRSSZ", "CNSHA")),
+  ];
+  const fake = fakeSupabase(twoDesks(rows));
+  await runClientProfileDerivation(fake.db);
+
+  const a = profileFor(fake, DESK);
+  assert.equal((a.derivation as Record<string, unknown>).grain, "desk");
+  assert.deepEqual(
+    a.watched_ports, ["EGALY", "USNYC"],
+    "the unattributed Santos lane belongs to the tenant scope, not to this desk",
+  );
+
+  // But they are NOT lost: the desk that falls back to the tenant picture sees
+  // them, because that is what the tenant scope is for.
+  const b = profileFor(fake, DESK_B);
+  assert.equal((b.derivation as Record<string, unknown>).grain, "tenant");
+  assert.ok((b.watched_ports as string[]).includes("BRSSZ"));
+});
+
+test("vocabulary and side_profile stay tenant-grain, and the row says so", async () => {
+  // `corrections` carries no desk_id at all (0001 has only `created_by`), and
+  // negotiations are counted rather than attributed. A per-desk row that
+  // silently implied otherwise would be provenance that is written down and
+  // wrong — the failure this file's own window_days comment names.
+  const rows = Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC"));
+  const fake = fakeSupabase(twoDesks(rows));
+  await runClientProfileDerivation(fake.db);
+
+  const d = profileFor(fake, DESK).derivation as Record<string, unknown>;
+  assert.equal(d.grain, "desk");
+  assert.deepEqual(d.tenant_grain_fields, ["vocabulary", "side_profile"]);
+});

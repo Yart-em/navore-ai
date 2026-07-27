@@ -14,12 +14,23 @@
  *     recomputes them would silently revert a desk's muting the morning after
  *     they set it — the classic derived-job-clobbers-user-intent bug.
  *
- *  2. It does not invent desk attribution. cargo_orders/fixtures/estimates
- *     carry tenant_id but no desk_id today, so a per-desk picture is not
- *     derivable. Rather than fabricate one, every desk in a tenant gets the
- *     tenant-wide picture and `derivation.grain` says "tenant" out loud. When
- *     desk_id lands on the deal tables this tightens to "desk" and the consumers
- *     do not change.
+ *  2. It does not invent desk attribution — and since 0032 it no longer has to
+ *     guess uniformly. `cargo_orders`/`estimates`/`fixtures` now carry
+ *     `desk_id`, so a desk with enough attributed rows is derived from ITS OWN
+ *     rows; a desk without still gets the tenant-wide picture. Which of the two
+ *     a given profile is comes from the DATA, not the schema — rows written
+ *     before 0032, and every ingest-derived row, carry null — so
+ *     `derivation.grain` says which, per row, along with the count behind it.
+ *
+ *     Unattributed rows are never folded into a desk. They are tenant-scope
+ *     only. Treating "we do not know whose this is" as "this desk's" is the
+ *     same mistake `lib/chat/siblings.ts` refuses in the other direction: there
+ *     it would widen what a desk SEES, here it would widen what a desk IS.
+ *
+ *     `vocabulary` and `side_profile` remain tenant-grain even on a per-desk
+ *     row, because `corrections` carries no desk at all and negotiations are
+ *     counted rather than attributed. `derivation.tenant_grain_fields` names
+ *     them rather than letting the row's headline grain imply otherwise.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -33,6 +44,19 @@ export const DERIVER_VERSION = "client-profile-v1.0";
 const WINDOW_DAYS = 365;
 /** Lanes below this many observations are noise, not a trading pattern. */
 const MIN_LANE_N = 2;
+
+/**
+ * Attributed rows a desk needs before it gets its OWN picture instead of the
+ * tenant-wide one.
+ *
+ * 0032 put `desk_id` on the deal tables, but attribution is a property of the
+ * DATA rather than the schema: rows written before it, and every ingest-derived
+ * row, carry null. A desk with two attributed orders would get a "desk profile"
+ * that reads as specific and is noise — worse than the shared picture it
+ * replaces, which is at least honestly labelled as shared. Same reasoning as
+ * `SIDE_MIN_N` and `MIN_LANE_N`: below a floor, say less.
+ */
+const MIN_DESK_ROWS = 5;
 const MAX_LANES = 25;
 const MAX_VOCAB = 50;
 /**
@@ -67,6 +91,8 @@ export interface ProfileStats {
   lanes_total: number;
   vocabulary_terms: number;
   cells_watched: number;
+  /** Desks whose profile was derived from their OWN rows, not the tenant's. */
+  desks_own_grain: number;
   side_entries: number;
   side_thin: number;
   grain: "tenant" | "desk";
@@ -238,7 +264,7 @@ export async function runClientProfileDerivation(
   const db = dbOverride ?? supabaseAdmin();
   const stats: ProfileStats = {
     tenants: 0, desks_written: 0, lanes_total: 0, vocabulary_terms: 0,
-    cells_watched: 0, side_entries: 0, side_thin: 0,
+    cells_watched: 0, side_entries: 0, side_thin: 0, desks_own_grain: 0,
     grain: "tenant", warnings: [], errors: [],
   };
 
@@ -263,7 +289,7 @@ export async function runClientProfileDerivation(
   for (const [tenantId, deskIds] of byTenant) {
     const { data: orders, error: ordersErr } = await db
       .from("cargo_orders")
-      .select("id, load_port, disch_port, laycan_from, laycan_to, status, stem_qty, terms")
+      .select("id, desk_id, load_port, disch_port, laycan_from, laycan_to, status, stem_qty, terms")
       .order("id", { ascending: true })
       .limit(MAX_ORDERS)
       .eq("tenant_id", tenantId);
@@ -271,7 +297,7 @@ export async function runClientProfileDerivation(
 
     const { data: estimates, error: estErr } = await db
       .from("estimates")
-      .select("inputs")
+      .select("desk_id, inputs")
       .eq("tenant_id", tenantId)
       .gte("created_at", since)
       .order("created_at", { ascending: false })
@@ -340,46 +366,20 @@ export async function runClientProfileDerivation(
       );
     }
 
-    // Lanes: cargo orders are the intent, estimates are the exploration. Both
-    // count — a lane a desk keeps pricing but has not fixed is still its lane.
-    const orderLanes = tally(orders ?? [], (o) => laneKey(o.load_port, o.disch_port));
-    const estimateLanes = tally(estimates ?? [], (e) => {
-      const i = (e.inputs ?? {}) as Record<string, unknown>;
-      return laneKey(
-        typeof i.load_port === "string" ? i.load_port : null,
-        typeof i.disch_port === "string" ? i.disch_port : null,
-      );
-    });
-    for (const [k, n] of estimateLanes) orderLanes.set(k, (orderLanes.get(k) ?? 0) + n);
-    const lanes = topN(orderLanes, MIN_LANE_N, MAX_LANES);
-
-    const watchedPorts = [...new Set(
-      lanes.flatMap((l) => l.lane.split("→")).filter((p) => p.length > 0),
-    )].sort();
-
-    // ---- codes → regions ---------------------------------------------------
+    // ---- codes -> regions, ONCE for the tenant ----------------------------
     //
-    // BUILT HERE, ABOVE ITS FIRST READER. This sat 40 lines below the `active`
-    // map that reads it, which `Array.prototype.map` runs synchronously — a
-    // temporal dead zone, so `ReferenceError: Cannot access 'codeToRegion'
-    // before initialization` for every tenant holding one live cargo order.
-    // `tsc` does not catch it through a nested arrow, and the throw is not the
-    // `continue` the rest of this loop uses, so the whole nightly derivation
-    // died at the first busy tenant and every desk ran profile-less.
+    // Built from every port that appears anywhere in this tenant's orders and
+    // estimates, not from one scope's lanes, because the per-desk pictures
+    // below each need it and re-reading `ports` per desk would turn one query
+    // into one-per-desk on a nightly job.
     //
-    // The lane keys are UN/LOCODE pairs ("EGALY→USNYC"); market_cells routes are
-    // REGION pairs ("Med→Continent"). Comparing them directly matched nothing,
-    // so watched_cells came out empty for every desk on every run — and the F10
-    // watcher scores proactive updates against exactly this list. Resolve the
-    // codes to regions first, from ports.region_id (DB truth) with the shared
-    // alias resolver as fallback for codes the table has not mapped yet.
+    // BUILT ABOVE ITS FIRST READER. This block sat below the `active_inquiries`
+    // map that reads it, which is a temporal dead zone: `ReferenceError` for
+    // every tenant holding one live cargo order, thrown rather than continued,
+    // so one busy tenant took the whole run down. `tsc` does not see it through
+    // a nested arrow.
     const { data: regionRows, error: regionErr } = await db.from("regions").select("id, name");
     if (regionErr) {
-      // Not fatal — the profile is still worth writing — but SAID. A dropped
-      // error here empties `codeToRegion`, which empties `watched_cells` for
-      // every desk in the tenant, and the F10 watcher then scores every
-      // proactive update at zero. That is indistinguishable from "this desk
-      // trades nothing we track" unless someone says which it was.
       stats.warnings.push(
         `regions ${tenantId}: ${regionErr.message} — no lane could be resolved to a ` +
         `region, so watched_cells is empty for reasons unrelated to this desk`,
@@ -387,31 +387,28 @@ export async function runClientProfileDerivation(
     }
     const regionName = new Map((regionRows ?? []).map((r) => [r.id as number, String(r.name)]));
 
-    // The lane ports AND the live-order ports. Keyed on `lanes` alone, a stem on
-    // a lane below the observation floor — a one-off, which is exactly when a
-    // desk most wants the relevance watcher awake — got `load_region: null`
-    // even though `ports.region_id` had it. The lanes decide what is WATCHED;
-    // they should not decide what can be NAMED.
-    const orderCodes = (orders ?? []).flatMap((o) => [o.load_port, o.disch_port])
-      .filter((p): p is string => typeof p === "string" && p.length > 0);
-    const laneCodes = [...new Set([
-      ...lanes.flatMap((l) => l.lane.split("→")),
-      ...orderCodes,
-    ])].filter(Boolean);
+    const allCodes = [...new Set([
+      ...(orders ?? []).flatMap((o) => [o.load_port, o.disch_port]),
+      ...(estimates ?? []).flatMap((e) => {
+        const i = (e.inputs ?? {}) as Record<string, unknown>;
+        return [i.load_port, i.disch_port];
+      }),
+    ])].filter((c): c is string => typeof c === "string" && c.length > 0);
+
     const codeToRegion = new Map<string, string>();
-    if (laneCodes.length > 0) {
+    if (allCodes.length > 0) {
       const { data: portRows, error: portErr } = await db
         .from("ports")
         .select("unlocode, name, region_id")
-        .in("unlocode", laneCodes);
+        .in("unlocode", allCodes);
       if (portErr) stats.warnings.push(`ports ${tenantId}: ${portErr.message}`);
-      for (const p of portRows ?? []) {
-        const region = p.region_id != null ? regionName.get(p.region_id as number) : null;
-        const resolved = region ?? resolveRegion(String(p.name ?? "")) ?? null;
-        if (resolved) codeToRegion.set(String(p.unlocode), resolved);
+      for (const pr of portRows ?? []) {
+        const region = pr.region_id != null ? regionName.get(pr.region_id as number) : null;
+        const resolved = region ?? resolveRegion(String(pr.name ?? "")) ?? null;
+        if (resolved) codeToRegion.set(String(pr.unlocode), resolved);
       }
     }
-    const unmapped = laneCodes.filter((c) => !codeToRegion.has(c));
+    const unmapped = allCodes.filter((c) => !codeToRegion.has(c));
     if (unmapped.length > 0) {
       stats.warnings.push(
         `tenant ${tenantId}: ${unmapped.length} lane port(s) have no region ` +
@@ -420,66 +417,92 @@ export async function runClientProfileDerivation(
       );
     }
 
-    // "Active" is laycan-based, not status-based: a stem whose laycan has passed
-    // is history even if nobody closed the row.
-    const today = new Date().toISOString().slice(0, 10);
-    const active = (orders ?? [])
-      .filter((o) => o.status === "active" && (!o.laycan_to || o.laycan_to >= today))
-      .sort((a, b) => String(a.laycan_from ?? "").localeCompare(String(b.laycan_from ?? "")))
-      .slice(0, 20)
-      .map((o) => ({
-        id: o.id as string,
-        // Structured fields alongside the label: the F10 watcher was parsing the
-        // leading "CODE→CODE" token back out of the display string to score
-        // relevance, which is a display format doing load-bearing work. Emitting
-        // them typed removes the parse; the label stays for humans.
-        load_port: (o.load_port as string | null) ?? null,
-        disch_port: (o.disch_port as string | null) ?? null,
-        load_region: o.load_port ? codeToRegion.get(String(o.load_port)) ?? null : null,
-        disch_region: o.disch_port ? codeToRegion.get(String(o.disch_port)) ?? null : null,
-        laycan_from: (o.laycan_from as string | null) ?? null,
-        laycan_to: (o.laycan_to as string | null) ?? null,
-        stem_qty: (o.stem_qty as number | null) ?? null,
-        label: `${o.load_port ?? "?"}→${o.disch_port ?? "?"}` +
-          `${o.stem_qty ? ` ${o.stem_qty}mt` : ""}` +
-          `${o.laycan_from ? ` laycan ${String(o.laycan_from).slice(5)}` : ""}`,
-      }));
-
-    const cargoes = [...new Set(
-      (orders ?? [])
-        .map((o) => ((o as Record<string, unknown>).terms as Record<string, unknown> | null)?.cargo)
-        .filter((c): c is string => typeof c === "string" && c.length > 0),
-    )].sort();
-
-    const vocabulary = vocabularyFromCorrections(corrections ?? []);
-
-    // ---- watched_cells: the lanes this desk trades, as market cells --------
-    // Mechanical given 0009's class x trade-lane cells. The F10 relevance
-    // watcher scores events against these, so an empty list means every
-    // proactive update scores zero for this desk.
+    // ---- the cells, read once ---------------------------------------------
     const { data: cellRows, error: cellErr } = await db
       .from("market_cells")
       .select("id, vessel_class, route_id, routes(load_region_id, disch_region_id)")
       .not("route_id", "is", null);
     if (cellErr) stats.warnings.push(`market_cells ${tenantId}: ${cellErr.message}`);
 
-    // Lanes expressed as REGION pairs, which is the grain market_cells uses.
-    const lanePairs = laneRegionPairs(lanes, codeToRegion);
+    // "Active" is laycan-based, not status-based: a stem whose laycan has passed
+    // is history even if nobody closed the row.
+    const today = new Date().toISOString().slice(0, 10);
 
-    const watchedCells: number[] = [];
-    for (const c of cellRows ?? []) {
-      const route = (c as Record<string, unknown>).routes as
-        | { load_region_id: number; disch_region_id: number }
-        | null;
-      if (!route) continue;
-      const load = regionName.get(route.load_region_id);
-      const disch = regionName.get(route.disch_region_id);
-      if (!load || !disch) continue;
-      // A desk "watches" a cell when it trades that basin pair. Port-level
-      // lanes are matched by their port codes' presence, which is coarse but
-      // honest — it never invents a cell the desk has no lane for.
-      if (lanePairs.has(`${load}→${disch}`)) watchedCells.push(c.id as number);
-    }
+    /**
+     * One derived picture over a SCOPE of rows.
+     *
+     * Called once for the tenant and once per attributed desk. Extracted rather
+     * than duplicated for the reason this file already learned about the
+     * coarsening rule: two copies of a derivation drift, and nobody notices
+     * which copy a given desk was written from.
+     */
+    const picture = (
+      scopedOrders: typeof orders,
+      scopedEstimates: typeof estimates,
+    ) => {
+      // Lanes: cargo orders are the intent, estimates are the exploration. Both
+      // count — a lane a desk keeps pricing but has not fixed is still its lane.
+      const orderLanes = tally(scopedOrders ?? [], (o) => laneKey(o.load_port, o.disch_port));
+      const estimateLanes = tally(scopedEstimates ?? [], (e) => {
+        const i = (e.inputs ?? {}) as Record<string, unknown>;
+        return laneKey(
+          typeof i.load_port === "string" ? i.load_port : null,
+          typeof i.disch_port === "string" ? i.disch_port : null,
+        );
+      });
+      for (const [k, n] of estimateLanes) orderLanes.set(k, (orderLanes.get(k) ?? 0) + n);
+      const lanes = topN(orderLanes, MIN_LANE_N, MAX_LANES);
+
+      const watchedPorts = [...new Set(
+        lanes.flatMap((l) => l.lane.split("→")).filter((pt) => pt.length > 0),
+      )].sort();
+
+      const active = (scopedOrders ?? [])
+        .filter((o) => o.status === "active" && (!o.laycan_to || o.laycan_to >= today))
+        .sort((a, b) => String(a.laycan_from ?? "").localeCompare(String(b.laycan_from ?? "")))
+        .slice(0, 20)
+        .map((o) => ({
+          id: o.id as string,
+          // Structured fields alongside the label: the F10 watcher was parsing
+          // the leading "CODE→CODE" token back out of the display string to
+          // score relevance, which is a display format doing load-bearing work.
+          load_port: (o.load_port as string | null) ?? null,
+          disch_port: (o.disch_port as string | null) ?? null,
+          load_region: o.load_port ? codeToRegion.get(String(o.load_port)) ?? null : null,
+          disch_region: o.disch_port ? codeToRegion.get(String(o.disch_port)) ?? null : null,
+          laycan_from: (o.laycan_from as string | null) ?? null,
+          laycan_to: (o.laycan_to as string | null) ?? null,
+          stem_qty: (o.stem_qty as number | null) ?? null,
+          label: `${o.load_port ?? "?"}→${o.disch_port ?? "?"}` +
+            `${o.stem_qty ? ` ${o.stem_qty}mt` : ""}` +
+            `${o.laycan_from ? ` laycan ${String(o.laycan_from).slice(5)}` : ""}`,
+        }));
+
+      const cargoes = [...new Set(
+        (scopedOrders ?? [])
+          .map((o) => ((o as Record<string, unknown>).terms as Record<string, unknown> | null)?.cargo)
+          .filter((c): c is string => typeof c === "string" && c.length > 0),
+      )].sort();
+
+      // Lanes expressed as REGION pairs, which is the grain market_cells uses.
+      const lanePairs = laneRegionPairs(lanes, codeToRegion);
+      const watchedCells: number[] = [];
+      for (const c of cellRows ?? []) {
+        const route = (c as Record<string, unknown>).routes as
+          | { load_region_id: number; disch_region_id: number }
+          | null;
+        if (!route) continue;
+        const load = regionName.get(route.load_region_id);
+        const disch = regionName.get(route.disch_region_id);
+        if (!load || !disch) continue;
+        // A desk "watches" a cell when it trades that basin pair.
+        if (lanePairs.has(`${load}→${disch}`)) watchedCells.push(c.id as number);
+      }
+
+      return { lanes, watchedPorts, active, cargoes, watchedCells };
+    };
+
+    const vocabulary = vocabularyFromCorrections(corrections ?? []);
 
     // ---- side_profile: which seat this desk takes, per counterparty --------
     const { data: negotiations, error: negErr } = await db
@@ -499,30 +522,68 @@ export async function runClientProfileDerivation(
     const sideProfile = deriveSideProfile(companies ?? [], (negotiations ?? []).length);
     stats.side_entries += sideProfile.by_counterparty.length;
     stats.side_thin += sideProfile.by_counterparty.filter((e) => e.thin).length;
-    stats.cells_watched += watchedCells.length;
 
-    const derivation = {
-      grain: "tenant" as const,
-      grain_note: "cargo_orders/fixtures/estimates carry no desk_id; every desk in this tenant shares one derived picture",
-      // cargo_orders has NO created_at column, so no window can be applied to
-      // it — the estimate/fixture windows are real, the order set is all of
-      // history. Recording one blanket window_days would have been provenance
-      // that is written down and wrong.
-      window_days: { estimates: WINDOW_DAYS, fixtures: WINDOW_DAYS, cargo_orders: null },
-      not_derived: ["alert_prefs", "fixtures->lanes"],
-      side_profile_floor_n: SIDE_MIN_N,
-      deriver_version: DERIVER_VERSION,
-      truncated,
-      counts: {
-        orders: (orders ?? []).length,
-        estimates: (estimates ?? []).length,
-        fixtures: (fixtures ?? []).filter((f) => !f.disputed).length,
-        corrections: (corrections ?? []).length,
-      },
-      derived_at: new Date().toISOString(),
-    };
+    const tenantPicture = picture(orders, estimates);
 
     for (const deskId of deskIds) {
+      // ---- PER-DESK GRAIN, where attribution actually exists ---------------
+      //
+      // 0032 put `desk_id` on cargo_orders/estimates/fixtures, so the blanket
+      // "every desk in this tenant shares one derived picture" is no longer
+      // true — but it is not universally false either, and which one applies
+      // is a property of the DATA, not of the schema. Rows written before 0032,
+      // and every ingest-derived row, carry null.
+      //
+      // So: a desk with enough attributed rows of its own gets its own picture;
+      // a desk without gets the tenant one, and `derivation.grain` says which,
+      // per row. Inferring a desk's book from a thin slice would be worse than
+      // the shared picture it replaces — the shared one is at least honestly
+      // labelled, while a two-order "desk profile" reads as specific and is
+      // noise.
+      //
+      // UNATTRIBUTED ROWS ARE NEVER FOLDED INTO A DESK. They belong to the
+      // tenant scope only. Treating "we do not know whose this is" as "this
+      // desk's" is the same mistake the sibling lane refuses in `lib/chat/
+      // siblings.ts`, pointed the other way: there it would widen what a desk
+      // SEES, here it would widen what a desk IS.
+      const myOrders = (orders ?? []).filter((o) => o.desk_id === deskId);
+      const myEstimates = (estimates ?? []).filter((e) => e.desk_id === deskId);
+      const attributed = myOrders.length + myEstimates.length;
+      const perDesk = attributed >= MIN_DESK_ROWS;
+      const view = perDesk ? picture(myOrders, myEstimates) : tenantPicture;
+
+      const derivation = {
+        grain: perDesk ? ("desk" as const) : ("tenant" as const),
+        grain_note: perDesk
+          ? `derived from this desk's own ${attributed} attributed row(s) (0032 desk_id)`
+          : `only ${attributed} row(s) carry this desk's id (floor ${MIN_DESK_ROWS}) — ` +
+            `showing the tenant-wide picture, which every desk in this tenant shares. ` +
+            `Rows written before 0032, and all ingest-derived rows, carry no desk.`,
+        attributed_rows: attributed,
+        desk_grain_floor: MIN_DESK_ROWS,
+        // cargo_orders has NO created_at column, so no window can be applied to
+        // it — the estimate/fixture windows are real, the order set is all of
+        // history. Recording one blanket window_days would have been provenance
+        // that is written down and wrong.
+        window_days: { estimates: WINDOW_DAYS, fixtures: WINDOW_DAYS, cargo_orders: null },
+        // `vocabulary` and `side_profile` stay TENANT-grain even on a per-desk
+        // row, and say so here rather than being quietly implied by the row's
+        // headline grain. `corrections` carries no desk_id at all (0001 has only
+        // `created_by`), and negotiations are counted, not attributed.
+        not_derived: ["alert_prefs", "fixtures->lanes"],
+        tenant_grain_fields: ["vocabulary", "side_profile"],
+        side_profile_floor_n: SIDE_MIN_N,
+        deriver_version: DERIVER_VERSION,
+        truncated,
+        counts: {
+          orders: perDesk ? myOrders.length : (orders ?? []).length,
+          estimates: perDesk ? myEstimates.length : (estimates ?? []).length,
+          fixtures: (fixtures ?? []).filter((f) => !f.disputed).length,
+          corrections: (corrections ?? []).length,
+        },
+        derived_at: new Date().toISOString(),
+      };
+
       // Explicit column list, no alert_prefs: upsert would null out a column it
       // omits only if we listed it, but being explicit here is the point —
       // alert_prefs is user-owned and this job must never touch it.
@@ -530,11 +591,11 @@ export async function runClientProfileDerivation(
         {
           desk_id: deskId,
           tenant_id: tenantId,
-          lanes,
-          cargoes,
-          active_inquiries: active,
-          watched_ports: watchedPorts,
-          watched_cells: watchedCells,
+          lanes: view.lanes,
+          cargoes: view.cargoes,
+          active_inquiries: view.active,
+          watched_ports: view.watchedPorts,
+          watched_cells: view.watchedCells,
           side_profile: sideProfile,
           vocabulary,
           derivation,
@@ -547,12 +608,14 @@ export async function runClientProfileDerivation(
         continue;
       }
       stats.desks_written++;
+      if (perDesk) stats.desks_own_grain++;
+      stats.lanes_total += view.lanes.length;
+      stats.cells_watched += view.watchedCells.length;
     }
 
-    stats.lanes_total += lanes.length;
     stats.vocabulary_terms += Object.keys(vocabulary).length;
 
-    if (lanes.length === 0) {
+    if (tenantPicture.lanes.length === 0) {
       stats.warnings.push(
         `tenant ${tenantId}: no lanes met the ${MIN_LANE_N}-observation floor — ` +
         `profile written empty rather than inventing a pattern from one order`,
