@@ -154,8 +154,26 @@ export interface FakeWrite {
   row: Record<string, unknown> | Record<string, unknown>[] | undefined;
 }
 
+export interface FakeRead {
+  table: string;
+  /** The column list, verbatim. */
+  cols: string | undefined;
+}
+
 export interface FakeDb {
   db: SupabaseClient;
+  /**
+   * Every `select` issued, in order, INTERLEAVED with `rpcCalls` by `calls`.
+   *
+   * Reads were not logged at all, and that made a security property
+   * untestable: the sibling lane must consult its gate BEFORE it fetches a
+   * sibling row, and the only assertion available was over `rpcCalls`, which
+   * cannot see a read. A mutation moving the read above the gate passed the
+   * whole suite.
+   */
+  reads: FakeRead[];
+  /** Reads and rpcs in one ordered list, so ORDERING is assertable. */
+  calls: { kind: "read" | "rpc"; name: string }[];
   writes: FakeWrite[];
   /** Every `rpc()` call, in order. */
   rpcCalls: { name: string; params?: unknown }[];
@@ -189,6 +207,8 @@ export function fakeSupabase(
   opts: FakeOptions = {},
 ): FakeDb {
   const writes: FakeWrite[] = [];
+  const reads: FakeRead[] = [];
+  const calls: { kind: "read" | "rpc"; name: string }[] = [];
   let generated = 0;
   const rpcCalls: { name: string; params?: unknown }[] = [];
 
@@ -224,6 +244,10 @@ export function fakeSupabase(
           };
         }
         return (...args: unknown[]) => {
+          if (prop === "select") {
+            reads.push({ table, cols: typeof args[0] === "string" ? args[0] : undefined });
+            calls.push({ kind: "read", name: table });
+          }
           if (prop === "select" && typeof args[0] === "string") {
             // The one production failure a stub can genuinely reproduce.
             const bad = unknownColumns(table, args[0]);
@@ -362,6 +386,7 @@ export function fakeSupabase(
       // returns, via `opts.rpc`.
       rpc: async (name: string, params?: unknown) => {
         rpcCalls.push({ name, params });
+        calls.push({ kind: "rpc", name });
         const handler = opts.rpc?.[name];
         if (!handler) {
           throw new Error(
@@ -382,6 +407,8 @@ export function fakeSupabase(
       },
     } as unknown as SupabaseClient,
     rpcCalls,
+    reads,
+    calls,
     writes,
     to: (table: string) => writes.filter((w) => w.table === table),
   };

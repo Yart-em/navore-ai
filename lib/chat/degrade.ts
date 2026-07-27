@@ -180,7 +180,30 @@ export function renderStageOutcome(o: StageOutcome, weight: number): Unit {
  * completeness by RETRIEVABILITY, not by stuffing: "3 candidates omitted — full
  * set at cs_812" is honest; silently shipping two of three is not.
  */
+/**
+ * A confidentiality-bearing kind whose elision must not describe what it hid.
+ *
+ * The generic marker prints the unit's ID and promises retrievability. For a
+ * sibling signal the id encodes `cell_unit_currency`, so the marker states that
+ * ANOTHER DESK HOLDS A POSITION IN CELL N — with no band, no row count and no
+ * floor check, which is exactly the partial hint the row floor withholds whole
+ * groups to prevent. And "retrievable by id" is false and must stay false:
+ * there is no sibling artifact to retrieve, by design, because retrieving it
+ * returns the raw rows.
+ */
+const OPAQUE_ELISION_KINDS = new Set(["sibling signal", "sibling header"]);
+
 export function elisionMarker(kind: string, id: string, degradedTo: DegradeForm | null): string {
+  // An opaque kind names NEITHER its id nor a way to get it back. The id of a
+  // sibling signal encodes the market cell, so printing it discloses that a
+  // colleague holds a position there — beneath the row floor, with no band and
+  // no count. And there is nothing to retrieve: the only thing behind a
+  // coarsened signal is the raw rows it exists to hide.
+  if (OPAQUE_ELISION_KINDS.has(kind)) {
+    return degradedTo === null
+      ? "[a de-identified firm-wide signal was omitted for budget — not retrievable, not quotable]"
+      : "[a de-identified firm-wide signal was shortened for budget — not quotable]";
+  }
   return degradedTo === null
     ? `[${kind} ${id} omitted for budget — retrieve by id]`
     : `[${kind} ${id} reduced to ${degradedTo} for budget — full artifact by id]`;

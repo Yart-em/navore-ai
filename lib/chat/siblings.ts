@@ -41,7 +41,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  assertNoIdentityFields, coarsenSiblingRows,
+  assertNoIdentityFields, coarsenSiblingRows, HARD_MIN_ROWS,
   type CoarsenedSignal, type SiblingRow,
 } from "@/lib/desk/coarsen";
 
@@ -110,24 +110,49 @@ export async function loadSiblingSignals(
     }
 
     // The floor is the firm's, and its only default lives in 0027's column
-    // default — read it, never hard-code a second one. A row must exist for the
-    // gate above to have returned true, but a missing `min_rows` still falls
-    // back to the coarsener's hard clamp rather than to a number chosen here.
-    const { data: vis } = await db
+    // default — read it, never hard-code a second one.
+    //
+    // THE ERROR IS DESTRUCTURED, and the fallback is the coarsener's hard clamp
+    // BY NAME. This read dropped its error and fell back to `NaN`, and NaN did
+    // not degrade to the clamp — it REMOVED the floor, because
+    // `Math.max(2, NaN)` is NaN and `1 < NaN` is false. A transient failure to
+    // read `desk_visibility` therefore published a SINGLE sibling row as a ±3%
+    // band around its exact value. The gate one call above fails closed; this
+    // failed open, and that asymmetry is the defect regardless of how often the
+    // read fails.
+    const { data: vis, error: visErr } = await db
       .from("desk_visibility").select("min_rows")
       .eq("desk_id", input.deskId).maybeSingle();
-    const minRows = typeof vis?.min_rows === "number" ? vis.min_rows : Number.NaN;
+    if (visErr) {
+      return NONE(
+        `the row floor could not be read (${visErr.message}) — withholding rather than ` +
+        `guessing at a confidentiality parameter`,
+      );
+    }
+    const minRows = typeof vis?.min_rows === "number" && Number.isFinite(vis.min_rows)
+      ? vis.min_rows
+      : HARD_MIN_ROWS;
 
-    // SIBLING ROWS ONLY: this tenant, these cells, a desk that is NOT the
-    // reader's, and NOT NULL. `neq` alone would keep the nulls — PostgREST
-    // filters are SQL, and `desk_id <> $1` is NULL for a null desk, which is
-    // not true, so they drop out either way; `.not(is null)` says it out loud
-    // rather than relying on three-valued logic a reader has to reconstruct.
+    // SIBLING ROWS ONLY: this tenant, these cells, not quarantined, and a desk
+    // that is NOT the reader's and NOT NULL.
+    //
+    // `.neq()` alone would in fact drop the nulls — `desk_id <> $1` is UNKNOWN
+    // for a NULL desk and UNKNOWN rows are filtered — so `.not(is null)` is
+    // redundant in SQL and kept deliberately: the rule "unattributed rows are
+    // never siblings" is load-bearing, and it should be visible in the query
+    // rather than inferred from three-valued logic by whoever reads it next.
+    // (An earlier version of this comment claimed `.neq` would KEEP the nulls,
+    // then refuted itself in the same sentence.)
     const { data: rows, error: rowErr } = await db
       .from("evidence")
       .select("market_cell_id, payload, observed_at")
       .eq("tenant_id", input.tenantId)
       .in("market_cell_id", input.cellIds)
+      // Quarantined evidence is evidence we have decided not to believe. Every
+      // other consumer that treats this table as a market signal filters it
+      // (`lib/signals/feeds.ts`), and this one did not — so a sibling desk's
+      // withdrawn number widened, or set, the band another desk was shown.
+      .eq("quarantined", false)
       .not("desk_id", "is", null)
       .neq("desk_id", input.deskId)
       .order("observed_at", { ascending: false })

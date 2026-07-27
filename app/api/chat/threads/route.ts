@@ -114,21 +114,51 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    // desk_id is caller-supplied and chat_threads.desk_id references desks(id)
-    // GLOBALLY, so without this an attacker could attach their thread to another
-    // tenant's desk. RLS on client_profiles happens to stop the digest actually
-    // leaking today, but that is one tenant-less join away from becoming a leak
-    // and there is no DB constraint holding the line — so check it here.
+    // `desk_id` DECIDES WHOSE BOOK THE THREAD READS, so it is checked against
+    // the CALLER's desk, not merely against their tenant.
+    //
+    // The tenant check below came first and stopped the cross-tenant case. It
+    // left the within-firm one — which is the case this column exists for.
+    // `thread.desk_id` is what `runTurn` passes to `loadProfileDigest`, which
+    // renders that desk's Layer-1 material VERBATIM (lanes, cargoes,
+    // active_inquiries with stem quantities and laycans), and to
+    // `loadSiblingSignals`, which grants Layer 2 gated on THAT desk's opt-in.
+    // So a user opening a thread with a colleague's desk id read their book and
+    // inherited their sibling permission. 0027 calls Layer 1 "own desk — fully
+    // open, quotable verbatim, named"; the Chinese wall this product is sold on
+    // sits exactly here.
+    //
+    // The roster is the authority: `users.desk_id`, set by an admin. A user
+    // with no desk on the roster cannot claim one — null is the honest state
+    // and it costs them only the profile digest.
     if (deskId) {
-      const { data: desk, error: deskErr } = await auth.db
-        .from("desks")
-        .select("id")
-        .eq("id", deskId)
+      const actor = await resolveActor(auth.db, auth.tenantId);
+      if (!actor.rosterId) {
+        return NextResponse.json(
+          {
+            error:
+              "desk_id cannot be set on this thread: the acting user is not on this tenant's " +
+              "roster, so there is nothing to check the desk against. Ask an admin to add them, " +
+              "or create the thread without a desk.",
+            reason: actor.reason,
+          },
+          { status: 403 },
+        );
+      }
+      const { data: me, error: meErr } = await auth.db
+        .from("users")
+        .select("desk_id")
+        .eq("id", actor.rosterId)
         .eq("tenant_id", auth.tenantId)
         .maybeSingle();
-      if (deskErr) return NextResponse.json({ error: deskErr.message }, { status: 500 });
-      if (!desk) {
-        return NextResponse.json({ error: "desk_id does not belong to this tenant" }, { status: 403 });
+      if (meErr) return NextResponse.json({ error: meErr.message }, { status: 500 });
+      if (!me || me.desk_id !== deskId) {
+        // Deliberately not "that desk belongs to someone else" — the response
+        // should not confirm which of this firm's desks exist.
+        return NextResponse.json(
+          { error: "desk_id must be the acting user's own desk" },
+          { status: 403 },
+        );
       }
     }
 

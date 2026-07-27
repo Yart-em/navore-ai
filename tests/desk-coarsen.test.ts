@@ -74,11 +74,52 @@ test("bands: IDENTICAL values never emit a point ($33.00–33.00 hands over the 
   assert.ok(s.band_low < 33 && s.band_high > 33);
 });
 
-test("bands: a genuinely spread set keeps its true range (widened only to the 3% rule)", () => {
+test("bands: a spread set is contained, and its EDGES ARE NOT THE DATA", () => {
+  // THIS TEST PINNED A LEAK. It asserted `band_low === 20` and
+  // `band_high === 40` — i.e. that the printed endpoints ARE the lowest and
+  // highest sibling rows, exactly. With `half = max(spreadHalf, 3% of mid)`
+  // that held for every group whose relative spread cleared ~6%, which is the
+  // ordinary case for freight, so two desks' actual numbers were published to
+  // four decimals with `n_rows` saying how many rows lay between them.
+  //
+  // The band must CONTAIN the data and never coincide with it.
   const s = coarsenSiblingRows([row(20), row(40), row(31)], { now: NOW, minRows: 2 })!;
-  assert.ok(s.band_low <= 20 && s.band_high >= 40, "true values stay inside the band");
-  assert.equal(s.band_low, 20);
-  assert.equal(s.band_high, 40);
+  assert.ok(s.band_low < 20, `band_low ${s.band_low} must sit strictly below the lowest row`);
+  assert.ok(s.band_high > 40, `band_high ${s.band_high} must sit strictly above the highest row`);
+
+  // And it must not be INVERTIBLE. Widening alone is not enough: a reader who
+  // knows the formula recovers mid and half from the two edges, and then min
+  // and max exactly. Quantisation is what bounds the precision — so the real
+  // property is that many distinct inputs collapse onto far fewer bands.
+  //
+  // Asserted by scanning rather than by naming one colliding pair, because
+  // which pairs collide depends on where they fall against the grid, and a
+  // test pinned to one pair would pass for a reason unrelated to the guarantee.
+  const bands = new Set<string>();
+  let inputs = 0;
+  for (let lo = 20; lo <= 30; lo += 1) {
+    for (let hi = 35; hi <= 45; hi += 1) {
+      const sig = coarsenSiblingRows([row(lo), row(hi)], { now: NOW, minRows: 2 })!;
+      bands.add(`${sig.band_low}|${sig.band_high}`);
+      inputs++;
+      assert.ok(sig.band_low < lo && sig.band_high > hi, `[${lo},${hi}] must be contained`);
+    }
+  }
+  assert.ok(
+    bands.size * 3 < inputs,
+    `precision must be bounded: ${inputs} distinct inputs printed ${bands.size} distinct bands`,
+  );
+});
+
+test("bands: the across-turns differencing attack does not yield the arriving row", () => {
+  // The band moves as rows arrive. If the edges tracked min/max exactly, a desk
+  // watching two consecutive turns read the new value straight off the edge
+  // that moved — no arithmetic required.
+  const before = coarsenSiblingRows([row(30), row(40)], { now: NOW, minRows: 2 })!;
+  const after = coarsenSiblingRows([row(30), row(40), row(55)], { now: NOW, minRows: 2 })!;
+  assert.notEqual(after.band_high, 55, "the arriving value must not be an edge");
+  assert.ok(after.band_high > 55, "though the band must still contain it");
+  assert.ok(before.band_high < after.band_high, "and the band does widen, honestly");
 });
 
 /* ──────────────── one cell, one unit, one currency ──────────────── */
@@ -169,4 +210,29 @@ test("pure: same inputs, same output; no Date objects leak into the payload", ()
 test("junk values reject the whole signal rather than poisoning the band", () => {
   assert.equal(coarsenSiblingRows([row(33), row(NaN)], { now: NOW, minRows: 2 }), null);
   assert.equal(coarsenSiblingRows([row(33), row(Infinity)], { now: NOW, minRows: 2 }), null);
+});
+
+test("a non-finite min_rows does not REMOVE the hard floor", () => {
+  // `Math.trunc(NaN)` is NaN, `Math.max(2, NaN)` is NaN, and `1 < NaN` is
+  // false — so a non-finite `minRows` did not fall back to the clamp, it
+  // deleted it, and a SINGLE row was published as a ±3% band around its exact
+  // value. The header promises "hard floor at >= 2 rows regardless of the
+  // configured min_rows".
+  //
+  // Asserted HERE, at the unit, and not only through `lib/chat/siblings.ts`.
+  // That caller now passes HARD_MIN_ROWS rather than NaN, so the two fixes
+  // cover each other and neither is observable through the other — removing
+  // this clamp alone left the sibling suite green. Redundancy is the right
+  // design for a confidentiality floor; each layer still has to be pinned at
+  // its own level.
+  for (const bad of [Number.NaN, undefined as unknown as number, "5" as unknown as number]) {
+    assert.equal(
+      coarsenSiblingRows([row(33)], { now: NOW, minRows: bad }), null,
+      `minRows=${String(bad)}: one row is never a signal`,
+    );
+  }
+  // Two rows clear the hard floor even when the configured value is nonsense.
+  assert.ok(coarsenSiblingRows([row(33), row(40)], { now: NOW, minRows: Number.NaN }));
+  // And a finite configured floor above the clamp is still honoured.
+  assert.equal(coarsenSiblingRows([row(33), row(40)], { now: NOW, minRows: 5 }), null);
 });

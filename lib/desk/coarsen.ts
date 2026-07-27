@@ -12,9 +12,11 @@
  *     direction: a desk learning nothing is correct; a desk learning a
  *     sibling's exact position is a leak that cannot be undone. Hard floor at
  *     >= 2 rows regardless of the configured min_rows.
- *   - BANDS, never points. A cluster of near-identical values still widens to
- *     at least ±3% of the midpoint, or "$33.00–33.00" hands over the number
- *     the band exists to hide.
+ *   - BANDS, never points, and THE EDGES ARE NEVER THE DATA. The ±3% floor is
+ *     ADDED to the spread rather than maxed against it, and the result is
+ *     quantised outward to a coarse step — because widening alone is
+ *     invertible, and a max() left the edges exactly equal to min and max for
+ *     any group whose spread cleared the floor.
  *   - ONE cell, ONE unit, ONE currency per signal. Mixing them lets a desk
  *     difference two signals and recover a single row — the classic
  *     aggregation attack. Mixed input is rejected (null).
@@ -98,8 +100,16 @@ export function coarsenSiblingRows(
   rows: readonly SiblingRow[],
   opts: CoarsenOptions,
 ): CoarsenedSignal | null {
-  const floor = Math.max(HARD_MIN_ROWS, Math.trunc(opts.minRows));
-  if (rows.length < floor) return null;
+  // NaN IS NOT A FLOOR. `Math.trunc(NaN)` is NaN, `Math.max(2, NaN)` is NaN, and
+  // `1 < NaN` is false — so a non-finite `minRows` did not fall back to the hard
+  // clamp, it REMOVED the clamp, and a single sibling row was emitted with a
+  // ±3% band around its exact value. The header two screens up promises "hard
+  // floor at >= 2 rows regardless of the configured min_rows"; this is what
+  // makes that true. The caller reaches it by failing to read
+  // `desk_visibility` at all, which is a routine transient.
+  const configured = Number.isFinite(opts.minRows) ? Math.trunc(opts.minRows) : HARD_MIN_ROWS;
+  const floor = Math.max(HARD_MIN_ROWS, configured);
+  if (!Number.isFinite(floor) || rows.length < floor) return null;
 
   // One cell, one unit, one currency — a mixed set would let the reader
   // difference this signal against a neighbour and recover a single row.
@@ -120,13 +130,48 @@ export function coarsenSiblingRows(
     if (Number.isFinite(t) && t > newest) newest = t;
   }
 
+  // THE EDGES MUST NOT BE THE DATA.
+  //
+  // This was `Math.max(spreadHalf, 3% of mid)`, which means that whenever the
+  // group's relative spread exceeded ~6% — the ordinary case for freight over
+  // any real sample — `half` WAS the spread half, so `mid - half === min` and
+  // `mid + half === max` exactly. The two printed endpoints were two sibling
+  // desks' actual numbers to four decimals, and `n_rows: 2` told the reader
+  // there were exactly two of them. "BANDS, never points" held only for the
+  // degenerate tight cluster the tests happened to fixture.
+  //
+  // Two changes, and both are needed:
+  //
+  //  1. The floor is ADDED, not maxed. The band is always strictly wider than
+  //     the data, so no edge can equal a row.
+  //  2. The edges are QUANTISED OUTWARD to a coarse step. Widening alone is an
+  //     invertible transform — a reader who knows this formula recovers
+  //     `mid = (low+high)/2`, `half = (high-low)/2`, and then `min` and `max`
+  //     exactly. Quantisation is what makes the map many-to-one, so many
+  //     different (min, max) pairs print the same band and none can be read
+  //     back out. It also blunts the across-turns differencing attack: watching
+  //     the band move as rows arrive no longer yields the arriving value.
   const mid = (min + max) / 2;
-  let half = Math.max((max - min) / 2, MIN_BAND_REL_HALF_WIDTH * Math.abs(mid));
+  let half = (max - min) / 2 + MIN_BAND_REL_HALF_WIDTH * Math.abs(mid);
   if (half === 0) half = 0.5; // an all-zero cluster still never emits a point
 
+  // HALF A DECADE, derived from the MAGNITUDE and not from the midpoint itself.
+  //
+  // A step proportional to `mid` moves whenever `mid` moves, so two nearby
+  // inputs quantise to two different grids and the result is nearly as
+  // invertible as no quantisation at all — measured: [20,40,31] and [21,39,30]
+  // printed different bands. Snapping the step to the decade makes the grid
+  // STABLE across a range of inputs, which is what actually produces the
+  // many-to-one map: distinct groups inside a decade share a band, so no edge
+  // identifies the rows behind it.
+  //
+  // Coarse on purpose. This is a "not quotable" hint, and the failure to avoid
+  // is precision, not vagueness.
+  const step = mid === 0 ? 0.5 : 10 ** Math.floor(Math.log10(Math.abs(mid))) * 0.5;
+
   // Round OUTWARD so the true values can never fall outside the printed band.
-  const band_low = Math.floor((mid - half) * 1e4) / 1e4;
-  const band_high = Math.ceil((mid + half) * 1e4) / 1e4;
+  const band_low = Math.floor((mid - half) / step) * step;
+  const band_high = Math.ceil((mid + half) / step) * step;
 
   const signal: CoarsenedSignal = {
     market_cell_id: cell,

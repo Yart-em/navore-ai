@@ -123,11 +123,27 @@ test("a thread with no desk gets nothing — there is no reader to grant it to",
 
 test("the gate is consulted BEFORE any sibling row is read", async () => {
   // Ordering, not politeness: a bug downstream must not be able to leak rows
-  // that were never permitted to be fetched. With the gate closed, the
-  // evidence table must not be touched at all.
-  const fake = db(withGate(false));
-  await loadSiblingSignals(fake.db, { tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW });
-  assert.deepEqual(fake.rpcCalls.map((c) => c.name), ["desk_sees_siblings"]);
+  // that were never permitted to be fetched.
+  //
+  // THIS TEST USED TO BE VACUOUS. It asserted over `rpcCalls`, which cannot see
+  // a read at all, so moving the whole evidence query ABOVE the gate check left
+  // the entire suite green. Reads are logged now and the assertion is over the
+  // interleaved call list, which is the only thing that can express "before".
+  const closed = db(withGate(false));
+  await loadSiblingSignals(closed.db, { tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW });
+  assert.deepEqual(
+    closed.reads.map((r) => r.table), [],
+    "a closed gate must not read evidence — or desk_visibility",
+  );
+
+  // And with the gate OPEN, the gate still comes first in the ordering.
+  const open = db(withGate(true));
+  await loadSiblingSignals(open.db, { tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW });
+  const first = open.calls[0];
+  assert.equal(first.kind, "rpc", `first call was a ${first.kind} of ${first.name}`);
+  assert.equal(first.name, "desk_sees_siblings");
+  const evidenceAt = open.calls.findIndex((c) => c.kind === "read" && c.name === "evidence");
+  assert.ok(evidenceAt > 0, "evidence is read, and never first");
 });
 
 // ---------------------------------------------------------------------------
@@ -167,6 +183,67 @@ test("an unattributed row is NOT a sibling row", async () => {
     tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW,
   });
   assert.deepEqual(read.signals, [], "null desk_id contributes nothing to the sibling lane");
+});
+
+test("another tenant's evidence is never a sibling signal", async () => {
+  // There was NO test for this. The filter is correct in production —
+  // `input.tenantId` traces to the verified JWT — but nothing held it, and a
+  // mutation deleting `.eq("tenant_id", …)` passed the whole suite because
+  // every fixture stamped the same tenant.
+  const OTHER = "77777777-7777-4777-8777-777777777777";
+  const foreign = siblingRows(5).map((r) => ({ ...r, tenant_id: OTHER }));
+  const read = await loadSiblingSignals(db(withGate(true, foreign)).db, {
+    tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW,
+  });
+  assert.deepEqual(read.signals, [], "a foreign tenant's rows contribute nothing");
+
+  // Mixed: only ours count, and the count proves which rows were used.
+  const mixed = [...foreign, ...siblingRows(5)];
+  const both = await loadSiblingSignals(db(withGate(true, mixed)).db, {
+    tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW,
+  });
+  assert.equal(both.signals.length, 1);
+  assert.equal(both.signals[0].n_rows, 5, "five of ours, none of theirs");
+});
+
+test("quarantined evidence does not set a band another desk reads", async () => {
+  // Quarantined evidence is evidence we decided not to believe. Every other
+  // consumer of this table as a market signal filters it; this one did not, so
+  // a withdrawn number widened — or set — the band a colleague was shown.
+  const rows = siblingRows(5).map((r) => ({ ...r, quarantined: true }));
+  const read = await loadSiblingSignals(db(withGate(true, rows)).db, {
+    tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW,
+  });
+  assert.deepEqual(read.signals, []);
+});
+
+test("an unreadable row floor withholds rather than guessing", async () => {
+  // `min_rows` fell back to NaN, and NaN did not degrade to the hard clamp — it
+  // REMOVED it, because Math.max(2, NaN) is NaN and `1 < NaN` is false. One
+  // sibling row was then published as a ±3% band around its exact value. The
+  // gate fails closed; this failed open.
+  const fake = fakeSupabase(
+    { evidence: siblingRows(1), desk_visibility: [] },
+    {
+      rpc: { desk_sees_siblings: () => true },
+      errors: { desk_visibility: { message: "transient" } },
+    },
+  );
+  const read = await loadSiblingSignals(fake.db, {
+    tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW,
+  });
+  assert.deepEqual(read.signals, [], "no floor means no signal, not no floor");
+  assert.match(read.reason!, /floor could not be read/);
+});
+
+test("a single sibling row is never published, whatever min_rows says", async () => {
+  for (const minRows of [1, 0, -3, Number.NaN]) {
+    const read = await loadSiblingSignals(
+      db(withGate(true, siblingRows(1), minRows as number)).db,
+      { tenantId: TENANT, deskId: MY_DESK, cellIds: [7], now: NOW },
+    );
+    assert.deepEqual(read.signals, [], `min_rows=${minRows}: the hard clamp holds`);
+  }
 });
 
 test("the reader's OWN rows are not fed back as a firm signal", async () => {
@@ -374,4 +451,55 @@ test("runTurn consults the gate for every turn on an attributed thread", async (
   for (const forbidden of ["Acme", "OCEAN STAR", "9123456"]) {
     assert.equal(result.context.prompt.includes(forbidden), false, `${forbidden} reached the window`);
   }
+});
+
+test("an elided sibling signal names neither its cell nor a way to retrieve it", () => {
+  // The generic elision marker prints the unit id and promises "retrievable by
+  // id". The sibling unit id encodes `cell_unit_currency`, so the marker stated
+  // that a colleague holds a position in cell N — beneath the row floor, with
+  // no band and no count, which is the partial hint the floor withholds whole
+  // groups to prevent. And the promise is false and must stay false: the only
+  // thing behind a coarsened signal is the raw rows.
+  //
+  // The carefully-worded `ref` form is NOT what the assembler prints for a
+  // dropped unit — `elisionMarker` is, and it had never heard of this layer.
+  const sig = (cell: number) => ({
+    market_cell_id: cell, band_low: 30, band_high: 40, unit: "mt", currency: "usd",
+    n_rows: 5, recency: "this week" as const, label: SIBLING_SIGNAL_LABEL,
+  });
+  const ctx = assembleContext({
+    system: SYSTEM_LAYER, profile: "", state: [], outcomes: [], turns: [],
+    current: renderCurrentUnits("what's the market?", [], "m1"),
+    siblings: renderSiblingUnits([1, 2, 3, 4, 5, 6].map(sig)),
+    budgetTokens: 830,
+  });
+
+  const markers = ctx.elisions.map((e) => e.marker).join(" | ");
+  assert.ok(ctx.elisions.length > 0, "the budget must actually be forcing drops");
+  assert.equal(/cell \d/.test(markers), false, `a marker named a cell: ${markers}`);
+  assert.equal(/sibling_\d/.test(markers), false, `a marker leaked a unit id: ${markers}`);
+  assert.equal(
+    /retrievable by id|retrieve by id|full artifact by id/.test(markers), false,
+    "and it must not promise a retrieval that cannot exist",
+  );
+
+  // The COUNT is still stated — a bound that hides how much it hid is the
+  // silent truncation the tail exists to prevent.
+  assert.match(ctx.prompt, /\d+ de-identified firm-wide signal\(s\) omitted/);
+
+  // Other layers keep their ids: this is a per-layer property, not a global
+  // weakening of the "completeness by retrievability" contract.
+  const ordinary = assembleContext({
+    system: SYSTEM_LAYER, profile: "", state: [], outcomes: [],
+    turns: Array.from({ length: 40 }, (_, i) => ({
+      id: `t${i}`, kind: "turn", weight: 10 - i, seq: i,
+      forms: { full: `USER: ${"x".repeat(400)}`, ref: `[turn t${i} omitted]` },
+    })),
+    current: renderCurrentUnits("q", [], "m1"),
+    budgetTokens: 1_400,
+  });
+  assert.match(
+    ordinary.elisions.map((e) => e.marker).join(" "), /t\d+/,
+    "an ordinary layer still names what it dropped",
+  );
 });

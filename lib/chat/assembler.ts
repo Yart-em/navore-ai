@@ -48,6 +48,14 @@ export interface LayerSpec {
    * we compress volume, never obligations.
    */
   neverDrop?: boolean;
+  /**
+   * The layer's elisions must not name what they hid, nor offer it by id.
+   *
+   * For an ordinary layer the marker's id IS the recovery path — F14's
+   * "completeness by retrievability". For a confidentiality layer it is the
+   * opposite: the id is a disclosure and the retrieval must not exist.
+   */
+  opaqueElisions?: boolean;
 }
 
 /**
@@ -112,7 +120,7 @@ export const LAYERS: Record<string, LayerSpec> = {
    * Emitted between the outcomes and the turns: it is aggregate context like an
    * artifact, and putting it after the current turn would read as an answer.
    */
-  siblings: { name: "siblings", priority: 7, emit: 4.5, cap: 250 },
+  siblings: { name: "siblings", priority: 7, emit: 4.5, cap: 250, opaqueElisions: true },
 };
 
 /**
@@ -274,6 +282,24 @@ const MARKER_RESERVE = 48;
 
 function buildTail(layer: LayerSpec, dropped: Elision[], cap = Infinity): string {
   if (dropped.length === 0) return "";
+
+  // A LAYER MAY BE OPAQUE, and then the tail counts without naming.
+  //
+  // The generic tail lists ids and promises "retrievable by id". For the
+  // sibling layer the id encodes the market cell, so the tail disclosed which
+  // cells a colleague is working — beneath the row floor, with no band — and
+  // promised a retrieval that must never exist, because the only thing behind
+  // a coarsened signal is the raw rows. The COUNT is still stated: a bound that
+  // hides how much it hid is the silent truncation this function exists to
+  // prevent.
+  if (layer.opaqueElisions) {
+    const text = `[${dropped.length} de-identified firm-wide signal(s) omitted for budget — ` +
+      `not retrievable, not quotable]`;
+    return estimateUnitTokens(text) <= cap
+      ? text
+      : `[${dropped.length} firm-wide signal(s) omitted]`;
+  }
+
   if (dropped.length === 1) {
     // Cap-checked like the multi-drop form. This early return skipped the
     // bound entirely, so a layer squeezed to a zero cap still emitted its

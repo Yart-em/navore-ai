@@ -261,16 +261,58 @@ test("unattributed rows are never folded into a desk's own picture", async () =>
   assert.ok((b.watched_ports as string[]).includes("BRSSZ"));
 });
 
-test("vocabulary and side_profile stay tenant-grain, and the row says so", async () => {
+test("every field is at the row's own grain, or is NAMED as an exception", async () => {
   // `corrections` carries no desk_id at all (0001 has only `created_by`), and
   // negotiations are counted rather than attributed. A per-desk row that
   // silently implied otherwise would be provenance that is written down and
   // wrong — the failure this file's own window_days comment names.
+  //
+  // `counts` was the twin this missed: two of its four members switched to desk
+  // grain and two did not, so a `grain: "desk"` row reported the whole tenant's
+  // fixtures as its own. `fixtures` carries `desk_id` since 0032 and was simply
+  // not attributed.
   const rows = Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC"));
-  const fake = fakeSupabase(twoDesks(rows));
+  const tables = twoDesks(rows);
+  tables.fixtures = [
+    { imo: "9000001", desk_id: DESK, fixed_on: "2026-06-01", disputed: false },
+    { imo: "9000002", desk_id: DESK_B, fixed_on: "2026-06-02", disputed: false },
+    { imo: "9000003", desk_id: null, fixed_on: "2026-06-03", disputed: false },
+  ];
+  const fake = fakeSupabase(tables);
   await runClientProfileDerivation(fake.db);
 
   const d = profileFor(fake, DESK).derivation as Record<string, unknown>;
   assert.equal(d.grain, "desk");
-  assert.deepEqual(d.tenant_grain_fields, ["vocabulary", "side_profile"]);
+  assert.deepEqual(
+    d.tenant_grain_fields, ["vocabulary", "side_profile", "counts.corrections"],
+    "the exceptions are enumerated, not implied",
+  );
+  const counts = d.counts as Record<string, number>;
+  assert.equal(counts.orders, 5);
+  assert.equal(
+    counts.fixtures, 1,
+    "a desk-grain row counts ITS OWN fixtures — not the tenant's three",
+  );
+
+  // The tenant-grain row still counts the tenant's.
+  const tenantRow = profileFor(fake, DESK_B).derivation as Record<string, unknown>;
+  assert.equal(tenantRow.grain, "tenant");
+  assert.equal((tenantRow.counts as Record<string, number>).fixtures, 3);
+});
+
+test("the RUN's grain is the weaker of what it actually wrote", async () => {
+  // `stats.grain` was initialised "tenant" and never assigned, so the run
+  // summary asserted tenant grain while every desk in it got desk grain — the
+  // same stale-label defect this change fixes one level down.
+  const both = Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC"))
+    .concat(Array.from({ length: 5 }, (_, i) => order(`b${i}`, DESK_B, "BRSSZ", "CNSHA")));
+  const allDesk = await runClientProfileDerivation(fakeSupabase(twoDesks(both)).db);
+  assert.equal(allDesk.desks_own_grain, 2);
+  assert.equal(allDesk.grain, "desk", "every profile written was desk-grained");
+
+  const mixed = Array.from({ length: 5 }, (_, i) => order(`a${i}`, DESK, "EGALY", "USNYC"))
+    .concat([order("b0", DESK_B, "BRSSZ", "CNSHA")]);
+  const partly = await runClientProfileDerivation(fakeSupabase(twoDesks(mixed)).db);
+  assert.equal(partly.desks_own_grain, 1);
+  assert.equal(partly.grain, "tenant", "one fallback makes the run mixed, so it claims the weaker");
 });

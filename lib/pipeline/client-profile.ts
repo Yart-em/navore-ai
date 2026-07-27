@@ -306,7 +306,7 @@ export async function runClientProfileDerivation(
 
     const { data: fixtures, error: fixErr } = await db
       .from("fixtures")
-      .select("imo, fixed_on, disputed")
+      .select("imo, desk_id, fixed_on, disputed")
       .eq("tenant_id", tenantId)
       .gte("fixed_on", sinceDate);
     if (fixErr) stats.warnings.push(`fixtures ${tenantId}: ${fixErr.message}`);
@@ -548,6 +548,7 @@ export async function runClientProfileDerivation(
       // SEES, here it would widen what a desk IS.
       const myOrders = (orders ?? []).filter((o) => o.desk_id === deskId);
       const myEstimates = (estimates ?? []).filter((e) => e.desk_id === deskId);
+      const myFixtures = (fixtures ?? []).filter((f) => f.desk_id === deskId);
       const attributed = myOrders.length + myEstimates.length;
       const perDesk = attributed >= MIN_DESK_ROWS;
       const view = perDesk ? picture(myOrders, myEstimates) : tenantPicture;
@@ -571,14 +572,23 @@ export async function runClientProfileDerivation(
         // headline grain. `corrections` carries no desk_id at all (0001 has only
         // `created_by`), and negotiations are counted, not attributed.
         not_derived: ["alert_prefs", "fixtures->lanes"],
-        tenant_grain_fields: ["vocabulary", "side_profile"],
+        tenant_grain_fields: ["vocabulary", "side_profile", "counts.corrections"],
         side_profile_floor_n: SIDE_MIN_N,
         deriver_version: DERIVER_VERSION,
         truncated,
+        // EVERY MEMBER AT THE ROW'S OWN GRAIN, or named as an exception.
+        //
+        // `counts` was a mixed-grain object with no marker: `orders` and
+        // `estimates` switched to desk grain and `fixtures`/`corrections` did
+        // not, so a `grain: "desk"` row reported the whole tenant's fixtures as
+        // its own. `fixtures` carries `desk_id` since 0032 and simply was not
+        // attributed — the same defect this commit fixed one field over.
+        // `corrections` genuinely cannot be attributed, so it is named in
+        // `tenant_grain_fields` rather than left to be inferred.
         counts: {
           orders: perDesk ? myOrders.length : (orders ?? []).length,
           estimates: perDesk ? myEstimates.length : (estimates ?? []).length,
-          fixtures: (fixtures ?? []).filter((f) => !f.disputed).length,
+          fixtures: (perDesk ? myFixtures : (fixtures ?? [])).filter((f) => !f.disputed).length,
           corrections: (corrections ?? []).length,
         },
         derived_at: new Date().toISOString(),
@@ -609,6 +619,16 @@ export async function runClientProfileDerivation(
       }
       stats.desks_written++;
       if (perDesk) stats.desks_own_grain++;
+      // The RUN's grain is the weaker of what it actually wrote. It was
+      // initialised "tenant" and never assigned — the run summary asserted
+      // tenant grain while every desk in it got desk grain, which is the exact
+      // defect this change fixes one level down. "desk" only once every written
+      // profile is desk-grained; one fallback makes the run mixed.
+      stats.grain = stats.desks_own_grain === stats.desks_written ? "desk" : "tenant";
+      // PER DESK, not per tenant — these moved inside this loop when the
+      // picture became per-desk, and their meaning changed with it. Named here
+      // because a counter that silently changes what it counts is how a metric
+      // stops being comparable across deploys. No consumer reads either today.
       stats.lanes_total += view.lanes.length;
       stats.cells_watched += view.watchedCells.length;
     }
