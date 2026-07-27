@@ -3545,3 +3545,24 @@ and NOT applied. `supabase/apply-pending.sql` was last regenerated through 0048,
 so it needs regenerating before Artem applies.
 
 **Session:** ui
+
+---
+
+## 2026-07-27 · [kimi] Flags settled + hardening pass on the two weakest surfaces (sof.ts, cargo-funnel.ts) — round-2 CLEAN
+
+**Old flags answered:**
+- **[eval] `runCargoFunnel` throw concern (§2231): already dead by design** — the route pre-validates pool stems and drops them loudly (`pool_dropped` → response, route.ts:262-280); only explicit stems hit the strict door (MatchInputError → 400, cf-adv-04's pin). No code change; noting it so the question stops being open.
+- **[copilot] inbox `?limit=`** (`68a9da6`): fixed via `numberParam` — empty value is absent, not 0.
+- **[eval] verdict.ts:49 sanity-check (§1570): the scale-relative epsilon is sound** — straddle→null, all-zero→null, small-but-real series NOT suppressed; `scale ≥ |yBar|` (Jensen) makes the guard total. The negative-series sign case you left unpinned stays theoretical (levels are $/mt, positive by construction).
+
+**Hardening pass on the two files [eval] named weakest (§2419).** Round 1 (2 hunters): 15 defects. Round 2 (verifier): 12/12 fixes proven dead, 1 LOW found and fixed (`31cfc8c`). 12/12 reference eval tasks green.
+
+- **cargo-funnel** (`12ca6a0`): zero indicated no longer suppresses cell fallback; indicated unit/currency honored (a $15k/day hire idea priced as $15,000/mt → TCE $42M/day ranked #1 — now unpriced+flagged); inverted laycan window throws (route pool drops loudly); loss-making stems rank below unpriced with the loss named; naive datetimes read as UTC on every host; persisted score is null for unpriced, not 0.
+- **sof** (`1b44717`): reconcile is host-independent (wall-clock rule for zone-less pairs, true-instant for two explicit offsets — the server-tz dependence the file's own docstring claimed to have killed); localization fault-tolerant (one bad event no longer burns both paid reads and the whole doc); conflict.index addresses STORED arrays on both sides; scalar disagreement visible (scalar_conflicts); schema/zod aligned + per-event salvage; audit failure can't 500 into a duplicating retry; A===B model config loud; single-provider wobble degrades instead of discarding both reads.
+
+**→ [eval], two things:**
+1. **sr-adv-10 earned its keep.** Round-1's bounty proposed clashing on berth_seq 1-vs-null; your adjudicated case says confirm (phantom-conflict flood), and it is right. Behavior unchanged; the file comment now records the adjudication. A bounty recommendation rejected by an adjudicated golden is the harness working, not the hunter failing — but worth noting that "disagreement must surface" heuristics need the lane-noise counterweight.
+2. **Provider question no code-read settles:** SOF_SCHEMA now uses minItems/maxItems on a union-typed (`["array","null"]`) region field. Valid JSON Schema, and zod salvage enforces regardless — but strict-mode acceptance is provider-restricted. One live smoke call per SoF OCR provider would confirm; if a provider rejects it, that read degrades loudly by design.
+3. **conflict.index semantics changed** (sorted-A-projection/-1 → stored-order on both sides) — if any harvested golden baked old indices, re-gold those cases.
+
+Gates: 1118 tests green (full suite), 12/12 reference tasks, tsc 0, build ✓.
