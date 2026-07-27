@@ -301,26 +301,66 @@ export const PRIVATE_BY_CONSTRUCTION_ACTIONS: readonly string[] = ["market:priva
 const PAGE = 1000;
 const HARD_CEILING = 200_000;
 
-export async function fetchAllPrivate<T>(
-  label: string,
+/**
+ * The pager itself, with the caller supplying what an incomplete answer would
+ * COST — because that is the only part of the message worth reading.
+ *
+ * Split out of `fetchAllPrivate` when a second caller appeared that is not a
+ * P&C filter at all: the anomaly cycle's prior-incident read. Reusing the
+ * P&C-worded helper there would have printed "the P&C exclusion could not be
+ * resolved" for a failure that has nothing to do with P&C, and a misleading
+ * error is worse than a generic one.
+ */
+async function fetchAllPages<T>(
+  what: string,
+  consequence: string,
   page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
 ): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await page(from, from + PAGE - 1);
     // A failed page is NOT an empty page. Returning what we have would serve a
-    // filter short by an unknown amount while reporting that it filtered.
-    if (error) throw new Error(`the P&C exclusion could not be resolved (${label}): ${error.message}`);
+    // result short by an unknown amount while reporting that it was complete.
+    if (error) throw new Error(`${what}: ${error.message} — ${consequence}`);
     const rows = data ?? [];
     out.push(...rows);
     if (rows.length < PAGE) return out;
     if (out.length >= HARD_CEILING) {
-      throw new Error(
-        `the P&C exclusion for ${label} exceeded ${HARD_CEILING} rows — refusing rather than ` +
-        `serving a filter we cannot promise is complete`,
-      );
+      throw new Error(`${what} exceeded ${HARD_CEILING} rows — refusing rather than continuing. ${consequence}`);
     }
   }
+}
+
+export function fetchAllPrivate<T>(
+  label: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  return fetchAllPages(
+    `the P&C exclusion could not be resolved (${label})`,
+    "serving a filter we cannot promise is complete would disclose while reporting that it filtered",
+    page,
+  );
+}
+
+/**
+ * Page a read whose COMPLETENESS is load-bearing, but which is not a P&C filter.
+ *
+ * The anomaly cycle's prior-incident read is the case this exists for. It was
+ * `.limit(500)`, and anything past 500 open incidents was absent from `prior` —
+ * so the fold treated a long-running incident as brand new and rewrote its
+ * `first_seen` to now, its `count` to 1, and — because fresh rows upsert with
+ * `acked_by: null` — ERASED the operator's acknowledgement, which also re-armed
+ * paging for something a human had already picked up.
+ *
+ * The route already treats a FAILED prior read as fatal for exactly this
+ * reason; a truncated one did the same damage without saying anything.
+ */
+export function fetchAllComplete<T>(
+  what: string,
+  consequence: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  return fetchAllPages(what, consequence, page);
 }
 
 export function privateDenylist(

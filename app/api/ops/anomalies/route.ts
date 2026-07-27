@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { authenticateOperator, fetchAllPrivate, logOpsView, privateDenylist } from "@/lib/ops/auth";
+import { authenticateOperator, fetchAllComplete, fetchAllPrivate, logOpsView, privateDenylist } from "@/lib/ops/auth";
 import { appendAuditLog } from "@/lib/audit";
 import { numberParam } from "@/lib/http-query";
 import {
@@ -791,10 +791,19 @@ export async function GET(req: NextRequest) {
     // `first_seen` to now and every `count` to 1, which silently erases "how
     // long has this been true" for every live incident — the one question the
     // table exists to answer.
-    const { data: priorRows, error: priorErr } = await db
-      .from("ops_incidents").select(INCIDENT_COLUMNS).is("resolved_at", null).limit(INCIDENTS_MAX);
-    if (priorErr) throw new Error(`open incidents: ${priorErr.message}`);
-    const priorAll = (priorRows ?? []) as unknown as IncidentRow[];
+    // PAGED, not capped. `.limit(INCIDENTS_MAX)` made the paragraph above true
+    // only up to 500 open incidents: past that the fold saw a live incident as
+    // brand new, reset its `first_seen` and `count`, and — because fresh rows
+    // upsert with `acked_by: null` — threw away an operator's ack and re-armed
+    // paging for something a human had already picked up. A failed read was
+    // fatal here for precisely this reason; a truncated one was silent.
+    const priorAll = await fetchAllComplete<unknown>(
+      "open incidents could not be read",
+      "folding against a partial prior resets first_seen and count and discards operator acks",
+      (from, to) => db
+        .from("ops_incidents").select(INCIDENT_COLUMNS).is("resolved_at", null)
+        .order("incident_key").range(from, to) as unknown as PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+    ) as unknown as IncidentRow[];
     const prior = priorAll.map(toIncident).filter((x): x is OpsIncident => x !== null);
     const priorKeys = new Set(prior.map((i) => i.incidentKey));
 

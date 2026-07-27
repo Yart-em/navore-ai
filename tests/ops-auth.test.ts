@@ -11,6 +11,7 @@ import {
   PRIVATE_LINK_KEYS,
   PRIVATE_BY_CONSTRUCTION_ACTIONS,
   OPS_VIEW_ACTION,
+  fetchAllPrivate,
 } from "../lib/ops/auth";
 
 /**
@@ -433,7 +434,6 @@ test("a failed exclusion query refuses the read instead of serving an unfiltered
   );
   const auth = readFileSync(join(ROOT, "lib/ops/auth.ts"), "utf8");
   assert.match(auth, /the P&C exclusion could not be resolved/, "the refusal message is gone");
-  assert.match(auth, /throw new Error\(`the P&C exclusion could not be resolved/);
 });
 
 test("NO ops route caps a P&C exclusion query — across every route, not just this one", () => {
@@ -531,4 +531,43 @@ test("the ops view reads tool_call->>tenant_id, because the tenant_id COLUMN is 
   assert.match(audit, /\.insert\(\{ actor, tool_call: toolCall \}\)/);
   assert.doesNotMatch(audit, /tenant_id/, "if appendAuditLog starts writing tenant_id, prefer the column here");
   assert.match(opsRouteSrc(), /\.eq\("tool_call->>tenant_id", tenantFilter\)/);
+});
+
+test("fetchAllPrivate REFUSES on a failed page rather than returning a short list", async () => {
+  /*
+   * Asserted by CALLING it, not by grepping for a `throw`.
+   *
+   * The source-text version pinned `throw new Error(\`the P&C exclusion…` and
+   * went red the moment the throw moved into a shared pager — while the
+   * behaviour it cared about was completely unchanged. A behavioural test
+   * cannot be fooled by a refactor, and cannot be satisfied by a comment.
+   */
+  const short = [{ id: "a" }];
+  // A page that errors must reject, NOT resolve with the rows collected so far.
+  await assert.rejects(
+    () => fetchAllPrivate<{ id: string }>("t", (from) =>
+      Promise.resolve(from === 0
+        ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `r${i}` })), error: null }
+        : { data: null, error: { message: "connection reset" } })),
+    /the P&C exclusion could not be resolved \(t\).*connection reset/s,
+    "a failed page must refuse — returning the first page would serve a filter short by an unknown amount",
+  );
+
+  // A short page ends the walk and returns everything collected.
+  const all = await fetchAllPrivate<{ id: string }>("t", (from) =>
+    Promise.resolve(from === 0 ? { data: short, error: null } : { data: [], error: null }));
+  assert.deepEqual(all, short);
+
+  // A full page is followed by another request — the bug that started all of
+  // this was a single request treated as the whole table.
+  let calls = 0;
+  const paged = await fetchAllPrivate<{ id: string }>("t", (from) => {
+    calls++;
+    return Promise.resolve(from === 0
+      ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `r${i}` })), error: null }
+      : { data: [{ id: "last" }], error: null });
+  });
+  assert.equal(calls, 2, "a saturated page must be followed by the next one");
+  assert.equal(paged.length, 1001);
+  assert.equal(paged[1000].id, "last", "rows past the first page must survive");
 });

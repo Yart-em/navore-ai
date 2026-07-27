@@ -481,3 +481,32 @@ test("a P&C-flagged NEGOTIATION excludes its rounds from the embargo count", () 
   );
   assert.match(block, /throw new Error\(`P&C round resolution/, "a failed resolution must abort, not degrade");
 });
+
+test("the prior-incident read is paged, so a long-lived incident keeps its history and its ack", () => {
+  /*
+   * `.limit(INCIDENTS_MAX)` made the route's own reasoning true only up to 500
+   * open incidents. Past that, a live incident was absent from `prior`, so the
+   * fold treated it as brand new: `first_seen` reset to now, `count` reset to
+   * 1, and — because fresh rows upsert with `acked_by: null` — the operator's
+   * acknowledgement was DISCARDED, which also re-armed paging for something a
+   * human had already picked up.
+   *
+   * The route already aborts the whole cycle when this read FAILS, for exactly
+   * the reason stated in its comment. A truncated read did the same damage and
+   * said nothing, which is the worse of the two.
+   */
+  const src = routeSrc();
+  const block = src.slice(src.indexOf("Prior OPEN incidents"), src.indexOf("const priorKeys"));
+  assert.ok(block.length > 100, "could not locate the prior-incident read");
+  assert.match(block, /fetchAllComplete</, "the prior read must page to exhaustion");
+  // Comments stripped: the first version of this matched the comment that
+  // EXPLAINS the rule (`.limit(INCIDENTS_MAX)` appears there by name), which is
+  // the same false red the SignIn focus-ring test hit. A test that fails on its
+  // own documentation is one somebody deletes.
+  const code = block.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.ok(!/\.limit\(/.test(code), "a capped prior read silently resets first_seen, count and acks");
+  // `.order()` is mandatory with `.range()`: without it the window is
+  // unspecified and a concurrent insert can skip a row — here, a skipped row
+  // is an incident whose history is wiped.
+  assert.match(block, /\.order\("incident_key"\)/, "range() without order() can skip rows");
+});

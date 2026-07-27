@@ -193,6 +193,7 @@ export async function GET(req: NextRequest) {
     // Silence and failure are different and only one of them is news.
     if (error) throw new Error(`audit_log read: ${error.message}`);
     const rows = (data ?? []) as AuditRow[];
+    const saturated = rows.length >= scan;
 
     const kept: (OpsAuditEntry & { tenant_id: string | null })[] = [];
     let matched = 0;
@@ -236,15 +237,36 @@ export async function GET(req: NextRequest) {
        * their payload, i.e. how many a tenant filter drops for want of
        * attribution rather than for want of activity.
        */
-      attribution: {
+      /*
+       * ⚠️ WITHHELD ON A SATURATED READ, and this is not caution — it closes an
+       * exact arithmetic channel.
+       *
+       * The comment above refuses a pre-exclusion total because
+       * `scanned − matched` counts the withheld entries exactly. But when the
+       * scan SATURATES, `rows.length` IS `scan` by definition, and `scan` is
+       * published in the envelope — so `scan − matched` reconstructs precisely
+       * the number the refusal was protecting, from two fields we volunteered.
+       *
+       * Nor is it enough to drop `matched` alone: `with_tenant + without_tenant`
+       * sums back to it. The whole object goes, or none of it does.
+       *
+       * Unsaturated, there is no channel: `rows.length` is some unknown value
+       * below `scan`, so the difference is not computable.
+       */
+      attribution: saturated ? null : {
         matched,
         shown: kept.length,
         with_tenant: withTenant,
         without_tenant: matched - withTenant,
         with_actor: withActor,
       },
-      truncated: rows.length >= scan,
-      ...envelope({ scan, limit, saturated: rows.length >= scan, tenantFiltered: tenantFilter !== null }),
+      attribution_withheld: saturated
+        ? "This read hit the scan ceiling, so attribution coverage is withheld: with the ceiling known, " +
+          "subtracting a post-exclusion total from it would count the entries a desk marked private, exactly. " +
+          "Narrow the window or the filter for a read that reports coverage."
+        : null,
+      truncated: saturated,
+      ...envelope({ scan, limit, saturated, tenantFiltered: tenantFilter !== null }),
     });
   } catch (e) {
     // Upstream text never reaches the caller — constraint and table names ride

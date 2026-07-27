@@ -407,7 +407,7 @@ test("every query is bounded, and the bound is a named constant", () => {
     // believes is complete.
     assert.match(src, /truncated|TRUNCATED|too narrow|window/, `${name} never mentions truncation`);
   }
-  assert.match(activitySrc(), /truncated: rows\.length >= scan/);
+  assert.match(activitySrc(), /const saturated = rows\.length >= scan;[\s\S]*truncated: saturated,/);
 });
 
 test("the envelope is unconditional — the empty response carries the same caveats", () => {
@@ -417,4 +417,25 @@ test("the envelope is unconditional — the empty response carries the same cave
   // platform".
   assert.match(src, /count: 0,[\s\S]{0,200}\.\.\.envelope\(/);
   assert.equal((src.match(/\.\.\.envelope\(/g) ?? []).length, 2, "both exits must carry the envelope");
+});
+
+test("attribution coverage is withheld on a saturated read", () => {
+  /*
+   * The route already refuses a pre-exclusion total, because
+   * `scanned − matched` counts the withheld entries exactly. Saturation handed
+   * that number back anyway: when the scan saturates, `rows.length` IS `scan`
+   * by definition, and `scan` is published in the envelope — so `scan − matched`
+   * reconstructs precisely what the refusal protected, from two fields the
+   * route volunteered.
+   *
+   * Dropping `matched` alone is not enough: `with_tenant + without_tenant` sums
+   * back to it. The whole object goes, or none of it does.
+   */
+  const src = activitySrc();
+  assert.match(src, /attribution: saturated \? null :/,
+    "the entire attribution object must be withheld when the scan saturates — a partial withhold is reconstructible");
+  assert.match(src, /attribution_withheld/, "the operator must be told why coverage is missing, not just shown a null");
+  // And the reason must still hold: if `scan` ever stops being published, this
+  // withholding can be revisited rather than kept as folklore.
+  assert.match(src, /scan,/, "the envelope publishes `scan`, which is what makes the subtraction possible");
 });
