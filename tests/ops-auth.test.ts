@@ -549,7 +549,7 @@ test("fetchAllPrivate REFUSES on a failed page rather than returning a short lis
       Promise.resolve(from === 0
         ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `r${i}` })), error: null }
         : { data: null, error: { message: "connection reset" } })),
-    /the P&C exclusion could not be resolved \(t\).*connection reset/s,
+    /the P&C exclusion could not be resolved \(t\)[\s\S]*connection reset/,
     "a failed page must refuse — returning the first page would serve a filter short by an unknown amount",
   );
 
@@ -570,4 +570,46 @@ test("fetchAllPrivate REFUSES on a failed page rather than returning a short lis
   assert.equal(calls, 2, "a saturated page must be followed by the next one");
   assert.equal(paged.length, 1001);
   assert.equal(paged[1000].id, "last", "rows past the first page must survive");
+});
+
+test("NO ops route guards a .limit() with a threshold the database can never reach", () => {
+  /*
+   * THE GENERAL FORM, after six instances.
+   *
+   * The pattern is always the same and always looks careful: a `.limit(N)` with
+   * a `length >= N` refusal behind it and a comment explaining why truncation
+   * would be dangerous. PostgREST caps the response at `db-max-rows` (1 000)
+   * FIRST, so whenever N > 1 000 the comparison is against a number the
+   * response can never reach — the refusal is dead code and the route reports
+   * success on truncated data.
+   *
+   * The earlier version of this rule covered only P&C exclusion queries. The
+   * sixth instance was the rate detectors' message scan, which is not a P&C
+   * query at all: `.limit(20_000)` ordered `received_at DESC`, so it returned
+   * the newest 1 000 messages — concentrated in the 6h spike window, starving
+   * the 72h baseline and manufacturing the spikes its own comment warned about.
+   * Scoping the rule to one kind of query is how the next one survives.
+   */
+  const POSTGREST_MAX_ROWS = 1_000;
+  const offenders: string[] = [];
+  for (const file of walk(join(ROOT, "app/api/ops")).filter((f) => f.endsWith("route.ts"))) {
+    const src = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    const name = file.slice(ROOT.length + 1);
+    // Every `.limit(X)` where X resolves to a number above the ceiling AND the
+    // file compares a length against the same symbol.
+    for (const m of src.matchAll(/\.limit\(([A-Z_][A-Z_0-9]*|\d[\d_]*)\)/g)) {
+      const token = m[1];
+      const literal = /^\d/.test(token)
+        ? Number(token.replace(/_/g, ""))
+        : Number((src.match(new RegExp(`const ${token} = ([\\d_]+)`)) ?? [])[1]?.replace(/_/g, "") ?? NaN);
+      if (!Number.isFinite(literal) || literal <= POSTGREST_MAX_ROWS) continue;
+      if (new RegExp(`length >= ${token}`).test(src)) {
+        offenders.push(
+          `${name}: .limit(${token} = ${literal}) guarded by \`length >= ${token}\` — PostgREST truncates at ` +
+          `${POSTGREST_MAX_ROWS}, so that guard can never fire and the route reports success on partial data`,
+        );
+      }
+    }
+  }
+  assert.deepEqual(offenders, [], offenders.join("\n  "));
 });

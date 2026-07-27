@@ -315,6 +315,14 @@ async function fetchAllPages<T>(
   what: string,
   consequence: string,
   page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  /**
+   * An optional caller ceiling that is REACHABLE, unlike the `.limit(N)` this
+   * replaces. A `.limit(20_000)` with a `length >= 20_000` guard behind it can
+   * never fire, because PostgREST truncates at `db-max-rows` (1 000) first —
+   * the guard compares against a number the response can never reach. Checked
+   * here per page, so crossing it throws on the page that crosses it.
+   */
+  maxRows?: number,
 ): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += PAGE) {
@@ -324,6 +332,9 @@ async function fetchAllPages<T>(
     if (error) throw new Error(`${what}: ${error.message} — ${consequence}`);
     const rows = data ?? [];
     out.push(...rows);
+    if (typeof maxRows === "number" && out.length >= maxRows) {
+      throw new Error(`${what} exceeded ${maxRows} rows — ${consequence}`);
+    }
     if (rows.length < PAGE) return out;
     if (out.length >= HARD_CEILING) {
       throw new Error(`${what} exceeded ${HARD_CEILING} rows — refusing rather than continuing. ${consequence}`);
@@ -355,12 +366,40 @@ export function fetchAllPrivate<T>(
  * The route already treats a FAILED prior read as fatal for exactly this
  * reason; a truncated one did the same damage without saying anything.
  */
+/**
+ * Page up to a ceiling and SAY whether it was hit — for the one caller that is
+ * allowed to report a partial answer, provided it admits to being partial.
+ *
+ * Distinct from `fetchAllComplete`, which throws: the release-lag panel reports
+ * `overdue_rows` as a FLOOR with a caveat attached, so refusing outright would
+ * turn "at least 2 000 rows are overdue" into no number at all — and skipping
+ * the table would report ZERO overdue, which understates a contractual breach
+ * far worse than an admitted floor does.
+ */
+export async function fetchUpTo<T>(
+  what: string,
+  consequence: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  maxRows: number,
+): Promise<{ rows: T[]; truncated: boolean }> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    if (error) throw new Error(`${what}: ${error.message} — ${consequence}`);
+    const rows = data ?? [];
+    out.push(...rows);
+    if (out.length >= maxRows) return { rows: out.slice(0, maxRows), truncated: true };
+    if (rows.length < PAGE) return { rows: out, truncated: false };
+  }
+}
+
 export function fetchAllComplete<T>(
   what: string,
   consequence: string,
   page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  maxRows?: number,
 ): Promise<T[]> {
-  return fetchAllPages(what, consequence, page);
+  return fetchAllPages(what, consequence, page, maxRows);
 }
 
 export function privateDenylist(

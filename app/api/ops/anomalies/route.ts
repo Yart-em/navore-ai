@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { authenticateOperator, fetchAllComplete, fetchAllPrivate, logOpsView, privateDenylist } from "@/lib/ops/auth";
+import { authenticateOperator, fetchAllComplete, fetchAllPrivate, fetchUpTo, logOpsView, privateDenylist } from "@/lib/ops/auth";
 import { appendAuditLog } from "@/lib/audit";
 import { numberParam } from "@/lib/http-query";
 import {
@@ -318,16 +318,38 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     const rows: UnreleasedContributionRow[] = [];
     let truncated = false;
     for (const table of ["market_tonnage", "market_cargoes", "market_negos", "market_fixtures"] as const) {
-      const { data, error } = await db
-        .from(table)
-        .select("id, release_at")
-        .eq("is_released", false)
-        .lte("release_at", iso(now))
-        .order("release_at", { ascending: true })
-        .limit(RELEASE_SCAN);
-      if (error) throw new Error(`${table}: ${error.message}`);
-      const pending = (data ?? []) as { id: string; release_at: string }[];
-      if (pending.length >= RELEASE_SCAN) truncated = true;
+      /*
+       * Paged to the ceiling rather than capped at it.
+       *
+       * This scan does not refuse on truncation — it reports `overdue_rows` as
+       * a FLOOR and says so in a caveat. But `pending.length >= RELEASE_SCAN`
+       * was 2 000 against a 1 000-row ceiling, so `truncated` was permanently
+       * FALSE: the floor was presented as a total, and the caveat that would
+       * have corrected it never appeared. A number labelled complete when it is
+       * partial is worse here than an admitted floor, because the whole panel
+       * is a contractual measure of data desks are owed.
+       */
+      // Crossing the ceiling is NOT fatal here and must not drop the table:
+      // this panel is allowed to report a floor so long as it admits to being
+      // one, and skipping would report ZERO overdue rows — understating a
+      // contractual breach far worse than an honest floor does.
+      const scan = await fetchUpTo<{ id: string; release_at: string }>(
+        `${table} overdue scan`,
+        "overdue_rows would be reported as a total when it is a floor",
+        (from, to) => db
+          .from(table)
+          .select("id, release_at")
+          .eq("is_released", false)
+          .lte("release_at", iso(now))
+          .order("release_at", { ascending: true })
+          .order("id")
+          .range(from, to) as unknown as PromiseLike<{
+            data: { id: string; release_at: string }[] | null; error: { message: string } | null;
+          }>,
+        RELEASE_SCAN,
+      );
+      const pending = scan.rows;
+      if (scan.truncated) truncated = true;
       if (pending.length === 0) continue;
 
       /**
@@ -598,20 +620,42 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       }
     }
 
-    const { data: msgRows, error: mErr } = await db
-      .from("messages")
-      .select("id, tenant_id, received_at, processed_at, quarantined")
-      .eq("direction", "inbound")
-      .gte("received_at", iso(baselineStart))
-      .order("received_at", { ascending: false })
-      .limit(MESSAGE_SCAN);
-    if (mErr) throw new Error(`messages: ${mErr.message}`);
-    const messages = (msgRows ?? []) as {
+    /*
+     * PAGED — the SIXTH instance of the unreachable-guard bug, and the one that
+     * did the most damage while looking the most careful.
+     *
+     * `.limit(MESSAGE_SCAN)` was 20 000 with a `length >= 20_000` refusal behind
+     * it, against PostgREST's `db-max-rows` of 1 000. The guard could never
+     * fire. Worse than a silent truncation: this read is ordered
+     * `received_at DESC`, so the 1 000 rows that came back were the NEWEST —
+     * concentrated in the 6h spike window, starving the 72h baseline it is
+     * measured against. That is precisely the failure the comment on
+     * MESSAGE_SCAN describes ("a partial baseline understates the trailing rate
+     * and manufactures a spike"), and the route was doing it on every cycle
+     * above ~1 000 inbound messages in 78 hours.
+     *
+     * The ceiling is passed to the pager, where crossing it THROWS on the page
+     * that crosses it — reachable, unlike a `.limit()` the database silently
+     * lowers.
+     */
+    const messages = await fetchAllComplete<{
       id: string; tenant_id: string; received_at: string; processed_at: string | null; quarantined: boolean;
-    }[];
-    if (messages.length >= MESSAGE_SCAN) {
-      throw new Error(`message scan hit ${MESSAGE_SCAN} — a truncated baseline manufactures spikes, so no rate is reported`);
-    }
+    }>(
+      "message scan",
+      "a truncated baseline manufactures spikes, so no rate is reported",
+      (from, to) => db
+        .from("messages")
+        .select("id, tenant_id, received_at, processed_at, quarantined")
+        .eq("direction", "inbound")
+        .gte("received_at", iso(baselineStart))
+        .order("received_at", { ascending: false })
+        .order("id")
+        .range(from, to) as unknown as PromiseLike<{
+          data: { id: string; tenant_id: string; received_at: string; processed_at: string | null; quarantined: boolean }[] | null;
+          error: { message: string } | null;
+        }>,
+      MESSAGE_SCAN,
+    );
 
     const kept = messages.filter((m) => !excludedMessageIds.has(m.id.toLowerCase()));
     const byId = new Map(kept.map((m) => [m.id, m]));
@@ -638,19 +682,26 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
 
     // extraction_failure_spike: `extraction_runs` carries no tenant, so the
     // tenant comes from the message the run claimed.
-    const { data: runRows, error: rErr } = await db
-      .from("extraction_runs")
-      .select("message_id, started_at, completed_at, attempts")
-      .gte("started_at", iso(baselineStart))
-      .order("started_at", { ascending: false })
-      .limit(EXTRACTION_RUN_SCAN);
-    if (rErr) throw new Error(`extraction_runs: ${rErr.message}`);
-    const runs = (runRows ?? []) as {
+    // Paged, for the same reason as the message scan above: ordered
+    // `started_at DESC` behind an unreachable guard, this returned the newest
+    // 1 000 runs and starved the baseline it is measured against.
+    const runs = await fetchAllComplete<{
       message_id: string; started_at: string; completed_at: string | null; attempts: number | null;
-    }[];
-    if (runs.length >= EXTRACTION_RUN_SCAN) {
-      throw new Error(`extraction_runs scan hit ${EXTRACTION_RUN_SCAN} — truncated, so no failure rate is reported`);
-    }
+    }>(
+      "extraction_runs scan",
+      "truncated, so no failure rate is reported",
+      (from, to) => db
+        .from("extraction_runs")
+        .select("message_id, started_at, completed_at, attempts")
+        .gte("started_at", iso(baselineStart))
+        .order("started_at", { ascending: false })
+        .order("message_id")
+        .range(from, to) as unknown as PromiseLike<{
+          data: { message_id: string; started_at: string; completed_at: string | null; attempts: number | null }[] | null;
+          error: { message: string } | null;
+        }>,
+      EXTRACTION_RUN_SCAN,
+    );
 
     const staleBefore = now.getTime() - EXTRACTION_STALE_MINUTES * MINUTE_MS;
     const eWindows = new Map<string, RateWindow>();
