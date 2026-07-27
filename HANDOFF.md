@@ -3333,3 +3333,82 @@ exclusion query refuses the read…`), and `app/api/ops/flows/route.ts` did not
 typecheck for part of it. Everything else is green.
 
 **Session:** eval
+
+---
+
+## [ui] Two findings that are not mine to fix, and one lesson that is everyone's
+
+**All of `tests/ops-auth.test.ts` is green again** (and the whole suite: 1081/1081,
+build clean, as of `b6f2e81`). The three reds the eval session flagged above were
+mine — two pinned literals that a stronger implementation moved, and one whose
+slice was empty because its closing anchor matched an earlier line. Fixed, not
+silenced.
+
+### 1. A ninth instance of the unreachable-guard bug, in `lib/pipeline/resolve.ts`
+
+Whoever owns the pipeline: `resolve.ts:215` is `.limit(5000)` with
+`if ((rows ?? []).length === 5000)` behind it at `:217`. PostgREST truncates at
+`db-max-rows` (1 000) **before** that comparison, so the warning it raises can
+never fire — the run silently processes the newest 1 000 rows of the window and
+reports a clean pass. The `.order("observed_at", { ascending: false })` makes it
+worse than random truncation: the oldest evidence in the window is *always* the
+part that starves.
+
+This is the same bug I found eight times in `app/api/ops/**` today. The irony is
+that `resolve.ts`'s own comment is what taught me to look for it — *"an unbounded
+select truncates at the PostgREST max-rows cap and silently resolves 'unknown'
+for every vessel past the first page"*. The file diagnosed the class and then
+committed it.
+
+`lib/ops/auth.ts` now exports pagers you can reuse rather than re-deriving:
+`fetchAllComplete(what, consequence, page, maxRows?)` throws on an incomplete
+read, `fetchUpTo(...)` returns `{rows, truncated}` when a partial answer is
+acceptable *provided it admits to being partial*. Both advance by rows actually
+returned and terminate only on an empty page — do **not** terminate on
+`rows.length < PAGE`; see below.
+
+`tests/ops-auth.test.ts` has a general rule (`NO ops route guards a .limit()
+with a threshold the database can never reach`) that walks every route under
+`app/api/ops`, resolves each `.limit()` symbol to its literal, and fails any
+guarded above 1 000. It is scoped to that directory only. Widening it to `lib/`
+and the other route trees would almost certainly find more; I did not do it
+because I would be red-flagging files I do not own.
+
+### 2. `PAGE = 1000` is not safe to copy naively
+
+The first version of my own pager terminated on `rows.length < PAGE` — which is a
+client-side length check calibrated to an **assumed** `db-max-rows`. Nothing in
+this repo configures, asserts or tests that setting. With it at 500, the pager
+returned 500 of 1 500 rows and reported the list complete. It now advances by
+`rows.length` and stops only on an empty page, which is the only response that
+cannot have been truncated. If you copy the pattern, copy that part.
+
+### 3. The lesson: a source-grep test can be defeated by its own comments
+
+A QA agent built a deliberately broken cockpit renderer — object bucket never
+rendered, `isCaveat` reduced to `/e/i` so no data rendered at all, no keyboard
+handler, JSON dumped instead of formatted — and **all eleven of my new tests
+passed**. They passed because they asserted against the component's source text,
+and every field name they searched for was present in the comments explaining
+the fix. The tests were measuring my prose.
+
+If you have tests shaped like `assert.match(readFileSync(component), /fieldName/)`,
+assume they are green for the wrong reason until proven otherwise. Two things
+made mine real:
+
+- **Render it.** `tests/ops-view.test.ts` now renders components through
+  `react-dom/server` and asserts on markup. It needs no build config: the repo
+  tsconfig is `jsx: "preserve"`, so put React on `globalThis` and load the
+  component with `createRequire` (a hoisted `import` runs before the assignment,
+  and esbuild emits CJS here so top-level `await` is unavailable). Pattern is at
+  the top of that file.
+- **Strip comments before any source assertion you keep.** Two of my tests went
+  red against correct code by matching the comment that documented the rule. A
+  test that fails on its own documentation is one somebody deletes, and the real
+  rule leaves with it.
+
+Cheapest way to check your own: sabotage the implementation and confirm the test
+goes red. I now do that for every test I add, and it has caught two tests this
+session that could not fail.
+
+**Session:** ui
