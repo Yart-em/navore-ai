@@ -732,6 +732,75 @@ test("a source that never finishes is refused, not walked forever", async () => 
   assert.ok(requests <= 5_001, `walked ${requests} times before stopping`);
 });
 
+test("an unordered or non-unique cursor is REFUSED, not silently under-read", async () => {
+  /*
+   * Keyset paging is correct only if the source orders by the cursor column and
+   * that column is unique. Both were conventions held by nothing: an
+   * adversarial round deleted `.order("id")` from three call sites and the
+   * whole suite stayed green, and a modelled unordered source returned 9 unique
+   * rows of 20 while reporting `truncated: false` — eleven rows silently
+   * missing from a confidentiality filter, under an envelope saying the filter
+   * held.
+   *
+   * A grep for `.order(` would be another convention. The pager checks the
+   * cursor it is actually handed.
+   */
+  const table = ids(20);
+
+  /*
+   * A DESCENDING source. This is the case that defeats a naive "did the last
+   * key advance?" check: it hands back the top of the range, then the top of
+   * what remains, so the cursor moves forward the whole time while everything
+   * below the first page is never returned. Modelled at a server cap of 7, it
+   * silently produced 7 of 20 rows and called the read complete.
+   */
+  await assert.rejects(
+    () => fetchAllPrivate<{ id: string }>("descending", (after, limit) => {
+      const matching = table.filter((r) => after == null || r.id > after);
+      return Promise.resolve({ data: matching.slice(0, Math.min(limit, 7)).reverse(), error: null });
+    }),
+    /not strictly ascending/,
+    "a descending source must refuse rather than skip everything below its first page",
+  );
+
+  // A shuffled source — no ordering at all.
+  await assert.rejects(
+    () => fetchAllPrivate<{ id: string }>("shuffled", (after, limit) => {
+      const matching = table.filter((r) => after == null || r.id > after).slice(0, Math.min(limit, 7));
+      const out = [...matching];
+      if (out.length > 2) { const t = out[0]; out[0] = out[2]; out[2] = t; }
+      return Promise.resolve({ data: out, error: null });
+    }),
+    /not strictly ascending/,
+  );
+
+  // A non-unique cursor: rows tied on the key, so the walk cannot distinguish
+  // them and would either skip the rest of the tie or loop on it.
+  await assert.rejects(
+    () => fetchAllComplete<{ id: string; k: string }>(
+      "tied", "consequence", (r) => r.k,
+      (after, limit) => Promise.resolve({
+        data: after == null ? ids(3).map((r) => ({ ...r, k: "same" })).slice(0, limit) : [],
+        error: null,
+      }),
+    ),
+    /not strictly ascending/,
+  );
+
+  // An empty cursor cannot advance either, and must not silently restart.
+  await assert.rejects(
+    () => fetchAllComplete<{ id: string }>(
+      "blank", "consequence", () => "",
+      (after, limit) => Promise.resolve({ data: ids(2).slice(0, limit), error: null }),
+    ),
+    /cursor is empty/,
+  );
+
+  // And the happy path is unaffected.
+  const ok = await fetchAllPrivate<{ id: string }>("ordered", fakeTable(table, 7));
+  assert.equal(ok.length, 20);
+});
+
 test("the pager does not loop forever when a page returns nothing", async () => {
   let requests = 0;
   const rows = await fetchAllPrivate<{ id: string }>("empty", () => {
@@ -776,4 +845,77 @@ test("mapLimit bounds concurrency, preserves order, and finishes the work", asyn
     if (n === 2) throw new Error("boom");
     return n;
   }), /boom/);
+});
+
+test("an unserialisable payload is WITHHELD, not waved through", async () => {
+  /*
+   * `isPrivateDerivative` scans a JSON blob of `tool_call`. If it cannot be
+   * serialised — a cycle, a BigInt — the row cannot be checked against the
+   * denylist, so it fails CLOSED and is treated as private. Flipping that
+   * `return true` to `return false` was green: an unscannable row would then be
+   * published on the assumption it was harmless, which is the one assumption a
+   * confidentiality filter may never make.
+   */
+  const cyclic: Record<string, unknown> = { via_thread_id: "irrelevant" };
+  cyclic.self = cyclic;
+  assert.equal(
+    isPrivateDerivative({ actor: "x", tool_call: cyclic }, privateDenylist([{ id: "11111111-1111-4111-8111-111111111111" }])),
+    true,
+    "a payload we cannot read is withheld — we cannot prove it is safe",
+  );
+  assert.equal(
+    isPrivateDerivative({ actor: "x", tool_call: { big: BigInt(1) } as unknown }, privateDenylist([{ id: "aaaa" }])),
+    true,
+    "a BigInt breaks JSON.stringify the same way",
+  );
+});
+
+test("logOpsView records the two keys its readers actually use", () => {
+  /*
+   * The existing assertion checks `operator_id`, `view` and `tenant_filter` —
+   * and omits the two the source comment names as load-bearing, so deleting
+   * either was green:
+   *   without `actor`, `redactAuditRow` renders every ops:view as `by: null`
+   *   — a read by nobody;
+   *   without `tenant_id`, /api/ops/activity's `tool_call->>tenant_id` filter
+   *   drops a scoped read from precisely the desk timeline it claims to enter.
+   */
+  const src = opsAuthSrc();
+  const fn = src.slice(src.indexOf("export async function logOpsView"), src.indexOf("return { ok: true }"));
+  assert.match(fn, /actor: operatorId/, "the audit renderer reads the human from `actor`");
+  assert.match(fn, /tenant_id: descriptor\.tenantFilter/, "the tenant-filtered timeline keys on tenant_id");
+  assert.match(fn, /descriptor\.tenantFilter \?/, "a platform-wide sweep belongs to no tenant and must not claim one");
+
+  // And the projection the first of those feeds must actually surface it, or
+  // the key is written for nobody.
+  const entry = redactAuditRow({ actor: "ops:view", created_at: "2026-07-27T00:00:00Z", tool_call: { actor: "op_1" } });
+  assert.equal(entry.by, "op_1", "redactAuditRow reads the human from tool_call.actor");
+});
+
+test("the runaway row ceiling refuses rather than walking forever", async () => {
+  /*
+   * `HARD_CEILING` had no test: deleting the throw and raising it to 200 million
+   * were both green. It is the stop that keeps a pathological source from
+   * exhausting memory on a route with a 60s budget, and it must refuse rather
+   * than return what it has — a partial denylist reported as complete is the
+   * failure this whole helper exists to prevent.
+   */
+  let served = 0;
+  await assert.rejects(
+    () => fetchAllPrivate<{ id: string }>("runaway", (after, limit) => {
+      const page = Array.from({ length: limit }, (_, i) => ({ id: `r${String(served + i).padStart(12, "0")}` }));
+      served += limit;
+      return Promise.resolve({ data: page, error: null });
+    }),
+    /*
+     * The ROW ceiling specifically, not "some bound fired". Accepting either
+     * message let a 1000x-raised HARD_CEILING pass, because MAX_REQUESTS caught
+     * the walk instead — a test that accepts any refusal cannot tell which
+     * guard is holding, and the one being raised was the one it was written
+     * for. With PAGE_SIZE=1000 the row ceiling is reached at request 200, far
+     * inside the 5000-request bound, so it must be the one that speaks.
+     */
+    /exceeded 200000 rows/,
+    "the ROW ceiling must be what refuses here — not the request bound behind it",
+  );
 });

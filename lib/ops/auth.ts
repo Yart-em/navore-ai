@@ -383,7 +383,41 @@ async function fetchAllKeyed<T>(
     if (out.length > HARD_CEILING) {
       throw new Error(`${what} exceeded ${HARD_CEILING} rows — refusing rather than continuing. ${consequence}`);
     }
-    after = keyOf(rows[rows.length - 1]);
+    /*
+     * EVERY PAGE IS VERIFIED ASCENDING AND ABOVE THE CURSOR.
+     *
+     * Keyset paging is correct only if the source orders by the cursor column
+     * and that column is unique. Both were conventions held by nothing: an
+     * adversarial round deleted `.order("id")` from three call sites and every
+     * test stayed green, and a modelled unordered source returned 9 unique rows
+     * of 20 while reporting `truncated: false` — eleven rows missing from a
+     * confidentiality filter, under an envelope saying the filter held.
+     *
+     * Checking only that the LAST key advanced is not enough: a DESCENDING
+     * source advances too (it hands back the top of the range, then the top of
+     * what remains) while skipping everything below its first page. So each
+     * page is verified to be strictly ascending, and to start above the cursor.
+     * Those two properties together are exactly what makes the walk complete,
+     * and they are cheap to confirm on data we already hold.
+     *
+     * There is no salvage path — an unordered source cannot be paged by keyset
+     * at all — so this refuses rather than degrades.
+     */
+    let previous: string | null = after;
+    for (const row of rows) {
+      const k = keyOf(row);
+      if (typeof k !== "string" || k === "") {
+        throw new Error(`${what}: the paging cursor is empty — the walk cannot advance. ${consequence}`);
+      }
+      if (previous !== null && k <= previous) {
+        throw new Error(
+          `${what}: page rows are not strictly ascending by the cursor (${previous} then ${k}) — the source is ` +
+          `not ordered by the cursor column, or the column is not unique. Rows are being skipped. ${consequence}`,
+        );
+      }
+      previous = k;
+    }
+    after = previous;
   }
 }
 
@@ -460,6 +494,65 @@ export async function mapLimit<T, R>(
   return out;
 }
 
+
+/**
+ * The ledger projection: exclude, THEN redact, THEN count. As a function,
+ * because inside a route handler nothing could call it.
+ *
+ * An adversarial round changed `if (isPrivateDerivative(raw, denylist)) continue;`
+ * to `if (false && isPrivateDerivative(raw, denylist)) continue;` in all THREE
+ * ledger routes, and the whole 1121-test suite stayed green. The only guard was
+ * `assert.match(src, /isPrivateDerivative\(/)` — a grep for the identifier,
+ * which that edit preserves. Emptying the denylist by REPLACING the call was
+ * caught; keeping the call and neutering it was not. That asymmetry is the
+ * whole lesson: a grep proves a name is present, never that it is obeyed.
+ *
+ * The ORDER is load-bearing and is the second thing this function exists to
+ * pin. `matched` and `shown` are both published, so a `matched++` moved above
+ * the exclusion makes `matched − shown` an exact count of P&C-withheld
+ * entries — the arithmetic channel the activity route spends 25 lines of
+ * comment explaining that it closes. Nothing enforced the one line ordering
+ * that closes it.
+ */
+export interface LedgerProjection {
+  entries: (OpsAuditEntry & { tenant_id: string | null })[];
+  /** Rows that SURVIVED the exclusion. Never a count of what it removed. */
+  matched: number;
+  withTenant: number;
+  withActor: number;
+}
+
+export type LedgerRow = { actor?: string | null; created_at: string; tool_call?: unknown };
+
+export function projectLedger(
+  rows: LedgerRow[],
+  denylist: Set<string>,
+  limit: number,
+): LedgerProjection {
+  const entries: (OpsAuditEntry & { tenant_id: string | null })[] = [];
+  let matched = 0;
+  let withTenant = 0;
+  let withActor = 0;
+  for (const raw of rows) {
+    // Exclusion BEFORE anything is derived from the row — including the
+    // counters. A count computed over withheld entries is still those entries
+    // leaking, one bit at a time.
+    if (isPrivateDerivative(raw, denylist)) continue;
+    matched++;
+    const entry = redactAuditRow(raw);
+    const tenantId = tenantOfRow(raw);
+    if (tenantId) withTenant++;
+    if (entry.by) withActor++;
+    if (entries.length < limit) entries.push({ ...entry, tenant_id: tenantId });
+  }
+  return { entries, matched, withTenant, withActor };
+}
+
+/** The tenant a row is attributable to, from the payload the ledger carries. */
+export function tenantOfRow(row: { tool_call?: unknown }): string | null {
+  const tc = row.tool_call && typeof row.tool_call === "object" ? (row.tool_call as Record<string, unknown>) : {};
+  return typeof tc.tenant_id === "string" && tc.tenant_id ? tc.tenant_id : null;
+}
 
 export function privateDenylist(
   threads: { id: string; linked_refs?: unknown }[],

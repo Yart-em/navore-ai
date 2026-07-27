@@ -323,7 +323,22 @@ test("no route returns tool_call, and neither selects *", () => {
     );
     assert.doesNotMatch(src, /\.\.\.raw\b/, `${name} spreads a ledger row into its response`);
   }
-  assert.match(activitySrc(), /redactAuditRow\(raw\)/);
+  /*
+   * The projection MOVED into `lib/ops/auth.ts` (`projectLedger`) so it could be
+   * tested by calling rather than by grepping — an adversarial round switched
+   * the exclusion off entirely with `if (false && isPrivateDerivative(…))` and
+   * the whole suite stayed green, because a grep proves a name is present, never
+   * that it is obeyed.
+   *
+   * So this asserts the route DELEGATES, and `tests/ops-ledger.test.ts` asserts
+   * what the delegate does — including that a flagged row is absent from the
+   * output and that the counters never see it.
+   */
+  assert.match(activitySrc(), /projectLedger\(rows, denylist, limit\)/,
+    "the timeline must go through the tested projection");
+  const auth = readFileSync(join(ROOT, "lib/ops/auth.ts"), "utf8");
+  const fn = auth.slice(auth.indexOf("export function projectLedger"), auth.indexOf("export function tenantOfRow"));
+  assert.match(fn, /redactAuditRow\(raw\)/, "the projection is still the only permitted view of a ledger row");
 });
 
 /**

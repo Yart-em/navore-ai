@@ -330,13 +330,29 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
    * so the fix that made objects visible still left their caveats buried.
    */
   const nestedCaveats: string[] = [];
+  /*
+   * `promoted` is why this loop records what it took, not just what it found.
+   *
+   * Without it a nested caveat rendered TWICE — once in the banner and again in
+   * full inside its own object card, because the card filters on top-level
+   * classification only. Measured on the live component:
+   * `detectors.undetermined` appeared in both, verbatim. The file's own rule is
+   * that a notice printed twice teaches the reader to skim both.
+   */
+  const promoted = new Map<string, Set<string>>();
+  const promote = (k: string, nk: string, text: string) => {
+    nestedCaveats.push(text);
+    const set = promoted.get(k) ?? new Set<string>();
+    set.add(nk);
+    promoted.set(k, set);
+  };
   for (const [k, v] of Object.entries(data)) {
     if (v == null || typeof v !== "object" || Array.isArray(v) || classifiedTop(k, v)) continue;
     for (const [nk, nv] of Object.entries(v as Record<string, unknown>)) {
       if (empty(nv)) continue;
-      if (CAVEAT_KEY.test(nk)) nestedCaveats.push(`${k}.${nk}: ${plain(nv)}`);
+      if (CAVEAT_KEY.test(nk)) promote(k, nk, `${k}.${nk}: ${plain(nv)}`);
       else if (nk === "status" && typeof nv === "string" && /unverifiable|broken|unknown/i.test(nv)) {
-        nestedCaveats.push(`${k}.${nk}: ${nv}`);
+        promote(k, nk, `${k}.${nk}: ${nv}`);
       }
     }
   }
@@ -404,7 +420,9 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
             <div key={key} className="card" style={{ flex: "1 1 300px", margin: 0 }}>
               <div className="card-t"><span>{key}</span></div>
               <div className="note" style={{ marginTop: 8 }}>
-                {Object.entries(obj).map(([k, v]) => (
+                {/* Fields promoted to the caveat banner are not repeated here —
+                    they were rendering in both places, in full. */}
+                {Object.entries(obj).filter(([k]) => !promoted.get(key)?.has(k)).map(([k, v]) => (
                   <div key={k} style={{ margin: "3px 0" }}>
                     <b>{k}:</b> <Value v={v} depth={1} />
                   </div>

@@ -294,6 +294,20 @@ test("a caveat renders once, and never also as data", () => {
   const out = render("anomalies", ANOMALIES);
   const occurrences = (out.match(/An empty incidents list means NO DETECTOR FIRED/g) ?? []).length;
   assert.equal(occurrences, 1, "a notice printed twice teaches the reader to skim both");
+
+  /*
+   * NESTED caveats too. This assertion counted one top-level string, so it
+   * could not see the live defect underneath it: `detectors.undetermined` was
+   * promoted to the banner AND still rendered in full inside the `detectors`
+   * card, because the card filtered on top-level classification only.
+   */
+  const twice = (out.match(/worker_dry/g) ?? []).length;
+  assert.equal(twice, 1, `a promoted nested caveat must not also render in its card (${twice} occurrences)`);
+  // The promotion itself must still have happened.
+  assert.match(out, /detectors\.undetermined/, "the nested caveat belongs in the banner");
+  // And the SIBLINGS of a promoted field must survive in the card.
+  assert.match(out, /ran/, "promoting one field must not remove the rest of the object");
+  assert.match(out, /11/);
 });
 
 test("a row that drops fields SAYS how many, and drops the least useful first", () => {

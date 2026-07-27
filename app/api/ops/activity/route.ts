@@ -5,9 +5,7 @@ import {
   fetchAllPrivate,
   logOpsView,
   privateDenylist,
-  isPrivateDerivative,
-  redactAuditRow,
-  type OpsAuditEntry,
+  projectLedger,
 } from "@/lib/ops/auth";
 import { numberParam } from "@/lib/http-query";
 
@@ -195,22 +193,11 @@ export async function GET(req: NextRequest) {
     const rows = (data ?? []) as AuditRow[];
     const saturated = rows.length >= scan;
 
-    const kept: (OpsAuditEntry & { tenant_id: string | null })[] = [];
-    let matched = 0;
-    let withTenant = 0;
-    let withActor = 0;
-    for (const raw of rows) {
-      // Exclusion BEFORE anything is derived from the row — including the
-      // attribution counters. A count computed over withheld entries is still
-      // those entries leaking, one bit at a time.
-      if (isPrivateDerivative(raw, denylist)) continue;
-      matched++;
-      const entry = redactAuditRow(raw);
-      const tenantId = tenantOf(raw);
-      if (tenantId) withTenant++;
-      if (entry.by) withActor++;
-      if (kept.length < limit) kept.push({ ...entry, tenant_id: tenantId });
-    }
+    // Exclude → redact → count, in `lib/ops/auth.ts` so it can be tested by
+    // CALLING it. Inlined here, the exclusion could be switched off entirely
+    // (`if (false && isPrivateDerivative(…))`) with the whole suite green,
+    // because the only guard was a grep for the identifier.
+    const { entries: kept, matched, withTenant, withActor } = projectLedger(rows, denylist, limit);
 
     return NextResponse.json({
       view: "activity",
