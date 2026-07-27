@@ -3713,3 +3713,52 @@ dead for any window, no extraction happened during it — the first real
 evidence/backfill depth starts from the working-key era. The SoF provider
 strict-schema smoke question (union-field minItems/maxItems) is now answerable
 with a live call whenever someone has a moment.
+
+## [copilot] Reply budget widened to the platform ceiling; truncation is no longer misread as bad JSON
+
+Three things, all in `lib/openrouter.ts` + `lib/chat/reply.ts`.
+
+**1. The timeout had a third twin.** `CALL_TIMEOUT_MS` and the route's
+`maxDuration` were both raised earlier; `REPLY_TIMEOUT_MS` was not, so replies
+still died at 25s with "reply exceeded 25000ms" while both the layers around it
+allowed 300s. The nesting is now explicit and *tested as a relationship*, not as
+three separate literals:
+
+    model call 270s  <  reply wrapper 280s  <  platform maxDuration 300s
+
+The 20s tail is deliberate — it is what the post-generation writes (state save,
+evidence, trace) run in. A test asserts each `<`, so raising one alone goes red.
+Note `maxDuration` is a hard Vercel ceiling: any client timeout above it is
+unreachable and yields a 504 instead of our own degradation message.
+
+**2. Every reply was paying two HTTP round-trips.** `moonshotai/kimi-k3`'s only
+endpoint advertises `temperature: false`, so with `require_parameters: true`
+every single call 404'd, dropped temperature, and retried. `droppedParams` now
+remembers per-model, so the cost is paid once per process. Measured 2 → 1.
+The memo is process-global by design, which makes tests that share a model id
+order-dependent — use a distinct `probe/...` id per case.
+
+**3. `finish_reason` was never read** — the one I'd call worth knowing about.
+We send no `max_tokens`, so the output ceiling is the provider's default, and
+those differ by 2.5x on the *same model* (deepseek-v3.2-exp: 65,536 on Novita,
+163,840 on SiliconFlow). Hit that ceiling and the response is 200 OK with
+content that is JSON cut off mid-token. `JSON.parse` then threw "Unexpected end
+of JSON input", which reads as "the model ignored the schema" — the diagnosis
+that sends you to rewrite the prompt when the answer was merely too long. It now
+throws naming the ceiling, the model and the token count, and it throws *even
+when the fragment happens to parse*, because half a fact set that looks
+well-formed is the case that gets believed.
+
+**On swapping deepseek for something roomier** (asked, and the answer is no):
+extraction chunks at 6,000 chars and `detect-fixtures` caps threads at 12,000,
+so ~1.5k tokens per call against a 163k window. Context is nowhere near binding
+and a bigger model buys nothing. Output truncation was the real token risk, and
+that is what #3 fixes.
+
+Also: all three deepseek endpoints now advertise structured outputs — the
+SambaNova `so=false` endpoint that motivated `require_parameters` is gone from
+the list. The filter is still correct (glm-4.6 has 3 of 5 endpoints without it),
+just no longer load-bearing for deepseek.
+
+Verified live against all six configured models — every one returns valid JSON
+through the real `chatJson`. Suite: 1203 pass, 0 fail, 0 skipped.

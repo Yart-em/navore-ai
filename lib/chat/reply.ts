@@ -25,8 +25,27 @@ import { SYSTEM_LAYER } from "./prompt";
 
 export const REPLY_VERSION = "chat-reply-v1.0";
 
-/** Budget for the reply. Chat is not the hot path, but it is a live surface. */
-export const REPLY_TIMEOUT_MS = 25_000;
+/**
+ * Budget for the reply. Chat is not the hot path, but it is a live surface.
+ *
+ * MUST STAY UNDER `app/api/chat/turn`'s `maxDuration` (300s), with room for the
+ * work either side of generation — compaction, the state writes, the assembly.
+ * Above it, Vercel kills the function first and the caller gets a platform 504
+ * instead of this module's degradation, which is what keeps a failed generation
+ * from also costing the desk its memory work.
+ *
+ * 25s was the value while the backbone was a small model and the model client's
+ * own timeout was 20s. Raising that one without this one just moved the
+ * ceiling: the reply failed here instead, with "reply exceeded 25000ms" — the
+ * same failure one layer up, and the third twin I missed in a day.
+ *
+ * THE ORDER IS DELIBERATE: the model client aborts at 270s, this wrapper at
+ * 280s, the platform at 300s. The innermost fires first, so the desk gets the
+ * specific reason rather than a generic one, and 20s is left for the writes
+ * that follow — a reply generated and then never persisted is the one outcome
+ * worse than no reply.
+ */
+export const REPLY_TIMEOUT_MS = 280_000;
 
 /**
  * The SOW routes copilot/negotiation/drafting to Claude Sonnet. The slug is left
@@ -710,6 +729,9 @@ export async function generateReply(
         user: fenceUntrusted(untrusted),
         jsonSchema: REPLY_SCHEMA,
         temperature: 0.3,
+        // This route has 300s, unlike the 30-60s workers the default is sized
+        // for. A desk waiting on an answer would rather wait than be cut off.
+        timeoutMs: 270_000,
       }),
       REPLY_TIMEOUT_MS,
     );

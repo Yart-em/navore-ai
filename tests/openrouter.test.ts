@@ -231,9 +231,16 @@ test("a 404 drops the cheapest parameter first, and the capability filter LAST",
     "the format is not weakened before it has been implicated",
   );
 
-  // Rung 3 — only now does the filter go.
+  /*
+   * A DISTINCT MODEL ID PER RUNG, because the client REMEMBERS which parameters
+   * a model rejected — that memo is what turns the two-round-trip recovery into
+   * one from the second call onward. It is process-global by design, so two
+   * tests sharing an id share that memory and the second one skips a rung it
+   * meant to exercise. Order-dependent tests pass in isolation and lie in a
+   * suite.
+   */
   const filterDropped = await withFetch([noEndpoints, noEndpoints, ok({ text: "hi" })], () =>
-    chatJson({ model: "some/model", system: "s", user: "u", jsonSchema: SCHEMA }));
+    chatJson({ model: "probe/rung-three", system: "s", user: "u", jsonSchema: SCHEMA }));
   assert.equal(filterDropped.error, null);
   assert.equal(filterDropped.calls.length, 3);
   assert.equal(filterDropped.calls[2].body.provider, undefined);
@@ -241,16 +248,16 @@ test("a 404 drops the cheapest parameter first, and the capability filter LAST",
 
   // Rung 4 — the format, last.
   const formatDropped = await withFetch([noEndpoints, noEndpoints, noEndpoints, ok({ text: "hi" })], () =>
-    chatJson({ model: "some/model", system: "s", user: "u", jsonSchema: SCHEMA }));
+    chatJson({ model: "probe/rung-four", system: "s", user: "u", jsonSchema: SCHEMA }));
   assert.equal(formatDropped.error, null);
   assert.equal(formatDropped.calls.length, 4, "four rungs, never five");
   assert.deepEqual(formatDropped.calls[3].body.response_format, { type: "json_object" });
 
   // Exhausted: name the model, say what was tried, do not call it an outage.
   const hopeless = await withFetch([noEndpoints, noEndpoints, noEndpoints, noEndpoints], () =>
-    chatJson({ model: "moonshotai/kimi-k2", system: "s", user: "u", jsonSchema: SCHEMA }));
+    chatJson({ model: "probe/hopeless", system: "s", user: "u", jsonSchema: SCHEMA }));
   assert.ok(hopeless.error);
-  assert.match(hopeless.error!.message, /moonshotai\/kimi-k2/);
+  assert.match(hopeless.error!.message, /probe\/hopeless/, "the model is named");
   assert.match(hopeless.error!.message, /dropping temperature, the capability filter and the JSON/);
   assert.match(hopeless.error!.message, /property of the model, not an outage/);
   assert.equal(hopeless.calls.length, 4);
@@ -399,17 +406,149 @@ test("the call timeout is not larger than the route that has to survive it", () 
   const client = readFileSync(join(ROOT, "lib/openrouter.ts"), "utf8");
   const turn = readFileSync(join(ROOT, "app/api/chat/turn/route.ts"), "utf8");
 
-  const timeoutMs = Number(
-    /const CALL_TIMEOUT_MS = ([\d_]+)/.exec(client)?.[1].replace(/_/g, ""),
-  );
+  // The chat path passes its OWN timeout, because the global default is sized
+  // for the 30-60s worker routes. Read what the CHAT route actually sends, not
+  // the default it does not use.
+  const reply = readFileSync(join(ROOT, "lib/chat/reply.ts"), "utf8");
+  const timeoutMs = Number(/timeoutMs: ([\d_]+)/.exec(reply)?.[1].replace(/_/g, ""));
+  const wrapperMs = Number(/REPLY_TIMEOUT_MS = ([\d_]+)/.exec(reply)?.[1].replace(/_/g, ""));
   const maxDurationS = Number(/export const maxDuration = (\d+)/.exec(turn)?.[1]);
 
-  assert.ok(Number.isFinite(timeoutMs), "CALL_TIMEOUT_MS not found");
+  assert.ok(Number.isFinite(timeoutMs), "the chat path timeoutMs not found");
+  assert.ok(Number.isFinite(wrapperMs), "REPLY_TIMEOUT_MS not found");
   assert.ok(Number.isFinite(maxDurationS), "chat/turn maxDuration not found");
+  // Strictly nested, innermost first: model client < wrapper < platform. Any
+  // inversion makes the inner one unreachable and the failure less specific.
   assert.ok(
-    timeoutMs <= maxDurationS * 1000,
-    `CALL_TIMEOUT_MS ${timeoutMs}ms exceeds chat/turn maxDuration ${maxDurationS}s — the ` +
-    `client timeout can never fire, so a slow model becomes a platform 504 and the turn's ` +
-    `degradation path is skipped`,
+    timeoutMs < wrapperMs,
+    `the model call (${timeoutMs}ms) must abort before its wrapper (${wrapperMs}ms), or the ` +
+    `desk gets a generic "reply exceeded" instead of the specific reason`,
   );
+  assert.ok(
+    wrapperMs < maxDurationS * 1000,
+    `REPLY_TIMEOUT_MS ${wrapperMs}ms exceeds chat/turn maxDuration ${maxDurationS}s — the ` +
+    `platform kills the function first, so a slow model becomes a 504 and the degradation ` +
+    `path is skipped`,
+  );
+  // And enough is left for the writes AFTER generation: a reply produced and
+  // then never persisted is worse than no reply.
+  assert.ok(
+    maxDurationS * 1000 - wrapperMs >= 15_000,
+    `only ${maxDurationS * 1000 - wrapperMs}ms left after the reply budget for appendMessage ` +
+    `and recordAssembly`,
+  );
+});
+
+test("a model that rejected a parameter is not asked again", async () => {
+  /*
+   * The ladder RECOVERS a call that over-asks; without memory it recovers it
+   * EVERY TIME. `moonshotai/kimi-k3` advertises `temperature: false`, so every
+   * chat reply paid two HTTP round-trips — measured at ~4.5s for a trivial call,
+   * and it is what pushed a real reply past its budget and produced
+   * "reply exceeded 25000ms".
+   *
+   * A model's parameter support does not change between two calls a second
+   * apart, so the first 404 is worth remembering.
+   */
+  const noEndpoints = {
+    status: 404,
+    body: JSON.stringify({ error: { message: "No endpoints found that can handle the requested parameters.", code: 404 } }),
+  };
+  const MODEL = "probe/remembers-temperature";
+
+  // First call learns it the expensive way: two round-trips.
+  const first = await withFetch([noEndpoints, ok({ text: "hi" })], () =>
+    chatJson({ model: MODEL, system: "s", user: "u", jsonSchema: SCHEMA, temperature: 0.3 }));
+  assert.equal(first.error, null);
+  assert.equal(first.calls.length, 2, "the first call pays for the discovery");
+  assert.equal(first.calls[0].body.temperature, 0.3, "and it did ask, the first time");
+
+  // Every call after omits it from the start — ONE round-trip, and the
+  // capability filter is still in place because it was never the problem.
+  const second = await withFetch([ok({ text: "hi" })], () =>
+    chatJson({ model: MODEL, system: "s", user: "u", jsonSchema: SCHEMA, temperature: 0.3 }));
+  assert.equal(second.error, null);
+  assert.equal(second.calls.length, 1, "the second call must not repeat the discovery");
+  assert.equal(
+    "temperature" in second.calls[0].body, false,
+    "the parameter it already learned is unsupported must not be sent again",
+  );
+  assert.deepEqual(second.calls[0].body.provider, { require_parameters: true });
+
+  // The memo is PER MODEL. A different id has learned nothing and still asks.
+  const other = await withFetch([ok({ text: "hi" })], () =>
+    chatJson({ model: "probe/unrelated", system: "s", user: "u", jsonSchema: SCHEMA, temperature: 0.3 }));
+  assert.equal(other.calls[0].body.temperature, 0.3, "one model's limit is not another's");
+});
+
+test("a reply cut off at the token ceiling is reported as a size limit, not bad JSON", async () => {
+  /*
+   * The failure this prevents is a MISDIAGNOSIS. Truncated output arrives as
+   * 200 OK with content, so the only thing distinguishing it from a model that
+   * ignored the schema is `finish_reason` — and if nobody reads it, the error
+   * that reaches a human says the JSON was malformed and points at the prompt.
+   */
+  const truncated = {
+    status: 200,
+    body: JSON.stringify({
+      model: "deepseek/deepseek-v3.2-exp",
+      usage: { completion_tokens: 65536 },
+      choices: [{
+        finish_reason: "length",
+        // Valid JSON right up to the cut, exactly as a real truncation looks.
+        message: { content: '{"text":"a very long answer that ran out of ro' },
+      }],
+    }),
+  };
+
+  const cut = await withFetch([truncated], () =>
+    chatJson({ model: "deepseek/deepseek-v3.2-exp", system: "s", user: "u", jsonSchema: SCHEMA }));
+
+  assert.ok(cut.error, "a truncated answer is still a failed call");
+  assert.match(cut.error!.message, /output-token ceiling/, "it names the real cause");
+  assert.match(cut.error!.message, /65536/, "and how much was generated");
+  assert.match(cut.error!.message, /deepseek\/deepseek-v3\.2-exp/, "and which model hit it");
+  assert.doesNotMatch(
+    cut.error!.message, /Unexpected end of JSON|Unexpected token/,
+    "the raw parse error must NOT be what surfaces — that is the misdiagnosis",
+  );
+
+  // The stricter half: truncation throws even when the fragment parses cleanly,
+  // because a complete-looking object missing half its facts is the dangerous
+  // case — it gets extracted from and believed.
+  const parseable = {
+    status: 200,
+    body: JSON.stringify({
+      model: "m/m",
+      usage: { completion_tokens: 12 },
+      choices: [{ finish_reason: "length", message: { content: '{"text":"short"}' } }],
+    }),
+  };
+  const silent = await withFetch([parseable], () =>
+    chatJson({ model: "m/m", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.ok(silent.error, "valid JSON does not make a truncated generation complete");
+  assert.match(silent.error!.message, /truncated/);
+
+  // A cap hit at zero completion tokens must not be reported as "empty content".
+  const empty = {
+    status: 200,
+    body: JSON.stringify({
+      model: "m/m", usage: { completion_tokens: 0 },
+      choices: [{ finish_reason: "length", message: { content: "" } }],
+    }),
+  };
+  const none = await withFetch([empty], () =>
+    chatJson({ model: "m/m", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.match(none.error!.message, /output-token ceiling/);
+  assert.doesNotMatch(none.error!.message, /empty content/, "the ordering of the two guards matters");
+
+  // And a normal stop is untouched — this guard must not reject good replies.
+  const fine = await withFetch([{
+    status: 200,
+    body: JSON.stringify({
+      model: "m/m", usage: { completion_tokens: 5 },
+      choices: [{ finish_reason: "stop", message: { content: '{"text":"hi"}' } }],
+    }),
+  }], () => chatJson({ model: "m/m", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.equal(fine.error, null);
 });

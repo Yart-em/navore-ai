@@ -62,27 +62,30 @@ export const MODELS = {
 } as const;
 
 /**
- * How long ONE model call may take before we abort it.
+ * How long ONE model call may take, PER CALLER.
  *
- * IT ONLY MEANS ANYTHING BELOW THE ROUTE'S `maxDuration`. Vercel kills the
- * function at that ceiling regardless, and when it does the caller gets a
- * platform 504 instead of our own degradation — the chat turn's "reply
- * unavailable, the assembled context below is unaffected" path never runs, and
- * the desk loses the memory work as well as the answer. So the two numbers move
- * together or not at all:
+ * There is no single right number, because the bound is not ours — Vercel kills
+ * the function at the route's `maxDuration` whatever we set, and when it does
+ * the caller gets a platform 504 instead of its own degradation. For the chat
+ * turn that degradation is what stops a failed generation ALSO costing the desk
+ * its compaction and state work, so a timeout above the route's ceiling is
+ * worse than no timeout: it guarantees the ugly failure.
  *
- *   app/api/chat/turn      maxDuration 300   <- raised with this
- *   app/api/sof/parse      maxDuration  90
- *   app/api/negotiation/*  maxDuration  30   <- deliberately short; the
- *                                               platform is the real bound
- *                                               there and this is only a
- *                                               ceiling, never a promise
+ * The routes disagree by an order of magnitude —
  *
- * 20s was set when the backbone was a small model. `kimi-k3` takes ~4s on a
- * trivial call and a full 12k-token window is far more, so the old value was
- * turning slow-but-working calls into failures.
+ *   app/api/chat/turn       300s   a desk waiting for an answer
+ *   app/api/sof/parse        90s
+ *   app/api/workers/extract  60s   batch, retried on the next cron
+ *   app/api/negotiation/*    30s   live, "deliberately short"
+ *
+ * — so one global constant was wrong for all of them. It was 20s, which was
+ * under every ceiling and cut off working calls; raising it to 300s put it
+ * ABOVE four of the five, which silently made it unreachable there.
+ *
+ * The default below is safe for the tightest realistic caller. A route with
+ * more room passes its own.
  */
-const CALL_TIMEOUT_MS = 300_000;
+const DEFAULT_CALL_TIMEOUT_MS = 25_000;
 
 interface ChatJsonOptions {
   model: string;
@@ -93,12 +96,46 @@ interface ChatJsonOptions {
   /** X11.5: presence opts the call into Langfuse generation tracing
    *  (model/latency/tokens/tenant — never content). Absent = untraced. */
   trace?: { feature: string; tenantId?: string };
+  /**
+   * Abort after this long. MUST be under the calling route's `maxDuration`,
+   * with room for whatever that route does after the call returns — see
+   * `DEFAULT_CALL_TIMEOUT_MS`. Omit to take the safe default.
+   */
+  timeoutMs?: number;
 }
 
-async function postChat(body: Record<string, unknown>, apiKey: string): Promise<Response> {
+/**
+ * Parameters a given model turned out not to accept, remembered.
+ *
+ * The 404 ladder below recovers a call that over-asks, but it recovers it EVERY
+ * TIME: `moonshotai/kimi-k3` advertises `temperature: false`, so every chat
+ * reply paid two HTTP round-trips — measured at 4.5s for a trivial call, and it
+ * is what pushed a real reply past its 25s budget.
+ *
+ * A model's parameter support does not change between two calls a second apart,
+ * so the first 404 is worth remembering. Process-local and unbounded only by
+ * the number of distinct model ids, which is six.
+ *
+ * Deliberately NOT persisted: a wrong entry would outlive the deploy that
+ * caused it, and OpenRouter's per-endpoint support genuinely does change
+ * between releases. Losing it on restart costs one extra call.
+ */
+const droppedParams = new Map<string, Set<string>>();
+
+function knownUnsupported(model: string, param: string): boolean {
+  return droppedParams.get(model)?.has(param) ?? false;
+}
+
+function rememberUnsupported(model: string, param: string): void {
+  const set = droppedParams.get(model) ?? new Set<string>();
+  set.add(param);
+  droppedParams.set(model, set);
+}
+
+async function postChat(body: Record<string, unknown>, apiKey: string, timeoutMs: number): Promise<Response> {
   return fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     headers: {
       authorization: `Bearer ${apiKey}`,
       "content-type": "application/json",
@@ -112,13 +149,13 @@ async function postChat(body: Record<string, unknown>, apiKey: string): Promise<
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
   const startedAt = new Date();
   let actualModel: string | undefined;
   let actualUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
 
   const body: Record<string, unknown> = {
     model: opts.model,
-    temperature: opts.temperature ?? 0,
     messages: [
       { role: "system", content: opts.system },
       { role: "user", content: opts.user },
@@ -145,9 +182,14 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
      */
     provider: { require_parameters: true },
   };
+  // Omitted from the start once we have learned this model rejects it — see
+  // `droppedParams`. Sending it anyway costs a guaranteed extra round-trip.
+  if (!knownUnsupported(opts.model, "temperature")) {
+    body.temperature = opts.temperature ?? 0;
+  }
 
   try {
-    let res = await postChat(body, apiKey);
+    let res = await postChat(body, apiKey, timeoutMs);
 
     if (res.status === 400) {
       const errText = await res.text();
@@ -169,7 +211,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
       if (formatUnsupported) {
         // genuinely unsupported format — downgrade once
         body.response_format = { type: "json_object" };
-        res = await postChat(body, apiKey);
+        res = await postChat(body, apiKey, timeoutMs);
       } else {
         // Name the provider when OpenRouter tells us which one it was: an
         // intermittent 400 that is really one bad provider in the pool is
@@ -238,19 +280,20 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         // Rung 2 — an unsupported optional hint is the likeliest cause.
         if ("temperature" in body) {
           delete body.temperature;
-          res = await postChat(body, apiKey);
+          rememberUnsupported(opts.model, "temperature");
+          res = await postChat(body, apiKey, timeoutMs);
         }
 
         // Rung 3 — the endpoint's advertisement is genuinely incomplete.
         if (res.status === 404) {
           delete body.provider;
-          res = await postChat(body, apiKey);
+          res = await postChat(body, apiKey, timeoutMs);
         }
 
         // Rung 4 — the format.
         if (res.status === 404 || res.status === 400) {
           body.response_format = { type: "json_object" };
-          res = await postChat(body, apiKey);
+          res = await postChat(body, apiKey, timeoutMs);
         }
 
         if (!res.ok) {
@@ -278,7 +321,40 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     const modelId = payload.model ?? opts.model;
     actualModel = modelId;
     actualUsage = payload.usage;
-    const content = payload.choices?.[0]?.message?.content;
+    const choice = payload.choices?.[0];
+    const content = choice?.message?.content;
+
+    /*
+     * TRUNCATION IS NOT A PARSE FAILURE, and it must not be reported as one.
+     *
+     * We deliberately send no `max_tokens`, so the ceiling is whatever the
+     * chosen provider defaults to — and providers differ by two orders of
+     * magnitude on the same model (deepseek-v3.2-exp: 65,536 on Novita,
+     * 163,840 on SiliconFlow). When generation hits that ceiling the response
+     * is still 200 OK, still has `content`, and that content is a JSON
+     * document cut off mid-token. `JSON.parse` then throws "Unexpected end of
+     * JSON input", which reads as "the model ignored the schema and returned
+     * prose" — the one diagnosis that sends you to fix the prompt, when the
+     * answer was simply longer than the room it was given.
+     *
+     * Checked BEFORE the empty-content guard, because a cap hit at zero
+     * completion tokens produces empty content too and "returned empty
+     * content" is just as wrong an explanation.
+     *
+     * Length truncation THROWS even when the fragment happens to parse: a
+     * structured-output guarantee covers the shape of a COMPLETE generation.
+     * Half a document that is coincidentally valid JSON is missing facts, and
+     * silently extracting from it is worse than failing loudly.
+     */
+    const finish = choice?.finish_reason ?? choice?.native_finish_reason;
+    if (finish === "length") {
+      throw new Error(
+        `OpenRouter: "${modelId}" hit its output-token ceiling mid-answer ` +
+        `(finish_reason=length, ${payload.usage?.completion_tokens ?? "?"} completion tokens). ` +
+        "The reply is truncated, not malformed — this is a size limit, not a schema failure. " +
+        "Send less input, or route to a provider with a higher completion cap.",
+      );
+    }
     if (!content) throw new Error("OpenRouter returned empty content");
 
     // Parse BEFORE the success trace: a non-JSON content is a failed call,
