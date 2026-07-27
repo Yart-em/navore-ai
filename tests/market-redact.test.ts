@@ -66,8 +66,10 @@ test("emails are token-redacted in place; clause survives", () => {
 });
 
 test("international phones redact; dates and rates do not", () => {
-  const phone = redactTermsHeadline("tel +41 22 555 12 34, fio");
-  assert.ok(phone.text!.includes("[redacted]") && !phone.text!.includes("555"), phone.text ?? "");
+  const phone = redactTermsHeadline("call +41 22 555 12 34, fio");
+  assert.equal(phone.text, "call [redacted], fio"); // number gone, real words kept
+  const kw = redactTermsHeadline("tel +41 22 555 12 34, fio");
+  assert.equal(kw.text, "fio"); // a keyword-led span is pure debris → dropped
   // a bare date is not a phone number
   const date = redactTermsHeadline("laycan 01/08/2026, fio");
   assert.equal(date.text, "laycan 01/08/2026, fio");
@@ -79,12 +81,16 @@ test("a clause that is only contact debris drops instead of showing '[redacted]'
   assert.equal(r.text, "12.50 fio");
 });
 
-test("unconstrained input is capped at HEADLINE_MAX_CHARS at a word boundary", () => {
+test("unconstrained input is capped at HEADLINE_MAX_CHARS", () => {
   const long = "clean term ".repeat(40).trim();
   const r = redactTermsHeadline(long);
   assert.ok(r.text!.length <= HEADLINE_MAX_CHARS, `${r.text!.length} > ${HEADLINE_MAX_CHARS}`);
   assert.ok(r.text!.endsWith("…"));
-  assert.ok(!/\S…$/.test(r.text!.slice(0, -1).split(" ").pop() + "…") || true); // boundary sanity
+  assert.ok(!r.text!.slice(0, -1).endsWith("clea")); // word boundary respected when a space exists
+  // a single 500-char token: capped mid-token (documented) — ugly, never over-long
+  const token = redactTermsHeadline("x".repeat(500));
+  assert.equal(token.text!.length, HEADLINE_MAX_CHARS);
+  assert.ok(token.text!.endsWith("…"));
 });
 
 test("the release wall: fixtureToMarketRow never emits raw terms.text", () => {
@@ -98,4 +104,54 @@ test("the release wall: fixtureToMarketRow never emits raw terms.text", () => {
   const headline = row.fields.terms_headline as string | null;
   assert.ok(headline == null || !/comm|cargill/i.test(headline), `leak: ${headline}`);
   assert.equal(headline, "12.50 1/5 aug");
+});
+
+// ---------- round-1 bounty regressions ----------
+
+test("plural and misspelled commissions die: comms, commision, commisions", () => {
+  for (const s of ["ws 50, ttl comms 3.75 pct, 1-5 aug", "12.50 fio, 2.5% comms, laycan 1-5 aug",
+    "2.5% commision", "2.5% commisions", "less 2.5 comms"]) {
+    const r = redactTermsHeadline(s);
+    assert.ok(!/comms?i?s?i?o?n?s?|comms\b/i.test(r.text ?? ""), `leak via ${s}: ${r.text}`);
+    assert.ok(r.redacted.length > 0, s);
+  }
+  assert.equal(redactTermsHeadline("2.5% commision").text, null);
+});
+
+test("severed payload: a bare marker's NEXT clause drops with it", () => {
+  assert.equal(redactTermsHeadline("12.50 fio, acct, Cargill").text, "12.50 fio");
+  assert.equal(redactTermsHeadline("a/c, Bunge, 12.50 fio").text, "12.50 fio");
+  assert.equal(redactTermsHeadline("address comm, 1.25 pct, fio").text, "fio");
+  // a marker with its payload inline does NOT carry — the next clean clause survives
+  assert.equal(redactTermsHeadline("acct Cargill, 12.50 fio").text, "12.50 fio");
+});
+
+test("legitimate 'account of' / 'care of' survive; capitalised beneficiaries die", () => {
+  for (const s of ["off hire on account of weather", "rates take into account holidays",
+    "stevedores take care of cargo"]) {
+    const r = redactTermsHeadline(s);
+    assert.equal(r.text, s, `false positive on: ${s}`);
+  }
+  for (const s of ["accts Cargill", "account of ADM", "care of Vitol", "ACCT BUNGE"]) {
+    assert.equal(redactTermsHeadline(s).text, null, `must redact: ${s}`);
+  }
+});
+
+test("the phone keyword is consumed — no 'tel: [redacted]' debris", () => {
+  const r = redactTermsHeadline("12.50 fio, tel: +41 22 555 12 34");
+  assert.equal(r.text, "12.50 fio");
+});
+
+test("CJK/fullwidth clause separators split like ASCII ones", () => {
+  const r = redactTermsHeadline("12.50 fio，2.5% comm");
+  assert.equal(r.text, "12.50 fio");
+  assert.ok(r.redacted.includes("commission"));
+});
+
+test("the keyword-phone regex is linear on whitespace-run input (was a cron-stalling ReDoS)", () => {
+  const evil = "tel:" + " ".repeat(8192);
+  const t0 = performance.now();
+  redactTermsHeadline(evil);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 500, `took ${ms.toFixed(1)}ms — quadratic backtracking is back`);
 });

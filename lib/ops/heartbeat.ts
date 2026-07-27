@@ -47,8 +47,18 @@ export interface HeartbeatRow {
 const MAX_ERRORS = 20;
 const MAX_ERROR_CHARS = 500;
 
-const errorText = (e: unknown): string =>
-  e instanceof Error ? e.message : typeof e === "string" ? e : JSON.stringify(e) ?? String(e);
+/** Total by contract: ANY thrown value becomes a string, including circular
+ *  objects and BigInt carriers (JSON.stringify throws on both — an errorText
+ *  that itself throws would lose the heartbeat for the crash it records). */
+const errorText = (e: unknown): string => {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "string") return e;
+  try {
+    return JSON.stringify(e) ?? String(e);
+  } catch {
+    try { return String(e); } catch { return "<unstringifiable value>"; }
+  }
+};
 
 /** Bound the error tail: an unbounded jsonb array is a pathological-worker
  *  footgun, and the first 20 messages are always the useful ones. */
@@ -58,16 +68,33 @@ function boundErrors(raw: string[]): string[] {
   return clipped;
 }
 
+/** The persisted stats blob gets the same bound as the typed errors column:
+ *  a poisoned batch can push THOUSANDS of entries into stats.errors, and the
+ *  pathological worker is precisely the one whose row must still insert. */
+function boundStatsBlob<T>(stats: T | null): unknown {
+  if (!stats || typeof stats !== "object") return stats ?? null;
+  const errs = (stats as Record<string, unknown>).errors;
+  if (!Array.isArray(errs) || errs.length <= MAX_ERRORS) return stats;
+  const strings = errs.filter((s): s is string => typeof s === "string");
+  return { ...(stats as Record<string, unknown>), errors: boundErrors(strings) };
+}
+
 /**
  * Build the row deterministically from the run's outcome. `map` translates the
  * worker's own stats shape; a throwing map degrades to nulls + a loud error
  * entry rather than losing the heartbeat entirely.
+ *
+ * `threw` is explicit — never inferred from the thrown VALUE. `throw null` is
+ * legal JavaScript, and a nullish throw inferred as "no error" records a
+ * crashed run as a perfect one (the route then answers 200) — the exact
+ * total-silence failure this table exists to kill.
  */
 export function buildHeartbeatRow<T>(
   worker: string,
   startedAt: Date,
   finishedAt: Date,
   stats: T | null,
+  threw: boolean,
   thrown: unknown,
   map: (stats: T) => HeartbeatMap,
 ): HeartbeatRow {
@@ -80,21 +107,21 @@ export function buildHeartbeatRow<T>(
     }
   }
   const errors = [...(Array.isArray(m.errors) ? m.errors.filter((s): s is string => typeof s === "string") : [])];
-  if (thrown != null) errors.unshift(`run threw: ${errorText(thrown)}`);
+  if (threw) errors.unshift(`run threw: ${errorText(thrown)}`);
   const num = (v: number | null | undefined): number | null =>
     typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : null;
   return {
     worker,
     started_at: startedAt.toISOString(),
     finished_at: finishedAt.toISOString(),
-    ok: thrown == null,
+    ok: !threw,
     rows_claimed: num(m.claimed),
     rows_processed: num(m.processed),
     rows_failed: num(m.failed),
     errors: boundErrors(errors),
     cursor_before: typeof m.cursorBefore === "string" ? m.cursorBefore : null,
     cursor_after: typeof m.cursorAfter === "string" ? m.cursorAfter : null,
-    stats: stats ?? null,
+    stats: boundStatsBlob(stats),
   };
 }
 
@@ -110,13 +137,15 @@ export async function withHeartbeat<T extends object>(
 ): Promise<T> {
   const startedAt = new Date();
   let stats: T | null = null;
-  let thrown: unknown = null;
+  let threw = false;
+  let thrown: unknown;
   try {
     stats = await run();
   } catch (e) {
+    threw = true;
     thrown = e;
   }
-  const row = buildHeartbeatRow(worker, startedAt, new Date(), stats, thrown, map);
+  const row = buildHeartbeatRow(worker, startedAt, new Date(), stats, threw, thrown, map);
   let insertFailure: string | null = null;
   try {
     const { error } = await supabaseAdmin().from("worker_runs").insert(row);
@@ -131,12 +160,14 @@ export async function withHeartbeat<T extends object>(
   // X11.5: a crashed run reaches Sentry from this ONE place — every wrapped
   // worker is covered with zero route edits, and the route's 500 path stays
   // a response, not a second report. Insert failure goes too: a heartbeat
-  // that can't persist is exactly the silence X11.2 exists to kill.
-  if (thrown != null) void captureException(thrown, { route: `workers/${worker}` });
-  if (insertFailure) void captureException(new Error(`worker_runs insert failed: ${insertFailure}`), { route: `workers/${worker}` });
+  // that can't persist is exactly the silence X11.2 exists to kill. Awaited,
+  // not floated: the route responds as soon as we return, and an un-awaited
+  // fetch on serverless is a best-effort, not a delivery.
+  if (threw) await captureException(thrown, { route: `workers/${worker}` });
+  if (insertFailure) await captureException(new Error(`worker_runs insert failed: ${insertFailure}`), { route: `workers/${worker}` });
   const mapError = row.errors.find((e) => e.startsWith("heartbeat map threw"));
-  if (mapError) void captureException(new Error(mapError), { route: `workers/${worker}` });
+  if (mapError) await captureException(new Error(mapError), { route: `workers/${worker}` });
 
-  if (thrown != null) throw thrown;
+  if (threw) throw thrown;
   return stats as T;
 }

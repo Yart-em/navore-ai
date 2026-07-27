@@ -52,6 +52,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
   const startedAt = new Date();
+  let actualModel: string | undefined;
 
   const body: Record<string, unknown> = {
     model: opts.model,
@@ -88,7 +89,12 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     const content = payload.choices?.[0]?.message?.content;
     if (!content) throw new Error("OpenRouter returned empty content");
 
+    // Parse BEFORE the success trace: a non-JSON content is a failed call,
+    // and tracing success-then-error would record ONE call twice (a 100%
+    // parse failure reading as 50% in the cost view).
+    const data = JSON.parse(content) as T;
     const modelId = payload.model ?? opts.model;
+    actualModel = modelId;
     if (opts.trace) {
       void traceLlmGeneration({
         feature: opts.trace.feature, model: modelId, startedAt,
@@ -96,11 +102,11 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         usage: payload.usage, tenantId: opts.trace.tenantId,
       });
     }
-    return { data: JSON.parse(content) as T, modelId };
+    return { data, modelId };
   } catch (e) {
     if (opts.trace) {
       void traceLlmGeneration({
-        feature: opts.trace.feature, model: opts.model, startedAt,
+        feature: opts.trace.feature, model: actualModel ?? opts.model, startedAt,
         latencyMs: Date.now() - startedAt.getTime(), tenantId: opts.trace.tenantId,
         error: (e as Error).message,
       });

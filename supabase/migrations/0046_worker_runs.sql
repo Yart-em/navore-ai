@@ -34,10 +34,12 @@
 --               (BatchStats vs WatchStats vs SanctionsStats); a jsonb copy
 --               means no information is lost to a normalisation that was
 --               never the worker's contract.
---   cursor_*  — filled when the worker's stats expose its cursor (extract,
---               release); null otherwise. Release-cursor LAG (oldest
---               unreleased row past embargo) is computed by the detector
---               from the market tables directly, not from here.
+--   cursor_*  — RESERVED, currently always null: no worker's stats object
+--               exposes its cursor value today (release's cursor_advanced is
+--               a count, not a cursor). Release-cursor LAG (oldest unreleased
+--               row past embargo) is computed by the X11.4 detector from the
+--               market tables directly, not from here. The columns exist so
+--               a future stats shape can fill them without a migration.
 
 create table if not exists worker_runs (
   id             bigint generated always as identity primary key,
@@ -63,7 +65,10 @@ create index if not exists worker_runs_started_idx on worker_runs (started_at de
 alter table worker_runs enable row level security;
 -- No policies: anon/authenticated are denied everything. Service role bypasses
 -- RLS by construction, which is exactly the two callers (cron workers write,
--- the /ops gate reads). This mirrors the eval_runs posture.
+-- the /ops gate reads). Belt to RLS's braces — the repo idiom for a
+-- service-role-only table (0045:73): if RLS is ever disabled or a blanket
+-- re-grant lands on `public`, the revoke still holds.
+revoke all on worker_runs from anon, authenticated;
 
 comment on table worker_runs is
   'X11.2: one heartbeat row per cron invocation — the persisted form of the stats objects the workers already build. Substrate for worker_silent / worker_dry anomaly detection and the /ops Pipeline-health tab. Written by workers (service role), read by the /ops gate (service role); deny-by-default for everyone else.';

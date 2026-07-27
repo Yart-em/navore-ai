@@ -87,8 +87,15 @@ export function buildSentryEnvelope(
  *  free); routes may `.catch(() => {})` it — it never rejects anyway. */
 export async function captureException(err: unknown, ctx: SentryContext = {}): Promise<void> {
   try {
-    const dsn = process.env.SENTRY_DSN ? parseSentryDsn(process.env.SENTRY_DSN) : null;
-    if (!dsn) return;
+    const raw = process.env.SENTRY_DSN;
+    if (!raw) return;
+    const dsn = parseSentryDsn(raw);
+    if (!dsn) {
+      // "absent" is silent by design; "present but malformed" is a
+      // misconfiguration and must say so, once per occurrence, in the log.
+      console.error(`[telemetry] SENTRY_DSN is set but unparseable — exception capture is OFF`);
+      return;
+    }
     const { url, headers, body } = buildSentryEnvelope(dsn, err, ctx);
     const res = await fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(3_000) });
     if (!res.ok) console.error(`[telemetry] sentry ${res.status}: ${(await res.text()).slice(0, 120)}`);
@@ -115,13 +122,19 @@ export function buildLangfuseBatch(t: LlmTrace): { url: string; headers: Record<
   const pk = process.env.LANGFUSE_PUBLIC_KEY;
   const sk = process.env.LANGFUSE_SECRET_KEY;
   if (!pk || !sk) return null;
-  const host = (process.env.LANGFUSE_HOST ?? "https://cloud.langfuse.com").replace(/\/$/, "");
+  // `||` not `??`: an empty-string host is unset, not configured. Strip ALL
+  // trailing slashes — "//" would land a double-slash path on the API.
+  const host = (process.env.LANGFUSE_HOST || "https://cloud.langfuse.com").replace(/\/+$/, "");
   const id = crypto.randomUUID();
+  // btoa with a Buffer fallback: this module is imported by chat-adjacent
+  // code paths; if one ever lands on the edge runtime, Buffer is gone.
+  const creds = `${pk}:${sk}`;
+  const basic = typeof Buffer !== "undefined" ? Buffer.from(creds).toString("base64") : btoa(creds);
   return {
     url: `${host}/api/public/ingestion`,
     headers: {
       "content-type": "application/json",
-      authorization: `Basic ${Buffer.from(`${pk}:${sk}`).toString("base64")}`,
+      authorization: `Basic ${basic}`,
     },
     body: JSON.stringify({
       batch: [{

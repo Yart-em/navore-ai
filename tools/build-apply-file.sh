@@ -121,6 +121,14 @@ begin
     then raise warning 'MISSING voyages_status_ck (re-run 0039/0043)'; end if;
   if not exists (select 1 from pg_constraint where conname = 'matching_candidates_kind_ck')
     then raise warning 'MISSING matching_candidates_kind_ck (re-run 0039/0043)'; end if;
+  -- 0044-0046 era: the operator cockpit substrate. worker_runs missing means
+  -- every heartbeat insert fails SWALLOWED (by X11.2 design the worker still
+  -- answers ok) — this warning is the only loud signal.
+  if to_regclass('public.platform_operators') is null then raise warning 'MISSING table platform_operators (re-run 0045)'; end if;
+  if to_regclass('public.worker_runs') is null then raise warning 'MISSING table worker_runs (re-run 0046)'; end if;
+  if to_regclass('public.worker_runs') is not null and not exists (
+    select 1 from information_schema.columns where table_name = 'worker_runs' and column_name = 'ok'
+  ) then raise warning 'worker_runs predates the ok/stats columns (a first-draft 0045 shape?) — drop and re-run 0046'; end if;
   -- The version-pinned give-to-get gate: the function must name the current
   -- terms version AND the four read policies must call it. An older function
   -- body means consent is no longer pinned (re-run 0039/0043).
