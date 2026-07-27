@@ -132,24 +132,103 @@ function rememberUnsupported(model: string, param: string): void {
   droppedParams.set(model, set);
 }
 
-async function postChat(body: Record<string, unknown>, apiKey: string, timeoutMs: number): Promise<Response> {
-  return fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    signal: AbortSignal.timeout(timeoutMs),
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-      "http-referer": "https://navore-ai.vercel.app",
-      "x-title": "Navore AI cold-path worker",
-    },
-    body: JSON.stringify(body),
-  });
+/** Upstream 429s are retried this many times before we give up. */
+const MAX_RATE_LIMIT_RETRIES = 3;
+/** No single backoff wait exceeds this, however long the provider asks for. */
+const MAX_BACKOFF_MS = 8_000;
+
+/**
+ * How long to wait before retrying a 429, from what the provider actually told
+ * us. OpenRouter passes the upstream hint through in two places and neither is
+ * guaranteed, so both are tried before falling back to exponential backoff.
+ *
+ * `Retry-After` is defined as either seconds or an HTTP-date; we accept both.
+ * A hint we cannot parse is not a reason to hammer the endpoint, so anything
+ * unrecognised falls through to the backoff rather than to zero.
+ */
+function retryAfterMs(res: Response, bodyText: string, attempt: number): number {
+  const header = res.headers.get("retry-after");
+  if (header) {
+    const secs = Number(header);
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(secs * 1000, MAX_BACKOFF_MS);
+    const at = Date.parse(header);
+    if (Number.isFinite(at)) return Math.min(Math.max(0, at - Date.now()), MAX_BACKOFF_MS);
+  }
+  try {
+    const hint = JSON.parse(bodyText)?.error?.metadata?.retry_after_seconds;
+    if (Number.isFinite(hint) && hint >= 0) return Math.min(hint * 1000, MAX_BACKOFF_MS);
+  } catch { /* a non-JSON body is normal for a gateway 429 */ }
+  return Math.min(500 * 2 ** attempt, MAX_BACKOFF_MS);
 }
+
+/**
+ * One HTTP call, retrying transient upstream rate limits.
+ *
+ * WHY THIS EXISTS. A 429 here is almost never "you are over your quota" — it is
+ * the chosen provider being briefly saturated, and OpenRouter says so
+ * explicitly: `"kimi-k3 is temporarily rate-limited upstream. Please retry
+ * shortly"` with `retry_after_seconds: 1`. Without a retry that one second cost
+ * the whole turn: seat inference caught it, swallowed it as "inference failed",
+ * and the thread ran on with no seat at all. Every caller in the codebase had
+ * the same hole, because nothing above this function retried either.
+ *
+ * WHY A DEADLINE AND NOT A PER-CALL TIMEOUT. Each attempt used to get a fresh
+ * `AbortSignal.timeout(timeoutMs)`, and the 404 ladder above can make four
+ * attempts — so a call budgeted at 270s could legitimately run past 1000s and
+ * blow through the wrapper and the platform ceiling that are supposed to
+ * contain it. The budget is now an ABSOLUTE deadline shared by every attempt
+ * and every backoff, so the nesting the timeouts promise
+ * (call < wrapper < maxDuration) actually holds no matter which path is taken.
+ */
+async function postChat(body: Record<string, unknown>, apiKey: string, deadline: number): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("OpenRouter: call budget exhausted before a response arrived");
+
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      signal: AbortSignal.timeout(remaining),
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        "http-referer": "https://navore-ai.vercel.app",
+        "x-title": "Navore AI cold-path worker",
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (res.status !== 429) return res;
+
+    // Read it here rather than returning it: the body is single-use, and a 429
+    // we hand back would be read again by the ladder above and come up empty.
+    const text = await res.text();
+    const waitMs = retryAfterMs(res, text, attempt);
+
+    /*
+     * Only wait if BOTH the wait and a response can still fit. Sleeping until
+     * the deadline and then issuing a request that is instantly aborted burns
+     * the whole budget to reach the same failure, and reports it as a timeout
+     * rather than as the rate limit it actually was.
+     */
+    if (attempt >= MAX_RATE_LIMIT_RETRIES || waitMs + MIN_ATTEMPT_MS > deadline - Date.now()) {
+      throw new Error(
+        `OpenRouter 429 after ${attempt + 1} attempt(s): ${text.slice(0, 300)}`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+}
+
+/** A retry is pointless unless this much of the budget survives the backoff. */
+const MIN_ATTEMPT_MS = 1_000;
 
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+  // ONE budget for the whole call — every retry, every rung of the 404 ladder
+  // and every backoff spends from it. See `postChat`.
+  const deadline = Date.now() + timeoutMs;
   const startedAt = new Date();
   let actualModel: string | undefined;
   let actualUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
@@ -189,7 +268,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
   }
 
   try {
-    let res = await postChat(body, apiKey, timeoutMs);
+    let res = await postChat(body, apiKey, deadline);
 
     if (res.status === 400) {
       const errText = await res.text();
@@ -211,7 +290,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
       if (formatUnsupported) {
         // genuinely unsupported format — downgrade once
         body.response_format = { type: "json_object" };
-        res = await postChat(body, apiKey, timeoutMs);
+        res = await postChat(body, apiKey, deadline);
       } else {
         // Name the provider when OpenRouter tells us which one it was: an
         // intermittent 400 that is really one bad provider in the pool is
@@ -281,19 +360,19 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         if ("temperature" in body) {
           delete body.temperature;
           rememberUnsupported(opts.model, "temperature");
-          res = await postChat(body, apiKey, timeoutMs);
+          res = await postChat(body, apiKey, deadline);
         }
 
         // Rung 3 — the endpoint's advertisement is genuinely incomplete.
         if (res.status === 404) {
           delete body.provider;
-          res = await postChat(body, apiKey, timeoutMs);
+          res = await postChat(body, apiKey, deadline);
         }
 
         // Rung 4 — the format.
         if (res.status === 404 || res.status === 400) {
           body.response_format = { type: "json_object" };
-          res = await postChat(body, apiKey, timeoutMs);
+          res = await postChat(body, apiKey, deadline);
         }
 
         if (!res.ok) {

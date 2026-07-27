@@ -39,7 +39,7 @@ interface Call { url: string; body: Record<string, unknown> }
  * the body — a test that only asserted the happy path could not see it.
  */
 async function withFetch(
-  responses: { status: number; body: string }[],
+  responses: { status: number; body: string; headers?: Record<string, string>; delayMs?: number }[],
   run: () => Promise<unknown>,
 ): Promise<{ calls: Call[]; error: Error | null }> {
   const calls: Call[] = [];
@@ -48,11 +48,44 @@ async function withFetch(
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     calls.push({ url: String(url), body: JSON.parse(String(init.body)) });
     const r = responses[Math.min(i++, responses.length - 1)];
+
+    /*
+     * HONOUR THE ABORT SIGNAL, because the thing most worth asserting about a
+     * timeout is that it actually stops the request. A stub that returns
+     * instantly regardless makes every deadline look correct — the budget can
+     * be wrong by a factor of four and no test can tell.
+     */
+    if (r.delayMs) {
+      await new Promise<void>((resolve, reject) => {
+        const sig = init.signal as AbortSignal | undefined;
+        const timer = setTimeout(() => { sig?.removeEventListener("abort", onAbort); resolve(); }, r.delayMs);
+        function onAbort() {
+          clearTimeout(timer);
+          reject(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }));
+        }
+        if (sig?.aborted) onAbort();
+        else sig?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    /*
+     * A REAL BODY IS SINGLE-USE, so this one is too. The stub used to hand back
+     * the same string however many times it was asked, which makes a
+     * double-read — the exact bug that appears when a response is inspected in
+     * one branch and re-read in another — invisible in tests and fatal in
+     * production, where the second read yields "".
+     */
+    let consumed = false;
+    const readOnce = () => {
+      if (consumed) throw new TypeError("Body has already been consumed.");
+      consumed = true;
+      return r.body;
+    };
     return {
       ok: r.status >= 200 && r.status < 300,
       status: r.status,
-      text: async () => r.body,
-      json: async () => JSON.parse(r.body),
+      headers: new Headers(r.headers ?? {}),
+      text: async () => readOnce(),
+      json: async () => JSON.parse(readOnce()),
     } as unknown as Response;
   }) as unknown as typeof fetch;
 
@@ -551,4 +584,103 @@ test("a reply cut off at the token ceiling is reported as a size limit, not bad 
     }),
   }], () => chatJson({ model: "m/m", system: "s", user: "u", jsonSchema: SCHEMA }));
   assert.equal(fine.error, null);
+});
+
+test("a transient upstream 429 is retried, honouring the provider's own hint", async () => {
+  /*
+   * The exact payload OpenRouter returned when Moonshot was briefly saturated.
+   * It says "retry shortly" and names one second — and we threw it away, which
+   * cost seat inference an entire turn.
+   */
+  const rateLimited = {
+    status: 429,
+    headers: { "retry-after": "0" },
+    body: JSON.stringify({
+      error: {
+        message: "Provider returned error", code: 429,
+        metadata: { raw: "moonshotai/kimi-k3 is temporarily rate-limited upstream.", retry_after_seconds: 0 },
+      },
+    }),
+  };
+
+  const recovered = await withFetch([rateLimited, rateLimited, ok({ text: "hi" })], () =>
+    chatJson({ model: "probe/rate-limited", system: "s", user: "u", jsonSchema: SCHEMA, timeoutMs: 20_000 }));
+  assert.equal(recovered.error, null, "two transient 429s must not fail the call");
+  assert.equal(recovered.calls.length, 3, "it retried rather than giving up");
+
+  // Bounded: a provider that is genuinely down must not be retried forever.
+  const persistent = await withFetch(Array(12).fill(rateLimited), () =>
+    chatJson({ model: "probe/always-limited", system: "s", user: "u", jsonSchema: SCHEMA, timeoutMs: 20_000 }));
+  assert.ok(persistent.error, "a persistent 429 still fails");
+  assert.match(persistent.error!.message, /429/, "and is reported AS a rate limit");
+  assert.match(persistent.error!.message, /attempt/, "naming how many attempts were made");
+  assert.ok(persistent.calls.length <= 4, `bounded retries, got ${persistent.calls.length}`);
+
+  // The 429 body must survive into the message — it is the only place the
+  // provider explains itself, and it is single-use.
+  assert.match(persistent.error!.message, /temporarily rate-limited upstream/);
+});
+
+test("the whole call, retries included, stays inside ONE budget", async () => {
+  /*
+   * Each attempt used to get a FRESH timeout, so the 404 ladder's four attempts
+   * could run to four times the budget — straight through the reply wrapper and
+   * the platform ceiling meant to contain them. A deadline that every attempt
+   * and every backoff spends from is the only version of that promise that is
+   * actually true.
+   */
+  const rateLimited = {
+    status: 429,
+    headers: { "retry-after": "30" },   // longer than the budget below
+    body: JSON.stringify({ error: { message: "slow down", code: 429 } }),
+  };
+
+  const started = Date.now();
+  const r = await withFetch([rateLimited, ok({ text: "hi" })], () =>
+    chatJson({ model: "probe/budget", system: "s", user: "u", jsonSchema: SCHEMA, timeoutMs: 2_000 }));
+
+  assert.ok(r.error, "a backoff that cannot fit the budget must not be waited out");
+  assert.ok(
+    Date.now() - started < 2_000,
+    "it must fail fast rather than sleeping past the deadline to reach the same failure",
+  );
+  assert.match(r.error!.message, /429/, "and still be reported as the rate limit it was");
+  assert.equal(r.calls.length, 1, "no second attempt was affordable");
+});
+
+
+test("the 404 ladder's attempts share the budget rather than each getting a fresh one", async () => {
+  /*
+   * THE FAILURE THIS CATCHES IS INVISIBLE ON THE HAPPY PATH. Every rung of the
+   * ladder used to open its own `AbortSignal.timeout(timeoutMs)`, so a call
+   * budgeted at 270s could legitimately spend four times that against a slow
+   * provider — sailing past the 280s reply wrapper and the 300s platform
+   * ceiling, and surfacing as a 504 instead of our own degradation message.
+   *
+   * The nesting asserted elsewhere in this file is only meaningful if the
+   * innermost number bounds the WHOLE call, retries included. That is what this
+   * measures: with a 1s budget and 600ms per response, a second attempt cannot
+   * complete, so the ladder must stop rather than run all four rungs.
+   */
+  const slowNoEndpoints = {
+    status: 404,
+    delayMs: 600,
+    body: JSON.stringify({ error: { message: "No endpoints found that can handle the requested parameters.", code: 404 } }),
+  };
+
+  const started = Date.now();
+  const r = await withFetch(Array(4).fill(slowNoEndpoints), () =>
+    chatJson({ model: "probe/slow-ladder", system: "s", user: "u", jsonSchema: SCHEMA, temperature: 0.3, timeoutMs: 1_000 }));
+  const elapsed = Date.now() - started;
+
+  assert.ok(r.error, "the call fails — the point is HOW LONG it took to");
+  assert.ok(
+    elapsed < 1_500,
+    `the whole call must stay inside its 1s budget, took ${elapsed}ms — ` +
+    "a per-attempt timeout would let the four rungs run to ~2400ms",
+  );
+  assert.ok(
+    r.calls.length <= 2,
+    `only what the budget affords should be attempted, got ${r.calls.length} attempts`,
+  );
 });

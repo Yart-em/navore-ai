@@ -36,6 +36,31 @@ export async function currentSession(): Promise<Session | null> {
   return data.session ?? null;
 }
 
+/**
+ * Does this access token carry a `tenant_id` claim?
+ *
+ * RLS keys off that claim, so a session without it reads ZERO rows from every
+ * table — the app renders as a working, completely empty product. That is the
+ * state a freshly signed-up user is in until provisioning has run AND the token
+ * has been refreshed, so the shell checks it rather than assuming.
+ *
+ * Decoding only, never verifying: the signature is checked by Supabase and by
+ * every API route. A forged claim here would buy nothing — it would change what
+ * this browser BELIEVES, and RLS would still return nothing.
+ */
+export function hasTenantClaim(accessToken: string | null | undefined): boolean {
+  if (!accessToken) return false;
+  const payload = accessToken.split(".")[1];
+  if (!payload) return false;
+  try {
+    const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+    const claims = JSON.parse(json) as { tenant_id?: unknown };
+    return typeof claims.tenant_id === "string" && claims.tenant_id.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);

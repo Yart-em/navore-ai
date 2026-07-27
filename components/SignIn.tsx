@@ -12,7 +12,7 @@ import { supabaseBrowser, isConfigured } from "@/lib/ui/client";
  * spinner: missing NEXT_PUBLIC_SUPABASE_* env, and the tenant_id-claim hook
  * that must be configured before any signed-in user can read a single row.
  */
-export function SignIn() {
+export function SignIn({ onSignUp }: { onSignUp?: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -165,6 +165,15 @@ export function SignIn() {
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </form>
+
+        {onSignUp ? (
+          <p className="note" style={{ marginTop: 14, textAlign: "center" }}>
+            No account yet?{" "}
+            <button type="button" className="btn quiet" onClick={onSignUp} style={{ padding: "2px 6px" }}>
+              Create one
+            </button>
+          </p>
+        ) : null}
 
         <p className="note" style={{ marginTop: 14 }}>
           Your token must carry a <b>tenant_id</b> claim — row-level security keys off it, so a

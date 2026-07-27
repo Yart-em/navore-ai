@@ -135,6 +135,12 @@ export function Shell({
             <Icon name="shield" />
             <span>Desks &amp; access</span>
           </a>
+          {/* Its own door, for the same reason /connect has one: "go change your
+              password" has to be followable without hunting through tabs. */}
+          <a href="/account" className="btn quiet" style={{ display: "inline-flex", gap: 6, padding: "6px 8px", marginBottom: 4 }}>
+            <Icon name="check" />
+            <span>Account &amp; password</span>
+          </a>
           <SessionBadge />
         </div>
       </aside>
@@ -151,6 +157,9 @@ export function Shell({
           <button className={`chip${view === "precision" ? " copper" : ""}`} aria-current={view === "precision" ? "page" : undefined} onClick={() => onView("precision")}>Quality</button>
           <a className="chip" href="/connect">Channels</a>
           <a className="chip" href="/admin">Desks</a>
+          {/* The rail is display:none below 900px, so anything missing here is
+              unreachable on a phone. */}
+          <a className="chip" href="/account">Account</a>
           <button className={`chip${view === "updates" ? " copper" : ""}`} aria-current={view === "updates" ? "page" : undefined} onClick={() => onView("updates")}>Updates{updatesCount ? ` ${updatesCount}` : ""}</button>
           <button className="chip" onClick={onNewThread}>+ New</button>
         </nav>
