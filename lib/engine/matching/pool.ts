@@ -163,9 +163,10 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     pool,
     allImos,
     registry,
+    // post-dedupe, all three — one semantics, or the audit line mixes units
     counts: {
-      own: (openRows ?? []).length,
-      market: (marketRows ?? []).length,
+      own: pool.filter((c) => c.pool_source === "own").length,
+      market: pool.filter((c) => c.pool_source === "market").length,
       ais_inferred: pool.filter((c) => c.pool_source === "ais_inferred").length,
     },
   };

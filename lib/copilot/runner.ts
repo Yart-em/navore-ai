@@ -41,6 +41,8 @@ export interface SourcingLoopInput {
   plan?: RetrievalPlanT;
   planModelId?: string;
   now?: Date;
+  /** per-call wall-clock budget (tests inject a small one) */
+  capabilityTimeoutMs?: number;
 }
 
 export interface RetrievedUnit {
@@ -126,19 +128,22 @@ async function findReusableOutcome(
   if (linkedRefs) {
     const keys = Object.entries(linkedRefs).filter(([, v]) => v != null);
     for (const [k, v] of keys) {
-      // jsonb containment is type-strict: a "9123456" string and a 9123456
-      // number are different values. Normalize numeric strings so reuse
-      // doesn't silently never-fire on a client that wrote the string form.
-      const vv = typeof v === "string" && /^\d+$/.test(v) ? Number(v) : v;
-      const { data, error } = await db.from("chat_threads")
-        .select("id")
-        .eq("tenant_id", tenantId)
-        .eq("private", false)
-        .contains("linked_refs", { [k]: vv })
-        .limit(10);
-      if (error) break; // reuse is an optimization — a failed lookup must not fail the turn
-      for (const t of data ?? []) {
-        if (!threads.includes(t.id as string)) threads.push(t.id as string);
+      // jsonb containment is type-strict and BOTH forms exist in the wild
+      // (the threads route accepts any JSON type for vessel_imo) — a numeric
+      // value is queried as number AND as string, or one stored form's
+      // threads silently never match (round-2 residual)
+      const forms: unknown[] = typeof v === "string" && /^\d+$/.test(v) ? [Number(v), v] : [v];
+      for (const form of forms) {
+        const { data, error } = await db.from("chat_threads")
+          .select("id")
+          .eq("tenant_id", tenantId)
+          .eq("private", false)
+          .contains("linked_refs", { [k]: form })
+          .limit(10);
+        if (error) break; // reuse is an optimization — a failed lookup must not fail the turn
+        for (const t of data ?? []) {
+          if (!threads.includes(t.id as string)) threads.push(t.id as string);
+        }
       }
     }
   }
@@ -318,9 +323,10 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     try {
       // X12.2's wall-clock sub-budget: a hung capability degrades loudly
       // inside the turn, never rides to the platform's 504 (round-1 MEDIUM)
+      const timeoutMs = input.capabilityTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
       const result = await Promise.race([
         cap.handler(p.args, { ...ctxBase, now }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`capability timed out at ${CAPABILITY_TIMEOUT_MS / 1000}s`)), CAPABILITY_TIMEOUT_MS)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`capability timed out at ${timeoutMs / 1000}s`)), timeoutMs)),
       ]);
       const kind = outcomeKindFor(p.capability);
       let outcomeId: string | undefined;

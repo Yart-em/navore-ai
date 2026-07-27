@@ -403,6 +403,7 @@ export const copilotPlansAdapter: Adapter = async (c: GoldenCase): Promise<Adapt
       output: { ask_type: null, capabilities: [], clarify: true, planner_error: (e as Error).message.slice(0, 200) },
       json_valid: false,
       model_id: "planner-error",
+      raw: (e as Error).message.slice(0, 500), // the error text IS what there is to scan on this path
     };
   }
 };

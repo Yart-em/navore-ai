@@ -102,7 +102,7 @@ const tonnage_search: Capability = {
     // global results labeled with the area" — that is a constraint claimed
     // applied that was never applied (round-1 HIGH). Named, and the result
     // is honestly global.
-    if (a.area && !range) gaps.push(`"${a.area}" is not in the range grammar (known: skaw-passero, continent, usg, ecsa, wci, danube) — results are UNFILTERED, not area-scoped`);
+    if (a.area && !range) gaps.push(`"${a.area}" is not in the range grammar (known: skaw-passero, continent, usg, ecsa, wci) — results are UNFILTERED, not area-scoped`);
     const out: Record<string, unknown>[] = [];
     const evidence_refs: string[] = [];
 
@@ -164,7 +164,7 @@ const tonnage_search: Capability = {
     if (out.length === 0) gaps.push(`no tonnage found${a.area ? ` in "${a.area}"` : ""}${a.vessel_class ? ` for class ${a.vessel_class}` : ""} across own positions, the released market plane, and AIS-inferred openings`);
     return {
       summary: trimmed.length
-        ? `${trimmed.length} open vessel(s)${a.area ? ` (${a.area})` : ""}: ` + trimmed.map((v) => `${v.vessel ?? `IMO ${v.imo}`} ${v.dwt ? `${v.dwt}dwt` : ""} [${v.source}]`).join("; ")
+        ? `${trimmed.length} open vessel(s)${a.area ? (range ? ` (${a.area})` : ` (global — "${a.area}" not in the range grammar)`) : ""}: ` + trimmed.map((v) => `${v.vessel ?? `IMO ${v.imo}`} ${v.dwt ? `${v.dwt}dwt` : ""} [${v.source}]`).join("; ")
         : `no open tonnage${a.area ? ` in "${a.area}"` : ""}`,
       payload: { vessels: trimmed, range: range ?? null, total_found: out.length },
       evidence_refs,
@@ -500,12 +500,16 @@ const timing_verdict: Capability = {
     const cargN = laneScoped ? (cargoesR.data ?? []).filter((c) => inLane(c.load_port as string | null, c.disch_port as string | null)).length : 0;
     const tonN = laneScoped ? (tonnageR.data ?? []).filter((t) => resolveRegion(t.open_port as string) === loadRegion && (!t.vessel_class || String(t.vessel_class).toLowerCase() === cls)).length : 0;
     // route-scoped event risk — the cell's route only, never the world's
-    // (the same bug the verdict route already fixed once, round-1 HIGH)
+    // (the same bug the verdict route already fixed once, round-1 HIGH).
+    // A CLASS cell has no route: event risk is WITHHELD (the route's own
+    // `if (lane)` gate) — aggregating the world's risks under an
+    // "on the route" label is the same fabrication one level down (r2 F1).
     const { data: cellRow, error: cellRowErr } = await ctx.db.from("market_cells").select("route_id").eq("id", cell.cellId).maybeSingle();
     qErr("market_cells", cellRowErr);
-    const cellRisks = (risksR.data ?? []).filter(
-      (r) => typeof r.severity === "number" && (cellRow?.route_id == null || (r.route_id as number | null) === (cellRow.route_id as number | null)),
+    const cellRisks = cellRow?.route_id == null ? [] : (risksR.data ?? []).filter(
+      (r) => typeof r.severity === "number" && (r.route_id as number | null) === (cellRow.route_id as number | null),
     );
+    if (cellRow?.route_id == null) gaps.push("class cell — event risk withheld (risk is route-scoped; there is no route to scope it to)");
     const eventRisk = cellRisks.length
       ? { severity_sum: cellRisks.reduce((x, r) => x + (r.severity as number), 0), topics: [...new Set(cellRisks.map((r) => String(r.event_type ?? "risk")))] }
       : null;
