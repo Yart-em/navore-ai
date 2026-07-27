@@ -3,7 +3,7 @@ import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { runCargoFunnel, type CargoStem, type VesselSpec } from "@/lib/engine/matching/cargo-funnel";
+import { runCargoFunnel, indicatedUsdPerMt, type CargoStem, type VesselSpec } from "@/lib/engine/matching/cargo-funnel";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { MatchInputError } from "@/lib/engine/matching/funnel";
 import { cargoKey } from "@/lib/market/identity";
@@ -299,9 +299,10 @@ export async function POST(req: NextRequest) {
     const lastDoneByRoute = new Map<string, { value: number; unit: string | null; at: string }>();
 
     for (const s of stems) {
-      // a non-positive indicated rate is "none heard" — it must not block the
-      // cell enrichment, mirroring the funnel's own guard (round-1 HIGH)
-      if (!(s.indicated_rate?.value != null && s.indicated_rate.value > 0)) {
+      // the funnel's own gate: "no usable price" covers non-positive values
+      // AND foreign units — an explicit stem with a day-rate idea must still
+      // get its lane cell, not surface as unpriced (round-2 LOW)
+      if (indicatedUsdPerMt(s) == null) {
         const cls = v.vessel_class ?? null;
         const cell = cls ? resolveCell(cellMaps, cls, s.load_port, s.disch_port) : null;
         if (cell) {

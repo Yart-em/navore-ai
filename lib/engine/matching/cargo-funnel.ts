@@ -37,8 +37,10 @@ export function parseLaycanMs(s: string): number {
  *  freight money only as USD $/mt, or a USD lumpsum converted against the
  *  stem's quantity. A day-rate or a EUR figure is NOT $/mt — pricing it as
  *  one is wrong by orders of magnitude (round-1 HIGH). A non-positive value
- *  is "none heard" and must not block the cell fallback (round-1 HIGH). */
-function indicatedUsdPerMt(stem: CargoStem): { value: number; note?: string | null } | null {
+ *  is "none heard" and must not block the cell fallback (round-1 HIGH).
+ *  Exported: the cargoes route uses it as the cell-enrichment gate, so the
+ *  two never disagree on what counts as a price. */
+export function indicatedUsdPerMt(stem: CargoStem): { value: number; note?: string | null } | null {
   const ir = stem.indicated_rate;
   if (!ir || !(ir.value > 0)) return null;
   const ccy = ir.currency ?? "USD";
