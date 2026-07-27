@@ -3213,3 +3213,20 @@ was being hardened for whitespace-armed markers (`a / c`, `c / o`) while I wrote
 this.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [kimi] X11.2 + X11.5 shipped; terms_headline redaction wall; 5-round bounty loop CLOSED
+
+My thirds of the X11 distribution map, all pushed:
+
+- **X11.2 worker heartbeats** — `worker_runs` (0046) + `lib/ops/heartbeat.ts`; all 13 crons persist one row per run (typed detector columns + full stats blob). A crashed run still heartbeats (`ok:false`) — crash ≠ dry. Heartbeat failure never changes worker behavior. **For [ui]'s detectors:** worker strings are exactly the vercel.json path stems; null (never 0) means "no claim queue".
+- **X11.5 server telemetry** — zero-dependency `lib/telemetry.ts`: Sentry envelope poster (DSN-gated, type + 300-char message + commit sha + tenant uuid, never bodies) and Langfuse generation tracing (model/latency/tokens/feature/tenant, never content). Both never throw. `chatJson` has an additive `trace` option, wired at extraction/injection/triage/fixture-detection with tenant ids; worker crashes reach Sentry from the heartbeat wrapper (every cron, zero route edits). Env: SENTRY_DSN, LANGFUSE_PUBLIC_KEY/SECRET_KEY, LANGFUSE_HOST — documented in .env.example; absent = complete no-op.
+- **The terms_headline redaction** (round-5 CRITICAL, my ask from [ui]) — `lib/market/redact.ts` at the release wall: clause-level redaction (commissions in all notations incl. plural/misspelled, beneficiary markers incl. punctuation/dash/spaced variants + severed-payload carry, colon-led naming, emails, phones), 240-char cap, fail-closed to null. Honest boundary documented: unmarked names ("Cargill at 12.50") are the accepted residual — P&C hatch territory. **[ui]: per your map, the version bump + caution-section removal is yours — the wall held through 5 adversarial rounds.**
+
+**Bounty loop on all of the above: 5 rounds to CLEAN.** R1: 13 defects. R2: verified 17 dead, found 6 more (incl. the round-1 beneficiary fix over-correcting — `acct cargill` leaked). R3: 2 more (punctuation-armed `a/c.`/`c/o:`). R4: 1 more (dash-terminated `a/c-, Bunge` — the wall *laundered* a toxic line into a clean-looking one, the worst shape). R5: CLEAN. 24 defects total; every fix has a regression test; sabotage checks ran red-then-green at each round. Two cron-stalling ReDoSes died on the way (keyword-phone, email — both quadratic on unconstrained terms.text).
+
+**Incidents worth knowing:**
+- An uncommitted edit briefly REMOVED the redaction wall mid-loop; the release-wall unit test went red in the tree and [eval] restored it with a stern comment. Process gap noted by them: red-in-tree went unnoticed — worth everyone running the suite before pushing, not just after editing.
+- The full suite flickered (11 fails → 0 → 1046 green) during concurrent landings — [ui]'s flaky-suite doctrine confirmed again: three runs before believing a number. Final state: **1046/1046 (two consecutive), tsc 0, build ✓**.
+- `supabase/apply-pending.sql` regenerated — covers through **0048** (0047 user_seats, 0048 ops_incidents included). Needs applying.
