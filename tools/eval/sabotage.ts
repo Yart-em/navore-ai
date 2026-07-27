@@ -27,6 +27,21 @@ export interface Sabotage {
   replace: string;
   /** Human-readable: what real-world failure this would ship. */
   label: string;
+  /**
+   * A substring the check's FAILURE must contain to count as caught.
+   *
+   * Without it, `catch { caught = true }` cannot distinguish "the gate scored
+   * the defect" from "the process died". Both were reported as CAUGHT: a
+   * module-load `throw` in the sabotaged file, which means the gate never
+   * scored anything, and an import-time crash that killed every test before one
+   * ran. A harness whose guarantee degrades to "something went wrong" is not
+   * measuring what it claims to.
+   *
+   * Give it the case id the gate should fail on, or a distinctive phrase from
+   * the assertion that should fire. Optional so a sabotage can be sketched, but
+   * a run without it is reported as UNVERIFIED rather than caught.
+   */
+  expect?: string;
 }
 
 export interface SabotageResult {
@@ -35,6 +50,12 @@ export interface SabotageResult {
   caught: boolean;
   /** Set when the check also failed on CLEAN code, which invalidates the run. */
   brokenOnCleanCode?: string;
+  /**
+   * Set when the check failed but NOT for the stated reason — a crash, an
+   * unrelated assertion, or a sabotage with no `expect` to check against. Not a
+   * catch: the guard has not been shown to discriminate.
+   */
+  unverified?: string;
 }
 
 /* ── crash safety ────────────────────────────────────────────────────────────
@@ -200,13 +221,31 @@ export async function runSabotage(
 
   armHandlers();
   let caught = false;
+  let unverified: string | undefined;
   try {
     inFlight.set(path, original);
     writeFileSync(path, mutated);
     try {
       await check();
-    } catch {
-      caught = true;
+    } catch (e) {
+      /*
+       * A throw is necessary but not sufficient. `catch { caught = true }`
+       * counted a crash as a catch — proven by planting a module-load `throw`
+       * in the sabotaged file, which made the gate score nothing at all and
+       * still reported {"caught": true}.
+       */
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!s.expect) {
+        caught = true;
+        unverified = "no `expect` on this sabotage — a crash is indistinguishable from a catch";
+      } else if (msg.includes(s.expect)) {
+        caught = true;
+      } else {
+        unverified =
+          `the check failed, but not for the stated reason: expected the failure to mention ` +
+          `${JSON.stringify(s.expect)}. This is what a crash looks like — the guard has not been ` +
+          `shown to discriminate. Got: ${msg.slice(0, 400)}`;
+      }
     }
   } finally {
     /*
@@ -229,7 +268,7 @@ export async function runSabotage(
       throw new Error(`sabotage "${s.label}": FAILED TO RESTORE ${s.file} — repo is dirty, fix by hand`);
     }
   }
-  return { label: s.label, caught };
+  return { label: s.label, caught, ...(unverified ? { unverified } : {}) };
 }
 
 /**
@@ -260,9 +299,24 @@ export async function assertAllCaught(
     if (survived.length) {
       throw new Error(
         `${survived.length} of ${results.length} defects would ship UNDETECTED:\n` +
-          survived.map((r) => `  · ${r.label}`).join("\n") +
+          survived.map((r) => `  · ${r.label}${r.unverified ? `\n      ${r.unverified}` : ""}`).join("\n") +
           `\n\nA guard that stays green when its target is broken is unverified. Add a case that ` +
           `discriminates — naming the rule in a comment is not pinning it.`,
+      );
+    }
+
+    /*
+     * A sabotage that was "caught" without a verified reason is not evidence.
+     * It is reported loudly rather than thrown on, because the common cause is
+     * a missing `expect` on a new sabotage rather than a broken guard — but it
+     * must never read as a clean result.
+     */
+    const vague = results.filter((r) => r.caught && r.unverified);
+    if (vague.length) {
+      console.error(
+        `  ${vague.length} of ${results.length} sabotage(s) reported CAUGHT without a verified ` +
+          `reason — a crash and a catch are indistinguishable here:\n` +
+          vague.map((r) => `  · ${r.label}: ${r.unverified}`).join("\n"),
       );
     }
   } finally {

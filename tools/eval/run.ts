@@ -190,6 +190,25 @@ export function formatReport(run: EvalRun): string {
   if (m.calibration) {
     L.push(`  calibration: ECE ${m.calibration.ece.toFixed(3)} over ${m.calibration.n} points`);
   }
+  /*
+   * NAME the failing cases. The report printed rates and gate lines only, so a
+   * red run said "accuracy 96.0%, floor 100.0%" and left you to open the
+   * artifact to learn WHICH case moved — the first thing anyone wants, in CI
+   * where the artifact is the awkward thing to reach.
+   *
+   * It also gives the sabotage harness something specific to assert on. Its
+   * `catch { caught = true }` could not tell a scored failure from a crashed
+   * process, and both reported CAUGHT; a per-case id in the output is the
+   * discriminator, because a crash never prints one.
+   */
+  const failed = run.case_results.filter((c) => !c.passed);
+  if (failed.length) {
+    const shown = failed.slice(0, 12).map((c) => c.case_id);
+    L.push(
+      `  failing cases: ${shown.join(", ")}` +
+        (failed.length > shown.length ? ` … and ${failed.length - shown.length} more` : ""),
+    );
+  }
   L.push("  gates:");
   for (const f of run.gate_report.findings) {
     L.push(`    ${f.ok ? "ok  " : "FAIL"} ${f.gate.padEnd(28)} ${f.detail}`);

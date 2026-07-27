@@ -103,21 +103,37 @@ test("multi-label F1 is micro-averaged over labels", () => {
   assert.ok(Math.abs(f.recall - 2 / 3) < 1e-9);
 });
 
-test("ECE is zero for a perfectly calibrated stream and large for a boastful one", () => {
-  const perfect = [
-    ...Array.from({ length: 10 }, () => ({ confidence: 0.9, correct: true })),
-    ...Array.from({ length: 90 }, () => ({ confidence: 0.9, correct: true })),
-  ];
-  // 100 points at 0.9 confidence, 90% correct → ECE ≈ 0
+test("ECE scores calibration in both directions, and refuses an empty stream", () => {
+  /*
+   * This test used to build a 100-element array called `perfect`, and then
+   * throw it away with `void perfect;`. It was never asserted on — and it would
+   * have failed: every element is `correct: true` at 0.9 stated confidence, so
+   * the stream is 100% accurate at 0.9 claimed and its ECE is |0.9 - 1.0| =
+   * 0.1, not zero. The fixture was mis-built (the comment above it described
+   * 90% correct, which is what `mixed` actually is), the test's name stated the
+   * property of the wrong array, and `void` hid all of it.
+   *
+   * Kept as the UNDER-confident case, which is worth pinning in its own right:
+   * a model that is right more often than it claims is miscalibrated too, and
+   * a one-sided ECE that only punishes boasting would report it as perfect.
+   */
   const mixed = [
     ...Array.from({ length: 90 }, () => ({ confidence: 0.9, correct: true })),
     ...Array.from({ length: 10 }, () => ({ confidence: 0.9, correct: false })),
   ];
   assert.ok(calibration(mixed).ece < 0.01, "90% right at 0.9 stated is calibrated");
+
+  const underconfident = Array.from({ length: 100 }, () => ({ confidence: 0.9, correct: true }));
+  const under = calibration(underconfident).ece;
+  assert.ok(
+    Math.abs(under - 0.1) < 1e-9,
+    `100% right at 0.9 stated is under-confident by 0.1, got ${under}`,
+  );
+
   const boastful = Array.from({ length: 100 }, (_, i) => ({ confidence: 0.99, correct: i < 50 }));
   assert.ok(calibration(boastful).ece > 0.4, "50% right at 0.99 stated must score badly");
+
   assert.ok(Number.isNaN(calibration([]).ece), "no points is undefined, not perfectly calibrated");
-  void perfect;
 });
 
 test("valueEquals: strict on strings/numbers, tolerant only when asked", () => {

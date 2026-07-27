@@ -55,10 +55,22 @@ function gate(task: Task): void {
     });
   } catch (e) {
     const { stdout = "", stderr = "" } = e as { stdout?: string; stderr?: string };
-    // BOTH streams, and head as well as tail: a file that fails to parse writes
-    // nothing to stdout, and node's TAP tail is the error-object dump rather
-    // than the assertion that caused it.
-    const say = (s: string) => (s.length > 600 ? `${s.slice(0, 300)}\n…\n${s.slice(-300)}` : s);
+    /*
+     * BOTH streams, and the SIGNIFICANT lines rather than a blind head/tail
+     * slice: a file that fails to parse writes nothing to stdout, node's TAP
+     * tail is the error-object dump rather than the assertion that caused it,
+     * and a fixed 300/300 window cut out the middle of the report — which is
+     * exactly where `failing cases:` lives. Each sabotage's `expect` names the
+     * case it should fail on, so dropping that line made every one of them
+     * unverifiable.
+     */
+    const keep = (s: string) =>
+      s.split("\n").filter((l) => /failing cases:|^\s*FAIL|^(PASS|FAIL)\s|Error|error/.test(l));
+    const say = (s: string) => {
+      const sig = keep(s);
+      if (sig.length) return sig.join("\n");
+      return s.length > 600 ? `${s.slice(0, 300)}\n…\n${s.slice(-300)}` : s;
+    };
     throw new Error(`${task} gate failed:\n${say(stdout)}\n${say(stderr)}`.trim());
   }
 }
@@ -165,6 +177,55 @@ test("the replacement is literal — `$&` is not expanded", async () => {
   assert.equal(readFileSync(path, "utf8"), before);
 });
 
+test("a crash is not a catch — the failure must be the stated one", async () => {
+  /*
+   * `catch { caught = true }` could not tell "the gate scored the defect" from
+   * "the process died". Both reported {"caught": true}, proven by planting a
+   * module-load throw in the sabotaged file: the gate scored nothing at all and
+   * the harness called it caught. The same blindness runs the other way —
+   * because both runners use `npx tsx` with no typecheck, a defect only `tsc`
+   * would catch reports SURVIVED.
+   *
+   * With `expect`, a failure that does not mention the stated reason is
+   * `unverified` and NOT a catch.
+   */
+  const wrongReason = await runSabotage(
+    {
+      file: "lib/market/embargo.ts",
+      find: "RELEASE_BUCKET_MINUTES = 15",
+      replace: "RELEASE_BUCKET_MINUTES = 60",
+      label: "crash-not-catch",
+      expect: "me-adv-31-bucket-does-not-widen",
+    },
+    () => {
+      // Stands in for a crash: it throws, but for a reason unrelated to the
+      // defect — which is exactly what a module-load error looks like.
+      throw new Error("SIGSEGV-ish: the process died before scoring anything");
+    },
+    { skipCleanRun: true },
+  );
+  assert.equal(wrongReason.caught, false, "an unrelated failure must not count as a catch");
+  assert.match(wrongReason.unverified ?? "", /not for the stated reason/);
+
+  // …and the matching reason still counts, so the check above is not just
+  // "everything is unverified now".
+  const rightReason = await runSabotage(
+    {
+      file: "lib/market/embargo.ts",
+      find: "RELEASE_BUCKET_MINUTES = 15",
+      replace: "RELEASE_BUCKET_MINUTES = 60",
+      label: "verified-catch",
+      expect: "me-adv-31-bucket-does-not-widen",
+    },
+    () => {
+      throw new Error("failing cases: me-adv-31-bucket-does-not-widen");
+    },
+    { skipCleanRun: true },
+  );
+  assert.equal(rightReason.caught, true);
+  assert.equal(rightReason.unverified, undefined);
+});
+
 test("two overlapping runs serialise instead of corrupting each other", async () => {
   /*
    * The critical one. Without a lock, run B snapshots a file that already holds
@@ -181,7 +242,9 @@ test("two overlapping runs serialise instead of corrupting each other", async ()
   const path = fileURLToPath(new URL("../lib/market/embargo.ts", import.meta.url));
   const before = readFileSync(path, "utf8");
   const defects: Sabotage[] = [
-    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60", label: "x" },
+    // `expect` matches what this test's own check throws, so the harness can
+    // verify the catch rather than reporting it as unverified.
+    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60", label: "x", expect: "defect observed" },
   ];
 
   // Each check observes the defect (so the sabotage is genuinely applied and
@@ -215,9 +278,11 @@ test("the laytime golden set catches defects that would misprice a claim", async
     { file: "lib/engine/laytime/engine.ts",
       find: 'basis === "shexfs" && (day.dow === 5 || day.dow === 6',
       replace: 'basis === "shexfs" && (day.dow === 6 || day.dow === 0',
-      label: "SHEXFS reads the Sat/Sun weekend — bills the wrong two days every week of a Gulf claim" },
+      label: "SHEXFS reads the Sat/Sun weekend — bills the wrong two days every week of a Gulf claim",
+      expect: "lt-rnd-09-shexfs-excludes-fri-sat" },
     { file: "lib/engine/laytime/engine.ts", find: "swell", replace: "zzswellzz",
-      label: "'heavy swell' stops counting as weather — half an owner's claim deducted on a non-WWD charter" },
+      label: "'heavy swell' stops counting as weather — half an owner's claim deducted on a non-WWD charter",
+      expect: "lt-adv-08-swell-is-weather" },
   ];
   await assertAllCaught(defects, () => gate("laytime_tz"));
 });
@@ -225,12 +290,15 @@ test("the laytime golden set catches defects that would misprice a claim", async
 test("the market set catches defects that would break contributor anonymity", async () => {
   const defects: Sabotage[] = [
     { file: "lib/market/contributor.ts", find: '  "sender_email",\n', replace: "",
-      label: "sender_email leaves the needle set — the inbox that heard it reaches a tenant-readable row" },
+      label: "sender_email leaves the needle set — the inbox that heard it reaches a tenant-readable row",
+      expect: "me-adv-206-needle-sender_email" },
     { file: "lib/market/contributor.ts",
       find: "CONTRIBUTOR_KEYS.has(k.toLowerCase())", replace: "CONTRIBUTOR_KEYS.has(k)",
-      label: "the key check stops normalising case — `Tenant_Id` flows into the market plane" },
+      label: "the key check stops normalising case — `Tenant_Id` flows into the market plane",
+      expect: "me-adv-30-needles-are-case-insensitive" },
     { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60",
-      label: "the release bucket widens — timing reconstructs who heard a fixture first" },
+      label: "the release bucket widens — timing reconstructs who heard a fixture first",
+      expect: "me-adv-31-bucket-does-not-widen" },
   ];
   await assertAllCaught(defects, () => gate("market_embargo"));
 });
@@ -238,9 +306,11 @@ test("the market set catches defects that would break contributor anonymity", as
 test("the signals set catches defects that would invert a broker's advice", async () => {
   const defects: Sabotage[] = [
     { file: "lib/signals/verdict.ts", find: "DIRECTION_THRESHOLD_PCT = 1.5", replace: "DIRECTION_THRESHOLD_PCT = 2.5",
-      label: "the direction threshold rises — a market moving 2%/week reads 'no timing edge'" },
+      label: "the direction threshold rises — a market moving 2%/week reads 'no timing edge'",
+      expect: "sw-adv-20-direction-just-above" },
     { file: "lib/signals/verdict.ts", find: "Math.log(Math.max(ratio, 0.25))", replace: "Math.log(ratio)",
-      label: "the pressure clamp goes — zero cargoes forces 'falling' regardless of every other signal" },
+      label: "the pressure clamp goes — zero cargoes forces 'falling' regardless of every other signal",
+      expect: "sw-adv-21-zero-pressure-is-clamped-not-infinite" },
   ];
   await assertAllCaught(defects, () => gate("signals_weighting"));
 });
@@ -250,7 +320,8 @@ test("the SoF set catches the reconciliation defect that empties the claim lane"
     { file: "lib/pipeline/sof.ts",
       find: "ea.berth_seq != null && eb.berth_seq != null && ea.berth_seq !== eb.berth_seq",
       replace: "ea.berth_seq !== eb.berth_seq",
-      label: "berth clash loses its null guards — one tagged read and one untagged turns every agreed event into a phantom conflict" },
+      label: "berth clash loses its null guards — one tagged read and one untagged turns every agreed event into a phantom conflict",
+      expect: "sr-adv-10-berth-tagged-vs-untagged-still-confirms" },
   ];
   await assertAllCaught(defects, () => gate("sof_reconcile"));
 });

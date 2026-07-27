@@ -941,7 +941,7 @@
    "note": "verdict.ts:131 clamps the pressure term at 0.25, so zero cargoes contributes 2*ln(0.25) = -2.77 rather than -Infinity: zero cargoes IS evidence, clamped rather than dropped. Paired with momentum +5 the score is +2.23 and the verdict is RISING. Without the clamp it would be -Infinity and FALLING, so this case distinguishes the two \u2014 direction alone could not, because a clamped and an unclamped zero both read 'falling' on their own. That is why the first version of this case, which asserted falling, proved nothing."
   },
   {
-   "id": "sw-adv-22-zero-pressure-alone-is-still-evidence",
+   "id": "sw-adv-23-zero-pressure-alone-is-still-evidence",
    "task": "signals_weighting",
    "stream": "adversarial",
    "input_ref": null,

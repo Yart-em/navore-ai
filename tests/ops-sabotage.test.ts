@@ -43,7 +43,17 @@ function opsSuite(): void {
       cwd: REPO, encoding: "utf8", stdio: "pipe", env,
     });
   } catch (e) {
-    throw new Error(`ops-detect suite failed: ${(e as { stdout?: string }).stdout?.slice(-200) ?? ""}`);
+    /*
+     * The FAILING TEST NAMES, not a blind 200-char tail. Each sabotage declares
+     * an `expect` naming the assertion it should trip, and node's TAP tail is
+     * the error-object dump rather than the test that failed — so a tail slice
+     * left every one of them unverifiable, and a crash was indistinguishable
+     * from a catch.
+     */
+    const { stdout = "", stderr = "" } = e as { stdout?: string; stderr?: string };
+    const names = stdout.split("\n").filter((l) => /^\s*(not ok \d+|✖)/.test(l));
+    const detail = names.length ? names.join("\n") : `${stdout.slice(-300)}\n${stderr.slice(-300)}`;
+    throw new Error(`ops-detect suite failed:\n${detail}`);
   }
 }
 
@@ -52,14 +62,20 @@ test("worker_silent survives none of its realistic defects", async () => {
     { file: "lib/ops/thresholds.ts",
       find: "export const WORKER_SILENT_INTERVAL_MULTIPLE = 2",
       replace: "export const WORKER_SILENT_INTERVAL_MULTIPLE = 240",
-      label: "the silence threshold widens to 240 intervals — an hourly worker must be dead ten days before anyone is told" },
+      label: "the silence threshold widens to 240 intervals — an hourly worker must be dead ten days before anyone is told",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "SABOTAGE worker_silent: kill the cron" },
     // Disambiguated with the comment above it: the same expression appears in
     // the never-ran branch too, and the harness refused the ambiguous form
     // rather than silently testing whichever `.replace` reached first.
     { file: "lib/ops/detect.ts",
       find: "// Strictly greater: exactly 2× is still inside the grace the multiple is.\n    if (elapsed <= WORKER_SILENT_INTERVAL_MULTIPLE * intervalMs) continue;",
       replace: "// Strictly greater: exactly 2× is still inside the grace the multiple is.\n    if (elapsed >= WORKER_SILENT_INTERVAL_MULTIPLE * intervalMs) continue;",
-      label: "the silence comparison inverts — the detector fires on healthy workers and goes quiet on dead ones" },
+      label: "the silence comparison inverts — the detector fires on healthy workers and goes quiet on dead ones",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "SABOTAGE worker_silent: kill the cron" },
   ];
   await assertAllCaught(defects, opsSuite);
 });
@@ -69,11 +85,17 @@ test("worker_dry survives none of its realistic defects", async () => {
     { file: "lib/ops/detect.ts",
       find: "if ((w.runs[i].rows_processed ?? 0) !== 0) break;",
       replace: "if ((w.runs[i].rows_processed ?? 1) !== 0) break;",
-      label: "a null rows_processed counts as work — every under-instrumented worker gets a permanent exemption from the dry check" },
+      label: "a null rows_processed counts as work — every under-instrumented worker gets a permanent exemption from the dry check",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "worker_dry: an unreported rows_processed counts as zero" },
     { file: "lib/ops/thresholds.ts",
       find: "export const WORKER_DRY_CONSECUTIVE_RUNS = 2",
       replace: "export const WORKER_DRY_CONSECUTIVE_RUNS = 500",
-      label: "the dry streak needs 500 consecutive empty runs — a worker spinning on a poisoned queue is never reported" },
+      label: "the dry streak needs 500 consecutive empty runs — a worker spinning on a poisoned queue is never reported",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "SABOTAGE worker_dry: break the claim query" },
   ];
   await assertAllCaught(defects, opsSuite);
 });
@@ -83,11 +105,17 @@ test("the spike detectors survive none of their realistic defects", async () => 
     { file: "lib/ops/thresholds.ts",
       find: "export const EXTRACTION_SPIKE_MIN_RATIO = 2.0",
       replace: "export const EXTRACTION_SPIKE_MIN_RATIO = 50",
-      label: "extraction failures must rise 50x before anyone hears — a model quietly degrading is exactly a small multiple" },
+      label: "extraction failures must rise 50x before anyone hears — a model quietly degrading is exactly a small multiple",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "extraction_failure_spike boundary" },
     { file: "lib/ops/thresholds.ts",
       find: "export const QUARANTINE_SPIKE_MIN_RATIO = 1.5",
       replace: "export const QUARANTINE_SPIKE_MIN_RATIO = 50",
-      label: "a quarantine spike needs 50x — a live prompt-injection campaign reads as normal traffic" },
+      label: "a quarantine spike needs 50x — a live prompt-injection campaign reads as normal traffic",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "quarantine_spike boundary" },
   ];
   await assertAllCaught(defects, opsSuite);
 });
@@ -97,7 +125,10 @@ test("ingest_silence and release_lag survive none of their realistic defects", a
     { file: "lib/ops/detect.ts",
       find: "return INGEST_SILENCE_HOURS_BY_CHANNEL[channel] ?? INGEST_SILENCE_DEFAULT_HOURS;",
       replace: "return INGEST_SILENCE_HOURS_BY_CHANNEL[channel] ?? 100000;",
-      label: "an unknown channel gets an effectively infinite silence budget — the newest integration is the one that fails unwatched" },
+      label: "an unknown channel gets an effectively infinite silence budget — the newest integration is the one that fails unwatched",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "ingest_silence: the window is per-channel" },
   ];
   await assertAllCaught(defects, opsSuite);
 });
@@ -107,7 +138,10 @@ test("incident folding survives none of its realistic defects", async () => {
     { file: "lib/ops/detect.ts",
       find: "export function incidentKeyOf(detector: OpsDetector, subject: string): string {",
       replace: "export function incidentKeyOf(detector: OpsDetector, subject: string): string { if (Math.random() >= 0) return `${detector}:${subject}:${Date.now()}`;",
-      label: "the incident key stops being stable across cycles — a worker dead over a weekend becomes 2,880 rows instead of one, and the tab is unreadable exactly when it matters" },
+      label: "the incident key stops being stable across cycles — a worker dead over a weekend becomes 2,880 rows instead of one, and the tab is unreadable exactly when it matters",
+      // measured, not guessed: this is the test that actually fires. A crash
+      // prints no named failure at all, which is the discrimination.
+      expect: "incidentKey is stable across cycles" },
   ];
   await assertAllCaught(defects, opsSuite);
 });

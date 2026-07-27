@@ -49,34 +49,94 @@ interface Recorded {
   filters: [string, string, unknown][];
 }
 
+/**
+ * A Supabase query-builder fake that APPLIES the filters it records.
+ *
+ * It used to only record them: `maybeSingle()` returned `result.data` whatever
+ * was asked for. Measured directly, that made three tests unable to fail —
+ * revoking with the WRONG tenant and the RIGHT tenant returned the same row, a
+ * nonce read with `now = year 3000` still resolved, and changing
+ * `.gt("expires_at", now)` to `.gt("expires_at", new Date(0))` (every nonce
+ * valid forever) was green. Their names were claims about scoping the fake had
+ * no way to express.
+ *
+ * Two deliberate limits, both of which keep it honest rather than clever:
+ *
+ *  - A filter on a column the fixture does not carry is NOT applied. The fake
+ *    cannot invent a value it was never given, and silently failing every such
+ *    query would just move the vacuum. A test that wants a filter checked puts
+ *    the column in its fixture — which is now the difference between a real
+ *    assertion and a decorative one, so it is worth the explicitness.
+ *  - `.select()` is tracked on mutations, because supabase-js v2 returns
+ *    `data: null` from an update/insert WITHOUT it. Dropping `.select()` from
+ *    revokeAccount makes every real Disconnect report "no such account"; the
+ *    old fake returned the row regardless.
+ */
 function fakeDb(result: { data?: unknown; error?: { message: string; code?: string } } = {}) {
   const calls: Recorded[] = [];
+
+  const passes = (row: Record<string, unknown>, [op, col, val]: [string, string, unknown]) => {
+    if (!(col in row)) return true; // not expressible — see the note above
+    const cell = row[col];
+    switch (op) {
+      case "eq":
+      case "is":
+        return cell === val;
+      case "gt":
+        return (cell as number | string) > (val as number | string);
+      case "lt":
+        return (cell as number | string) < (val as number | string);
+      default:
+        return true;
+    }
+  };
+
   const client = {
     from(table: string) {
       const rec: Recorded = { table, op: "select", filters: [] };
       calls.push(rec);
+      let selected = false;
       const builder: Record<string, unknown> = {};
       const chain = () => builder;
       for (const m of ["eq", "is", "gt", "lt", "order", "limit", "select"]) {
         builder[m] = (a?: unknown, b?: unknown) => {
+          if (m === "select") selected = true;
           if (m !== "select" && m !== "order" && m !== "limit") {
             rec.filters.push([m, String(a), b]);
           }
           return chain();
         };
       }
+      const resolve = () => {
+        if (result.error) return { data: null, error: result.error };
+        // A mutation without .select() returns no row — v2 semantics.
+        if (rec.op !== "select" && !selected) return { data: null, error: null };
+        const row = result.data;
+        if (row && typeof row === "object" && !Array.isArray(row)) {
+          const r = row as Record<string, unknown>;
+          if (!rec.filters.every((f) => passes(r, f))) return { data: null, error: null };
+        }
+        return { data: row ?? null, error: null };
+      };
       builder.insert = (payload: unknown) => {
         rec.op = "insert";
         rec.payload = payload;
-        return Promise.resolve({ data: result.data ?? null, error: result.error ?? null });
+        const p = Promise.resolve(resolve()) as Promise<unknown> & Record<string, unknown>;
+        // insert().select().maybeSingle() must work as well as bare insert()
+        for (const m of ["select", "eq", "is", "gt", "lt"]) {
+          p[m] = (a?: unknown, b?: unknown) => (builder[m] as (x?: unknown, y?: unknown) => unknown)(a, b);
+        }
+        p.maybeSingle = () => Promise.resolve(resolve());
+        return p;
       };
       builder.update = (payload: unknown) => {
         rec.op = "update";
         rec.payload = payload;
         return chain();
       };
-      builder.maybeSingle = () =>
-        Promise.resolve({ data: result.data ?? null, error: result.error ?? null });
+      builder.maybeSingle = () => Promise.resolve(resolve());
+      builder.then = (onOk: (v: unknown) => unknown, onErr?: (e: unknown) => unknown) =>
+        Promise.resolve(resolve()).then(onOk, onErr);
       return builder;
     },
     calls,
@@ -120,9 +180,22 @@ test("a minted nonce is long and unguessable, and never repeats", async () => {
 test("consuming a nonce burns it in the same statement that reads it", async () => {
   // A read-then-write would be a race, and the race is the vulnerability: two
   // concurrent callbacks would both see `consumed_at is null` and both bind.
-  const db = fakeDb({ data: { tenant_id: TENANT, provider: "gmail" } });
+  // The fixture carries `consumed_at` and `expires_at` so the fake can APPLY
+  // those filters. Without them the fake records the filter and matches
+  // anything, which is how `.gt("expires_at", new Date(0))` — every nonce valid
+  // forever — used to be green.
+  const NONCE = "x".repeat(43);
   const now = new Date("2026-07-26T10:00:00.000Z");
-  const got = await consumeConnectNonce(db, "x".repeat(43), now);
+  const db = fakeDb({
+    data: {
+      tenant_id: TENANT,
+      provider: "gmail",
+      nonce: NONCE,
+      consumed_at: null,
+      expires_at: "2026-07-26T10:15:00.000Z",
+    },
+  });
+  const got = await consumeConnectNonce(db, NONCE, now);
 
   assert.deepEqual(got, { tenantId: TENANT, provider: "gmail" });
   const call = db.calls[0];
@@ -132,6 +205,41 @@ test("consuming a nonce burns it in the same statement that reads it", async () 
   assert.ok(filters.includes("eq:nonce"), "matched on the nonce");
   assert.ok(filters.includes("is:consumed_at"), "only if not already consumed — this is the burn");
   assert.ok(filters.includes("gt:expires_at"), "only if not expired");
+});
+
+test("an expired nonce does not resolve, and neither does an already-burned one", async () => {
+  /*
+   * The behavioural half. The test above proves the three filters are SENT;
+   * these prove they are applied to something. With a fake that recorded
+   * filters and matched anything, widening `.gt("expires_at", now)` to
+   * `new Date(0)` — every nonce valid forever — changed no test.
+   */
+  const NONCE = "z".repeat(43);
+  const row = (over: Record<string, unknown>) => ({
+    tenant_id: TENANT, provider: "gmail", nonce: NONCE,
+    consumed_at: null, expires_at: "2026-07-26T10:15:00.000Z", ...over,
+  });
+  const past = new Date("2026-07-26T11:00:00.000Z"); // after expires_at
+
+  await assert.rejects(
+    () => consumeConnectNonce(fakeDb({ data: row({}) }), NONCE, past),
+    ConnectStateInvalid,
+    "an expired nonce must not authorise a bind",
+  );
+  await assert.rejects(
+    () => consumeConnectNonce(
+      fakeDb({ data: row({ consumed_at: "2026-07-26T09:00:00.000Z" }) }),
+      NONCE,
+      new Date("2026-07-26T10:00:00.000Z"),
+    ),
+    ConnectStateInvalid,
+    "single-use means the second caller loses",
+  );
+  await assert.rejects(
+    () => consumeConnectNonce(fakeDb({ data: row({}) }), "w".repeat(43), new Date("2026-07-26T10:00:00.000Z")),
+    ConnectStateInvalid,
+    "a different nonce must not match this row",
+  );
 });
 
 test("a nonce that is unknown, already burned, or expired gets one identical answer", async () => {
@@ -317,10 +425,10 @@ test("the ingest resolver still keys on the pair this row writes", () => {
 test("revoking is scoped to the owning tenant, and revokes rather than deletes", async () => {
   // Service role bypasses RLS, so this `.eq("tenant_id", …)` is the ONLY thing
   // between the disconnect button and a cross-tenant revoke primitive.
-  const db = fakeDb({ data: { id: "row-1", provider_account_id: "acc-1" } });
+  const db = fakeDb({ data: { id: "row-1", tenant_id: TENANT, provider_account_id: "acc-1" } });
   const got = await revokeAccount(db, "row-1", TENANT);
 
-  assert.deepEqual(got, { id: "row-1", provider_account_id: "acc-1" });
+  assert.deepEqual(got, { id: "row-1", tenant_id: TENANT, provider_account_id: "acc-1" });
   const call = db.calls[0];
   assert.equal(call.table, "channel_accounts");
   assert.equal(call.op, "update");
@@ -336,8 +444,20 @@ test("revoking is scoped to the owning tenant, and revokes rather than deletes",
 });
 
 test("revoking somebody else's id is a miss, not a silent success", async () => {
-  const db = fakeDb({ data: null });
-  assert.equal(await revokeAccount(db, "row-1", OTHER), null);
+  /*
+   * This passed `data: null`, so the function returned null for EVERY argument
+   * and the test asserted only that revokeAccount does not throw. Its name is a
+   * claim about tenant scoping; the fixture could not express one.
+   *
+   * The row EXISTS and belongs to TENANT. OTHER asking for it must still miss —
+   * which is a statement about the `.eq("tenant_id", …)` filter, and fails if
+   * that filter is dropped.
+   */
+  const row = { id: "row-1", tenant_id: TENANT, provider_account_id: "acc-1" };
+  assert.equal(await revokeAccount(fakeDb({ data: row }), "row-1", OTHER), null,
+    "service role bypasses RLS — this filter is the only thing between Disconnect and a cross-tenant revoke");
+  // …and the owner still succeeds, so "always null" cannot pass this test.
+  assert.deepEqual(await revokeAccount(fakeDb({ data: row }), "row-1", TENANT), row);
 });
 
 /* ── provider table and configuration ────────────────────────────────────── */
