@@ -88,6 +88,12 @@ import {
   RELEASE_LAG_SEVERE_MINUTES,
   RELEASE_LAG_SEVERE_ROWS,
   OPS_PAGE_MIN_SEVERITY,
+  COPILOT_DEGRADED_MIN_TURNS,
+  COPILOT_DEGRADED_RATE,
+  COPILOT_DEGRADED_BASELINE_DELTA,
+  COPILOT_DEGRADED_SEV3_RATE,
+  COPILOT_DEGRADED_WINDOW_HOURS,
+  COPILOT_DEGRADED_BASELINE_DAYS,
 } from "./thresholds";
 
 /**
@@ -113,6 +119,7 @@ export const OPS_DETECTORS = [
   "outreach_anomaly",           // NOT YET — needs cooldown/sanctions block counters per desk
   "canary_red",                 // NOT YET — needs live-canary eval_runs vs recorded baseline
   "flow_stall",                 // NOT YET — needs the X11.3 activation-stage derivation
+  "copilot_degraded",           // implemented — chat-turn memory-only fallback rate spike (X12.6)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -879,3 +886,67 @@ export function foldIncidents(events: OpsEvent[], prior: OpsIncident[] = []): Op
   }
   return [...byKey.values()];
 }
+
+// ═══════════════════════════ copilot_degraded (X12.6) ═══════════════════════════
+
+/**
+ * Memory-only-fallback rate spike: the chat-turn heartbeats' degrade share
+ * over the trailing 24h against the 7d baseline. "Degraded" = the turn
+ * produced no reply (planner failure, provider trouble, or the honest ladder
+ * running out — the detector cannot and does not try to tell them apart; the
+ * note says which half it can see). Crash-class turns (rows_failed null) are
+ * excluded — a crash is worker_silent's/Sentry's class, not a degrade.
+ */
+export interface CopilotDegradedInput {
+  /** chat-turn worker_runs rows, newest-first is fine (windows are by timestamp) */
+  started_at: string;
+  rows_failed: number | null;
+}
+
+export function detectCopilotDegraded(rows: CopilotTurnRow_[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  const nowMs = now.getTime();
+  const windowMs = COPILOT_DEGRADED_WINDOW_HOURS * HOUR_MS_;
+  const baselineMs = COPILOT_DEGRADED_BASELINE_DAYS * DAY_MS_;
+
+  const inWindow = rows.filter((r) => nowMs - Date.parse(r.started_at) <= windowMs);
+  const inBaseline = rows.filter((r) => {
+    const age = nowMs - Date.parse(r.started_at);
+    return age > windowMs && age <= windowMs + baselineMs;
+  });
+  if (inWindow.length < COPILOT_DEGRADED_MIN_TURNS) return out;
+
+  const degradedOf = (rs: CopilotTurnRow_[]): number => rs.filter((r) => (r.rows_failed ?? 0) > 0).length;
+  const rate = degradedOf(inWindow) / inWindow.length;
+  const baselineRate = inBaseline.length > 0 ? degradedOf(inBaseline) / inBaseline.length : 0;
+  if (rate < COPILOT_DEGRADED_RATE) return out;
+  if (rate < baselineRate + COPILOT_DEGRADED_BASELINE_DELTA) return out;
+
+  const severity: 1 | 2 | 3 = rate >= COPILOT_DEGRADED_SEV3_RATE ? 3 : 2;
+  out.push(opsEvent({
+    detector: "copilot_degraded",
+    subject: "copilot",
+    kind: "operational",
+    severity,
+    title: `Copilot memory-only fallback at ${Math.round(rate * 100)}% of turns (baseline ${Math.round(baselineRate * 100)}%)`,
+    note:
+      `${degradedOf(inWindow)} of ${inWindow.length} chat turns in the last ${COPILOT_DEGRADED_WINDOW_HOURS}h produced no reply — ` +
+      `planner or provider trouble, against a ${Math.round(baselineRate * 100)}% 7-day baseline. ` +
+      `The degrade ladder is working as designed (desks get memory-only answers, named); this incident says the ladder itself is being climbed unusually often. ` +
+      `Crash-class turns are excluded from this rate — they are worker_silent's and Sentry's class.`,
+    observedAt: now.toISOString(),
+    facts: {
+      turns_24h: inWindow.length,
+      degraded_24h: degradedOf(inWindow),
+      rate_24h: round3(rate),
+      baseline_rate_7d: round3(baselineRate),
+      baseline_turns_7d: inBaseline.length,
+    },
+    sourceRefs: { table: "worker_runs", worker: "chat-turn" },
+  }));
+  return out;
+}
+
+type CopilotTurnRow_ = CopilotDegradedInput;
+const HOUR_MS_ = 3600_000;
+const DAY_MS_ = 86_400_000;

@@ -576,11 +576,15 @@ test("thresholds: pinned — changing one of these is a decision, not a refactor
   assert.equal(TH.OPS_PAGE_MIN_SEVERITY, 2);
 });
 
-test("OPS_DETECTORS names all ten of X11.4, so an unbuilt detector is visible rather than missing", () => {
+test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded, so an unbuilt detector is visible rather than missing", () => {
   assert.deepEqual([...OPS_DETECTORS], [
     "worker_silent", "worker_dry", "extraction_failure_spike", "quarantine_spike",
     "ingest_silence", "release_lag", "auth_anomaly", "outreach_anomaly",
     "canary_red", "flow_stall",
+    // X12.6: the copilot's memory-only-fallback rate spike. Tab-only — NOT in
+    // the X11.4 paging set, deliberately: desks still get named memory-only
+    // answers, so this is a reliability signal, not a desk-facing outage.
+    "copilot_degraded",
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });

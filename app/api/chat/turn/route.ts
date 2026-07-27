@@ -3,6 +3,7 @@ import { runTurn } from "@/lib/chat/turn";
 import { MAX_MESSAGE_CHARS } from "@/lib/chat/compaction";
 import { BudgetTooSmallError } from "@/lib/chat/turn";
 import { authenticateRead } from "@/lib/read-auth";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
 /**
@@ -124,7 +125,12 @@ export async function POST(req: NextRequest) {
   const oversizedRetrieval: string[] = [];
 
   try {
-    const result = await runTurn(auth.db, {
+    // X12.6: every turn heartbeats (worker_runs "chat-turn") — the
+    // copilot_degraded detector reads the memory-only fallback rate from
+    // rows_failed. skip_reply inspection turns are excluded from that count:
+    // they produce no reply BY REQUEST, not by ladder failure.
+    const skipReply = body?.skip_reply === true;
+    const result = await withHeartbeat("chat-turn", () => runTurn(auth.db, {
       tenant_id: auth.tenantId,
       thread_id: threadId,
       user_message: message,
@@ -144,8 +150,12 @@ export async function POST(req: NextRequest) {
           : undefined,
       // Inspect-only mode: returns the window the model WOULD have been given,
       // without spending a generation on it.
-      skip_reply: body?.skip_reply === true,
-    });
+      skip_reply: skipReply,
+    }), (r) => ({
+      processed: 1,
+      failed: !skipReply && !r.reply ? 1 : 0,
+      errors: r.warnings.slice(0, 10),
+    }));
 
     return NextResponse.json({
       status: "ok",

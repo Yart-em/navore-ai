@@ -429,7 +429,12 @@ export async function runTurn(
   // never subtract what the memory layer assembled. skip_reply inspects
   // assembly only; skip_sourcing inspects memory without the planner.
   let sourcing: SourcingLoopResult | null = null;
-  if (input.sourcing !== false && !input.skip_reply && !!process.env.OPENROUTER_API_KEY && input.user_message.trim()) {
+  const sourcingOff =
+    input.sourcing === false ||
+    input.skip_reply === true ||
+    !process.env.OPENROUTER_API_KEY ||
+    !input.user_message.trim();
+  if (!sourcingOff) {
     try {
       sourcing = await runSourcingLoop({
         db,

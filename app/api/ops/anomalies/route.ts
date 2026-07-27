@@ -12,6 +12,7 @@ import {
   detectQuarantineSpike,
   detectIngestSilence,
   detectReleaseLag,
+  detectCopilotDegraded,
   foldIncidents,
   OPS_DETECTORS,
   type OpsDetector,
@@ -24,8 +25,9 @@ import {
   type WorkerSilenceInput,
   type WorkerDryInput,
   type UnreleasedContributionRow,
+  type CopilotDegradedInput,
 } from "@/lib/ops/detect";
-import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS } from "@/lib/ops/thresholds";
+import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS } from "@/lib/ops/thresholds";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -174,6 +176,8 @@ const MINUTE_MS = 60_000;
 const WIRED_DETECTORS: readonly OpsDetector[] = [
   "worker_silent", "worker_dry", "extraction_failure_spike",
   "quarantine_spike", "ingest_silence", "release_lag",
+  // X12.6: reads the chat-turn heartbeats written since the wrap landed.
+  "copilot_degraded",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -291,6 +295,24 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }));
     events.push(...detectWorkerSilent(silenceInputs, now));
     determined.add("worker_silent");
+  }
+
+  // ── copilot_degraded (X12.6): the chat-turn heartbeats' memory-only rate ──
+  try {
+    const { data: chatRuns, error: chatRunsErr } = await db.from("worker_runs")
+      .select("started_at, rows_failed")
+      .eq("worker", "chat-turn")
+      .gte("started_at", new Date(now.getTime() - (COPILOT_DEGRADED_BASELINE_DAYS + 1) * 86_400_000).toISOString())
+      .order("started_at", { ascending: false })
+      .limit(2000);
+    if (chatRunsErr) {
+      miss("copilot_degraded", `worker_runs chat-turn read failed: ${chatRunsErr.message}`);
+    } else {
+      events.push(...detectCopilotDegraded((chatRuns ?? []) as CopilotDegradedInput[], now));
+      determined.add("copilot_degraded");
+    }
+  } catch (e) {
+    miss("copilot_degraded", (e as Error).message);
   }
 
   // ── the P&C-aware release backlog: release_lag, and release's queue depth ──

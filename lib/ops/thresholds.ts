@@ -238,3 +238,27 @@ export const RELEASE_LAG_SEVERE_ROWS = 100;
  * sample). Those belong in the tab, not in someone's phone at 03:00.
  */
 export const OPS_PAGE_MIN_SEVERITY = 2;
+
+// ──────────────────────────── copilot_degraded (X12.6) ─────────────────────────────
+
+/** The detector needs evidence, not vibes: fewer than this many turns in the
+ *  24h window is silence-by-low-traffic, not a finding. */
+export const COPILOT_DEGRADED_MIN_TURNS = 5;
+
+/** Memory-only-fallback rate in the trailing 24h at which the planner (or its
+ *  provider) is in trouble. Below this, individual degrades are the normal
+ *  posture of an honest ladder, not an incident. */
+export const COPILOT_DEGRADED_RATE = 0.4;
+
+/** The spike condition: the 24h rate must also clear the 7d baseline by this
+ *  much — a desk whose planner was ALWAYS flaky at 45% is a chronic condition
+ *  to fix, not a new incident to page. */
+export const COPILOT_DEGRADED_BASELINE_DELTA = 0.2;
+
+/** Rate at which the condition is unambiguous — severity 3 (still tab-only;
+ *  copilot_degraded is not in the X11.4 paging set). */
+export const COPILOT_DEGRADED_SEV3_RATE = 0.8;
+
+/** Windows: 24h trailing against the 7 days before it. */
+export const COPILOT_DEGRADED_WINDOW_HOURS = 24;
+export const COPILOT_DEGRADED_BASELINE_DAYS = 7;
