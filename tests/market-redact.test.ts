@@ -106,6 +106,66 @@ test("the release wall: fixtureToMarketRow never emits raw terms.text", () => {
   assert.equal(headline, "12.50 1/5 aug");
 });
 
+const rowFor = (text: string) =>
+  fixtureToMarketRow({
+    imo: 9439566, detected_vessel: { name: "TEST VESSEL", dwt: 82000 },
+    rate: { value: 12.5, unit: "$/mt", currency: "USD" },
+    terms: { text, load_port: "santos", disch_port: "qingdao", laycan_from: "2026-08-01" },
+    fixed_on: "2026-07-20",
+  })!;
+
+test("the release wall: a FULLY rejected headline stays null — no raw fallback", () => {
+  /*
+   * The branch that matters most, and the one nothing covered.
+   *
+   * The existing wall test uses a fixture the redactor only PARTIALLY strips
+   * ("12.50 1/5 aug"), so the null-return path was never exercised. That made
+   * this one-line bypass invisible:
+   *
+   *     terms_headline: redactTermsHeadline(terms.text ?? null).text ?? (terms.text ?? null)
+   *
+   * It leaks exactly the inputs the wall rejected OUTRIGHT — i.e. the most
+   * sensitive ones. `redactTermsHeadline("chrtrs: Glencore").text` is null, so
+   * under that fallback the counterparty's name reaches
+   * market_fixtures.terms_headline verbatim, for every tenant on the shared
+   * plane.
+   */
+  for (const text of [
+    "chrtrs: Glencore",
+    "owners: Oldendorff",
+    "3.75% ttl comm + 1.25 addcomm, acct Cargill",
+    "acct Cargill",
+  ]) {
+    assert.equal(
+      rowFor(text).fields.terms_headline,
+      null,
+      `a headline the wall rejects entirely must be dropped, not passed through: ${text}`,
+    );
+  }
+});
+
+test("the release wall guards the ROW, not one field", () => {
+  /*
+   * The assertion above reads `terms_headline` and nothing else, so ANY new
+   * field on this mapper carrying `terms.text` is unguarded by construction —
+   * adding `terms_note: terms.text` beside the redacted one is green.
+   * `assertNoContributorFields` does not help: it screens contributor columns,
+   * not free text.
+   *
+   * This walks the whole emitted row instead. It cannot see fields that do not
+   * exist yet either, but it fails the moment one carries the raw string.
+   */
+  const secret = "3.75% ttl comm, acct Cargill, chrtrs: Glencore";
+  const row = rowFor(secret);
+  const seen = JSON.stringify(row.fields);
+  for (const needle of ["Cargill", "Glencore", "ttl comm", "3.75%"]) {
+    assert.ok(
+      !seen.includes(needle),
+      `\`${needle}\` reached the shared plane through some field of the market row: ${seen}`,
+    );
+  }
+});
+
 // ---------- round-1 bounty regressions ----------
 
 test("plural and misspelled commissions die: comms, commision, commisions", () => {

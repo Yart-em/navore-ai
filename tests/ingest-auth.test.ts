@@ -104,6 +104,23 @@ test("the comparison is constant-time, not ===", () => {
    * source of THAT function object and nothing else, so it follows renames and
    * moves, cannot be satisfied by a comment elsewhere in the file, and reads
    * the default parameter as part of authorizeIngest's own source.
+   *
+   * WHAT THIS IS NOT: it is still string matching over source, so it pins
+   * TOKENS, not dataflow. Both of these are green and both leak timing:
+   *
+   *     // an early length/byte loop, with timingSafeEqual left below it
+   *     if (a.length !== b.length) return false;
+   *     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+   *
+   *     // a dead compare() call, then `==` instead of `===`
+   *     void compare(header, secret);
+   *     return header == secret ? … : …;
+   *
+   * No test can close that: constant-time-ness is not observable from
+   * behaviour, and a statistical timing assertion is too flaky to gate CI on.
+   * Treat this as a REVIEWER AID that catches the careless rewrite, not as
+   * proof of the property. The property is held by the code review on
+   * lib/secret-compare.ts, and by keeping that file tiny enough to read.
    */
   const cmp = secretEquals.toString();
   assert.match(cmp, /timingSafeEqual/, "secretEquals must compare digests in constant time");

@@ -82,6 +82,8 @@ function fakeDb(result: { data?: unknown; error?: { message: string; code?: stri
       case "eq":
       case "is":
         return cell === val;
+      case "neq":
+        return cell !== val;
       case "gt":
         return (cell as number | string) > (val as number | string);
       case "lt":
@@ -96,11 +98,31 @@ function fakeDb(result: { data?: unknown; error?: { message: string; code?: stri
       const rec: Recorded = { table, op: "select", filters: [] };
       calls.push(rec);
       let selected = false;
+      let columns: string[] | null = null;
       const builder: Record<string, unknown> = {};
       const chain = () => builder;
-      for (const m of ["eq", "is", "gt", "lt", "order", "limit", "select"]) {
+      /*
+       * The real client's surface, not just the methods today's code happens to
+       * call. With only `eq/is/gt/lt/order/limit/select`, hardening
+       * `revokeAccount` with a perfectly correct `.neq("status", "revoked")` —
+       * mirroring what the account route already does — threw TypeError and
+       * failed two tests. That is the "punishes the next correct spelling"
+       * failure this file calls out elsewhere, built into the fixture.
+       */
+      for (const m of ["eq", "neq", "is", "gt", "gte", "lt", "lte", "in", "not", "or", "match", "filter", "range", "order", "limit", "select"]) {
         builder[m] = (a?: unknown, b?: unknown) => {
-          if (m === "select") selected = true;
+          if (m === "select") {
+            selected = true;
+            // Model the COLUMN LIST, not just the call. Narrowing
+            // `.select("id, provider_account_id")` to `.select("id")` made
+            // every real Disconnect stop telling Unipile to detach — the route
+            // reads `row.provider_account_id ? deleteUnipileAccount(...) : false`
+            // — while the fake returned the whole fixture and the suite stayed
+            // green, reporting `provider_detached: false` as normal.
+            columns = typeof a === "string"
+              ? a.split(",").map((c) => c.trim()).filter(Boolean)
+              : null;
+          }
           if (m !== "select" && m !== "order" && m !== "limit") {
             rec.filters.push([m, String(a), b]);
           }
@@ -116,7 +138,14 @@ function fakeDb(result: { data?: unknown; error?: { message: string; code?: stri
           const r = row as Record<string, unknown>;
           if (!rec.filters.every((f) => passes(r, f))) return { data: null, error: null };
         }
-        return { data: row ?? null, error: null };
+        if (!row || typeof row !== "object" || Array.isArray(row)) return { data: row ?? null, error: null };
+        // Return only the columns that were asked for, as PostgREST does.
+        if (!columns || columns.includes("*")) return { data: row, error: null };
+        const projected: Record<string, unknown> = {};
+        for (const c of columns) {
+          if (c in (row as Record<string, unknown>)) projected[c] = (row as Record<string, unknown>)[c];
+        }
+        return { data: projected, error: null };
       };
       builder.insert = (payload: unknown) => {
         rec.op = "insert";
@@ -428,18 +457,31 @@ test("revoking is scoped to the owning tenant, and revokes rather than deletes",
   const db = fakeDb({ data: { id: "row-1", tenant_id: TENANT, provider_account_id: "acc-1" } });
   const got = await revokeAccount(db, "row-1", TENANT);
 
-  assert.deepEqual(got, { id: "row-1", tenant_id: TENANT, provider_account_id: "acc-1" });
+  // Only the SELECTED columns come back — `.select("id, provider_account_id")`.
+  // Asserting the whole fixture was asserting a shape PostgREST never returns,
+  // which is how narrowing that select to `.select("id")` stayed invisible.
+  assert.deepEqual(got, { id: "row-1", provider_account_id: "acc-1" });
   const call = db.calls[0];
   assert.equal(call.table, "channel_accounts");
   assert.equal(call.op, "update");
   assert.deepEqual(call.payload, { status: "revoked" }, "never a delete: it anchors provenance");
-  assert.deepEqual(
-    call.filters,
-    [
-      ["eq", "id", "row-1"],
-      ["eq", "tenant_id", TENANT],
-    ],
-    "both filters, in that order — dropping the tenant one is the whole vulnerability",
+  /*
+   * BOTH filters must be present. NOT an exact, ordered array: PostgREST does
+   * not care about filter order, and pinning it meant that swapping the two
+   * `.eq` calls — an identical query — failed, while ADDING a correct third
+   * filter (e.g. hardening with `.neq("status", "revoked")`, which is exactly
+   * what the account route does) also failed. A test that fails on strictly
+   * better code teaches people to delete the test.
+   *
+   * What actually matters is that neither filter goes missing: service role
+   * bypasses RLS, so `.eq("tenant_id", …)` is the only thing between the
+   * disconnect button and a cross-tenant revoke primitive.
+   */
+  const present = call.filters.map(([m, col, val]) => `${m}:${col}=${String(val)}`);
+  assert.ok(present.includes(`eq:id=row-1`), `missing the row filter: ${present.join(", ")}`);
+  assert.ok(
+    present.includes(`eq:tenant_id=${TENANT}`),
+    `missing the tenant scope — that omission IS the vulnerability: ${present.join(", ")}`,
   );
 });
 
@@ -457,7 +499,12 @@ test("revoking somebody else's id is a miss, not a silent success", async () => 
   assert.equal(await revokeAccount(fakeDb({ data: row }), "row-1", OTHER), null,
     "service role bypasses RLS — this filter is the only thing between Disconnect and a cross-tenant revoke");
   // …and the owner still succeeds, so "always null" cannot pass this test.
-  assert.deepEqual(await revokeAccount(fakeDb({ data: row }), "row-1", TENANT), row);
+  // `provider_account_id` must be among the returned columns: app/api/accounts
+  // gates `deleteUnipileAccount` on it, so losing it means Disconnect never
+  // tells Unipile to stop sending — webhooks keep arriving and the broker keeps
+  // being billed, with the UI reporting success.
+  const owned = await revokeAccount(fakeDb({ data: row }), "row-1", TENANT);
+  assert.deepEqual(owned, { id: "row-1", provider_account_id: "acc-1" });
 });
 
 /* ── provider table and configuration ────────────────────────────────────── */

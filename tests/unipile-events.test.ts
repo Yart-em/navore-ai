@@ -9,6 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { NextRequest } from "next/server";
 import {
   applyTracking,
   decideAccountStatusWrite,
@@ -18,6 +19,46 @@ import {
 } from "../lib/unipile-events";
 
 /* ── account status ──────────────────────────────────────────────────────── */
+
+/**
+ * A supabase stub that RECORDS what the handler did.
+ *
+ * Deliberately minimal and local: the assertions that matter here are "was an
+ * update issued at all", "with what payload", and "under which filters" — the
+ * three questions a source-text scan of the route could not answer, and the
+ * three that the whole freeze rests on.
+ */
+function fakeDb(row: Record<string, unknown> | null) {
+  const ops: { op: string; table: string; payload?: Record<string, unknown>; filters: [string, string, unknown][] }[] = [];
+  const client = {
+    from(table: string) {
+      const rec: (typeof ops)[number] = { op: "select", table, filters: [] };
+      ops.push(rec);
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      for (const m of ["eq", "neq", "is", "gt", "lt", "in", "not", "select", "order", "limit"]) {
+        b[m] = (a?: unknown, c?: unknown) => {
+          if (!["select", "order", "limit"].includes(m)) rec.filters.push([m, String(a), c]);
+          return chain();
+        };
+      }
+      b.insert = (payload: Record<string, unknown>) => {
+        rec.op = "insert"; rec.payload = payload;
+        return Promise.resolve({ data: null, error: null });
+      };
+      b.update = (payload: Record<string, unknown>) => {
+        rec.op = "update"; rec.payload = payload;
+        return chain();
+      };
+      b.maybeSingle = () => Promise.resolve({ data: row, error: null });
+      b.then = (ok: (v: unknown) => unknown, err?: (e: unknown) => unknown) =>
+        Promise.resolve({ data: null, error: null }).then(ok, err);
+      return b;
+    },
+    rpc: () => Promise.resolve({ data: null, error: null }),
+  };
+  return { client, ops };
+}
 
 test("the status vocabulary maps to exactly three outcomes", () => {
   for (const s of ["OK", "CONNECTED", "RECONNECTED", "CREATION_SUCCESS", "SYNC_SUCCESS", "ok"]) {
@@ -66,31 +107,86 @@ test("the raw status is carried even when we cannot map it", () => {
   assert.equal(ev?.rawStatus, "QUANTUM_FLUX");
 });
 
-test("the status route refuses unknown accounts and never revives a revoked one", () => {
-  const src = readFileSync(
-    new URL("../app/api/webhooks/unipile/account/route.ts", import.meta.url),
-    "utf8",
-  );
-  // It can DISABLE a mailbox, and its token lives in request logs — so an
-  // account we have never seen must be a no-op, and never an insert.
-  assert.doesNotMatch(src, /\.insert\(/, "a status feed must never create an account");
-  // …and the no-op answers 2xx, not 4xx. Before any mailbox is connected EVERY
-  // delivery is for an unknown account, and vendors disable endpoints that keep
-  // returning errors — a 404 here switches the feed off precisely when it is
-  // about to start mattering.
-  assert.doesNotMatch(src, /status: 404/, "an untracked account is ignored, not rejected");
-  // …and every outcome answers identically, or the route is an oracle: a token
-  // holder could confirm any candidate provider_account_id by watching which
-  // reply came back. The distinctions live in the audit log.
-  assert.match(src, /const ACK = \{ ok: true \} as const;/);
-  assert.doesNotMatch(src, /reason: "unknown account"/);
-  assert.doesNotMatch(src, /changed: true/, "the response must not say whether anything changed");
-  assert.match(src, /status_ignored_revoked/);
-  // Writes stay scoped to the owning tenant even though this is service-role.
-  assert.match(src, /\.eq\("tenant_id", account\.tenant_id\)/);
-  // The freeze itself is NOT asserted here any more — see the decision-table
-  // test below. Pinning the source of that block could not tell an intact
-  // guard from one whose `return` had been deleted.
+test("the status route refuses unknown accounts and never revives a revoked one", async () => {
+  /*
+   * EXECUTED, against an injected client. This was a source-text scan of the
+   * route file, and an audit walked past every one of its assertions:
+   * `.eq("tenant_id", …)` survives as a COMMENT while the real filter is
+   * deleted; `status_ignored_revoked` survives the same way while the audit
+   * call is silenced. A regex cannot tell code from a comment that quotes it.
+   *
+   * What the scan could never see at all: whether the update is even scoped,
+   * whether it writes the DECIDED status, and whether the freeze's ack branch
+   * still returns.
+   */
+  const { handleAccountStatus } = await import("../lib/unipile-account-status");
+  const SECRET = "s".repeat(48);
+  const req = (body: unknown) =>
+    new NextRequest("https://navore.test/api/webhooks/unipile/account", {
+      method: "POST", headers: { "x-ingest-secret": SECRET }, body: JSON.stringify(body),
+    });
+
+  // `channel_accounts` only — appendAuditLog writes to its own table, and
+  // counting that as "the feed created an account" would be a false red.
+  const acct = (db: ReturnType<typeof fakeDb>, op: string) =>
+    db.ops.filter((o) => o.table === "channel_accounts" && o.op === op);
+
+  const run = async (row: Record<string, unknown> | null, body: unknown) => {
+    const db = fakeDb(row);
+    const prev = process.env.INGEST_WEBHOOK_SECRET;
+    process.env.INGEST_WEBHOOK_SECRET = SECRET;
+    try {
+      const res = await handleAccountStatus(req(body), () => db.client as never);
+      return { status: res.status, json: await res.json(), db };
+    } finally {
+      if (prev === undefined) delete process.env.INGEST_WEBHOOK_SECRET;
+      else process.env.INGEST_WEBHOOK_SECRET = prev;
+    }
+  };
+
+  const ACTIVE = { id: "row-1", tenant_id: "t-1", status: "active" };
+  const REVOKED = { id: "row-1", tenant_id: "t-1", status: "revoked" };
+
+  // An account we have never seen: acknowledged, never inserted.
+  const unknown = await run(null, { status: "CREDENTIALS", account_id: "nope" });
+  assert.deepEqual(unknown.json, { ok: true }, "an untracked account is ignored, not rejected");
+  assert.equal(unknown.status, 200, "a 4xx here makes the vendor disable the feed");
+  assert.equal(acct(unknown.db, "insert").length, 0, "a status feed must never create an account");
+  assert.equal(acct(unknown.db, "update").length, 0);
+
+  // A revoked row is FROZEN: our own Disconnect makes Unipile post DELETED,
+  // which remaps to needs_reconnect. It must not reach the row.
+  for (const vendor of ["DELETED", "REMOVED", "DISCONNECTED", "OK", "CREDENTIALS"]) {
+    const r = await run(REVOKED, { status: vendor, account_id: "acc-1" });
+    assert.deepEqual(r.json, { ok: true }, `${vendor} must answer identically`);
+    assert.equal(
+      acct(r.db, "update").length,
+      0,
+      `${vendor} un-revoked a mailbox the desk deliberately removed`,
+    );
+  }
+
+  // …and a real change on a live row IS written — so "never updates" cannot
+  // pass the checks above.
+  const live = await run(ACTIVE, { status: "CREDENTIALS", account_id: "acc-1" });
+  const upd = acct(live.db, "update")[0];
+  assert.ok(upd, "a genuine status change must be written, or the feed is inert");
+  assert.deepEqual(upd.payload, { status: "needs_reconnect" }, "writes the DECIDED status, not a constant");
+  const filters = upd.filters.map(([m, col]) => `${m}:${col}`);
+  assert.ok(filters.includes("eq:id"), "scoped to the row");
+  assert.ok(filters.includes("eq:tenant_id"), "service role bypasses RLS — this is the only tenant scope");
+  assert.ok(filters.includes("neq:status"), "check-then-act: a Disconnect committing mid-flight must lose");
+
+  // The lookup names the account it was told about, on the right provider.
+  const read = live.db.ops.find((o) => o.table === "channel_accounts" && o.op === "select");
+  const rf = (read?.filters ?? []).map(([m, col]) => `${m}:${col}`);
+  assert.ok(rf.includes("eq:provider") && rf.includes("eq:provider_account_id"),
+    "an unscoped lookup lets a token holder steer a write at a row it never named");
+
+  // Every outcome answers identically, or the endpoint is an oracle over other
+  // desks' account ids for anyone holding the query token.
+  const bodies = [unknown.json, live.json];
+  for (const b of bodies) assert.deepEqual(b, { ok: true });
 });
 
 test("a revoked row is frozen to this feed for EVERY incoming status", () => {
@@ -220,16 +316,16 @@ test("tracking only claims what it can see, and says so", () => {
   assert.match(src, /recorded: false/);
 });
 
-test("both feeds use the same auth as ingest — Unipile cannot send headers", () => {
-  for (const f of ["account", "tracking"]) {
-    const src = readFileSync(
-      new URL(`../app/api/webhooks/unipile/${f}/route.ts`, import.meta.url),
-      "utf8",
-    );
-    assert.match(src, /authorizeIngest\(/, `${f} must be authenticated`);
-    assert.match(src, /searchParams\.get\("t"\)/, `${f} needs the query-token carrier`);
-  }
-});
+/*
+ * "both feeds use the same auth as ingest" USED to live here as a scan for
+ * `authorizeIngest(` and `searchParams.get("t")` in each route file. It only
+ * proved the guard was MENTIONED: replacing the tracking route's
+ * `if (!auth.ok) return …` with `void auth;` preserved both strings and left an
+ * unauthenticated write path into outreach_log with the suite green.
+ *
+ * All three feeds are now executed in tests/route-auth.test.ts, including a
+ * positive path per route so "refuses everything" cannot pass either.
+ */
 
 test("a vendor retry does not inflate the open count", () => {
   // Every 500 from the tracking route makes Unipile resend, and at-least-once

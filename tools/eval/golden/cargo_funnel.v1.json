@@ -398,6 +398,36 @@
    },
    "tenant_id": null,
    "note": "'maximum 15 years' includes 15. A 2011-built ship in 2026 is exactly at the limit and qualifies; `>=` would reject a whole year-class of tonnage against every charterer who writes the common requirement."
+  },
+  {
+   "id": "cf-adv-08-a-timed-cancelling-gets-no-end-of-day-grace",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-07-26\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-07-20\",\"laycan_to\":\"2026-07-26T23:00:00Z\",\"stem_key\":\"dt\"}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 0,
+    "dropped_n": 1
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "threw",
+     "survivors_n",
+     "dropped_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The CONDITIONAL half of the end-of-day rule, which had no coverage in either funnel. cf-adv-05 proves the bump EXISTS; nothing proved it applies only to a date-only laycan_to. Every one of the 13 laycan_to values in this set (and all 13 in funnel_v2) is date-only, so `+ (laycan_to.trim().length <= 10 ? DAYS : 0)` could be rewritten as a bare `+ DAYS` and both sets stayed green. Here the cancelling date carries a TIME — 2026-07-26T23:00Z — which already says exactly when the window shuts, so adding 24 h would invent grace the charterer never gave. ETA is open_date + 1 d buffer = 07-27T00:00Z (0 nm ballast, open_port == load_port), one hour past it: the stem must DROP. Under an unconditional bump laycan_to becomes 07-27T23:00Z and the stem survives — a cancelled stem quoted as liftable."
   }
  ]
 }

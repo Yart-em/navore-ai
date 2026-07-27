@@ -379,6 +379,36 @@
    "note": "one unparseable open date must not take the whole batch down (bounty finding). The corrupt row is kept and flagged; the healthy one is unaffected."
   },
   {
+   "id": "fn-adv-07-a-timed-cancelling-gets-no-end-of-day-grace",
+   "task": "funnel_v2",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"req\":{\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"qty_mt\":45000,\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-10T23:00:00Z\",\"min_dwt\":50000},\"candidates\":[{\"name\":\"ONTIME\",\"dwt\":56000,\"confidence\":0.9,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-10\"}]}",
+   "expected": {
+    "survivors": [],
+    "dropped": [
+     "ONTIME|laycan"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "survivors",
+     "dropped"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The CONDITIONAL half of the end-of-day rule, mirroring cf-adv-08 in the inverse funnel. fn-adv-03 proves the bump exists; nothing proved it applies only to a DATE-ONLY laycan_to, because all 13 laycan_to values here are date-only — so `+ (laycan_to.trim().length <= 10 ? DAYS : 0)` could become a bare `+ DAYS` with the set green. A cancelling that carries a TIME already says when the window shuts; bumping it invents 24 h of grace. ETA is open_date + 1 d buffer = 08-11T00:00Z, one hour past 08-10T23:00Z, so ONTIME must DROP. Under an unconditional bump laycan_to becomes 08-11T23:00Z and it survives — a vessel that cannot make the cancelling shown to the charterer as one that can."
+  },
+  {
    "id": "fn-tn-03-unknown-draft-is-not-too-deep",
    "task": "funnel_v2",
    "stream": "true_negative",

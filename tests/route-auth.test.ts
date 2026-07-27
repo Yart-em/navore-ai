@@ -20,6 +20,16 @@ import { NextRequest } from "next/server";
  * A grep cannot distinguish "calls the guard" from "obeys the guard". Only
  * running the handler can, so these tests run it.
  *
+ * All THREE public webhook routes are covered here. The first version of this
+ * file covered ingest and account only, and an audit immediately found the
+ * third: `app/api/webhooks/unipile/tracking/route.ts` could have its
+ * `if (!auth.ok) return …` replaced with `void auth;` and the whole suite
+ * stayed green — an unauthenticated write path into `outreach_log`. The only
+ * thing watching it was a grep for `authorizeIngest(`, which that edit
+ * preserves. That is precisely the defect class this file exists to kill,
+ * still live one file over. A route-execution test file has to enumerate the
+ * routes, or it just moves the blind spot.
+ *
  * The refusals below all return BEFORE any database or R2 access, which is why
  * they need no fixtures. That ordering is itself the property under test: if a
  * route ever reaches storage before deciding, these stop returning 401 and
@@ -139,4 +149,81 @@ test("account webhook: unconfigured auth is a 500, never an open door", async ()
     POST(post(ACCOUNT, { "x-ingest-secret": "anything" }, { status: "CREDENTIALS", account_id: "x" })),
   );
   assert.equal(res.status, 500);
+});
+
+/* ────────────────── /api/webhooks/unipile/tracking ────────────────── */
+
+const TRACKING = "https://navore.test/api/webhooks/unipile/tracking";
+const TRACK_BODY = { message_id: "m1", event: "mail_opened", timestamp: "2026-07-26T09:12:00Z" };
+
+test("tracking webhook: a wrong header is refused 401", async () => {
+  const { POST } = await import("../app/api/webhooks/unipile/tracking/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: SECRET, INGEST_QUERY_TOKEN: TOKEN }, () =>
+    POST(post(TRACKING, { "x-ingest-secret": "wrong" }, TRACK_BODY)),
+  );
+  assert.equal(res.status, 401);
+  assert.deepEqual(await res.json(), { error: "unauthorized" });
+});
+
+test("tracking webhook: no carrier is refused 401", async () => {
+  const { POST } = await import("../app/api/webhooks/unipile/tracking/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: SECRET, INGEST_QUERY_TOKEN: TOKEN }, () =>
+    POST(post(TRACKING, {}, TRACK_BODY)),
+  );
+  assert.equal(res.status, 401);
+});
+
+test("tracking webhook: a wrong ?t= is refused 401", async () => {
+  const { POST } = await import("../app/api/webhooks/unipile/tracking/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: SECRET, INGEST_QUERY_TOKEN: TOKEN }, () =>
+    POST(post(`${TRACKING}?t=nope`, {}, TRACK_BODY)),
+  );
+  assert.equal(res.status, 401);
+});
+
+test("tracking webhook: unconfigured auth is a 500, never an open door", async () => {
+  const { POST } = await import("../app/api/webhooks/unipile/tracking/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: undefined, INGEST_QUERY_TOKEN: undefined }, () =>
+    POST(post(TRACKING, { "x-ingest-secret": "anything" }, TRACK_BODY)),
+  );
+  assert.equal(res.status, 500);
+});
+
+test("tracking webhook: a valid secret gets past auth — the 401 is not unconditional", async () => {
+  /*
+   * The positive counterpart. Without one, a route that refuses EVERY delivery
+   * passes all four tests above while being completely broken — and for this
+   * feed that failure is silent: open/click tracking simply stops, which looks
+   * like counterparties not reading their mail.
+   *
+   * A recognised event with a valid secret reaches the DB lookup; an
+   * UNRECOGNISED one is answered 200 by the handler's own branch before any
+   * query, so it proves the auth gate opened without needing a database.
+   */
+  const { POST } = await import("../app/api/webhooks/unipile/tracking/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: SECRET, INGEST_QUERY_TOKEN: TOKEN }, () =>
+    POST(post(TRACKING, { "x-ingest-secret": SECRET }, { message_id: "m1", event: "delivered" })),
+  );
+  assert.equal(res.status, 200, "a valid secret must pass the auth gate");
+  assert.deepEqual(await res.json(), { ok: true, recorded: false, reason: "unrecognised event" });
+});
+
+test("account webhook: a valid secret gets past auth — the 401 is not unconditional", async () => {
+  /*
+   * The account route had three refusal tests and no positive one, so making it
+   * refuse every legitimate delivery — `auth.ok ? {ok:false,status:401} : auth`
+   * — was green. A dead account-status feed is exactly the silent-absence
+   * failure this endpoint exists to detect: an expired mailbox token looks
+   * identical to a slow week.
+   *
+   * A body with no account id is rejected 400 by the handler before it builds
+   * a DB client, so this needs no fixture.
+   */
+  const { POST } = await import("../app/api/webhooks/unipile/account/route");
+  const res = await withEnv({ INGEST_WEBHOOK_SECRET: SECRET, INGEST_QUERY_TOKEN: TOKEN }, () =>
+    POST(post(ACCOUNT, { "x-ingest-secret": SECRET }, { status: "CREDENTIALS" })),
+  );
+  assert.notEqual(res.status, 401, "a valid secret must pass the auth gate");
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, "no account id");
 });
