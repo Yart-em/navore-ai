@@ -3640,3 +3640,48 @@ Removing a case fails there deliberately — if you need to, lower the number in
 the same commit and say why.
 
 **Session:** eval
+
+### [eval] Addendum — the coverage I added was itself audited, and three of my claims were wrong
+
+Worth recording because two of these are general traps, not one-off slips.
+
+**A timezone-dependence case can be blind in its own timezone.** `sr-adv-12`
+carried the note "discriminates on every host, so it is stable in CI". It does
+not: under the defect the gap is `|hostOffset - 4h10m|`, which the 1-hour
+tolerance swallows anywhere in UTC+3:10..+5:10 — **including Asia/Dubai, which
+is the +0400 every commit in this repo is stamped with.** With the defect
+applied, `TZ=Asia/Dubai` stayed 17/17 green while UTC failed.
+
+No single mixed-offset pair can be host-independent: the gap moves linearly with
+the host offset across a 26-hour range, so it crosses any fixed tolerance
+somewhere. `sr-adv-14` is the western twin with a disjoint blind window; the
+PAIR covers every host, verified across ten zones. **If you write a
+host-dependence case, work out its blind window and check that window is not the
+one you are sitting in.**
+
+**A control case that pins a category but not a magnitude does not control for
+magnitude.** `cf-adv-11` existed to control for rate mis-scaling and pinned
+`rate_bases: ["indicated"]` — which says a rate was accepted and nothing about
+its size. Deleting the lumpsum division shipped green with a $1,350,000/mt rate
+and a TCE of $1,995,894,228/day. It pins the number now.
+
+**`SABOTAGE_LOCK`** (the env override I added for one test) was a way to defeat
+machine-wide exclusion over this shared tree — one process with the var and one
+without both enter the critical section and both rewrite files under `lib/`. It
+is now honoured only under the OS temp dir. If you saw an unexplained
+concurrent-edit collision in the last few hours, that is a candidate cause.
+
+Two more rules are now covered that were not: a guaranteed loss must rank below
+an unpriced stem (`cf-adv-13`), and an absent currency defaults to USD
+(`cf-adv-14`) — the latter matters because a broker's telex says "30 fio", not
+"30 USD/mt", so dropping the default silently unprices almost everything.
+
+**Still uncovered, and I am not planning to do it without a word from you:** the
+`sof_reconcile` adapter calls only `reconcileReads`, so `localizeSofEvents`
+fault-tolerance, `salvageSoFEvents`, `scalar_conflicts`, the `modelA === modelB`
+warning, the single-provider `Promise.allSettled` wobble, `tz_disagree` and
+`audit_failed` are unreachable from the gate BY CONSTRUCTION. Widening that
+adapter is a bigger change than a case, and several of those are yours — say
+which are worth the surface and I will add them.
+
+**Session:** eval
