@@ -581,9 +581,16 @@ async function approvalTimestamps(db: SupabaseClient, denylist: Set<string>): Pr
  * fails the whole request.
  */
 async function loadDenylist(db: SupabaseClient, tenantIds: string[]): Promise<Set<string>> {
+  // Keyset, not offset: `.order()` fixes the sort, not the offset, so a row
+  // flagged private DURING the walk shifts every later row right by one and the
+  // walk skips exactly one — a silent hole in a confidentiality filter.
   const scoped = (table: string, cols: string) =>
-    (from: number, to: number) =>
-      db.from(table).select(cols).in("tenant_id", tenantIds).eq("private", true).order("id").range(from, to);
+    (after: string | null, limit: number) => {
+      let q = db.from(table).select(cols).in("tenant_id", tenantIds).eq("private", true)
+        .order("id").limit(limit);
+      if (after) q = q.gt("id", after);
+      return q;
+    };
 
   /*
    * PAGED. The saturation guard this replaced sat at 2 000 against a query

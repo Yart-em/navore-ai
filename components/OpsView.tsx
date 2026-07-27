@@ -224,6 +224,24 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
    * which costs the real caveats too.
    */
   const CAVEAT_KEY = /caveat|undetermined|degraded|not_implemented|truncated|unknown|stale|warning|error|failed/i;
+  /*
+   * These are all UNCONDITIONAL envelope paragraphs — they describe how the
+   * view always behaves, not what happened on this read. Measured, not guessed:
+   * eight of them were landing in the grey · -joined scalars line, including
+   * 574 characters of run-on prose on the flows tab.
+   *
+   * `tenant_filter_caveat` and `attribution_caveat` are NAMED "caveat" but are
+   * in the unconditional envelope — they describe the ledger's permanent shape.
+   * Left in the caveat bucket they fired "What this view could not establish"
+   * on EVERY activity and tenants load, which is the always-shouting banner
+   * this taxonomy exists to prevent, reproduced by key naming instead of by
+   * regex. Named exactly, not by a loosened pattern, so a genuinely
+   * conditional `*_caveat` still reaches the banner.
+   */
+  const NOTICE_EXACT = new Set([
+    "tenant_filter_caveat", "attribution_caveat", "activity_window", "window",
+    "fleet_source", "undated_stage", "approximate_dates", "page", "provenance",
+  ]);
   const NOTICE_KEY = /exclusion|redaction|semantics|silence|dedup|auto_resolve|coverage|partial_reads|withheld|_note$|^note$/i;
   /*
    * The VALUE decides too, not just the key. `window` on a saturated activity
@@ -247,7 +265,8 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
     (Array.isArray(v) && v.length === 0) ||
     (typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v as object).length === 0);
 
-  const isNotice = (k: string, v: unknown) => NOTICE_KEY.test(k) && !CAVEAT_KEY.test(k) && !saysTruncated(v);
+  const isNotice = (k: string, v: unknown) =>
+    !saysTruncated(v) && (NOTICE_EXACT.has(k) || (NOTICE_KEY.test(k) && !CAVEAT_KEY.test(k)));
   /*
    * A top-level NULL is "we could not establish this", and it belongs with the
    * other things we could not establish.
@@ -266,13 +285,29 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
   const isCaveat = (k: string, v: unknown) =>
     !isNotice(k, v) && (CAVEAT_KEY.test(k) || saysTruncated(v) || (v === null && !explained(k)));
 
-  const fmt = (k: string, v: unknown) =>
+  /*
+   * Rendered as READABLE TEXT, never as JSON.
+   *
+   * `degraded` (pipeline) and `write_errors` (anomalies) are ARRAYS that match
+   * the caveat rule, and this used to `JSON.stringify` them straight into the
+   * banner:
+   *
+   *   degraded: ["release: queue depth: connection reset","eval_canary: relation
+   *   \"eval_runs\" does not exist"]
+   *
+   * — escaped quotes and all, for the single most important field on the
+   * pipeline tab. The test meant to catch this only looked for `{"`, never
+   * `["`, so the defect passed the assertion written for it.
+   */
+  const fmt = (k: string, v: unknown): string =>
     v === null ? `${k}: not established on this read`
-    : `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`;
-  const caveats = Object.entries(data).filter(([k, v]) => isCaveat(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
+    : `${k}: ${plain(v)}`;
+  const topCaveats = Object.entries(data).filter(([k, v]) => isCaveat(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
   const notices = Object.entries(data).filter(([k, v]) => isNotice(k, v) && !empty(v)).map(([k, v]) => fmt(k, v));
 
-  const classified = (k: string, v: unknown) => isCaveat(k, v) || isNotice(k, v);
+
+  const classifiedTop = (k: string, v: unknown) => isCaveat(k, v) || isNotice(k, v);
+  const classified = classifiedTop;
   /*
    * A caveat- or notice-named key with a FALSY value was excluded from the
    * caveat bucket (empty) and from the other three (classified) — it rendered
@@ -281,6 +316,33 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
    * exact defect this whole round is about. Reported as a quiet "clear" line
    * rather than silently dropped.
    */
+  /*
+   * ONE LEVEL DOWN, because the two most important "could not establish" facts
+   * on this screen do not live at the top level.
+   *
+   *   `detectors.undetermined` — which detectors could not be evaluated at all.
+   *   `chain.status: "unverifiable"` — the audit-chain tamper signal, which is
+   *   the entire reason the activity tab exists.
+   *
+   * Both rendered as one field inside an object card. The file's own docstring
+   * says "burying one under a table is how a caveat stops being read", and that
+   * is precisely what was happening to them: classification was top-level only,
+   * so the fix that made objects visible still left their caveats buried.
+   */
+  const nestedCaveats: string[] = [];
+  for (const [k, v] of Object.entries(data)) {
+    if (v == null || typeof v !== "object" || Array.isArray(v) || classifiedTop(k, v)) continue;
+    for (const [nk, nv] of Object.entries(v as Record<string, unknown>)) {
+      if (empty(nv)) continue;
+      if (CAVEAT_KEY.test(nk)) nestedCaveats.push(`${k}.${nk}: ${plain(nv)}`);
+      else if (nk === "status" && typeof nv === "string" && /unverifiable|broken|unknown/i.test(nv)) {
+        nestedCaveats.push(`${k}.${nk}: ${nv}`);
+      }
+    }
+  }
+
+  const caveats = [...topCaveats, ...nestedCaveats];
+
   const clear = Object.entries(data)
     .filter(([k, v]) => classified(k, v) && empty(v))
     .map(([k]) => k);
@@ -383,6 +445,29 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
 }
 
 /** Severity/state colouring, derived from whatever the row happens to carry. */
+/**
+ * A value as a sentence — for the places that need a STRING, not JSX.
+ *
+ * The caveat and notice banners join their entries into text, so they cannot
+ * use `Value`. Without this they fell back to `JSON.stringify`, which put
+ * escaped-quote JSON arrays into the banner carrying the most important
+ * failures on the screen.
+ */
+export function plain(v: unknown, depth = 0): string {
+  if (v == null) return "—";
+  if (typeof v !== "string" && typeof v !== "object") return String(v);
+  if (typeof v === "string") return v;
+  if (depth >= 3) return Array.isArray(v) ? `(${v.length} items)` : `(${Object.keys(v).length} keys)`;
+  if (Array.isArray(v)) {
+    if (v.length === 0) return "none";
+    const shown = v.slice(0, 8).map((x) => plain(x, depth + 1)).join("; ");
+    return v.length > 8 ? `${shown}; +${v.length - 8} more` : shown;
+  }
+  const entries = Object.entries(v as Record<string, unknown>);
+  if (entries.length === 0) return "none";
+  return entries.map(([k, val]) => `${k}: ${plain(val, depth + 1)}`).join(" · ");
+}
+
 /**
  * ONE renderer for any value, at any depth.
  *

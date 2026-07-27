@@ -403,9 +403,13 @@ async function loadDenylist(db: SupabaseClient, tenantFilter: string | null): Pr
    * `length >= 2000` could never fire: the denylist came back short and the
    * envelope reported that the filter had held. See `fetchAllPrivate`.
    */
-  const scoped = (table: string, cols: string) => (from: number, to: number) => {
-    let q = db.from(table).select(cols).eq("private", true).order("id").range(from, to);
+  // Keyset, not offset: `.order()` fixes the sort, not the offset, so a row
+  // flagged private DURING the walk shifts every later row right by one and the
+  // walk skips exactly one — a silent hole in a confidentiality filter.
+  const scoped = (table: string, cols: string) => (after: string | null, limit: number) => {
+    let q = db.from(table).select(cols).eq("private", true).order("id").limit(limit);
     if (tenantFilter) q = q.eq("tenant_id", tenantFilter);
+    if (after) q = q.gt("id", after);
     return q;
   };
 

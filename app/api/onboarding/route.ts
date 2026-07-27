@@ -53,6 +53,10 @@ export async function GET(req: NextRequest) {
     // `null` means the roster has no row for this user, which is a different
     // problem from "not onboarded" and must not be reported as one.
     known: Boolean(data),
+    // Returned so the client can scope a local "asked and declined" record per
+    // user. It is the caller's OWN id, taken from their own verified token —
+    // this discloses nothing they did not send us.
+    user_id: userId,
     seats: data?.seats ?? [],
     onboarded_at: data?.onboarded_at ?? null,
     desk_id: data?.desk_id ?? null,

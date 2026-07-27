@@ -365,14 +365,19 @@ test("the P&C exclusion is joined into the counting paths, and a failure to reso
   assert.ok(scanStart > 0, "could not locate the P&C evidence scan");
   const scan = src.slice(scanStart, src.indexOf("for (const chunk of chunksOf", scanStart));
   assert.ok(scan.length > 100, "the P&C evidence scan slice is empty — this test is not reading the code");
-  assert.match(scan, /fetchAllPrivate</,
+  assert.match(scan, /fetchAllComplete</,
     "the private-evidence scan must page to exhaustion — a `.limit()` here is truncated by " +
     "PostgREST at db-max-rows before any saturation guard can see it, so the denylist comes " +
     "back short while the route reports that it filtered");
+  // `.limit(limit)` is the keyset PAGE SIZE handed down by the pager; a cap is
+  // a constant. The distinction had to be drawn when the keyset rewrite turned
+  // the old blanket check red on correct code.
+  const scanCode = scan.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
   assert.ok(
-    !/\.limit\(/.test(scan),
-    "a capped exclusion scan silently truncates; fetchAllPrivate pages instead",
+    !/\.limit\((?!limit\))/.test(scanCode),
+    "a capped exclusion scan silently truncates; the pager walks it instead",
   );
+  assert.match(scanCode, /\.gt\("id", after\)/, "keyset, not offset — see the concurrent-write test in ops-auth");
 });
 
 test("no content column is ever selected", () => {
@@ -499,14 +504,15 @@ test("the prior-incident read is paged, so a long-lived incident keeps its histo
   const block = src.slice(src.indexOf("Prior OPEN incidents"), src.indexOf("const priorKeys"));
   assert.ok(block.length > 100, "could not locate the prior-incident read");
   assert.match(block, /fetchAllComplete</, "the prior read must page to exhaustion");
+  assert.match(block, /\.gt\("incident_key", after\)/, "keyset, not offset");
   // Comments stripped: the first version of this matched the comment that
   // EXPLAINS the rule (`.limit(INCIDENTS_MAX)` appears there by name), which is
   // the same false red the SignIn focus-ring test hit. A test that fails on its
   // own documentation is one somebody deletes.
   const code = block.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-  assert.ok(!/\.limit\(/.test(code), "a capped prior read silently resets first_seen, count and acks");
+  assert.ok(!/\.limit\((?!limit\))/.test(code), "a capped prior read silently resets first_seen, count and acks");
   // `.order()` is mandatory with `.range()`: without it the window is
   // unspecified and a concurrent insert can skip a row — here, a skipped row
   // is an incident whose history is wiped.
-  assert.match(block, /\.order\("incident_key"\)/, "range() without order() can skip rows");
+  assert.match(block, /\.order\("incident_key"\)/, "the cursor column must be the ordered one, and unique");
 });

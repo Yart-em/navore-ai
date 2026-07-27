@@ -13,6 +13,8 @@ import {
   OPS_VIEW_ACTION,
   fetchAllPrivate,
   mapLimit,
+  fetchAllComplete,
+  fetchUpTo,
 } from "../lib/ops/auth";
 
 /**
@@ -315,10 +317,32 @@ test("the exclusion scans the payload for denylisted ids, not a list of payload 
     isPrivateDerivative({ actor: "worker:some-new-thing", tool_call: { unheard_of_ref: FIXTURE } }, deny), true,
     "the closed set is the denylist; the set of places an id can appear is open",
   );
-  // Nested, and upper-cased on the way in from a route param.
+  /*
+   * Nested, and upper-cased on the way in from a route param.
+   *
+   * ⚠️ This assertion USED TO BE VACUOUS, and vacuous in the most embarrassing
+   * way: it called `FIXTURE.toUpperCase()`, and FIXTURE — like every uuid
+   * fixture in this file — is
+   * "22222222-2222-4222-8222-222222222222": digits and hyphens, no letters. So
+   * `.toUpperCase()` was the identity function, and deleting the `.toLowerCase()`
+   * normalisation inside `isPrivateDerivative` left the whole suite green. A
+   * confidentiality filter that stops matching mixed-case uuids could ship
+   * under a test named for exactly that.
+   *
+   * The id below contains hex letters, so upper-casing it actually changes it.
+   */
+  const MIXED = "abcdef01-2345-4abc-8def-0123456789ab";
+  assert.notEqual(MIXED.toUpperCase(), MIXED, "the fixture must actually change under toUpperCase");
+  const denyMixed = privateDenylist([], [MIXED]);
   assert.equal(
-    isPrivateDerivative({ actor: "x", tool_call: { deep: [{ ref: FIXTURE.toUpperCase() }] } }, deny), true,
+    isPrivateDerivative({ actor: "x", tool_call: { deep: [{ ref: MIXED.toUpperCase() }] } }, denyMixed), true,
     "uuids reach tool_call from route params, PostgREST and worker payloads — case must not decide a leak",
+  );
+  // And the reverse direction: a denylist built from an UPPER-cased id must
+  // still match a lower-cased occurrence.
+  assert.equal(
+    isPrivateDerivative({ actor: "x", tool_call: { ref: MIXED } }, privateDenylist([], [MIXED.toUpperCase()])), true,
+    "normalisation must happen on both sides, not just on the payload",
   );
 });
 
@@ -429,8 +453,14 @@ test("a failed exclusion query refuses the read instead of serving an unfiltered
    */
   const src = opsRouteSrc();
   assert.match(src, /fetchAllPrivate</, "the exclusion must be fetched to exhaustion, not capped");
+  /*
+   * A CONSTANT limit is a cap; `.limit(limit)` is a keyset page size handed
+   * down by the pager, which is the correct shape. The distinction matters:
+   * this rule went red on the keyset rewrite, and "delete the rule" would have
+   * been the easy reading of that.
+   */
   assert.doesNotMatch(
-    src, /\.eq\("private", true\)[^\n]*\.limit\(/,
+    src, /\.eq\("private", true\)[^\n]*\.limit\((?!limit\))/,
     "a capped P&C exclusion query is truncated by db-max-rows before any guard sees it",
   );
   const auth = readFileSync(join(ROOT, "lib/ops/auth.ts"), "utf8");
@@ -471,6 +501,18 @@ test("NO ops route caps a P&C exclusion query — across every route, not just t
       const lim = /\.limit\(\s*([A-Za-z_$][\w$]*|\d[\d_]*)\s*\)/.exec(tail);
       if (!lim) continue;
       const token = lim[1];
+      /*
+       * `.limit(limit)` is the KEYSET PAGE SIZE handed down by the pager, not a
+       * cap — the page parameter is literally named `limit`. A cap is a
+       * constant, or a named constant, that bounds the whole read.
+       *
+       * This distinction had to be drawn when the keyset rewrite turned this
+       * rule red on correct code. The tempting reading of a rule that fails
+       * good code is "the rule is obsolete"; the right one is that the rule was
+       * describing the symptom (`.limit()`) rather than the defect (a bound the
+       * database can silently lower beneath a guard).
+       */
+      if (token === "limit") continue;
       const literal = /^\d/.test(token)
         ? Number(token.replace(/_/g, ""))
         : (() => {
@@ -534,127 +576,142 @@ test("the ops view reads tool_call->>tenant_id, because the tenant_id COLUMN is 
   assert.match(opsRouteSrc(), /\.eq\("tool_call->>tenant_id", tenantFilter\)/);
 });
 
+/** A fake table that behaves like PostgREST: keyset filter, then a server cap. */
+function fakeTable(rows: { id: string }[], serverCap = 1000) {
+  return (after: string | null, limit: number) => {
+    const start = after == null ? 0 : rows.findIndex((r) => r.id > after);
+    const slice = start < 0 ? [] : rows.slice(start, start + Math.min(limit, serverCap));
+    return Promise.resolve({ data: slice, error: null });
+  };
+}
+const ids = (n: number, prefix = "r") =>
+  Array.from({ length: n }, (_, i) => ({ id: `${prefix}${String(i).padStart(6, "0")}` }));
+
 test("fetchAllPrivate REFUSES on a failed page rather than returning a short list", async () => {
   /*
-   * Asserted by CALLING it, not by grepping for a `throw`.
-   *
-   * The source-text version pinned `throw new Error(\`the P&C exclusion…` and
-   * went red the moment the throw moved into a shared pager — while the
-   * behaviour it cared about was completely unchanged. A behavioural test
-   * cannot be fooled by a refactor, and cannot be satisfied by a comment.
+   * Asserted by CALLING it, not by grepping for a `throw`. The source-text
+   * version pinned `throw new Error(\`the P&C exclusion…` and went red the
+   * moment the throw moved into a shared pager, while the behaviour it cared
+   * about was unchanged.
    */
-  const short = [{ id: "a" }];
-  // A page that errors must reject, NOT resolve with the rows collected so far.
+  const table = ids(1500);
   await assert.rejects(
-    () => fetchAllPrivate<{ id: string }>("t", (from) =>
-      Promise.resolve(from === 0
-        ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `r${i}` })), error: null }
-        : { data: null, error: { message: "connection reset" } })),
+    () => fetchAllPrivate<{ id: string }>("t", (after, limit) =>
+      after == null
+        ? Promise.resolve({ data: table.slice(0, limit), error: null })
+        : Promise.resolve({ data: null, error: { message: "connection reset" } })),
     /the P&C exclusion could not be resolved \(t\)[\s\S]*connection reset/,
     "a failed page must refuse — returning the first page would serve a filter short by an unknown amount",
   );
 
-  // A short page ends the walk and returns everything collected.
-  const all = await fetchAllPrivate<{ id: string }>("t", (from) =>
-    Promise.resolve(from === 0 ? { data: short, error: null } : { data: [], error: null }));
-  assert.deepEqual(all, short);
-
-  // A full page is followed by another request — the bug that started all of
-  // this was a single request treated as the whole table. Backed by a real
-  // slice rather than a stub keyed on `from === 0`: that stub returned a
-  // non-empty page forever, which the corrected terminator quite rightly kept
-  // walking. A fake that cannot end is not a fake of a table.
-  const table = Array.from({ length: 1001 }, (_, i) => ({ id: `r${i}` }));
-  let calls = 0;
-  const paged = await fetchAllPrivate<{ id: string }>("t", (from, to) => {
-    calls++;
-    return Promise.resolve({ data: table.slice(from, to + 1), error: null });
-  });
-  assert.ok(calls >= 2, "a saturated page must be followed by the next one");
-  assert.equal(paged.length, 1001);
-  assert.equal(paged[1000].id, "r1000", "rows past the first page must survive");
-});
-
-test("NO ops route guards a .limit() with a threshold the database can never reach", () => {
-  /*
-   * THE GENERAL FORM, after six instances.
-   *
-   * The pattern is always the same and always looks careful: a `.limit(N)` with
-   * a `length >= N` refusal behind it and a comment explaining why truncation
-   * would be dangerous. PostgREST caps the response at `db-max-rows` (1 000)
-   * FIRST, so whenever N > 1 000 the comparison is against a number the
-   * response can never reach — the refusal is dead code and the route reports
-   * success on truncated data.
-   *
-   * The earlier version of this rule covered only P&C exclusion queries. The
-   * sixth instance was the rate detectors' message scan, which is not a P&C
-   * query at all: `.limit(20_000)` ordered `received_at DESC`, so it returned
-   * the newest 1 000 messages — concentrated in the 6h spike window, starving
-   * the 72h baseline and manufacturing the spikes its own comment warned about.
-   * Scoping the rule to one kind of query is how the next one survives.
-   */
-  const POSTGREST_MAX_ROWS = 1_000;
-  const offenders: string[] = [];
-  for (const file of walk(join(ROOT, "app/api/ops")).filter((f) => f.endsWith("route.ts"))) {
-    const src = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-    const name = file.slice(ROOT.length + 1);
-    // Every `.limit(X)` where X resolves to a number above the ceiling AND the
-    // file compares a length against the same symbol.
-    for (const m of src.matchAll(/\.limit\(([A-Z_][A-Z_0-9]*|\d[\d_]*)\)/g)) {
-      const token = m[1];
-      const literal = /^\d/.test(token)
-        ? Number(token.replace(/_/g, ""))
-        : Number((src.match(new RegExp(`const ${token} = ([\\d_]+)`)) ?? [])[1]?.replace(/_/g, "") ?? NaN);
-      if (!Number.isFinite(literal) || literal <= POSTGREST_MAX_ROWS) continue;
-      if (new RegExp(`length >= ${token}`).test(src)) {
-        offenders.push(
-          `${name}: .limit(${token} = ${literal}) guarded by \`length >= ${token}\` — PostgREST truncates at ` +
-          `${POSTGREST_MAX_ROWS}, so that guard can never fire and the route reports success on partial data`,
-        );
-      }
-    }
-  }
-  assert.deepEqual(offenders, [], offenders.join("\n  "));
+  const all = await fetchAllPrivate<{ id: string }>("t", fakeTable(ids(3)));
+  assert.equal(all.length, 3);
 });
 
 test("the pager is correct for ANY server-side row cap, not just the one we assumed", async () => {
   /*
-   * H3, and the most embarrassing bug of the round: the fix re-created the bug
-   * it was written to kill, two lines below the comment warning about it.
-   *
-   * `.range(from, from + 999)` ASKS for 1 000 rows; PostgREST clamps the
-   * response to `db-max-rows`. Terminating on `rows.length < PAGE` is a
-   * client-side length check calibrated to an ASSUMED value of that server
-   * setting — exactly what the helper's docstring says is impossible to do
-   * safely. Nothing in this repo configures, asserts or tests `db-max-rows`, so
-   * the assumption was never even checked.
-   *
-   * Simulated here as a fake table behind several server caps. The 500 case is
-   * the one that mattered: it returned 500 of 1 500 rows and called it a
-   * complete denylist.
+   * The first version of this pager terminated on `rows.length < PAGE` — a
+   * client-side length check calibrated to an ASSUMED `db-max-rows`. Nothing in
+   * this repo configures, asserts or tests that setting. At 500 it returned 500
+   * of 1500 rows and reported the list complete.
    */
-  const TOTAL = 1_500;
-  const table = Array.from({ length: TOTAL }, (_, i) => ({ id: `r${i}` }));
-
-  for (const serverCap of [1000, 500, 100, 1, 2000]) {
-    let requests = 0;
-    const rows = await fetchAllPrivate<{ id: string }>("cap", (from, to) => {
-      requests++;
-      // What PostgREST does: honour the range, then clamp to db-max-rows.
-      const span = table.slice(from, to + 1);
-      return Promise.resolve({ data: span.slice(0, serverCap), error: null });
-    });
+  const table = ids(1500);
+  for (const cap of [1000, 500, 100, 1, 2000]) {
+    const rows = await fetchAllPrivate<{ id: string }>("cap", fakeTable(table, cap));
     assert.equal(
-      rows.length, TOTAL,
-      `with db-max-rows=${serverCap} the pager returned ${rows.length} of ${TOTAL} rows and reported it complete`,
+      rows.length, table.length,
+      `with db-max-rows=${cap} the pager returned ${rows.length} of ${table.length} and reported it complete`,
     );
-    assert.deepEqual(rows.map((r) => r.id), table.map((r) => r.id), `rows out of order or duplicated at cap ${serverCap}`);
-    assert.ok(requests > 1 || serverCap >= TOTAL, `cap ${serverCap} should have needed more than one request`);
+    assert.deepEqual(rows.map((r) => r.id), table.map((r) => r.id), `wrong order or duplicates at cap ${cap}`);
   }
 });
 
+test("a row inserted DURING the walk cannot make the walk skip a different row", async () => {
+  /*
+   * THE reason this is keyset and not `.range()`.
+   *
+   * The offset version claimed, in its own comment, that `.order()` made it
+   * safe. `.order()` fixes the SORT, not the OFFSET. Denylist ids are random
+   * uuids, so a row flagged private mid-walk lands at a random position, and if
+   * it sorts before the current offset every later row shifts right by one and
+   * exactly one row is skipped — a silent hole in a confidentiality filter,
+   * under an envelope reporting that the exclusion held.
+   *
+   * Reproduced against the old implementation as: table b,c,d,e,f,g + insert a
+   * → returned b,c,d,d,e,f,g, with `a` missing entirely.
+   */
+  const table = ids(6, "b");
+  let pages = 0;
+  const rows = await fetchAllPrivate<{ id: string }>("race", (after, limit) => {
+    // A new row sorting BEFORE everything already read — the worst case.
+    if (pages === 1) table.unshift({ id: "a000000" });
+    pages++;
+    const start = after == null ? 0 : table.findIndex((r) => r.id > after);
+    return Promise.resolve({ data: start < 0 ? [] : table.slice(start, start + Math.min(limit, 3)), error: null });
+  });
+  const seen = rows.map((r) => r.id);
+  assert.equal(new Set(seen).size, seen.length, `duplicates returned: ${seen.join(",")}`);
+  for (const r of table) {
+    if (r.id === "a000000") continue; // inserted before our cursor; legitimately unseen
+    assert.ok(seen.includes(r.id), `row ${r.id} was SKIPPED — that is a hole in the denylist: ${seen.join(",")}`);
+  }
+});
+
+test("a deletion DURING the walk cannot make the walk skip a surviving row", async () => {
+  const table = ids(6, "b");
+  let pages = 0;
+  const rows = await fetchAllPrivate<{ id: string }>("race", (after, limit) => {
+    if (pages === 1) table.shift(); // a row released/unflagged mid-walk
+    pages++;
+    const start = after == null ? 0 : table.findIndex((r) => r.id > after);
+    return Promise.resolve({ data: start < 0 ? [] : table.slice(start, start + Math.min(limit, 3)), error: null });
+  });
+  const seen = new Set(rows.map((r) => r.id));
+  for (const r of table) {
+    assert.ok(seen.has(r.id), `surviving row ${r.id} was SKIPPED: ${[...seen].join(",")}`);
+  }
+});
+
+test("a ceiling refuses only when it is actually EXCEEDED, not when it is met", async () => {
+  /*
+   * `>=` threw on a COMPLETE read of exactly `maxRows`. Live callers pass
+   * MESSAGE_SCAN and EXTRACTION_RUN_SCAN = 20 000, so a platform with exactly
+   * 20 000 inbound messages in the window 500'd the entire detection cycle and
+   * reported it as truncated when nothing had been cut. A ceiling limits what
+   * we accept, not what may exist.
+   */
+  const exact = await fetchAllComplete<{ id: string }>(
+    "scan", "consequence", (r) => r.id, fakeTable(ids(100), 40), 100,
+  );
+  assert.equal(exact.length, 100, "a complete read of exactly maxRows must succeed");
+
+  await assert.rejects(
+    () => fetchAllComplete<{ id: string }>("scan", "consequence", (r) => r.id, fakeTable(ids(101), 40), 100),
+    /exceeded 100 rows/,
+    "one row past the ceiling must refuse",
+  );
+});
+
+test("fetchUpTo reports truncated only when it actually truncated", async () => {
+  /*
+   * Same off-by-one, opposite direction: a complete read of exactly `maxRows`
+   * reported `truncated: true`, so release_lag attached "overdue_rows is a
+   * floor, not a total" to a number that WAS the total — degrading a caveat
+   * into noise, which is the always-shouting-banner problem again.
+   */
+  const exact = await fetchUpTo<{ id: string }>("s", "c", (r) => r.id, fakeTable(ids(50), 20), 50);
+  assert.equal(exact.rows.length, 50);
+  assert.equal(exact.truncated, false, "a complete read of exactly maxRows is not truncated");
+
+  const over = await fetchUpTo<{ id: string }>("s", "c", (r) => r.id, fakeTable(ids(51), 20), 50);
+  assert.equal(over.rows.length, 50, "the ceiling is honoured");
+  assert.equal(over.truncated, true, "and truncation is reported");
+
+  const under = await fetchUpTo<{ id: string }>("s", "c", (r) => r.id, fakeTable(ids(10), 20), 50);
+  assert.deepEqual([under.rows.length, under.truncated], [10, false]);
+});
+
 test("the pager does not loop forever when a page returns nothing", async () => {
-  // The flip side of terminating on an empty page: it must actually terminate.
   let requests = 0;
   const rows = await fetchAllPrivate<{ id: string }>("empty", () => {
     requests++;

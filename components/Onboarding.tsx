@@ -32,14 +32,24 @@ import { SEATS, SEAT_MEANING, type Seat } from "@/lib/ui/seats";
 
 interface OnboardingState {
   known: boolean;
+  /** The authenticated user id, so a local "asked and declined" can be scoped. */
+  user_id: string | null;
   seats: Seat[];
   onboarded_at: string | null;
   desk_id: string | null;
   market_access: { allowed: boolean; inbox_connected: boolean; terms_accepted: boolean; determined?: boolean };
 }
 
-/** Local record of "asked and declined" for a user the server cannot record. */
-export const SKIP_KEY = "navore.onboarding.skipped";
+/**
+ * Local record of "asked and declined", for a user the SERVER cannot record.
+ *
+ * Scoped per user id. A single browser-wide key meant broker A (no roster row)
+ * skipping suppressed the screen for broker B on the same machine — and with it
+ * the "your user record is not in this firm's roster — ask an owner to
+ * re-invite you" banner, which is the only place that sentence appears. B would
+ * have been dropped into a product that silently cannot save anything for them.
+ */
+export const skipKey = (userId: string) => `navore.onboarding.skipped.${userId}`;
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const [state, setState] = useState<OnboardingState | null>(null);
@@ -47,7 +57,22 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const known = state?.known ?? false;
+  const userId = state?.user_id ?? null;
   const live = useRef(true);
+  /*
+   * `onDone` in a ref, NOT in `load`'s dependency array.
+   *
+   * `app/page.tsx` passes `onDone={() => setNeedsOnboarding(false)}` — a fresh
+   * arrow on every Page render. With `onDone` as a dependency, `load` was a new
+   * function on every Page render, the effect re-ran, and `setPicked(r.seats)`
+   * WIPED whatever the broker had ticked. Concretely: they tick Owner and
+   * Charterer, the thread list or the unread-badge fetch resolves, Page
+   * re-renders, and their selection reverts to what the server had — plus a
+   * duplicate GET. Not an infinite loop today only because Onboarding's own
+   * state does not re-render Page; it is one render-source away from being one.
+   */
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async () => {
@@ -55,10 +80,10 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       const r = await api<OnboardingState>("/api/onboarding");
       if (!live.current) return;
       // A user we already asked, whose answer the roster cannot hold.
-      if (!r.known) {
+      if (!r.known && r.user_id) {
         let skipped = false;
-        try { skipped = window.localStorage.getItem(SKIP_KEY) === "1"; } catch { skipped = false; }
-        if (skipped) { onDone(); return; }
+        try { skipped = window.localStorage.getItem(skipKey(r.user_id)) === "1"; } catch { skipped = false; }
+        if (skipped) { doneRef.current(); return; }
       }
       setState(r);
       setPicked(r.seats ?? []);
@@ -69,7 +94,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       // the user either. Show the error and let them continue.
       setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));
     }
-  }, [onDone]);
+  }, []);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -96,7 +121,11 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
        * single time. It is scoped to the browser, which is the right scope
        * for a preference we are not allowed to persist.
        */
-      try { window.localStorage.setItem(SKIP_KEY, "1"); } catch { /* private mode: ask again, do not crash */ }
+      // No user id means we cannot scope the record, and an unscoped one would
+      // suppress the screen for the next person on this machine. Ask again.
+      if (userId) {
+        try { window.localStorage.setItem(skipKey(userId), "1"); } catch { /* private mode: ask again, do not crash */ }
+      }
       onDone();
       return;
     }
@@ -105,14 +134,16 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       await api("/api/onboarding", { method: "POST", body: JSON.stringify({ seats }) });
       // The server can remember from here on; drop the local stand-in so it
       // cannot outlive its reason.
-      try { window.localStorage.removeItem(SKIP_KEY); } catch { /* nothing to clean up */ }
+      if (userId) {
+        try { window.localStorage.removeItem(skipKey(userId)); } catch { /* nothing to clean up */ }
+      }
       onDone();
     } catch (e) {
       if (live.current) setError(e instanceof ApiError ? `${e.status} — ${e.message}` : String(e));
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [onDone, known]);
+  }, [known, userId]);
 
   if (!state) {
     return error ? (

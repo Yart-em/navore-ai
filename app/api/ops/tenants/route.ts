@@ -148,8 +148,12 @@ export async function GET(req: NextRequest) {
      */
     const privateThreads = await fetchAllPrivate<{ id: string; tenant_id: string; linked_refs?: unknown }>(
       "chat_threads",
-      (from, to) => db.from("chat_threads").select("id, tenant_id, linked_refs")
-        .in("tenant_id", tenantIds).eq("private", true).order("id").range(from, to) as never,
+      (after, limit) => {
+        let q = db.from("chat_threads").select("id, tenant_id, linked_refs")
+          .in("tenant_id", tenantIds).eq("private", true).order("id").limit(limit);
+        if (after) q = q.gt("id", after);
+        return q as never;
+      },
     );
 
     /**
@@ -172,9 +176,12 @@ export async function GET(req: NextRequest) {
     // second, and refuses only when it can no longer promise completeness.
     const flaggedSets: { id: string }[][] = await Promise.all(
       PRIVATE_ROW_TABLES.map((table) =>
-        fetchAllPrivate<{ id: string }>(table, (from, to) =>
-          db.from(table).select("id").in("tenant_id", tenantIds).eq("private", true)
-            .order("id").range(from, to) as never),
+        fetchAllPrivate<{ id: string }>(table, (after, limit) => {
+          let q = db.from(table).select("id").in("tenant_id", tenantIds).eq("private", true)
+            .order("id").limit(limit);
+          if (after) q = q.gt("id", after);
+          return q as never;
+        }),
       ),
     );
     const flaggedIds = flaggedSets.flatMap((rows) => rows.map((x) => x.id));

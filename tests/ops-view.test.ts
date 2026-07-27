@@ -44,6 +44,27 @@ const { OpsPayload } = createRequire(import.meta.url)("../components/OpsView") a
  */
 
 const strip = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * The caveat banner's own markup, or null if it is absent.
+ *
+ * Balanced-tag extraction from the banner's opening div, so the assertion is
+ * about what is INSIDE the banner rather than about what happens to sit within
+ * N characters of it.
+ */
+function bannerOf(html: string): string | null {
+  const at = html.indexOf('class="banner');
+  if (at < 0) return null;
+  const open = html.lastIndexOf("<div", at);
+  let depth = 0;
+  const tag = /<\/?div\b[^>]*>/g;
+  tag.lastIndex = open;
+  for (let m = tag.exec(html); m; m = tag.exec(html)) {
+    depth += m[0].startsWith("</") ? -1 : 1;
+    if (depth === 0) return strip(html.slice(open, m.index + m[0].length));
+  }
+  return strip(html.slice(open));
+}
 const render = (tab: string, data: Record<string, unknown>) =>
   strip(renderToStaticMarkup(createElement(OpsPayload, { tab, data } as never)));
 
@@ -205,10 +226,23 @@ test("an unconditional legal notice is NOT filed under 'could not establish'", (
    * requirement, which is worse than not testing it.
    */
   const html = renderToStaticMarkup(createElement(OpsPayload, { tab: "anomalies", data: ANOMALIES } as never));
-  const banner = html.slice(html.indexOf("could not establish"), html.indexOf("could not establish") + 1200);
+
+  /*
+   * The banner is EXTRACTED, not sliced at a character count.
+   *
+   * The first version did `html.slice(html.indexOf("could not establish"), … + 1200)`.
+   * `indexOf` returns -1 when the banner is absent, so `slice(-1, 1199)` was the
+   * last character of the document — meaning DELETING THE BANNER ENTIRELY made
+   * this test pass. A QA agent proved that. And once the banner grew, the fixed
+   * 1200-char window spilled into the notices card below it and started
+   * reporting the notice as mis-filed when it was filed correctly. Both
+   * failures come from measuring by offset instead of by element.
+   */
+  const banner = bannerOf(html);
+  assert.ok(banner !== null, "the caveat banner must exist — this fixture has real caveats to report");
   assert.ok(
     !/unconditional/.test(banner),
-    "an unconditional notice must not be presented as something the view could not establish",
+    `an unconditional notice must not be presented as something the view could not establish: ${banner}`,
   );
   // It must still be ON the page — the fix is where it goes, not whether it goes.
   assert.match(strip(html), /unconditional/, "the notice must still be rendered somewhere");
@@ -218,6 +252,42 @@ test("a payload of nothing but objects does not render 'Nothing to show'", () =>
   const out = render("pipeline", { view: "pipeline", counts: { fixtures: 3 } });
   assert.ok(!/Nothing to show/.test(out), "the empty state must not fire while objects are present");
   assert.match(out, /counts/);
+});
+
+test("the recursion bound actually bounds", () => {
+  /*
+   * `depth >= 4` is a runaway stop for unversioned jsonb — `ops_incidents.facts`
+   * and `source_refs` are not shape-checked anywhere. Removing the bound passed
+   * every test, so nothing was holding it.
+   */
+  const deep = (n: number): unknown => (n === 0 ? "bottom" : { level: n, next: deep(n - 1) });
+  const out = render("anomalies", { view: "anomalies", incidents: [{ id: "i", facts: deep(12) }] });
+  assert.ok(!/bottom/.test(out), "a value 12 levels down must be summarised, not rendered");
+  assert.match(out, /keys\)/, "the bound must announce itself as a shape summary");
+
+  // A cycle must not hang or throw the render.
+  const cyclic: Record<string, unknown> = { name: "loop" };
+  cyclic.self = cyclic;
+  assert.doesNotThrow(() => render("anomalies", { view: "anomalies", incidents: [{ id: "c", facts: cyclic }] }));
+});
+
+test("a value that SAYS it was truncated reaches the banner, whatever its key is called", () => {
+  /*
+   * `/api/ops/activity` puts the actionable sentence in `window`, not in a
+   * caveat-named key: "TRUNCATED: … older matching activity exists beyond it.
+   * Narrow with ?since=/?until=". The bare `truncated: true` flag reached the
+   * banner; the sentence telling the operator what to DO about it sat in the
+   * grey meta line. Disabling the value-based check passed every test.
+   */
+  const banner = bannerOf(renderToStaticMarkup(createElement(OpsPayload, {
+    tab: "activity",
+    data: {
+      view: "activity", entries: [],
+      window: "TRUNCATED: older matching activity exists beyond it. Narrow with ?since=/?until=",
+    },
+  } as never)));
+  assert.ok(banner, "a truncated read must raise the banner");
+  assert.match(banner, /Narrow with/, "the sentence that says what to do must be in the banner");
 });
 
 test("a caveat renders once, and never also as data", () => {
@@ -254,9 +324,32 @@ test("a row that drops fields SAYS how many, and drops the least useful first", 
   // too shallow swallowed exactly the field an operator opens this card for.
   assert.match(out, /upsert conflict/, "the per-worker error text must reach the screen, not a shape summary");
   assert.match(out, /42/, "the claim-queue depth must be the number, not a summary");
-  // And if anything IS still dropped, the card must say so.
-  if (/more field/.test(out)) assert.match(out, /\+\d+ more field/);
-  assert.ok(!/sparkline[\s\S]{0,40}queue/.test(out), "bulk series must not crowd out operational fields");
+  /*
+   * UNCONDITIONAL. This assertion used to be `if (/more field/.test(out))
+   * assert.match(out, /\+\d+ more field/)` — guarded by its own precondition,
+   * so deleting the indicator made the `if` false and the test passed,
+   * restoring the silent `slice(0, 12)` it was written for. The fixture below
+   * is built to guarantee a drop, so the indicator must be there.
+   */
+  const wide = { worker: "release", ...Object.fromEntries(
+    Array.from({ length: 30 }, (_, i) => [`f${String(i).padStart(2, "0")}`, i]),
+  ) };
+  const dropped = render("pipeline", { view: "pipeline", workers: [wide] });
+  assert.match(dropped, /\+\d+ more field/, "a card that drops fields must say how many");
+
+  /*
+   * And ORDERING, asserted by position rather than by proximity. The old check
+   * was `!/sparkline[\s\S]{0,40}queue/`, which could never fail: sparkline
+   * renders ~200 characters of run objects, so `queue` was never within 40 of
+   * it. Neutering the rank function entirely passed.
+   */
+  const qi = out.indexOf("queue");
+  const si = out.indexOf("sparkline");
+  assert.ok(qi >= 0, "the claim-queue depth must render");
+  // `sparkline` is 24 run objects. It may legitimately be the field that gets
+  // dropped — that is the ordering working. What must never happen is the
+  // reverse: bulk series present while an operational field is cut.
+  assert.ok(si < 0 || qi < si, "operational fields come before bulk series, or the series is what gets dropped");
 });
 
 test("a caveat-named key with a falsy value is reported, not silently dropped", () => {
@@ -265,4 +358,72 @@ test("a caveat-named key with a falsy value is reported, not silently dropped", 
   const out = render("activity", { view: "activity", entries: [], truncated: false, degraded: [] });
   assert.match(out, /clear/, "an empty caveat must be reported as clear, not vanish");
   assert.match(out, /truncated/);
+});
+
+test("the nested 'could not establish' facts reach the banner, not just a card", () => {
+  /*
+   * Classification was TOP-LEVEL ONLY, so the two facts that most need the
+   * banner never got there:
+   *   `detectors.undetermined` — which detectors could not be evaluated at all
+   *   `chain.status: "unverifiable"` — the audit-chain tamper signal, which is
+   *   the entire reason the activity tab exists
+   * Both rendered as one field inside an object card, which the file's own
+   * docstring calls the way a caveat stops being read.
+   */
+  const anomalies = bannerOf(renderToStaticMarkup(
+    createElement(OpsPayload, { tab: "anomalies", data: ANOMALIES } as never),
+  ));
+  assert.ok(anomalies, "the banner must exist");
+  assert.match(anomalies, /undetermined/, "an undetermined detector must reach the banner");
+  assert.match(anomalies, /worker_dry/, "and name the detector, readably");
+  assert.ok(!/\[\{|\{&quot;/.test(anomalies), `the banner must not contain raw JSON: ${anomalies}`);
+
+  const activity = bannerOf(renderToStaticMarkup(
+    createElement(OpsPayload, { tab: "activity", data: ACTIVITY } as never),
+  ));
+  assert.ok(activity, "the activity banner must exist");
+  assert.match(activity, /unverifiable/, "the tamper signal must reach the banner");
+});
+
+test("an array-valued caveat renders as text, never as JSON", () => {
+  /*
+   * `degraded` (pipeline) and `write_errors` (anomalies) are ARRAYS that match
+   * the caveat rule, and `fmt` used to JSON.stringify them into the banner —
+   * escaped quotes and all — for the single most important field on the
+   * pipeline tab. The test written to catch this checked only for `{"`, never
+   * `["`, so the defect passed the assertion meant for it.
+   */
+  const banner = bannerOf(renderToStaticMarkup(createElement(OpsPayload, {
+    tab: "pipeline",
+    data: {
+      view: "pipeline", ok: false,
+      degraded: ['release: queue depth: connection reset', 'eval_canary: relation "eval_runs" does not exist'],
+    },
+  } as never)));
+  assert.ok(banner, "a degraded pipeline must show a banner");
+  assert.match(banner, /connection reset/, "the failure text must be readable");
+  assert.ok(!/\[&quot;|\["/.test(banner), `a JSON array reached the banner: ${banner}`);
+  assert.ok(!/\\&quot;|\\"/.test(banner), `escaped quotes reached the banner: ${banner}`);
+});
+
+test("an unconditional envelope paragraph is a notice, not a caveat", () => {
+  /*
+   * `tenant_filter_caveat` and `attribution_caveat` are NAMED "caveat" but ship
+   * in the UNCONDITIONAL envelope — they describe the ledger's permanent shape.
+   * Left in the caveat bucket they fired "What this view could not establish"
+   * on every single activity and tenants load: the always-shouting banner this
+   * taxonomy exists to prevent, reproduced by key naming instead of by regex.
+   */
+  const html = renderToStaticMarkup(createElement(OpsPayload, {
+    tab: "activity",
+    data: {
+      view: "activity", entries: [],
+      tenant_filter_caveat: "audit rows carry no tenant column; this filter reads tool_call",
+      attribution_caveat: "coverage is measured after the exclusion",
+      window: "the last 24 hours",
+    },
+  } as never));
+  assert.equal(bannerOf(html), null, "a payload with only unconditional prose must not raise a caveat banner");
+  assert.match(strip(html), /How to read this view/, "it belongs in the notices region");
+  assert.match(strip(html), /the last 24 hours/, "envelope prose must not fall into the grey meta line");
 });

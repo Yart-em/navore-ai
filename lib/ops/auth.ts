@@ -269,111 +269,158 @@ export const PRIVATE_BY_CONSTRUCTION_ACTIONS: readonly string[] = ["market:priva
  * confidentiality filter.
  */
 /**
- * Fetch EVERY row of a P&C exclusion input, paging until the source is
- * exhausted.
+ * Fetch EVERY row of a completeness-critical read, by KEYSET pagination.
  *
- * ── Why this exists, and why a bigger cap was the wrong answer ────────────
+ * ── Why paging at all ─────────────────────────────────────────────────────
  *
  * PostgREST truncates a response at its `db-max-rows` setting BEFORE any
- * client-side length check can see it. Three ops routes guarded saturation
- * with `rows.length >= CAP` where CAP was set ABOVE that ceiling — 2 000,
- * 5 000, 20 000 against a default of 1 000 — so the guard could never fire.
- * The denylist came back short, every route reported that the filter had held,
- * and a P&C-flagged deal became visible in a cross-tenant operator view. A
- * fourth route had no check at all and one unbounded query.
+ * client-side length check can see it. Several ops routes guarded saturation
+ * with `rows.length >= CAP` where CAP sat ABOVE that ceiling — 2 000, 5 000,
+ * 20 000 against a default of 1 000 — so the guard could never fire. The
+ * denylist came back short, every route reported the filter had held, and a
+ * P&C-flagged deal became visible in a cross-tenant operator view.
  *
- * `lib/pipeline/resolve.ts` already learned this and paginates for exactly the
- * same reason ("an unbounded select truncates at the PostgREST max-rows cap and
- * silently resolves 'unknown' for every vessel past the first page"). This is
- * that fix, applied to a confidentiality filter instead of a merge queue.
+ * ── Why KEYSET, and not `.range()` ────────────────────────────────────────
  *
- * A complete list beats a refusal: paging removes the choice between serving an
- * incomplete filter and serving nothing.
+ * The first version of this helper used OFFSET paging and claimed, in this
+ * comment, that `.order()` made it safe: "range() without it is unspecified,
+ * so a concurrent insert can shift the window and skip a row". That is wrong,
+ * and it was wrong in the one place where being wrong is most expensive.
+ * `.order()` fixes the SORT. It does nothing about the OFFSET. Denylist ids are
+ * random uuids, so a row flagged private DURING the walk lands at a random
+ * position — and if it sorts before the current offset, every later row shifts
+ * right by one and the walk skips exactly one row. A concurrent delete loses one
+ * the other way. Reproduced: a six-row table with one insert between pages
+ * returned `b,c,d,d,e,f,g` — `a` silently absent from the denylist, while the
+ * envelope reported the exclusion held.
  *
- * `.order()` is mandatory — `range()` without it is unspecified, so a concurrent
- * insert can shift the window and skip a row, which here means a silent hole in
- * the denylist rather than a duplicate.
+ * Keyset paging is immune: each page asks for rows strictly after the last key
+ * we actually saw, so a concurrent write can add or remove rows without moving
+ * anything we have not read yet. It also drops the growing-OFFSET cost, which
+ * on a partitioned table is a re-scan per page.
+ *
+ * The caller supplies `keyOf` because only the caller knows which column its
+ * query orders by, and that column MUST be unique — a non-unique cursor either
+ * skips the rest of a tie or loops on it forever.
+ *
+ * ── Ordering ──────────────────────────────────────────────────────────────
+ *
+ * These reads are for COMPLETENESS, not presentation: a denylist, a set of
+ * message ids to count, a set of prior incidents to fold against. The order
+ * rows arrive in is irrelevant to every caller, which is what lets the cursor
+ * column be the primary key rather than whatever the caller would have sorted
+ * by for display.
  *
  * `HARD_CEILING` is a runaway stop, not a cap: crossing it THROWS. That is the
  * one case where refusing is right, because past it we can no longer promise
- * the filter is whole and the caller must not be told otherwise.
+ * the result is whole and the caller must not be told otherwise.
  */
-const PAGE = 1000;
+const PAGE_SIZE = 1000;
 const HARD_CEILING = 200_000;
 
-/**
- * The pager itself, with the caller supplying what an incomplete answer would
- * COST — because that is the only part of the message worth reading.
- *
- * Split out of `fetchAllPrivate` when a second caller appeared that is not a
- * P&C filter at all: the anomaly cycle's prior-incident read. Reusing the
- * P&C-worded helper there would have printed "the P&C exclusion could not be
- * resolved" for a failure that has nothing to do with P&C, and a misleading
- * error is worse than a generic one.
- */
-async function fetchAllPages<T>(
+export interface PageResult<T> {
+  data: T[] | null;
+  error: { message: string } | null;
+}
+
+/** A page request: rows strictly after `after` (null on the first page). */
+export type KeysetPage<T> = (after: string | null, limit: number) => PromiseLike<PageResult<T>>;
+
+async function fetchAllKeyed<T>(
   what: string,
   consequence: string,
-  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
-  /**
-   * An optional caller ceiling that is REACHABLE, unlike the `.limit(N)` this
-   * replaces. A `.limit(20_000)` with a `length >= 20_000` guard behind it can
-   * never fire, because PostgREST truncates at `db-max-rows` (1 000) first —
-   * the guard compares against a number the response can never reach. Checked
-   * here per page, so crossing it throws on the page that crosses it.
-   */
+  keyOf: (row: T) => string,
+  page: KeysetPage<T>,
   maxRows?: number,
-): Promise<T[]> {
+): Promise<{ rows: T[]; truncated: boolean }> {
   const out: T[] = [];
-  // `from` advances by the rows actually returned, not by PAGE — see below.
-  for (let from = 0; ; ) {
-    const { data, error } = await page(from, from + PAGE - 1);
+  let after: string | null = null;
+  for (;;) {
+    const { data, error } = await page(after, PAGE_SIZE);
     // A failed page is NOT an empty page. Returning what we have would serve a
     // result short by an unknown amount while reporting that it was complete.
     if (error) throw new Error(`${what}: ${error.message} — ${consequence}`);
     const rows = data ?? [];
-    out.push(...rows);
-    if (typeof maxRows === "number" && out.length >= maxRows) {
-      throw new Error(`${what} exceeded ${maxRows} rows — ${consequence}`);
-    }
     /*
-     * TERMINATE ON AN EMPTY PAGE, AND ADVANCE BY WHAT WE ACTUALLY GOT.
-     *
-     * The obvious `if (rows.length < PAGE) return out` re-created the very bug
-     * this helper exists to kill. `.range(from, from + 999)` ASKS for 1 000
-     * rows; PostgREST then clamps the response to `db-max-rows`. If that
-     * setting is anything below 1 000 — and nothing in this repo configures,
-     * asserts or tests it — then every page comes back short, the condition
-     * fires on the FIRST page, and we return a partial list while reporting it
-     * complete. A client-side length check calibrated to an assumed server
-     * setting is precisely what the docstring above warns against; it was
-     * reintroduced two lines below the warning.
-     *
-     * Advancing by `rows.length` instead of by `PAGE` makes the walk correct
-     * for ANY server-side cap: whatever the server chose to return is exactly
-     * what we skip next time. An empty page is the only honest terminator,
-     * because it is the only response that cannot have been truncated.
+     * An empty page is the ONLY honest terminator: any non-empty page may have
+     * been clamped by db-max-rows, so "fewer than we asked for" cannot mean
+     * "that was the end". This costs one extra round trip per walk, which is
+     * the price of not guessing the server's cap.
      */
-    if (rows.length === 0) return out;
-    from += rows.length;
-    if (out.length >= HARD_CEILING) {
+    if (rows.length === 0) return { rows: out, truncated: false };
+    out.push(...rows);
+
+    /*
+     * STRICTLY greater. `>=` threw on a COMPLETE read of exactly `maxRows` — a
+     * platform with exactly 20 000 messages in the window 500'd the whole
+     * detection cycle and reported it as truncated when nothing had been cut.
+     * A ceiling is a limit on what we will accept, not on what may exist.
+     */
+    if (typeof maxRows === "number" && out.length > maxRows) {
+      return { rows: out.slice(0, maxRows), truncated: true };
+    }
+    if (out.length > HARD_CEILING) {
       throw new Error(`${what} exceeded ${HARD_CEILING} rows — refusing rather than continuing. ${consequence}`);
     }
+    after = keyOf(rows[rows.length - 1]);
   }
 }
 
 /**
- * Map with a BOUNDED number of in-flight requests.
+ * A completeness-critical read that must be COMPLETE or throw.
  *
- * `Promise.all(ids.map(...))` reads as "run these", but with a page of 100
- * tenants and a `marketAccess()` that issues two queries each, it means 200
- * simultaneous statements from one request — enough to exhaust a Supabase
- * connection pool and take down the tenant-facing app to render an ops screen.
- * The page limit bounds the WORK; it does nothing to bound the CONCURRENCY,
- * and those are different problems.
- *
- * Order is preserved, so callers can still zip results against their input.
+ * `maxRows` is a ceiling that is actually reachable, unlike the `.limit(N)`
+ * these replaced: crossing it throws rather than silently serving a short list.
  */
+export async function fetchAllComplete<T>(
+  what: string,
+  consequence: string,
+  keyOf: (row: T) => string,
+  page: KeysetPage<T>,
+  maxRows?: number,
+): Promise<T[]> {
+  const { rows, truncated } = await fetchAllKeyed(what, consequence, keyOf, page, maxRows);
+  if (truncated) throw new Error(`${what} exceeded ${maxRows} rows — ${consequence}`);
+  return rows;
+}
+
+/**
+ * The P&C exclusion inputs specifically — a complete list or an exception.
+ *
+ * A partial denylist under-FILTERS rather than under-displaying, so there is no
+ * acceptable partial answer here.
+ */
+export function fetchAllPrivate<T extends { id: string }>(
+  label: string,
+  page: KeysetPage<T>,
+): Promise<T[]> {
+  return fetchAllComplete<T>(
+    `the P&C exclusion could not be resolved (${label})`,
+    "serving a filter we cannot promise is complete would disclose while reporting that it filtered",
+    (r) => r.id,
+    page,
+  );
+}
+
+/**
+ * Page up to a ceiling and SAY whether it was hit — for the one caller allowed
+ * to report a partial answer, provided it admits to being partial.
+ *
+ * The release-lag panel reports `overdue_rows` as a FLOOR with a caveat, so
+ * refusing outright would turn "at least 2 000 rows are overdue" into no number
+ * at all, and skipping the table would report ZERO overdue — both understate a
+ * contractual breach worse than an honest floor does.
+ */
+export function fetchUpTo<T>(
+  what: string,
+  consequence: string,
+  keyOf: (row: T) => string,
+  page: KeysetPage<T>,
+  maxRows: number,
+): Promise<{ rows: T[]; truncated: boolean }> {
+  return fetchAllKeyed(what, consequence, keyOf, page, maxRows);
+}
+
 export async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,
@@ -392,69 +439,6 @@ export async function mapLimit<T, R>(
   return out;
 }
 
-export function fetchAllPrivate<T>(
-  label: string,
-  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
-): Promise<T[]> {
-  return fetchAllPages(
-    `the P&C exclusion could not be resolved (${label})`,
-    "serving a filter we cannot promise is complete would disclose while reporting that it filtered",
-    page,
-  );
-}
-
-/**
- * Page a read whose COMPLETENESS is load-bearing, but which is not a P&C filter.
- *
- * The anomaly cycle's prior-incident read is the case this exists for. It was
- * `.limit(500)`, and anything past 500 open incidents was absent from `prior` —
- * so the fold treated a long-running incident as brand new and rewrote its
- * `first_seen` to now, its `count` to 1, and — because fresh rows upsert with
- * `acked_by: null` — ERASED the operator's acknowledgement, which also re-armed
- * paging for something a human had already picked up.
- *
- * The route already treats a FAILED prior read as fatal for exactly this
- * reason; a truncated one did the same damage without saying anything.
- */
-/**
- * Page up to a ceiling and SAY whether it was hit — for the one caller that is
- * allowed to report a partial answer, provided it admits to being partial.
- *
- * Distinct from `fetchAllComplete`, which throws: the release-lag panel reports
- * `overdue_rows` as a FLOOR with a caveat attached, so refusing outright would
- * turn "at least 2 000 rows are overdue" into no number at all — and skipping
- * the table would report ZERO overdue, which understates a contractual breach
- * far worse than an admitted floor does.
- */
-export async function fetchUpTo<T>(
-  what: string,
-  consequence: string,
-  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
-  maxRows: number,
-): Promise<{ rows: T[]; truncated: boolean }> {
-  const out: T[] = [];
-  // Advance by rows returned, terminate on empty — same reasoning as
-  // `fetchAllPages`: a short page means the server capped us, not that the
-  // table ended.
-  for (let from = 0; ; ) {
-    const { data, error } = await page(from, from + PAGE - 1);
-    if (error) throw new Error(`${what}: ${error.message} — ${consequence}`);
-    const rows = data ?? [];
-    out.push(...rows);
-    if (out.length >= maxRows) return { rows: out.slice(0, maxRows), truncated: true };
-    if (rows.length === 0) return { rows: out, truncated: false };
-    from += rows.length;
-  }
-}
-
-export function fetchAllComplete<T>(
-  what: string,
-  consequence: string,
-  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
-  maxRows?: number,
-): Promise<T[]> {
-  return fetchAllPages(what, consequence, page, maxRows);
-}
 
 export function privateDenylist(
   threads: { id: string; linked_refs?: unknown }[],

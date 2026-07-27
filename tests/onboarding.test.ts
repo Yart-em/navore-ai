@@ -173,6 +173,18 @@ test("seats are READ, not just written — the framing promise is kept", () => {
       `or stay empty and ask. A hardcoded side prices an owner's walk-away as a ceiling.`,
     );
   }
+  /*
+   * And no INDEXED default either. A QA agent defeated the literal check above
+   * with `setSeat(d ?? ACTING_SEATS[0])` — `ACTING_SEATS[0]` is "charterer", so
+   * the owner's-walk-away-as-a-ceiling bug was fully restored while every
+   * assertion stayed green. Any fallback at all is the bug: the whole point is
+   * that an unresolvable seat must ASK.
+   */
+  assert.ok(
+    !/setSeat\([^)]*\?\?/.test(wiring) && !/ACTING_SEATS\[\d\]/.test(wiring) && !/SEATS\[\d\]/.test(wiring),
+    "the seat must have no fallback default — indexing the vocabulary is the same bug spelled differently",
+  );
+  assert.match(wiring, /if \(d\)/, "the seed applies only when a side was actually resolved");
 });
 
 test("a user with no roster row is never trapped on the onboarding screen", () => {
@@ -245,15 +257,49 @@ test("a user the roster cannot record is not asked forever", () => {
    * one asked every single time.
    */
   const c = read("components/Onboarding.tsx");
-  assert.match(c, /SKIP_KEY/, "a decline the server cannot hold must be remembered somewhere");
-  assert.match(c, /localStorage\.setItem\(SKIP_KEY/, "the decline must be recorded on skip");
-  assert.match(c, /localStorage\.getItem\(SKIP_KEY/, "and honoured on the next load");
-  assert.match(c, /localStorage\.removeItem\(SKIP_KEY/,
+  assert.match(c, /skipKey\(/, "a decline the server cannot hold must be remembered somewhere");
+  assert.match(c, /localStorage\.setItem\(skipKey\(userId\), "1"\)/, "the decline must be recorded on skip");
+  assert.match(c, /getItem\(skipKey\(r\.user_id\)\) === "1"/,
+    "the recorded value must be the one that is checked — an inverted or mismatched " +
+    "comparison silently never honours the decline, which IS the bug this pins");
+  assert.match(c, /localStorage\.removeItem\(skipKey\(userId\)\)/,
     "and cleared once the server CAN record it, so the local stand-in cannot outlive its reason");
+  // The check must be gated on the user being UNKNOWN — otherwise the local
+  // record suppresses onboarding for users the server can perfectly well record.
+  assert.match(c, /if \(!r\.known && r\.user_id\)/, "the local record applies only to a user with no roster row");
+  // And the skip path must actually let them in.
+  const skipPath = c.slice(c.indexOf("if (seats.length === 0 && !known)"), c.indexOf("setBusy(true)"));
+  assert.match(skipPath, /onDone\(\);/, "skipping must call onDone — otherwise the user is trapped again");
   // Private-mode browsers throw on localStorage; asking again is acceptable,
   // crashing the first screen is not.
   const uses = c.match(/try \{ *window\.localStorage/g) ?? [];
   assert.ok(uses.length >= 2, "every localStorage access must be guarded — it throws in private mode");
+  /*
+   * Scoped per user id. One browser-wide key meant broker A (no roster row)
+   * skipping suppressed the screen for broker B on the same machine — and with
+   * it the "not in this firm's roster" banner, which is the only place that
+   * sentence appears. B lands in a product that silently cannot save for them.
+   */
+  assert.match(c, /navore\.onboarding\.skipped\.\$\{userId\}/, "the local record must be scoped per user");
+});
+
+test("the onboarding load does not reset the broker's in-progress selection", () => {
+  /*
+   * `load` was `useCallback(…, [onDone])`, and `app/page.tsx` passes
+   * `onDone={() => setNeedsOnboarding(false)}` — a fresh arrow on EVERY Page
+   * render. So `load` was a new function on every Page render, the effect
+   * re-ran, and `setPicked(r.seats ?? [])` wiped whatever had been ticked:
+   * tick Owner and Charterer, the thread list resolves, Page re-renders,
+   * selection reverts to the server's — plus a duplicate GET.
+   */
+  const c = read("components/Onboarding.tsx");
+  const load = c.slice(c.indexOf("const load = useCallback"), c.indexOf("useEffect(() => { void load(); }"));
+  assert.ok(load.length > 100, "could not locate the load callback");
+  assert.ok(
+    !/\}, \[[^\]]*onDone[^\]]*\]\);\s*$/.test(load.trimEnd()),
+    "onDone must not be a dependency of load — the parent re-creates it every render",
+  );
+  assert.match(c, /doneRef/, "onDone must be reached through a ref so its identity cannot retrigger the load");
 });
 
 test("the empty-seat prompt does not tell a broker they picked too many seats", () => {

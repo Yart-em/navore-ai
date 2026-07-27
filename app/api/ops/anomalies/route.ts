@@ -238,12 +238,19 @@ async function resolvePrivateDenylist(db: SupabaseClient): Promise<Set<string>> 
    */
   const threads = await fetchAllPrivate<{ id: string; linked_refs: unknown }>(
     "chat_threads",
-    (from, to) => db.from("chat_threads").select("id, linked_refs").eq("private", true).order("id").range(from, to) as never,
+    (after, limit) => {
+      let q = db.from("chat_threads").select("id, linked_refs").eq("private", true).order("id").limit(limit);
+      if (after) q = q.gt("id", after);
+      return q as never;
+    },
   );
   const flaggedSets: { id: string }[][] = await Promise.all(
     (["fixtures", "cargo_orders", "negotiations", "evidence"] as const).map((t) =>
-      fetchAllPrivate<{ id: string }>(t, (from, to) =>
-        db.from(t).select("id").eq("private", true).order("id").range(from, to) as never),
+      fetchAllPrivate<{ id: string }>(t, (after, limit) => {
+        let q = db.from(t).select("id").eq("private", true).order("id").limit(limit);
+        if (after) q = q.gt("id", after);
+        return q as never;
+      }),
     ),
   );
   return privateDenylist(threads, flaggedSets.flatMap((rows) => rows.map((x) => x.id)));
@@ -333,22 +340,35 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       // this panel is allowed to report a floor so long as it admits to being
       // one, and skipping would report ZERO overdue rows — understating a
       // contractual breach far worse than an honest floor does.
+      /*
+       * Keyset on `id`, then sorted by `release_at` here.
+       *
+       * The walk cannot be ordered by `release_at` — a keyset cursor must be
+       * UNIQUE, and two rows can share a release timestamp, which would either
+       * skip the rest of a tie or loop on it. `id` is the primary key. The
+       * ordering this panel actually needs is applied to the collected rows
+       * below, where ties cost nothing.
+       */
       const scan = await fetchUpTo<{ id: string; release_at: string }>(
         `${table} overdue scan`,
         "overdue_rows would be reported as a total when it is a floor",
-        (from, to) => db
-          .from(table)
-          .select("id, release_at")
-          .eq("is_released", false)
-          .lte("release_at", iso(now))
-          .order("release_at", { ascending: true })
-          .order("id")
-          .range(from, to) as unknown as PromiseLike<{
+        (r) => r.id,
+        (after, limit) => {
+          let q = db
+            .from(table)
+            .select("id, release_at")
+            .eq("is_released", false)
+            .lte("release_at", iso(now))
+            .order("id")
+            .limit(limit);
+          if (after) q = q.gt("id", after);
+          return q as unknown as PromiseLike<{
             data: { id: string; release_at: string }[] | null; error: { message: string } | null;
-          }>,
+          }>;
+        },
         RELEASE_SCAN,
       );
-      const pending = scan.rows;
+      const pending = [...scan.rows].sort((a, b) => a.release_at.localeCompare(b.release_at));
       if (scan.truncated) truncated = true;
       if (pending.length === 0) continue;
 
@@ -599,15 +619,21 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
      * route reported that it had held. Paging removes the choice between
      * serving an incomplete filter and serving nothing.
      */
-    const privEv = await fetchAllPrivate<{ source_message_id: string | null }>(
-      "anomalies:evidence",
-      (from, to) => db
-        .from("evidence")
-        .select("source_message_id")
-        .eq("private", true)
-        .gte("extracted_at", iso(baselineStart))
-        .order("id")
-        .range(from, to),
+    const privEv = await fetchAllComplete<{ id: string; source_message_id: string | null }>(
+      "the P&C exclusion could not be resolved (anomalies:evidence)",
+      "serving a filter we cannot promise is complete would disclose while reporting that it filtered",
+      (r) => r.id,
+      (after, limit) => {
+        let q = db
+          .from("evidence")
+          .select("id, source_message_id")
+          .eq("private", true)
+          .gte("extracted_at", iso(baselineStart))
+          .order("id")
+          .limit(limit);
+        if (after) q = q.gt("id", after);
+        return q as never;
+      },
     );
     for (const r of privEv) {
       if (r.source_message_id) excludedMessageIds.add(r.source_message_id.toLowerCase());
@@ -643,17 +669,30 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }>(
       "message scan",
       "a truncated baseline manufactures spikes, so no rate is reported",
-      (from, to) => db
-        .from("messages")
-        .select("id, tenant_id, received_at, processed_at, quarantined")
-        .eq("direction", "inbound")
-        .gte("received_at", iso(baselineStart))
-        .order("received_at", { ascending: false })
-        .order("id")
-        .range(from, to) as unknown as PromiseLike<{
+      /*
+       * Ordered by `id`, not by `received_at desc`.
+       *
+       * The DESC order existed to make a `.limit()` truncation "recent-first",
+       * which was itself the bug: it starved the 72h baseline. Now that the
+       * walk is exhaustive the order is irrelevant to the caller — every row is
+       * bucketed into window or baseline by its own timestamp — and `id` is the
+       * unique cursor a keyset walk requires.
+       */
+      (r) => r.id,
+      (after, limit) => {
+        let q = db
+          .from("messages")
+          .select("id, tenant_id, received_at, processed_at, quarantined")
+          .eq("direction", "inbound")
+          .gte("received_at", iso(baselineStart))
+          .order("id")
+          .limit(limit);
+        if (after) q = q.gt("id", after);
+        return q as unknown as PromiseLike<{
           data: { id: string; tenant_id: string; received_at: string; processed_at: string | null; quarantined: boolean }[] | null;
           error: { message: string } | null;
-        }>,
+        }>;
+      },
       MESSAGE_SCAN,
     );
 
@@ -690,16 +729,21 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }>(
       "extraction_runs scan",
       "truncated, so no failure rate is reported",
-      (from, to) => db
-        .from("extraction_runs")
-        .select("message_id, started_at, completed_at, attempts")
-        .gte("started_at", iso(baselineStart))
-        .order("started_at", { ascending: false })
-        .order("message_id")
-        .range(from, to) as unknown as PromiseLike<{
+      // `message_id` is the primary key (0006), so it is the unique cursor.
+      (r) => r.message_id,
+      (after, limit) => {
+        let q = db
+          .from("extraction_runs")
+          .select("message_id, started_at, completed_at, attempts")
+          .gte("started_at", iso(baselineStart))
+          .order("message_id")
+          .limit(limit);
+        if (after) q = q.gt("message_id", after);
+        return q as unknown as PromiseLike<{
           data: { message_id: string; started_at: string; completed_at: string | null; attempts: number | null }[] | null;
           error: { message: string } | null;
-        }>,
+        }>;
+      },
       EXTRACTION_RUN_SCAN,
     );
 
@@ -848,12 +892,17 @@ export async function GET(req: NextRequest) {
     // upsert with `acked_by: null` — threw away an operator's ack and re-armed
     // paging for something a human had already picked up. A failed read was
     // fatal here for precisely this reason; a truncated one was silent.
-    const priorAll = await fetchAllComplete<unknown>(
+    const priorAll = await fetchAllComplete<{ incident_key: string }>(
       "open incidents could not be read",
       "folding against a partial prior resets first_seen and count and discards operator acks",
-      (from, to) => db
-        .from("ops_incidents").select(INCIDENT_COLUMNS).is("resolved_at", null)
-        .order("incident_key").range(from, to) as unknown as PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+      (r) => r.incident_key,
+      (after, limit) => {
+        let q = db
+          .from("ops_incidents").select(INCIDENT_COLUMNS).is("resolved_at", null)
+          .order("incident_key").limit(limit);
+        if (after) q = q.gt("incident_key", after);
+        return q as unknown as PromiseLike<{ data: { incident_key: string }[] | null; error: { message: string } | null }>;
+      },
     ) as unknown as IncidentRow[];
     const prior = priorAll.map(toIncident).filter((x): x is OpsIncident => x !== null);
     const priorKeys = new Set(prior.map((i) => i.incidentKey));
