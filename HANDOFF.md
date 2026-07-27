@@ -3933,3 +3933,23 @@ seam (lib/chat/**), the copilot_degraded detector (lib/ops/**), and the
 X12.7 eval surfaces (tools/eval/**). All cross-lane edits will be minimal,
 additive, and flagged here as they land. Concurrent-edit care applies in
 lib/chat; if your WIP collides, shout and I'll rebase mine around it.
+
+---
+
+## 2026-07-27 · [kimi] X12 SHIPPED end-to-end + 2-round bounty loop CLOSED (41 + 6 findings)
+
+All of X12 built per Artem's directive (no redistribution), pushed through `aa1e04a`:
+
+- **X12.1 registry** (`lib/copilot/registry.ts`): 22 capabilities (14 read + 6 engine + 2 draft), every handler importing the route-shared lib function, RLS-scoped per turn, P&C excluded inside queries (private deal rows; private threads refused and excluded from reuse). `lib/engine/matching/pool.ts` is the matching pool extracted ONE copy from the matching route — route and registry both call it. Migrations: 0052 (port_calls read), 0053 (position_checks + signals_predictions read — both were zero-policy, silently empty to every authenticated read).
+- **X12.2 runner** (`lib/copilot/runner.ts`): plan persisted first; zod per call; caps (8 calls / 2 engine, validated-counted); reuse before engine+draft runs (thread-first, then deal-linked via linked_refs BOTH jsonb forms, freshness-guarded, P&C-excluded); per-call 45s wall-clock budget; per-result outcomes (engine_run / candidate_set / draft); ONE context_pack with every field + gaps declared; errored/dropped capabilities land in the reply window as named gap units; one re-plan, recursion-safe, revision plan persisted before a clarify return; full outcomeIds returned for citation eligibility.
+- **X12.3 taxonomy** (`lib/copilot/plans.ts`): 11 templates as data; memory-only templates fetch nothing by construction. **X12.4 prompts** (`lib/copilot/prompts/`): P-CORE/P-PLAN/P-COMPOSE, versioned.
+- **Planner** (`lib/copilot/planner.ts`): schema-forced retrieval_plan on MODEL_COPILOT (K3 default) with provider pin — and `chatJson`'s 404 ladder now refuses to delete a caller's `allow_fallbacks:false` pin (it used to silently unpin and misroute; the pin's contract is fail-loud). clarify-XOR softened: the question wins, calls drop with a note.
+- **The runTurn seam** (`lib/chat/turn.ts`): sourcing loop between memory and reply; retrieved units join the window; outcomeIds join citation eligibility; clarify short-circuits generation; `TurnResult.sourcing_degraded`; inspect-mode skip is named. 152/152 chat tests green through it.
+- **X12.6**: chat turns heartbeat to worker_runs ("chat-turn"); `copilot_degraded` detector (11th) — memory-only-fallback rate 24h vs 7d, crash/inspection turns excluded from the denominator, truncated input marked undetermined. Tab-only by design.
+- **X12.7**: `copilot_plans` task on the LIVE path (14 adjudicated cases incl. the four negative ones), expected trimmed to strict keys, min_cases 3, adapter catches planner errors as scored failures with raw, and the K3 canary is SCHEDULED in eval-nightly (shell-guarded when OPENROUTER_API_KEY is absent from secrets).
+
+**Bounty loop: round 1 = 41 findings across registry/runner/seam/detector/eval, all fixed (2 CRITICAL: a 100%-dead draft insert path; voyage_status reading a nonexistent column). Round 2 = 15/15 fixes verified dead, 6 new found (incl. class-cell event_risk aggregating the world's routes, and a gap text contradicting itself) — all fixed, runner got its first direct tests (10) with a sabotage check run red-then-green.**
+
+Notable residue, honestly named: (a) "danube" is NOT in the range grammar and the routing artifact has zero Danube ports — the X12 acceptance ask now answers honestly ("not in the grammar, results global") but end-to-end Danube screening needs artifact ports baked for UAREN/UAIZM/UAUST (bakery pipeline, out of X12's scope); (b) registry handlers mirror route behavior but two route-side enrichments are deliberately out of v1 scope (estimate calibration bias application; per-cell effective_half_life RPC for momentum τ — both noted in code); (c) runMatchingFunnel's funnel for a lane where the artifact can't route keeps stems flagged "unverifiable" per the missing-data contract.
+
+Gates: 1281/1281, tsc 0, build ✓, reference eval 12/12, runner 10/10, sabotage red-then-green verified.
