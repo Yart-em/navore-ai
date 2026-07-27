@@ -290,9 +290,21 @@ test("the P&C exclusion is joined in, and a saturated denylist is a refusal", ()
     assert.match(src, /chat_threads/, `${name} must read the flagged threads, not just the flagged rows`);
     // audit_log is in no cascade, so a flagged thread's activity is fully
     // visible to anything that reads the ledger and stops there.
+    /*
+     * PAGED, not capped. The original assertion demanded a saturation refusal —
+     * a weaker guarantee that was ALSO unreachable: the caps were set above
+     * PostgREST's `db-max-rows`, so `length >= CAP` never fired and the
+     * denylist silently came back short while the envelope reported it held.
+     * The invariant now is that the exclusion is fetched to exhaustion.
+     */
     assert.match(
-      src, /saturated its \$\{DENYLIST_CAP\}-row cap/,
-      `${name} would serve a timeline built on a denylist it knows is short`,
+      src, /fetchAllPrivate</,
+      `${name} must page its denylist to exhaustion — a bare .limit() is truncated by ` +
+      `db-max-rows before any client-side check can see it`,
+    );
+    assert.doesNotMatch(
+      src, /\.eq\("private", true\)\.limit\(/,
+      `${name} still caps a P&C exclusion query — that is the shape that silently truncates`,
     );
     assert.match(
       src, /private_exclusion[\s\S]{0,600}no count of/,
@@ -370,7 +382,21 @@ test("flows keeps not_reached and unknown apart, and suppresses the stall on unk
 test("every query is bounded, and the bound is a named constant", () => {
   for (const [name, src] of [["activity", activitySrc()], ["flows", flowsSrc()]] as const) {
     const limits = [...src.matchAll(/\.limit\(([^)]*)\)/g)].map((m) => m[1].trim());
-    assert.ok(limits.length >= 3, `${name} has almost no bounded queries — did a limit get dropped?`);
+    const paged = [...src.matchAll(/\.range\(/g)].length;
+    /*
+     * Bounded OR paged — the two honest options, and which one is right depends
+     * on what a short answer would mean.
+     *
+     * A display query is bounded and reports `truncated`: showing 100 of 500
+     * timeline rows is fine as long as it says so. A P&C EXCLUSION cannot be
+     * bounded at all, because a short denylist does not under-display, it
+     * under-filters — and the route would then report that it had filtered.
+     * Those queries page to exhaustion instead, so they carry no `.limit()`.
+     */
+    assert.ok(
+      limits.length + paged >= 3,
+      `${name} has almost no bounded or paged queries — did a bound get dropped?`,
+    );
     for (const l of limits) {
       assert.doesNotMatch(
         l, /^\d+$/,

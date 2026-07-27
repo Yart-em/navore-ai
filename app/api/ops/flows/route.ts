@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   authenticateOperator,
+  fetchAllPrivate,
   logOpsView,
   privateDenylist,
   isPrivateDerivative,
@@ -87,7 +88,6 @@ const STALL_DAYS = 7;
 const PRIVATE_ROW_TABLES = ["fixtures", "cargo_orders", "negotiations", "evidence"] as const;
 
 /** Cap on each P&C lookup. Saturating it is a refusal — see `loadDenylist`. */
-const DENYLIST_CAP = 2000;
 
 const DAY_MS = 86_400_000;
 
@@ -582,23 +582,23 @@ async function approvalTimestamps(db: SupabaseClient, denylist: Set<string>): Pr
  */
 async function loadDenylist(db: SupabaseClient, tenantIds: string[]): Promise<Set<string>> {
   const scoped = (table: string, cols: string) =>
-    db.from(table).select(cols).in("tenant_id", tenantIds).eq("private", true).limit(DENYLIST_CAP);
+    (from: number, to: number) =>
+      db.from(table).select(cols).in("tenant_id", tenantIds).eq("private", true).order("id").range(from, to);
 
-  const [threadRes, ...rowRes] = await Promise.all([
-    scoped("chat_threads", "id, linked_refs"),
-    ...PRIVATE_ROW_TABLES.map((t) => scoped(t, "id")),
-  ]);
-
-  for (const r of [threadRes, ...rowRes]) {
-    if (r.error) throw new Error(`the P&C exclusion could not be resolved: ${r.error.message}`);
-    if (Array.isArray(r.data) && r.data.length >= DENYLIST_CAP) {
-      throw new Error(`the P&C exclusion saturated its ${DENYLIST_CAP}-row cap — the denylist would be incomplete`);
-    }
-  }
-
-  const threads = (threadRes.data ?? []) as unknown as { id: string; linked_refs?: unknown }[];
-  const flagged = rowRes.flatMap((r) => ((r.data ?? []) as unknown as { id: string }[]).map((x) => x.id));
-  return privateDenylist(threads, flagged);
+  /*
+   * PAGED. The saturation guard this replaced sat at 2 000 against a query
+   * PostgREST truncates at `db-max-rows` (1 000 by default), so it could never
+   * fire — the denylist silently came back short while the envelope reported
+   * that the exclusion had held. `fetchAllPrivate` throws on a failed page, so
+   * a partial read still refuses rather than filtering with a short list.
+   */
+  const threads = await fetchAllPrivate<{ id: string; linked_refs?: unknown }>(
+    "chat_threads", scoped("chat_threads", "id, linked_refs") as never,
+  );
+  const rowSets: { id: string }[][] = await Promise.all(
+    PRIVATE_ROW_TABLES.map((t) => fetchAllPrivate<{ id: string }>(t, scoped(t, "id") as never)),
+  );
+  return privateDenylist(threads, rowSets.flatMap((rows) => rows.map((x) => x.id)));
 }
 
 /**

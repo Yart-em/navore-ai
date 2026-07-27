@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   authenticateOperator,
+  fetchAllPrivate,
   logOpsView,
   privateDenylist,
   isPrivateDerivative,
@@ -117,7 +118,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const [desksRes, usersRes, accountsRes, threadsRes] = await Promise.all([
+    const [desksRes, usersRes, accountsRes] = await Promise.all([
       db.from("desks").select("id, tenant_id, name, created_at").in("tenant_id", tenantIds),
       db.from("users").select("id, tenant_id, desk_id, role, created_at").in("tenant_id", tenantIds),
       // `provider_account_id` and `identity` are deliberately NOT selected.
@@ -125,11 +126,29 @@ export async function GET(req: NextRequest) {
       // second is `{emails, handles}` — the desk's own addresses. Both are
       // content-adjacent, and X11.1 grants the cockpit status, not reach.
       db.from("channel_accounts").select("id, tenant_id, provider, channel, status, connected_at").in("tenant_id", tenantIds),
-      db.from("chat_threads").select("id, tenant_id, linked_refs").in("tenant_id", tenantIds).eq("private", true),
     ]);
-    for (const r of [desksRes, usersRes, accountsRes, threadsRes]) {
+    for (const r of [desksRes, usersRes, accountsRes]) {
       if (r.error) throw new Error(r.error.message);
     }
+
+    /*
+     * PAGED. This query carried NO `.limit()` at all, so it was truncated purely
+     * by PostgREST's `db-max-rows` with nothing checking — and its two siblings
+     * in this file had a 2 000 cap with an error check but no saturation
+     * refusal. Same confidentiality rule, three routes, three strengths.
+     *
+     * The scope makes it reachable rather than theoretical: `.in("tenant_id", …)`
+     * spans a page of up to 100 tenants, so the ceiling is flagged threads
+     * PLATFORM-WIDE, not per desk. Past it, a flagged thread's id is missing
+     * from the denylist and its audit entry surfaces in `recent_actions` — and
+     * its timestamp feeds `users[].last_seen_at`, which is exactly the
+     * "this broker was active at 03:12" metadata this file says it prevents.
+     */
+    const privateThreads = await fetchAllPrivate<{ id: string; tenant_id: string; linked_refs?: unknown }>(
+      "chat_threads",
+      (from, to) => db.from("chat_threads").select("id, tenant_id, linked_refs")
+        .in("tenant_id", tenantIds).eq("private", true).order("id").range(from, to) as never,
+    );
 
     /**
      * THE EXCLUSION IS JOINED IN, NOT ASSUMED.
@@ -146,19 +165,17 @@ export async function GET(req: NextRequest) {
      * hatch (whose cascade may have partially failed), and a row flagged
      * directly through `/api/market/private` with no thread at all.
      */
-    const flaggedRowRes = await Promise.all(
+    // A FAILED EXCLUSION QUERY IS NOT AN EMPTY EXCLUSION, and neither is a
+    // TRUNCATED one — `fetchAllPrivate` throws on the first, pages past the
+    // second, and refuses only when it can no longer promise completeness.
+    const flaggedSets: { id: string }[][] = await Promise.all(
       PRIVATE_ROW_TABLES.map((table) =>
-        db.from(table).select("id").in("tenant_id", tenantIds).eq("private", true).limit(2000),
+        fetchAllPrivate<{ id: string }>(table, (from, to) =>
+          db.from(table).select("id").in("tenant_id", tenantIds).eq("private", true)
+            .order("id").range(from, to) as never),
       ),
     );
-    for (const r of flaggedRowRes) {
-      // A FAILED EXCLUSION QUERY IS NOT AN EMPTY EXCLUSION. Falling through with
-      // `?? []` would build a denylist that is short by exactly the rows we could
-      // not read, and then serve the result as if it were filtered. Refuse.
-      if (r.error) throw new Error(`the P&C exclusion could not be resolved: ${r.error.message}`);
-    }
-    const flaggedIds = flaggedRowRes.flatMap((r) => ((r.data ?? []) as { id: string }[]).map((x) => x.id));
-    const privateThreads = (threadsRes.data ?? []) as { id: string; tenant_id: string; linked_refs: unknown }[];
+    const flaggedIds = flaggedSets.flatMap((rows) => rows.map((x) => x.id));
     const denylist = privateDenylist(privateThreads, flaggedIds);
 
     /**

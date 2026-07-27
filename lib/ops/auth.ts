@@ -250,6 +250,61 @@ export const PRIVATE_BY_CONSTRUCTION_ACTIONS: readonly string[] = ["market:priva
  * hand-written worker payloads, and a case mismatch here is a silent miss in a
  * confidentiality filter.
  */
+/**
+ * Fetch EVERY row of a P&C exclusion input, paging until the source is
+ * exhausted.
+ *
+ * ── Why this exists, and why a bigger cap was the wrong answer ────────────
+ *
+ * PostgREST truncates a response at its `db-max-rows` setting BEFORE any
+ * client-side length check can see it. Three ops routes guarded saturation
+ * with `rows.length >= CAP` where CAP was set ABOVE that ceiling — 2 000,
+ * 5 000, 20 000 against a default of 1 000 — so the guard could never fire.
+ * The denylist came back short, every route reported that the filter had held,
+ * and a P&C-flagged deal became visible in a cross-tenant operator view. A
+ * fourth route had no check at all and one unbounded query.
+ *
+ * `lib/pipeline/resolve.ts` already learned this and paginates for exactly the
+ * same reason ("an unbounded select truncates at the PostgREST max-rows cap and
+ * silently resolves 'unknown' for every vessel past the first page"). This is
+ * that fix, applied to a confidentiality filter instead of a merge queue.
+ *
+ * A complete list beats a refusal: paging removes the choice between serving an
+ * incomplete filter and serving nothing.
+ *
+ * `.order()` is mandatory — `range()` without it is unspecified, so a concurrent
+ * insert can shift the window and skip a row, which here means a silent hole in
+ * the denylist rather than a duplicate.
+ *
+ * `HARD_CEILING` is a runaway stop, not a cap: crossing it THROWS. That is the
+ * one case where refusing is right, because past it we can no longer promise
+ * the filter is whole and the caller must not be told otherwise.
+ */
+const PAGE = 1000;
+const HARD_CEILING = 200_000;
+
+export async function fetchAllPrivate<T>(
+  label: string,
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const out: T[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await page(from, from + PAGE - 1);
+    // A failed page is NOT an empty page. Returning what we have would serve a
+    // filter short by an unknown amount while reporting that it filtered.
+    if (error) throw new Error(`the P&C exclusion could not be resolved (${label}): ${error.message}`);
+    const rows = data ?? [];
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
+    if (out.length >= HARD_CEILING) {
+      throw new Error(
+        `the P&C exclusion for ${label} exceeded ${HARD_CEILING} rows — refusing rather than ` +
+        `serving a filter we cannot promise is complete`,
+      );
+    }
+  }
+}
+
 export function privateDenylist(
   threads: { id: string; linked_refs?: unknown }[],
   flaggedRowIds: (string | null | undefined)[] = [],

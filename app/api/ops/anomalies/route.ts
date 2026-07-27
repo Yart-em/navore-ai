@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { authenticateOperator, logOpsView, privateDenylist } from "@/lib/ops/auth";
+import { authenticateOperator, fetchAllPrivate, logOpsView, privateDenylist } from "@/lib/ops/auth";
 import { appendAuditLog } from "@/lib/audit";
 import { numberParam } from "@/lib/http-query";
 import {
@@ -229,19 +229,25 @@ const chunksOf = <T,>(xs: T[], n: number): T[][] => {
  * the result as filtered.
  */
 async function resolvePrivateDenylist(db: SupabaseClient): Promise<Set<string>> {
-  const [threadsRes, ...flaggedRes] = await Promise.all([
-    db.from("chat_threads").select("id, linked_refs").eq("private", true).limit(PRIVATE_THREAD_SCAN),
-    ...(["fixtures", "cargo_orders", "negotiations", "evidence"] as const).map((t) =>
-      db.from(t).select("id").eq("private", true).limit(PRIVATE_THREAD_SCAN),
+  /*
+   * PAGED, not capped at 5 000. PostgREST truncates at `db-max-rows` long
+   * before that, so the cap was decorative — and this denylist feeds BOTH the
+   * release_lag P&C join and the rate detectors' message exclusion, so a short
+   * list propagates into `ops_incidents.facts` counts that 0048 promises never
+   * include P&C-excluded rows. Note the evidence scan 280 lines below DID check
+   * its saturation; this one, the input to everything, did not.
+   */
+  const threads = await fetchAllPrivate<{ id: string; linked_refs: unknown }>(
+    "chat_threads",
+    (from, to) => db.from("chat_threads").select("id, linked_refs").eq("private", true).order("id").range(from, to) as never,
+  );
+  const flaggedSets: { id: string }[][] = await Promise.all(
+    (["fixtures", "cargo_orders", "negotiations", "evidence"] as const).map((t) =>
+      fetchAllPrivate<{ id: string }>(t, (from, to) =>
+        db.from(t).select("id").eq("private", true).order("id").range(from, to) as never),
     ),
-  ]);
-  if (threadsRes.error) throw new Error(`P&C threads: ${threadsRes.error.message}`);
-  for (const r of flaggedRes) {
-    if (r.error) throw new Error(`P&C flagged rows: ${r.error.message}`);
-  }
-  const threads = (threadsRes.data ?? []) as { id: string; linked_refs: unknown }[];
-  const flagged = flaggedRes.flatMap((r) => ((r.data ?? []) as { id: string }[]).map((x) => x.id));
-  return privateDenylist(threads, flagged);
+  );
+  return privateDenylist(threads, flaggedSets.flatMap((rows) => rows.map((x) => x.id)));
 }
 
 /**

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   authenticateOperator,
+  fetchAllPrivate,
   logOpsView,
   privateDenylist,
   isPrivateDerivative,
@@ -81,7 +82,6 @@ const PRIVATE_ROW_TABLES = ["fixtures", "cargo_orders", "negotiations", "evidenc
  * Cap on each P&C lookup. Saturating it is a REFUSAL, not a truncation — see
  * `loadDenylist`.
  */
-const DENYLIST_CAP = 2000;
 
 type ChainStatus = "intact" | "broken" | "unverifiable";
 
@@ -375,26 +375,26 @@ async function verifyChain(db: SupabaseClient, since: string | null): Promise<Ch
  * that answers with a denylist it knows is incomplete.
  */
 async function loadDenylist(db: SupabaseClient, tenantFilter: string | null): Promise<Set<string>> {
-  const scoped = (table: string, cols: string) => {
-    let q = db.from(table).select(cols).eq("private", true).limit(DENYLIST_CAP);
+  /*
+   * PAGED, not capped. The previous form set its saturation guard at 2 000
+   * against a query PostgREST truncates at `db-max-rows` (1 000 by default), so
+   * `length >= 2000` could never fire: the denylist came back short and the
+   * envelope reported that the filter had held. See `fetchAllPrivate`.
+   */
+  const scoped = (table: string, cols: string) => (from: number, to: number) => {
+    let q = db.from(table).select(cols).eq("private", true).order("id").range(from, to);
     if (tenantFilter) q = q.eq("tenant_id", tenantFilter);
     return q;
   };
 
-  const [threadRes, ...rowRes] = await Promise.all([
-    scoped("chat_threads", "id, linked_refs"),
-    ...PRIVATE_ROW_TABLES.map((t) => scoped(t, "id")),
-  ]);
+  const threads = await fetchAllPrivate<{ id: string; linked_refs?: unknown }>(
+    "chat_threads", scoped("chat_threads", "id, linked_refs") as never,
+  );
+  const rowSets: { id: string }[][] = await Promise.all(
+    PRIVATE_ROW_TABLES.map((t) => fetchAllPrivate<{ id: string }>(t, scoped(t, "id") as never)),
+  );
 
-  for (const r of [threadRes, ...rowRes]) {
-    if (r.error) throw new Error(`the P&C exclusion could not be resolved: ${r.error.message}`);
-    if (Array.isArray(r.data) && r.data.length >= DENYLIST_CAP) {
-      throw new Error(`the P&C exclusion saturated its ${DENYLIST_CAP}-row cap — the denylist would be incomplete`);
-    }
-  }
-
-  const threads = (threadRes.data ?? []) as unknown as { id: string; linked_refs?: unknown }[];
-  const flagged = rowRes.flatMap((r) => ((r.data ?? []) as unknown as { id: string }[]).map((x) => x.id));
+  const flagged = rowSets.flatMap((rows) => rows.map((x) => x.id));
   return privateDenylist(threads, flagged);
 }
 

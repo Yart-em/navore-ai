@@ -402,11 +402,28 @@ test("no count of excluded entries is reported, and the exclusion notice is unco
 });
 
 test("a failed exclusion query refuses the read instead of serving an unfiltered one", () => {
-  // `?? []` here would build a denylist short by exactly the rows we could not
-  // read, and then serve the result as though it had been filtered.
+  /*
+   * Two ways to serve a short denylist, and both are now closed.
+   *
+   * `?? []` on a FAILED query builds a list short by exactly the rows we could
+   * not read. A `.limit()` on a SUCCEEDING query builds one short by however
+   * many PostgREST truncated — which was the live bug: the caps sat above
+   * `db-max-rows`, so the saturation guards could never fire and every route
+   * reported a filter that had silently held nothing back.
+   *
+   * The refusal now lives in `fetchAllPrivate`, which throws on a failed page
+   * and pages to exhaustion otherwise, so this asserts the route delegates
+   * there rather than re-implementing either half.
+   */
   const src = opsRouteSrc();
-  assert.match(src, /the P&C exclusion could not be resolved/);
-  assert.match(src, /if \(r\.error\) throw new Error\(`the P&C exclusion could not be resolved/);
+  assert.match(src, /fetchAllPrivate</, "the exclusion must be fetched to exhaustion, not capped");
+  assert.doesNotMatch(
+    src, /\.eq\("private", true\)[^\n]*\.limit\(/,
+    "a capped P&C exclusion query is truncated by db-max-rows before any guard sees it",
+  );
+  const auth = readFileSync(join(ROOT, "lib/ops/auth.ts"), "utf8");
+  assert.match(auth, /the P&C exclusion could not be resolved/, "the refusal message is gone");
+  assert.match(auth, /throw new Error\(`the P&C exclusion could not be resolved/);
 });
 
 test("the ops route does not echo upstream error text", () => {
