@@ -19,6 +19,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 import { chatJson, MODELS } from "../lib/openrouter";
 import { SOF_OCR_A_DEFAULT, SOF_OCR_B_DEFAULT } from "../lib/pipeline/sof";
@@ -376,5 +381,35 @@ test("every model default really supports what we ask of it (live)", async (t) =
   assert.notEqual(
     vendor(ocr.MODEL_SOF_OCR_A), vendor(ocr.MODEL_SOF_OCR_B),
     "the two SoF readers must come from different vendors to be independent",
+  );
+});
+
+test("the call timeout is not larger than the route that has to survive it", () => {
+  /*
+   * A client timeout ABOVE the function's `maxDuration` is decorative: Vercel
+   * kills the function first, the caller gets a platform 504, and the chat
+   * route's degradation path — "reply unavailable, the assembled context and
+   * memory state are unaffected" — never runs. That path is the reason a failed
+   * generation does not cost the desk its compaction and state work, so losing
+   * it is worse than losing the answer.
+   *
+   * Asserted as a RELATIONSHIP rather than as two numbers, because the failure
+   * is that one moved without the other.
+   */
+  const client = readFileSync(join(ROOT, "lib/openrouter.ts"), "utf8");
+  const turn = readFileSync(join(ROOT, "app/api/chat/turn/route.ts"), "utf8");
+
+  const timeoutMs = Number(
+    /const CALL_TIMEOUT_MS = ([\d_]+)/.exec(client)?.[1].replace(/_/g, ""),
+  );
+  const maxDurationS = Number(/export const maxDuration = (\d+)/.exec(turn)?.[1]);
+
+  assert.ok(Number.isFinite(timeoutMs), "CALL_TIMEOUT_MS not found");
+  assert.ok(Number.isFinite(maxDurationS), "chat/turn maxDuration not found");
+  assert.ok(
+    timeoutMs <= maxDurationS * 1000,
+    `CALL_TIMEOUT_MS ${timeoutMs}ms exceeds chat/turn maxDuration ${maxDurationS}s — the ` +
+    `client timeout can never fire, so a slow model becomes a platform 504 and the turn's ` +
+    `degradation path is skipped`,
   );
 });

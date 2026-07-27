@@ -5,7 +5,17 @@ import { BudgetTooSmallError } from "@/lib/chat/turn";
 import { authenticateRead } from "@/lib/read-auth";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+/**
+ * 300s, matched to `CALL_TIMEOUT_MS` in lib/openrouter.ts.
+ *
+ * The model call is allowed 300s, and a function ceiling BELOW that would make
+ * the client's own timeout unreachable: Vercel kills the function first, the
+ * caller gets a platform 504, and this route's degradation path — "reply
+ * unavailable, the assembled context and memory state are unaffected" — never
+ * runs. Losing the answer is survivable; losing the compaction and state work
+ * that already happened is not, and that is what a 504 costs.
+ */
+export const maxDuration = 300;
 
 /** Max retrieval units accepted per turn; the assembler caps tokens, not count. */
 const MAX_RETRIEVED = 50;

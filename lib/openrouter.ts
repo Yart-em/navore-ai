@@ -17,7 +17,27 @@ import { traceLlmGeneration } from "@/lib/telemetry";
 export const MODELS = {
   injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "google/gemini-2.5-flash-lite",
   triage: process.env.MODEL_TRIAGE ?? "google/gemini-2.5-flash-lite",
-  extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-chat-v3.1",
+  /*
+   * v3.2 over v3.1 for HEADROOM, not for cleverness. Read per endpoint:
+   *
+   *   v3.1  8 endpoints, 7 do structured outputs, worst usable cap 32 768
+   *   v3.2  3 endpoints, 3 do structured outputs, worst usable cap 65 536
+   *
+   * Two things follow. The output cap doubles, which matters because this is
+   * the BULK path — a long recap extracting many facts is exactly where a
+   * completion cap truncates, and a truncated JSON body fails to parse rather
+   * than failing loudly. And 3/3 rather than 7/8 removes the hazard in the
+   * 404 ladder below: v3.1's odd endpoint out is SambaNova, which advertises
+   * no structured outputs AND caps completions at 7 168, so the rung that
+   * drops the capability filter could route a bulk extraction straight at it.
+   *
+   * Cheaper on output too — $0.41/M against $0.95/M.
+   *
+   * `-exp` is Deepseek's own label and the reason to keep this reversible:
+   * MODEL_EXTRACTION_BULK moves it back to v3.1 without a deploy if the
+   * endpoint is withdrawn or its behaviour shifts.
+   */
+  extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-v3.2-exp",
   /*
    * VERIFY EVERY ID AGAINST THE LIVE MODEL LIST BEFORE CHANGING IT.
    *
@@ -41,7 +61,28 @@ export const MODELS = {
   backbone: process.env.MODEL_BACKBONE ?? "moonshotai/kimi-k3",
 } as const;
 
-const CALL_TIMEOUT_MS = 20_000;
+/**
+ * How long ONE model call may take before we abort it.
+ *
+ * IT ONLY MEANS ANYTHING BELOW THE ROUTE'S `maxDuration`. Vercel kills the
+ * function at that ceiling regardless, and when it does the caller gets a
+ * platform 504 instead of our own degradation — the chat turn's "reply
+ * unavailable, the assembled context below is unaffected" path never runs, and
+ * the desk loses the memory work as well as the answer. So the two numbers move
+ * together or not at all:
+ *
+ *   app/api/chat/turn      maxDuration 300   <- raised with this
+ *   app/api/sof/parse      maxDuration  90
+ *   app/api/negotiation/*  maxDuration  30   <- deliberately short; the
+ *                                               platform is the real bound
+ *                                               there and this is only a
+ *                                               ceiling, never a promise
+ *
+ * 20s was set when the backbone was a small model. `kimi-k3` takes ~4s on a
+ * trivial call and a full 12k-token window is far more, so the old value was
+ * turning slow-but-working calls into failures.
+ */
+const CALL_TIMEOUT_MS = 300_000;
 
 interface ChatJsonOptions {
   model: string;
