@@ -360,34 +360,41 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     if (res.status === 404) {
       const errText = await res.text();
       if (/No endpoints found/i.test(errText)) {
-        // A caller-pinned provider (allow_fallbacks: false) makes this failure
-        // the POINT, not a rung to climb past: dropping the pin and retrying
-        // unpinned would misroute silently while payload.model still reads
-        // the requested slug — the exact drift the pin exists to catch (r1
-        // MEDIUM). Fail loudly instead, as the pin's own contract states.
-        if (opts.provider && (opts.provider as { allow_fallbacks?: boolean }).allow_fallbacks === false) {
-          throw new Error(
-            `OpenRouter 404 "No endpoints found" with a provider-pinned request ` +
-            `(${JSON.stringify(opts.provider)}): the pin is wrong, the endpoint is gone, or the ` +
-            `model cannot serve structured outputs at that provider. Refusing to unpin and ` +
-            `misroute silently — fix COPILOT_PROVIDER_ORDER or the env that set it: ${errText.slice(0, 200)}`,
-          );
-        }
-        // Rung 2 — an unsupported optional hint is the likeliest cause.
+        const pinned = opts.provider && (opts.provider as { allow_fallbacks?: boolean }).allow_fallbacks === false;
+        // Rung 2 — an unsupported optional hint is the likeliest cause, PINNED
+        // CALLS INCLUDED: Moonshot's single k3 endpoint takes no temperature,
+        // so a pinned request with temperature:0 404s for a reason that has
+        // nothing to do with the pin. Dropping the hint FIRST is what keeps a
+        // correct pin alive (production proof: planner dead-on-arrival before
+        // this ordering — the fail-loud guard fired before this rung).
         if ("temperature" in body) {
           delete body.temperature;
           rememberUnsupported(opts.model, "temperature");
           res = await postChat(body, apiKey, deadline);
         }
 
-        // Rung 3 — the endpoint's advertisement is genuinely incomplete.
-        if (res.status === 404) {
+        if (res.status === 404 && pinned) {
+          // Pinned: the provider is the POINT — never delete it. The format
+          // may still downgrade WITHIN the same provider (the pin governs
+          // WHERE, not how strict the JSON mode is).
+          body.response_format = { type: "json_object" };
+          res = await postChat(body, apiKey, deadline);
+          if (!res.ok) {
+            throw new Error(
+              `OpenRouter ${res.status} with a provider-pinned request (${JSON.stringify(opts.provider)}): ` +
+              `the pin is wrong, the endpoint is gone, or the provider cannot serve this call even without ` +
+              `temperature and with the weaker JSON mode. Refusing to unpin and misroute silently — fix the ` +
+              `pin (COPILOT_PROVIDER_ORDER) or unset it: ${(await res.text()).slice(0, 200)}`,
+            );
+          }
+        } else if (res.status === 404) {
+          // Rung 3 (unpinned) — the endpoint's advertisement is genuinely incomplete.
           delete body.provider;
           res = await postChat(body, apiKey, deadline);
         }
 
-        // Rung 4 — the format.
-        if (res.status === 404 || res.status === 400) {
+        // Rung 4 (unpinned) — the format.
+        if (!pinned && (res.status === 404 || res.status === 400)) {
           body.response_format = { type: "json_object" };
           res = await postChat(body, apiKey, deadline);
         }
