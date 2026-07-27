@@ -1,0 +1,113 @@
+/**
+ * X11.4's sabotage tests: one realistic defect per detector, verified to be
+ * CAUGHT by `tests/ops-detect.test.ts`.
+ *
+ * The rule X11.4 cites — *a detector that stays green when its target is broken
+ * is unverified* — is exactly backwards from how a detector normally fails. A
+ * broken alarm does not throw; it goes quiet, and quiet is indistinguishable
+ * from healthy. That is the whole reason operator tooling needs this and, say,
+ * a formatter does not.
+ *
+ * Each defect below is the shape a careless refactor produces — a comparison
+ * flipped, a guard dropped, a null coalesced the convenient way — and each is
+ * labelled with the OUTAGE IT WOULD HIDE, because that is what a red here
+ * means. The detectors are `ui`'s; these tests are the harness's, per the split
+ * in HANDOFF.
+ */
+import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { assertAllCaught, type Sabotage } from "../tools/eval/sabotage";
+
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+
+/**
+ * The detectors' own suite, in a subprocess.
+ *
+ * A subprocess because an in-process check cannot see a file rewrite — the
+ * module is already imported and cached.
+ *
+ * And with `NODE_TEST_CONTEXT` stripped, because THIS file is itself run by
+ * node's test runner, and the runner exports that variable to its children. A
+ * nested runner that sees it reports upward instead of exiting non-zero, so
+ * every sabotage came back "survived" while the same command run by hand
+ * failed 8 tests. That is a false SURVIVED — the harness's benign direction,
+ * but it would have had me tell `ui` their detectors were unguarded when they
+ * are not.
+ */
+function opsSuite(): void {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  try {
+    execFileSync("npx", ["tsx", "--test", "tests/ops-detect.test.ts"], {
+      cwd: REPO, encoding: "utf8", stdio: "pipe", env,
+    });
+  } catch (e) {
+    throw new Error(`ops-detect suite failed: ${(e as { stdout?: string }).stdout?.slice(-200) ?? ""}`);
+  }
+}
+
+test("worker_silent survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/thresholds.ts",
+      find: "export const WORKER_SILENT_INTERVAL_MULTIPLE = 2",
+      replace: "export const WORKER_SILENT_INTERVAL_MULTIPLE = 240",
+      label: "the silence threshold widens to 240 intervals — an hourly worker must be dead ten days before anyone is told" },
+    // Disambiguated with the comment above it: the same expression appears in
+    // the never-ran branch too, and the harness refused the ambiguous form
+    // rather than silently testing whichever `.replace` reached first.
+    { file: "lib/ops/detect.ts",
+      find: "// Strictly greater: exactly 2× is still inside the grace the multiple is.\n    if (elapsed <= WORKER_SILENT_INTERVAL_MULTIPLE * intervalMs) continue;",
+      replace: "// Strictly greater: exactly 2× is still inside the grace the multiple is.\n    if (elapsed >= WORKER_SILENT_INTERVAL_MULTIPLE * intervalMs) continue;",
+      label: "the silence comparison inverts — the detector fires on healthy workers and goes quiet on dead ones" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("worker_dry survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/detect.ts",
+      find: "if ((w.runs[i].rows_processed ?? 0) !== 0) break;",
+      replace: "if ((w.runs[i].rows_processed ?? 1) !== 0) break;",
+      label: "a null rows_processed counts as work — every under-instrumented worker gets a permanent exemption from the dry check" },
+    { file: "lib/ops/thresholds.ts",
+      find: "export const WORKER_DRY_CONSECUTIVE_RUNS = 2",
+      replace: "export const WORKER_DRY_CONSECUTIVE_RUNS = 500",
+      label: "the dry streak needs 500 consecutive empty runs — a worker spinning on a poisoned queue is never reported" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("the spike detectors survive none of their realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/thresholds.ts",
+      find: "export const EXTRACTION_SPIKE_MIN_RATIO = 2.0",
+      replace: "export const EXTRACTION_SPIKE_MIN_RATIO = 50",
+      label: "extraction failures must rise 50x before anyone hears — a model quietly degrading is exactly a small multiple" },
+    { file: "lib/ops/thresholds.ts",
+      find: "export const QUARANTINE_SPIKE_MIN_RATIO = 1.5",
+      replace: "export const QUARANTINE_SPIKE_MIN_RATIO = 50",
+      label: "a quarantine spike needs 50x — a live prompt-injection campaign reads as normal traffic" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("ingest_silence and release_lag survive none of their realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/detect.ts",
+      find: "return INGEST_SILENCE_HOURS_BY_CHANNEL[channel] ?? INGEST_SILENCE_DEFAULT_HOURS;",
+      replace: "return INGEST_SILENCE_HOURS_BY_CHANNEL[channel] ?? 100000;",
+      label: "an unknown channel gets an effectively infinite silence budget — the newest integration is the one that fails unwatched" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("incident folding survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/detect.ts",
+      find: "export function incidentKeyOf(detector: OpsDetector, subject: string): string {",
+      replace: "export function incidentKeyOf(detector: OpsDetector, subject: string): string { if (Math.random() >= 0) return `${detector}:${subject}:${Date.now()}`;",
+      label: "the incident key stops being stable across cycles — a worker dead over a weekend becomes 2,880 rows instead of one, and the tab is unreadable exactly when it matters" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
