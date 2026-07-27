@@ -167,3 +167,34 @@ test("X6.4: zone-less printed times localize to offset-bearing instants; explici
   assert.equal(zoned.at, "2026-07-17T12:00:00.000Z", "printed 20:00 SGT becomes 12:00Z — never server-local");
   assert.equal(passthrough.at, "2026-07-17T20:00:00Z", "explicit offsets are untouched");
 });
+
+// ---------- bounty round-1 regressions ----------
+
+test("localizeSofEvents never throws: a DST-gap wall clock stays as printed + warns (round-1 HIGH)", async () => {
+  const { localizeSofEvents } = await import("../lib/pipeline/sof");
+  const gap = [{ at: "2026-03-08T02:30:00", type: "commenced" as const, note: null, region: null, berth_seq: null }];
+  const warnings: string[] = [];
+  const out = localizeSofEvents(gap, "America/New_York", (m) => warnings.push(m));
+  assert.equal(out[0].at, "2026-03-08T02:30:00"); // as printed, not a crash
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /not localizable/);
+});
+
+test("zoneIsValid rejects the system prompt's own 'GMT+8' example", async () => {
+  const { zoneIsValid } = await import("../lib/pipeline/sof");
+  assert.equal(zoneIsValid("GMT+8"), false);
+  assert.equal(zoneIsValid("Asia/Singapore"), true);
+});
+
+test("salvageSoFEvents: one illegal event drops with a reason, the rest survive (round-1 MEDIUM)", async () => {
+  const { salvageSoFEvents } = await import("../lib/pipeline/sof");
+  const { events, dropped } = salvageSoFEvents([
+    { at: "2026-07-20T08:00:00Z", type: "nor_tendered", note: null, region: [0.1, 0.2, 0.5, 0.3], berth_seq: null },
+    { at: "2026-07-21T10:00:00Z", type: "commenced", note: null, region: [0.1, 0.2], berth_seq: null }, // 2-element region
+    { at: "2026-07-22T09:00:00Z", type: "other", note: null, region: null, berth_seq: null }, // 'other' without note
+  ]);
+  assert.equal(events.length, 1);
+  assert.equal(dropped.length, 2);
+  assert.equal(dropped[0].index, 1);
+  assert.match(dropped[0].reason + dropped[1].reason, /region|other|note/i);
+});
