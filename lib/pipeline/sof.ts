@@ -203,6 +203,43 @@ export function zoneIsValid(tzName: string): boolean {
   }
 }
 
+/** The document-level tz decision, pure so the eval gate can see it:
+ *  two named zones that differ → contested, localize NOTHING (a coin-flip
+ *  shift of every event is the worst direction); one named zone → use it;
+ *  a zone the runtime cannot interpret → as-printed, with the reason named. */
+export function documentTzDecision(tzA: string | null, tzB: string | null): {
+  tzName: string | null;
+  tzDisagree: boolean;
+  invalidZone: string | null;
+} {
+  const tzDisagree = tzA != null && tzB != null && tzA !== tzB;
+  const candidate = tzDisagree ? null : (tzA ?? tzB ?? null);
+  if (candidate != null && !zoneIsValid(candidate)) return { tzName: null, tzDisagree, invalidZone: candidate };
+  return { tzName: candidate, tzDisagree, invalidZone: null };
+}
+
+/** The document-level scalar reconciliation, pure so the eval gate can see
+ *  it: A wins deterministically, but any disagreement is VISIBLE (a 20%
+ *  quantity read-error silently set the allowed laytime — round-1 MEDIUM).
+ *  Numbers flag beyond 0.1% relative; strings flag on any difference. */
+export function scalarConflictsFromReads(
+  a: { vessel_name: string | null; port: string | null; cargo_qty_mt: number | null },
+  b: { vessel_name: string | null; port: string | null; cargo_qty_mt: number | null },
+): { field: "vessel_name" | "port" | "cargo_qty_mt"; a: unknown; b: unknown }[] {
+  const out: { field: "vessel_name" | "port" | "cargo_qty_mt"; a: unknown; b: unknown }[] = [];
+  const check = (field: "vessel_name" | "port" | "cargo_qty_mt", va: unknown, vb: unknown) => {
+    if (va == null || vb == null) return;
+    if (field === "cargo_qty_mt") {
+      const na = va as number, nb = vb as number;
+      if (Math.abs(na - nb) / Math.max(Math.abs(na), Math.abs(nb), 1) > 0.001) out.push({ field, a: va, b: vb });
+    } else if (va !== vb) out.push({ field, a: va, b: vb });
+  };
+  check("vessel_name", a.vessel_name, b.vessel_name);
+  check("port", a.port, b.port);
+  check("cargo_qty_mt", a.cargo_qty_mt, b.cargo_qty_mt);
+  return out;
+}
+
 export function localizeSofEvents(events: SoFEventWithRegion[], tzName: string | null, warn?: (msg: string) => void): SoFEventWithRegion[] {
   if (!tzName) return events;
   return events.map((e) => {
@@ -428,33 +465,19 @@ export async function parseSofDocument(
   // flip is the worst direction (round-2).
   const tzA = ra?.data.tz_name ?? null;
   const tzB = rb?.data.tz_name ?? null;
-  const tzDisagree = tzA != null && tzB != null && tzA !== tzB;
-  let tzName = tzDisagree ? null : (tzA ?? tzB ?? null);
+  const { tzName, tzDisagree, invalidZone } = documentTzDecision(tzA, tzB);
   // a zone the runtime cannot interpret ("GMT+8" — the system prompt's own
   // example) behaves like NO zone, not like a crash (round-1 HIGH)
-  if (tzName != null && !zoneIsValid(tzName)) {
-    warn(`tz_name "${tzName}" is not an IANA zone — events left as printed`);
-    tzName = null;
-  }
+  if (invalidZone) warn(`tz_name "${invalidZone}" is not an IANA zone — events left as printed`);
   // X6.4: confirmed events are localized to instants only when the zone is
   // uncontested; an unlocalizable event keeps its printed form + a warning
   const confirmed = localizeSofEvents(confirmedRaw, tzName, warn);
 
   // document-level scalars: A wins deterministically, disagreement is VISIBLE
-  const scalar_conflicts: SoFParseResult["scalar_conflicts"] = [];
-  if (ra && rb) {
-    const scalar = <K extends "vessel_name" | "port" | "cargo_qty_mt">(field: K, va: SoFReadT[K], vb: SoFReadT[K]) => {
-      if (va == null || vb == null) return;
-      if (field === "cargo_qty_mt") {
-        const na = va as number, nb = vb as number;
-        if (Math.abs(na - nb) / Math.max(Math.abs(na), Math.abs(nb), 1) > 0.001) scalar_conflicts.push({ field, a: va, b: vb });
-      } else if (va !== vb) scalar_conflicts.push({ field, a: va, b: vb });
-    };
-    scalar("vessel_name", ra.data.vessel_name, rb.data.vessel_name);
-    scalar("port", ra.data.port, rb.data.port);
-    scalar("cargo_qty_mt", ra.data.cargo_qty_mt, rb.data.cargo_qty_mt);
-    for (const sc of scalar_conflicts) warn(`reads disagree on ${sc.field}: A=${JSON.stringify(sc.a)} B=${JSON.stringify(sc.b)} — A wins, review advised`);
-  }
+  const scalar_conflicts: SoFParseResult["scalar_conflicts"] = ra && rb
+    ? scalarConflictsFromReads(ra.data, rb.data)
+    : [];
+  for (const sc of scalar_conflicts) warn(`reads disagree on ${sc.field}: A=${JSON.stringify(sc.a)} B=${JSON.stringify(sc.b)} — A wins, review advised`);
 
   const db = supabaseAdmin();
   const { data: doc, error } = await db

@@ -198,3 +198,23 @@ test("salvageSoFEvents: one illegal event drops with a reason, the rest survive 
   assert.equal(dropped[0].index, 1);
   assert.match(dropped[0].reason + dropped[1].reason, /region|other|note/i);
 });
+
+test("documentTzDecision: contested zones localize nothing; invalid zones degrade named (pure, gatable)", async () => {
+  const { documentTzDecision } = await import("../lib/pipeline/sof");
+  assert.deepEqual(documentTzDecision("Asia/Singapore", "Asia/Singapore"), { tzName: "Asia/Singapore", tzDisagree: false, invalidZone: null });
+  assert.deepEqual(documentTzDecision("Asia/Singapore", "UTC"), { tzName: null, tzDisagree: true, invalidZone: null });
+  assert.deepEqual(documentTzDecision("GMT+8", null), { tzName: null, tzDisagree: false, invalidZone: "GMT+8" });
+  assert.deepEqual(documentTzDecision(null, null), { tzName: null, tzDisagree: false, invalidZone: null });
+  assert.deepEqual(documentTzDecision(null, "America/New_York"), { tzName: "America/New_York", tzDisagree: false, invalidZone: null });
+});
+
+test("scalarConflictsFromReads: 20% qty error flags, 0.04% passes, name mismatch flags, nulls never flag (pure, gatable)", async () => {
+  const { scalarConflictsFromReads } = await import("../lib/pipeline/sof");
+  const base = { vessel_name: "MV A", port: "Singapore", cargo_qty_mt: 45000 };
+  assert.deepEqual(scalarConflictsFromReads(base, { ...base }), []);
+  const qty = scalarConflictsFromReads(base, { ...base, cargo_qty_mt: 54000 });
+  assert.deepEqual(qty.map((c) => c.field), ["cargo_qty_mt"]);
+  assert.deepEqual(scalarConflictsFromReads(base, { ...base, cargo_qty_mt: 45017 }), []); // 0.04% — inside the band
+  assert.deepEqual(scalarConflictsFromReads(base, { ...base, port: "singapore" }).map((c) => c.field), ["port"]);
+  assert.deepEqual(scalarConflictsFromReads({ ...base, vessel_name: null }, base), []); // one side unread — never a conflict
+});
