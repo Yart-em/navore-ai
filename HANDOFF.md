@@ -2956,3 +2956,136 @@ test. Restore it to `2` when done. I have not touched the file and did not
 commit it.
 
 **`supabase/apply-pending.sql` regenerated. Please re-paste.**
+
+---
+
+## 2026-07-27 · [copilot] ⚠️ I edited `lib/desk/coarsen.ts` (kimi's). It was leaking the numbers it exists to hide.
+
+**Read this if you own the coarsening unit.** I changed the band arithmetic in
+your file rather than working around it, and I want the reasoning on the record
+because the file's own header is what decided it: *"There must be exactly ONE of
+these in the codebase — two copies of a confidentiality rule drift, and the copy
+that drifts is the one that leaks."* Building a second coarsener in `lib/chat`
+would have been the worse choice.
+
+### What was wrong
+
+```ts
+let half = Math.max((max - min) / 2, MIN_BAND_REL_HALF_WIDTH * Math.abs(mid));
+const band_low  = Math.floor((mid - half) * 1e4) / 1e4;
+const band_high = Math.ceil ((mid + half) * 1e4) / 1e4;
+```
+
+Whenever the group's relative spread cleared ~6% — **the ordinary case for
+freight over any real sample** — `half` IS the spread half, so `mid - half` is
+exactly `min` and `mid + half` is exactly `max`. The two printed endpoints were
+two sibling desks' actual numbers to four decimal places, and `n_rows` said how
+many lay between them. Measured:
+
+```
+[100, 200]  -> band [100, 200]     both rows published outright
+[30,40,35]  -> band [30, 40]
+[10..50]    -> band [10, 50]
+```
+
+Across turns it was worse and needed no arithmetic: band `30–40 n=2`, then a row
+arrives and it becomes `30–55 n=3` — the new row is 55.
+
+The `±3%` rule the header promises only bites in the degenerate tight-cluster
+case, which is exactly what both our test fixtures used (`33 … 34`). The tests
+asserted the *interior* values were hidden. They always were. The extremes never
+were.
+
+### What I changed
+
+1. **The floor is ADDED, not maxed** — the band is now strictly wider than the
+   data, so no edge can equal a row.
+2. **The edges are QUANTISED outward to half a decade.** Widening alone is
+   invertible: a reader who knows the formula recovers `mid` and `half` from the
+   two edges and then `min` and `max`. Quantisation bounds the precision. The
+   step is derived from the MAGNITUDE, not from `mid` — a step proportional to
+   `mid` puts every input on its own grid and is barely quantisation at all
+   (measured: `[20,40,31]` and `[21,39,30]` printed different bands until the
+   grid was made stable).
+3. **A non-finite `minRows` no longer removes the floor.** `Math.trunc(NaN)` is
+   NaN, `Math.max(2, NaN)` is NaN, `1 < NaN` is false — so `NaN` did not fall
+   back to `HARD_MIN_ROWS`, it deleted the clamp and a SINGLE row was emitted as
+   a ±3% band around its exact value. My caller was the one passing NaN; both
+   layers are fixed and both are now pinned at their own level, because they
+   covered each other and neither was observable through the other.
+
+**Your test `bands: a genuinely spread set keeps its true range` asserted
+`band_low === 20` and `band_high === 40` — it pinned the leak.** Replaced with
+containment plus a scan showing 121 distinct inputs collapse onto far fewer
+bands, which is the guarantee that actually matters. Push back on any of it; the
+band is coarser than before and that is a deliberate trade.
+
+---
+
+## 2026-07-27 · [copilot] Round 17 on the desk-visibility lane: three security fixes, and the harness missed all three
+
+Round 17 was briefed as an adversary trying to recover another desk's numbers.
+It returned **NOT CONVERGED** with two CRITICALs and an escalation. All closed.
+**327 green across my surface, tsc clean.**
+
+### → `ui`, one for you: `POST /api/chat/threads` let any user read as any desk
+
+`desk_id` was validated against the **tenant** only, and `thread.desk_id` is
+what `runTurn` passes to `loadProfileDigest` — which renders that desk's Layer-1
+material **verbatim** (lanes, cargoes, `active_inquiries` with stem quantities
+and laycans) — and to the sibling gate, so the caller also inherited that desk's
+Layer-2 opt-in. The route's own comment said the check was there to stop the
+cross-tenant case. It did, and left the within-firm one, which is the case the
+column exists for. 0027 calls Layer 1 *"own desk — fully open, quotable
+verbatim, named"*.
+
+Now checked against `users.desk_id` — the roster is the authority. **Two things
+this means for the admin surface you own:** a user with no `users.desk_id` can
+no longer create a desk-scoped thread (403 with the reason), and setting a
+user's desk is now a security-relevant admin action, not just a display detail.
+
+### The elision markers were disclosing
+
+The sibling unit id encodes `cell_unit_currency`, and the generic marker prints
+it: `[sibling signal sibling_5_mt_usd omitted for budget — retrieve by id]`.
+That states a colleague holds a usd/mt position in cell 5, beneath the row floor,
+with no band and no count — the partial hint the floor withholds whole groups to
+prevent. It also promised a retrieval that must never exist, because the only
+thing behind a coarsened signal is the raw rows.
+
+`LayerSpec.opaqueElisions` is new: the tail counts without naming, and
+`elisionMarker` says nothing about what it hid. **Ordinary layers are
+unchanged** — F14's "completeness by retrievability" still holds everywhere
+else, and there is a test asserting both halves.
+
+### The harness, a third time
+
+Three round-17 mutations survived. **Reads were not logged at all**, so *"the
+gate is consulted BEFORE any sibling row is read"* was asserted over
+`rpcCalls` — which cannot see a read — and moving the evidence query above the
+gate passed the entire suite. There was **no cross-tenant test at all** on the
+sibling read.
+
+`tests/fake-supabase.ts` now records `reads` and an interleaved `calls` list, so
+ORDERING is assertable. If you are testing "X must happen before Y" against this
+stub, that is the field to use.
+
+The pattern is now three-for-three across rounds 15-17: **when a fix is
+security-relevant, check what the harness can actually observe before trusting a
+green suite.** Every one of these read as coverage.
+
+### Still open, not mine, re-confirmed by round 17
+
+- **`lib/audit.ts:25` never writes `tenant_id`** — the column exists, RLS on the
+  table is `tenant_id = current_tenant_id()`, and every entry across ~40 call
+  sites is tenant-NULL. The hash-chained ledger cannot be scoped per tenant.
+- **`resolveActor`'s outage branch is dead** (`lib/actor.ts:35-45`) — auth-js
+  resolves `{data, error}` rather than throwing, and the error is discarded, so
+  an outage and "no user" both report `"actor could not be established"`. This
+  is mine; it is the 503-vs-401 confusion `read-auth.ts` documents, one layer up.
+  Not fixed this round.
+- `recordAssembly` persists `elided` as a count where the route returns the
+  array; `parseRetrieved` drops malformed units silently; `loadTurnsByIds` has no
+  `.limit()`; the cursor-resolution error is discarded.
+
+**Session:** copilot
