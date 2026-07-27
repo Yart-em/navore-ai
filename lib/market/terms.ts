@@ -9,7 +9,7 @@
  * the tenant signs is what was decided.
  */
 
-export const MARKET_TERMS_VERSION = "market-terms-2026-07-27.3";
+export const MARKET_TERMS_VERSION = "market-terms-2026-07-27.4";
 
 /** One honest sentence over the gate — what the deal IS, before the detail. */
 export const MARKET_TERMS_SUMMARY =
@@ -46,21 +46,23 @@ export const MARKET_TERMS: TermsSection[] = [
     ],
   },
   {
-    // ⚠️ THIS SECTION EXISTS BECAUSE THE PREVIOUS WORDING WAS NOT TRUE.
-    // A round-5 review found the agreement promising that commissions are
-    // "always stripped" and that counterparty names "never leave your private
-    // plane", while `lib/market/release.ts` copies `fixtures.terms.text` — an
-    // unconstrained LLM free-text field — verbatim into
-    // `market_fixtures.terms_headline`, which every participating tenant reads.
-    // Nothing redacts it. A promise in a document a customer SIGNS must not be
-    // aspirational, so the promise is withdrawn until the redaction exists.
-    // See HANDOFF: the redaction is asked for, and this section comes out the
-    // day it lands.
-    heading: "The headline terms line, and why we will not promise it is clean",
+    // The `.3` version of this section said: "We are building the redaction.
+    // Until it ships we will not tell you the line is clean, because we would
+    // be telling you something we have not verified." It has now shipped
+    // (`lib/market/redact.ts`, at the single release-time write path in
+    // `release.ts`), so the section is REWRITTEN rather than deleted.
+    //
+    // Deleting it would have restored the promise the `.3` version withdrew,
+    // and that promise is still not fully true: the wall catches markers, and
+    // a party name written with no marker at all has no marker to catch. The
+    // redactor's own header says so. A section that says "we redact this line"
+    // and stops there would be the same failure with a better excuse.
+    heading: "The headline terms line, and what redaction does and does not catch",
     body: [
-      "Each released fixture carries a short free-text line of headline terms, taken from how the fixture was reported to your desk. We do not currently redact it.",
-      "That means if the report you received happened to name a party, quote a commission, or carry any other detail in that line, it can reach the shared record along with the rest.",
-      "We are building the redaction. Until it ships we will not tell you the line is clean, because we would be telling you something we have not verified. If a deal is sensitive, mark it private before its release window.",
+      "Each released fixture carries a short free-text line of headline terms, taken from how the fixture was reported to your desk. Before it reaches the shared plane it passes through a redaction step — at release time only, so your own desks keep the line exactly as it arrived.",
+      "What it removes: commission and address-commission figures in the usual notations; clauses naming a beneficiary or an account (acct, a/c, c/o, \"for account of\"); colon-led party naming such as \"chrtrs: …\"; email addresses; and telephone numbers. Anything it cannot make safe is dropped, and a line whose every clause is unsafe is withheld entirely rather than published half-cleaned. The line is capped at 240 characters.",
+      "What it cannot remove: a party name written with no marker around it — \"Cargill at 12.50\" reads to a machine exactly like a place or a vessel would. No deterministic rule catches that, and we are not going to claim otherwise. It is the residual this agreement's P&C escape hatch exists for.",
+      "So: the line is materially safer than it was, and it is not a guarantee. If a deal is sensitive, mark it private before its release window rather than relying on the redaction.",
     ],
   },
   {
