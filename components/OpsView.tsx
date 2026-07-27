@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
 import { Age, Empty } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
@@ -49,6 +49,16 @@ export function OpsView() {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   /** Which tab has keyboard focus, when that differs from the selected one. */
   const [focused, setFocused] = useState<TabKey | null>(null);
+  /*
+   * Instance-scoped ids. `id="opspanel"` and `id="opstab-…"` were hardcoded, so
+   * a second OpsView on a page would duplicate every one of them and both
+   * components' `aria-controls`/`aria-labelledby` would resolve to the first.
+   * Only one mount site exists today; an id that is only correct because of
+   * that is a trap for whoever adds the second.
+   */
+  const uid = useId();
+  const panelId = `opspanel-${uid}`;
+  const tabId = (k: TabKey) => `opstab-${uid}-${k}`;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async (key: TabKey, keepData = false) => {
@@ -115,9 +125,9 @@ export function OpsView() {
               <button
                 key={t.key}
                 role="tab"
-                id={`opstab-${t.key}`}
+                id={tabId(t.key)}
                 aria-selected={tab === t.key}
-                aria-controls="opspanel"
+                aria-controls={panelId}
                 // Roving tabindex: one stop for the whole set, arrows within it.
                 tabIndex={(focused ?? tab) === t.key ? 0 : -1}
                 ref={(el) => { tabRefs.current[i] = el; }}
@@ -161,7 +171,7 @@ export function OpsView() {
           </button>
         </div>
 
-        <div id="opspanel" role="tabpanel" aria-labelledby={`opstab-${tab}`} tabIndex={0}>
+        <div id={panelId} role="tabpanel" aria-labelledby={tabId(tab)} tabIndex={0}>
         {error ? (
           <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block", maxWidth: 900 }}>
             {error}

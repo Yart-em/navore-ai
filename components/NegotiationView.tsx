@@ -333,7 +333,10 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
   );
 }
 
-export function NegotiationView({ onFlag, seats = [] }: { onFlag: (s: string) => void; seats?: Seat[] }) {
+/** Stable identity, so the seeding effect's deps do not change every render. */
+const NO_SEATS: Seat[] = [];
+
+export function NegotiationView({ onFlag, seats = NO_SEATS }: { onFlag: (s: string) => void; seats?: Seat[] }) {
   const [message, setMessage] = useState("");
   /*
    * Seeded from the seats picked at onboarding, NOT hardcoded to "charterer".
