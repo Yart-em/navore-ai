@@ -16,7 +16,17 @@ import { fileURLToPath } from "url";
 // fileURLToPath, never .pathname: this repo lives under a directory with a
 // space in it, and a URL pathname keeps the %20.
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
-const LOCK = `${REPO}tools/eval/.sabotage.lock`;
+/*
+ * Overridable so a test can use its OWN lock path. Without that, the test that
+ * proves an unlocked process cannot delete a live holder's lock had to plant a
+ * lock at the shared path — which every concurrently-running sabotage test then
+ * correctly stole (its owner pid is dead by construction), making the test flaky
+ * under `npm test` while passing standalone.
+ *
+ * Not a production knob: nothing sets it outside tests, and the default is the
+ * one real path.
+ */
+const LOCK = process.env.SABOTAGE_LOCK ?? `${REPO}tools/eval/.sabotage.lock`;
 
 export interface Sabotage {
   /** Repo-relative source file, e.g. "lib/engine/laytime/engine.ts". */

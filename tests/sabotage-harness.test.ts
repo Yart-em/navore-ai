@@ -351,7 +351,10 @@ test("an unlocked runSabotage process must not delete a live holder's lock", () 
    * so an in-process version of this test asserts before the bug can happen and
    * passes either way. (It did. That is why this one spawns.)
    */
-  const lock = fileURLToPath(new URL("../tools/eval/.sabotage.lock", import.meta.url));
+  // Its OWN lock path, so concurrently-running sabotage tests do not steal the
+  // planted lock (its owner pid is dead by construction, so stealing it is
+  // correct behaviour — it just made this test flaky under `npm test`).
+  const lock = join(tmpdir(), `sab-lock-probe-${process.pid}`);
   const foreign = `999999 ${new Date().toISOString()}\n`;
   rmSync(lock, { force: true });
   writeFileSync(lock, foreign);
@@ -373,7 +376,10 @@ test("an unlocked runSabotage process must not delete a live holder's lock", () 
       '})();',
     ].join("\n"));
     try {
-      execFileSync("npx", ["tsx", f], { cwd: REPO, stdio: "pipe", encoding: "utf8" });
+      execFileSync("npx", ["tsx", f], {
+        cwd: REPO, stdio: "pipe", encoding: "utf8",
+        env: { ...process.env, SABOTAGE_LOCK: lock },
+      });
     } finally {
       rmSync(f, { force: true });
     }

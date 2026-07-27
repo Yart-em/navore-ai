@@ -703,7 +703,10 @@ export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
    * or quietly pressure someone into removing it.
    */
   let threw = false;
-  let rows: { survivors?: unknown[]; dropped?: { stage: string; reason: string }[] } = {};
+  let rows: {
+    survivors?: { stem_key?: string; rate_basis?: string; tce_usd_day?: number }[];
+    dropped?: { stage: string; reason: string }[];
+  } = {};
   if (!p.now) throw new Error("cargo_funnel case must pin `now`");
   try {
     rows = runCargoFunnel(p.vessel, p.cargoes, { now: new Date(p.now) }) as unknown as typeof rows;
@@ -720,6 +723,19 @@ export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
       // stem to drop at `spec` left them green.
       stages: (rows.dropped ?? []).map((d) => d.stage).sort(),
       every_drop_has_a_reason: (rows.dropped ?? []).every((d) => typeof d.reason === "string" && d.reason.length > 0),
+      /*
+       * The PRICING decision, in rank order. Without these the set could not see
+       * money at all: it scored counts and stages only, so `indicatedUsdPerMt`
+       * could be reduced to `return { value: ir.value }` — pricing a
+       * $15,000/day hire idea as $15,000/mt, a TCE of $42M/day, ranked #1 — and
+       * the gate stayed PASS. Survivor counts do not move when a rate is
+       * mis-scaled; only the basis and the ordering do.
+       *
+       * Extra output fields are safe to add: the scorer iterates the keys of
+       * `expected`, so existing cases ignore them.
+       */
+      rate_bases: (rows.survivors ?? []).map((s) => s.rate_basis ?? null),
+      ranked_keys: (rows.survivors ?? []).map((s) => s.stem_key ?? null),
     },
     json_valid: true,
     model_id: "cargo-funnel-reference",

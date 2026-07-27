@@ -428,6 +428,140 @@
    },
    "tenant_id": null,
    "note": "The CONDITIONAL half of the end-of-day rule, which had no coverage in either funnel. cf-adv-05 proves the bump EXISTS; nothing proved it applies only to a date-only laycan_to. Every one of the 13 laycan_to values in this set (and all 13 in funnel_v2) is date-only, so `+ (laycan_to.trim().length <= 10 ? DAYS : 0)` could be rewritten as a bare `+ DAYS` and both sets stayed green. Here the cancelling date carries a TIME — 2026-07-26T23:00Z — which already says exactly when the window shuts, so adding 24 h would invent grace the charterer never gave. ETA is open_date + 1 d buffer = 07-27T00:00Z (0 nm ballast, open_port == load_port), one hour past it: the stem must DROP. Under an unconditional bump laycan_to becomes 07-27T23:00Z and the stem survives — a cancelled stem quoted as liftable."
+  },
+  {
+   "id": "cf-adv-09-a-day-rate-is-not-freight-and-must-not-rank-first",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-01\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"hire-idea\",\"indicated_rate\":{\"value\":15000,\"unit\":\"usd_per_day\",\"currency\":\"USD\"}},{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"real-freight\",\"indicated_rate\":{\"value\":30,\"unit\":\"usd_per_mt\",\"currency\":\"USD\"}}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 2,
+    "rate_bases": [
+     "indicated",
+     "none"
+    ],
+    "ranked_keys": [
+     "real-freight",
+     "hire-idea"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "ranked_keys",
+     "rate_bases",
+     "survivors_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The round-1 HIGH, which this set could not see at all. `indicatedUsdPerMt` could be reduced to `return { value: ir.value }` and the gate stayed PASS on all 14 cases, because the adapter scored counts and stages only — and a MIS-SCALED rate does not change how many stems survive. It changes which one the broker is shown first. Here a $15,000/DAY hire idea sits beside real $30/mt freight: honoured, the day-rate is not $/mt at all, so that stem is unpriced (`none`) and ranks LAST behind the priced one. Read as $/mt it becomes a TCE of $22,160,051/day and ranks #1 — the top of the board is a number that cannot exist, and the stem it displaces is the only real one on the screen."
+  },
+  {
+   "id": "cf-adv-10-a-foreign-currency-is-not-usd-per-mt",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-01\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"eur-idea\",\"indicated_rate\":{\"value\":33.5,\"unit\":\"usd_per_mt\",\"currency\":\"EUR\"}}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "rate_bases": [
+     "none"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rate_bases",
+     "survivors_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The currency half of the same rule, and the half a unit-only check misses: the UNIT here is already `usd_per_mt`, so anything keying on unit alone prices 33.5 EUR as 33.5 USD. Wrong by the FX rate rather than by orders of magnitude, which makes it the more survivable error — a board that is quietly 8% off is one nobody questions. Unpriced is the only safe reading, because the funnel has no FX source."
+  },
+  {
+   "id": "cf-adv-11-a-usd-lumpsum-converts-against-the-stem-quantity",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-01\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"lump\",\"indicated_rate\":{\"value\":1350000,\"unit\":\"lumpsum\",\"currency\":\"USD\"}}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "rate_bases": [
+     "indicated"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rate_bases",
+     "survivors_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The positive control for cf-adv-09 and cf-adv-10. Without it, `return null` for every indicated rate — refusing to price anything ever — passes both of those, and the funnel silently stops using indicated rates at all. A USD lumpsum IS freight money: 1,350,000 / 45,000 mt = $30/mt, so this stem must come back `indicated`, not `none`."
+  },
+  {
+   "id": "cf-adv-12-a-zero-indicated-rate-does-not-block-the-cell-level",
+   "task": "cargo_funnel",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"now\":\"2026-07-01T00:00:00Z\",\"vessel\":{\"name\":\"MV OWNER\",\"dwt\":56000,\"open_port\":\"BRSSZ\",\"open_date\":\"2026-08-01\",\"vessel_class\":\"supramax\",\"built_year\":2011},\"cargoes\":[{\"commodity\":\"grain\",\"qty_mt\":45000,\"load_port\":\"BRSSZ\",\"disch_port\":\"ITRAN\",\"laycan_from\":\"2026-08-01\",\"laycan_to\":\"2026-08-20\",\"stem_key\":\"heard-nothing\",\"indicated_rate\":{\"value\":0,\"unit\":\"usd_per_mt\",\"currency\":\"USD\"},\"cell_rate\":{\"value\":30}}]}",
+   "expected": {
+    "threw": false,
+    "survivors_n": 1,
+    "rate_bases": [
+     "cell"
+    ]
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "rate_bases",
+     "survivors_n",
+     "threw"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "A non-positive indicated rate means 'none heard', never 'the price is zero'. Treated as a price it is falsy-but-present, so it both fails to price the stem AND suppresses the pooled cell level behind it — the stem lands unpriced and ranked last while a perfectly good lane level sat unused. Expected `cell`: the fallback must engage. Distinguishes all three bases in one case, since `none` is the bug and `indicated` would mean zero was taken as a price."
   }
  ]
 }

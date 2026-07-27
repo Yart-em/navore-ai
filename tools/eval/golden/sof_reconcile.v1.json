@@ -455,6 +455,62 @@
    },
    "tenant_id": null,
    "note": "different type AND different berth. Labelling it `type_mismatch` sends a human the question 'which event type?' when the real one is 'which berth?' — and a one-tap resolution then merges two physically distinct port windows."
+  },
+  {
+   "id": "sr-adv-12-a-zone-less-print-pairs-on-the-wall-clock",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T08:00:00+04:00\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T08:10:00\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The round-1 HIGH, which this set could not see: reverting the rule to a plain `Date.parse` on both sides left all 15 cases green, under TZ=UTC and TZ=Pacific/Kiritimati alike. Every case here used offset-bearing times on BOTH sides, so the zone-less branch was never entered. SoF times are zone-less by nature — they are printed 'as stated' — and `Date.parse('2026-05-01T08:10:00')` is SERVER-LOCAL, so a mixed pair compared an instant against a local reading and the same OCR output flipped between confirmed and conflict by deployment machine or DST calendar. Ten minutes apart on the wall clock is inside tolerance, so this must CONFIRM. Under the defect it is 4h10m apart and becomes a conflict — a berthing time routed to human review because of where the server is."
+  },
+  {
+   "id": "sr-adv-13-two-explicit-offsets-pair-on-the-instant",
+   "task": "sof_reconcile",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"a\":[{\"at\":\"2026-05-01T12:00:00+08:00\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}],\"b\":[{\"at\":\"2026-05-01T02:00:00-02:00\",\"type\":\"berthed\",\"note\":null,\"region\":null,\"berth_seq\":null}]}",
+   "expected": {
+    "confirmed_n": 1,
+    "conflicts_n": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "confirmed_n",
+     "conflicts_n"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The other half, and the positive control for sr-adv-12: when BOTH sides carry an explicit offset the comparison must be on true instants, not wall clock. Otherwise 'compare on the wall clock' — the fix for sr-adv-12 — becomes its own bug. Both of these are 04:00Z, ten hours apart on the wall clock: a Singapore agent and a Houston agent typing the same moment in their own local time, which is exactly what two OCR reads of two agents' SoFs look like. Instants: one berthing, confirmed. Wall clock: ten hours apart, a conflict, and a laytime clock sent to human review over a timezone."
   }
  ]
 }
