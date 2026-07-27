@@ -1243,3 +1243,36 @@ test("golden sets cannot shrink silently — per-stratum coverage ratchet", () =
     }
   }
 });
+
+test("a case's number identifies exactly one case", () => {
+  /*
+   * `validateSet` enforces unique FULL ids, which is what the loader needs. But
+   * humans, commit messages, sabotage `expect` strings and bug reports all
+   * refer to cases by their number — "sw-adv-21 is vacuous", "me-adv-206 is the
+   * needle case". Two cases sharing a number make every one of those references
+   * ambiguous, and the reader cannot tell which was meant.
+   *
+   * I introduced three of these in one round while fixing a fourth: renumbering
+   * `sw-adv-22` landed on `sw-adv-23`, which was already taken, and two new
+   * market_embargo cases were numbered 32/33 in a set whose adversarial numbers
+   * run to 215. All three were invisible to the unique-id check.
+   */
+  const dir = new URL("../tools/eval/golden/", import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    const set = JSON.parse(readFileSync(new URL(f, dir), "utf8")) as { cases: { id: string }[] };
+    const byNumber = new Map<string, string[]>();
+    for (const c of set.cases) {
+      const m = /^([a-z]+-[a-z]+-\d+)/.exec(c.id);
+      if (!m) continue;
+      byNumber.set(m[1], [...(byNumber.get(m[1]) ?? []), c.id]);
+    }
+    for (const [num, ids] of byNumber) {
+      assert.equal(
+        ids.length,
+        1,
+        `${f}: ${num} names ${ids.length} cases — ${ids.join(" | ")}. Pick the next free number ` +
+          "for the set (they are not always contiguous; check the max, not the count).",
+      );
+    }
+  }
+});

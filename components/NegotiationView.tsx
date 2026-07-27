@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/ui/client";
 import { Empty, WrongTap } from "@/components/Primitives";
 import { Icon } from "@/components/Icon";
+import { ACTING_SEATS, defaultActingFor, type Seat } from "@/lib/ui/seats";
 
 /**
  * F5 — the negotiation copilot, surfaced.
@@ -75,7 +76,9 @@ interface QuoteResult {
   timing: { total_ms: number; extraction_ms: number };
 }
 
-const SEATS = ["charterer", "owner", "operator"] as const;
+/* The shared vocabulary, not a fourth private copy. This list used to be
+   declared here, omitted "broker", and drifted from `lib/ui/seats.ts` — which
+   is exactly the drift that file's header warns about. */
 
 /** `lib/negotiation/leverage.ts`'s own band: inside it there is no read. */
 const LEVERAGE_DEADBAND = 0.15;
@@ -330,9 +333,29 @@ export function NegotiationResult({ result, seat, onFlag }: { result: QuoteResul
   );
 }
 
-export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
+export function NegotiationView({ onFlag, seats = [] }: { onFlag: (s: string) => void; seats?: Seat[] }) {
   const [message, setMessage] = useState("");
-  const [seat, setSeat] = useState<string>("charterer");
+  /*
+   * Seeded from the seats picked at onboarding, NOT hardcoded to "charterer".
+   * The old default silently priced an owner's walk-away as a CEILING — the
+   * wrong side of the number they were about to quote — while the first screen
+   * had told them their seat decided that. `defaultActingFor` returns null for
+   * a desk that is both owner and charterer, and null means ASK: no chip is
+   * preselected and the read is not run until one is.
+   */
+  const [seat, setSeat] = useState<string>(() => defaultActingFor(seats) ?? "");
+  /*
+   * `seats` arrives from an async GET, so the lazy initializer above runs on
+   * the FIRST render, when it is still empty — the default would never apply.
+   * Applied here instead, and only while the user has not chosen: a seeded
+   * default must never overwrite a deliberate click.
+   */
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (seeded.current || seat !== "") return;
+    const d = defaultActingFor(seats);
+    if (d) { seeded.current = true; setSeat(d); }
+  }, [seats, seat]);
   /** The result AND the seat it was computed with. Reading the live `seat`
    *  meant switching chips re-signed the deltas while the server-computed
    *  verdict chip stayed put — reintroducing the very contradiction the
@@ -423,7 +446,7 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
             {/* The seat is not cosmetic: it decides whether walk-away is a floor
                 or a ceiling, and which way the strategy pushes. There is no
                 neutral seat, so it is asked for up front rather than guessed. */}
-            {SEATS.map((s) => (
+            {ACTING_SEATS.map((s) => (
               <button
                 key={s}
                 className={seat === s ? "chip copper" : "chip"}
@@ -441,11 +464,17 @@ export function NegotiationView({ onFlag }: { onFlag: (s: string) => void }) {
               </button>
             ))}
           </div>
+          {!seat ? (
+            <div className="note" style={{ marginTop: 8, color: "var(--ink-meta)" }}>
+              Pick a side before running the read — your desk sits on more than one, so we
+              will not guess which way to price the walk-away.
+            </div>
+          ) : null}
 
           <div style={{ marginTop: 12 }}>
             {/* Outside the "Acting for" group: a submit button is not one of
                 the seat options. */}
-            <button className="btn ghost" disabled={busy || !message.trim()} onClick={() => void run()}>
+            <button className="btn ghost" disabled={busy || !message.trim() || !seat} onClick={() => void run()}>
               {busy ? "Reading…" : "Read this counter"}
             </button>
           </div>

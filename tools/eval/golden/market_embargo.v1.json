@@ -1279,7 +1279,7 @@
    "note": "20:22 must floor to 20:15, not 20:00. Both previous bucket cases fell in the first quarter-hour, so widening 15 → 60 minutes passed — and a whole-day bucket would wreck the 3h nego rung while looking fine."
   },
   {
-   "id": "me-adv-32-attribution-tag-hides-the-inbox",
+   "id": "me-adv-216-attribution-tag-hides-the-inbox",
    "task": "market_embargo",
    "stream": "adversarial",
    "input_ref": null,
@@ -1309,7 +1309,7 @@
    "note": "The ONLY case in this set that exercises the leak scan. `withLeakScan` wraps every scorer but returns immediately when a case declares no `banned_substrings`, and all 53 cases here declared none — so the scan was structurally incapable of detecting anything on the one task whose subject is that a contributor must not be recoverable. Every other case scores a pure decision whose output legitimately contains field NAMES (`market_row.sender_email`), where a needle would be theatre. This one puts a real inbox in and must emit only a salted digest, so the raw value appearing ANYWHERE in the output is a leak by definition — including in an error message, which is how identifiers usually escape. The tag is pinned against ANON_SALT=ci-dummy-salt-not-a-secret, the value CI and the nightly both set."
   },
   {
-   "id": "me-adv-33-attribution-tag-hides-the-tenant",
+   "id": "me-adv-217-attribution-tag-hides-the-tenant",
    "task": "market_embargo",
    "stream": "adversarial",
    "input_ref": null,

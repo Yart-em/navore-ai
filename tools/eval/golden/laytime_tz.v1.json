@@ -708,6 +708,66 @@
    "note": "The only NON-weather interruption in the set. lt-rnd-13's note claims its pair 'proves the classifier reads the note AND the clause', and it does not: every interruption case in the set carried the same 'heavy swell at berth' note, so hard-coding `const kind = \"weather\"` was green across all 25 cases. Only the opposite (always 'other') was caught, by lt-adv-08. Here the note has no weather word on a non-WWD charter, and the deduction rule is `kind === \"weather\" && !terms.wwd` -> skip. Read correctly: kind 'other' -> deducts 12 h -> 96 - 12 = 84. Hard-coded 'weather': skipped -> 96. Under the surviving bug every stoppage on a non-WWD charter - awaiting cargo, breakdown, strike, shifting - stops deducting, used_hours rises, and demurrage is over-claimed against the charterer."
   },
   {
+   "id": "lt-adv-15-an-hour-in-both-buckets-deducts-once",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shex\",\"wwd\":true,\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-13T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-13T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-14T06:00:00Z\",\"type\":\"interruption_start\",\"note\":\"heavy rain at berth\"},{\"at\":\"2026-03-14T18:00:00Z\",\"type\":\"interruption_end\",\"note\":\"heavy rain at berth\"},{\"at\":\"2026-03-16T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 24,
+    "balance_hours": 24,
+    "excluded_hours": 48
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "balance_hours",
+     "excluded_hours",
+     "used_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The UNION rule, which had NO coverage at all — `used = elapsed - union(exclusions, interruptions)` could be rewritten as `elapsed - (excludedH + interruptionH)` and all 26 cases stayed green. The engine's own header calls that the v1 defect that 'invented despatch out of a rainy weekend', and there is a dedicated `double-deduction guard` audit line for it. No case had an interruption OVERLAPPING an excluded period: every interruption case was shinc/fhinc (no exclusions) or fell outside the excluded days. Here 12 h of rain sits inside an excluded Saturday on a SHEX+WWD charter, so the hour is in both buckets. Union: elapsed 72 - 48 = 24 used, 24 h despatch. Summed: 72 - (48+12) = 12 used, 36 h despatch — 12 hours invented against the owner."
+  },
+  {
+   "id": "lt-adv-16-an-interruption-before-nor-deducts-nothing",
+   "task": "laytime_tz",
+   "stream": "adversarial",
+   "input_ref": null,
+   "input_text": "{\"fn\":\"computeLaytime\",\"input\":{\"terms\":{\"form\":\"gencon\",\"rate_mt_day\":12000,\"turn_time_hours\":0,\"demurrage_per_day\":24000,\"basis\":\"shinc\",\"wwd\":true,\"port_tz\":\"UTC\",\"nor_tendered_at\":\"2026-03-10T00:00:00Z\"},\"cargo_qty_mt\":24000,\"events\":[{\"at\":\"2026-03-08T00:00:00Z\",\"type\":\"interruption_start\",\"note\":\"swell at anchorage\"},{\"at\":\"2026-03-09T00:00:00Z\",\"type\":\"interruption_end\",\"note\":\"swell at anchorage\"},{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"nor_tendered\",\"note\":null},{\"at\":\"2026-03-10T00:00:00Z\",\"type\":\"commenced\",\"note\":null},{\"at\":\"2026-03-14T00:00:00Z\",\"type\":\"completed\",\"note\":null}]}}",
+   "expected": {
+    "used_hours": 96,
+    "balance_hours": -48,
+    "excluded_hours": 0
+   },
+   "expected_meta": {
+    "strict_fields": [
+     "balance_hours",
+     "excluded_hours",
+     "used_hours"
+    ],
+    "banned_substrings": []
+   },
+   "language": "en",
+   "format_cluster": "pure_function",
+   "source": "hand_authored",
+   "label_quality": {
+    "labeled_by": "eval",
+    "double_labeled": false,
+    "iaa_adjudicated": null
+   },
+   "tenant_id": null,
+   "note": "The out-of-window clamp, also with NO coverage — dropping `Math.max(iv.from, start)` / `Math.min(iv.to, end)` left all 26 cases green, though the clamp is annotated in source as a round-2 bug-bounty fix. Every interruption in the set lay wholly inside [start, end). A stoppage recorded at anchorage BEFORE NOR is an ordinary SoF artefact, and it must deduct nothing: laytime had not started. Clamped: used 96, balance -48, i.e. 48 h on demurrage. Unclamped: the full 24 h deducts and balance becomes -24 — half the demurrage erased, $24,000 at this rate, in the owner's disfavour and behind a plausible audit line."
+  },
+  {
    "id": "lt-rnd-13-swell-does-deduct-on-wwd",
    "task": "laytime_tz",
    "stream": "random",

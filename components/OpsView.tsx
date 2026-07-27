@@ -46,11 +46,23 @@ export function OpsView() {
   const [loading, setLoading] = useState(true);
   const live = useRef(true);
   const seq = useRef(0);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
-  const load = useCallback(async (key: TabKey) => {
+  const load = useCallback(async (key: TabKey, keepData = false) => {
     const mine = ++seq.current;
     setLoading(true);
+    /*
+     * Clear on a TAB SWITCH, keep on a Refresh.
+     *
+     * The placeholder was gated `loading && !data`, so switching tabs left the
+     * previous tab's rows and envelope on screen — under the new tab's copper
+     * chip and icon — for the whole fetch. The anomalies tab runs a full
+     * detection cycle at up to 60s, so "tenants" could show anomalies data for
+     * a minute with nothing marking it stale. Refresh keeps it, because there
+     * the old data IS the same view and blanking it is a worse flicker.
+     */
+    if (!keepData) { setData(null); setError(null); }
     const path = TABS.find((t) => t.key === key)!.path;
     try {
       const r = await api<Record<string, unknown>>(path);
@@ -80,30 +92,56 @@ export function OpsView() {
         <h1 className="wordmark" style={{ fontSize: 27, margin: "6px 0 4px" }}>Operator cockpit</h1>
         <p className="sub">
           Every tenant, every action, and what is currently broken. <b>Your reads are logged
-          here too</b> — opening a desk&apos;s timeline puts you in that timeline. Message
-          bodies and evidence payloads are never shown, and anything a desk has marked
-          private is absent entirely rather than redacted.
+          here too</b>, in the platform-wide audit trail. Message bodies and evidence
+          payloads are never shown, and a desk&apos;s private marking removes records
+          entirely rather than redacting them — <b>except where a route says otherwise in
+          its own caveats</b>. Two pipeline stages are dated from rows that carry no private
+          flag; the panel below names them. Read the caveats, not this paragraph.
         </p>
 
-        <div role="tablist" aria-label="Cockpit views" style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              role="tab"
-              aria-selected={tab === t.key}
-              className={tab === t.key ? "chip copper" : "chip"}
-              style={tab === t.key ? { fontWeight: 600 } : undefined}
-              onClick={() => setTab(t.key)}
-            >
-              <Icon name={t.icon} /> {t.label}
-            </button>
-          ))}
+        {/*
+          * A tablist may own only `tab` children. This one owned a spacer
+          * `<span>` and the Refresh button, had no `aria-controls`, no
+          * `tabpanel`, and no roving tabindex — so a screen reader announced
+          * "tab, 1 of 7" for five tabs, and a keyboard user had to Tab through
+          * every one to reach the content. Refresh is now outside the tablist,
+          * where it belongs, and arrow keys move between tabs.
+          */}
+        <div style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap", alignItems: "center" }}>
+          <div role="tablist" aria-label="Cockpit views" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {TABS.map((t, i) => (
+              <button
+                key={t.key}
+                role="tab"
+                id={`opstab-${t.key}`}
+                aria-selected={tab === t.key}
+                aria-controls="opspanel"
+                // Roving tabindex: one stop for the whole set, arrows within it.
+                tabIndex={tab === t.key ? 0 : -1}
+                ref={(el) => { tabRefs.current[i] = el; }}
+                className={tab === t.key ? "chip copper" : "chip"}
+                style={tab === t.key ? { fontWeight: 600 } : undefined}
+                onClick={() => setTab(t.key)}
+                onKeyDown={(e) => {
+                  const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                  if (d === 0) return;
+                  e.preventDefault();
+                  const n = (i + d + TABS.length) % TABS.length;
+                  setTab(TABS[n].key);
+                  tabRefs.current[n]?.focus();
+                }}
+              >
+                <Icon name={t.icon} /> {t.label}
+              </button>
+            ))}
+          </div>
           <span style={{ marginLeft: "auto" }} />
-          <button className="btn quiet" disabled={loading} onClick={() => void load(tab)}>
+          <button className="btn quiet" disabled={loading} onClick={() => void load(tab, true)}>
             {loading ? "Loading…" : "Refresh"}
           </button>
         </div>
 
+        <div id="opspanel" role="tabpanel" aria-labelledby={`opstab-${tab}`} tabIndex={-1}>
         {error ? (
           <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block", maxWidth: 900 }}>
             {error}
@@ -121,6 +159,7 @@ export function OpsView() {
             says what it found, rather than asserting a structure. Replaced per
             tab as each contract is confirmed. */}
         {data && !error ? <OpsPayload tab={tab} data={data} /> : null}
+        </div>
       </div>
     </div>
   );
@@ -135,17 +174,39 @@ export function OpsView() {
  * is how a caveat stops being read.
  */
 export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, unknown> }) {
-  const isCaveat = (k: string) => /caveat|note|warning|truncated|unknown/i.test(k);
+  /*
+   * `error`, `degraded` and `failed` are in here for a reason: pipeline's
+   * `degraded` array means "at least one sub-query failed", and it was
+   * rendering as an ordinary grey list beside `stage_order`.
+   */
+  const isCaveat = (k: string) =>
+    /caveat|note|warning|truncated|unknown|undetermined|degraded|error|failed|not_implemented|exclusion/i.test(k);
   const caveats = Object.entries(data)
-    .filter(([k, v]) => isCaveat(k) && v != null && v !== false)
+    .filter(([k, v]) => isCaveat(k) && v != null && v !== false &&
+      !(Array.isArray(v) && v.length === 0) && !(typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0))
     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
 
-  const lists = Object.entries(data).filter(([, v]) => Array.isArray(v)) as [string, unknown[]][];
-  // Caveats are EXCLUDED here: they are strings, so they qualified as scalars
-  // and printed a second time in the meta line — the same sentence twice, once
-  // as a warning and once as trivia, which teaches the reader to skim both.
+  const lists = Object.entries(data)
+    .filter(([k, v]) => Array.isArray(v) && !isCaveat(k)) as [string, unknown[]][];
   const scalars = Object.entries(data)
     .filter(([k, v]) => !isCaveat(k) && (v == null || typeof v !== "object"));
+
+  /*
+   * OBJECTS. These matched neither bucket and were rendered NOWHERE, with no
+   * trace — the single worst defect this screen could have, because what they
+   * hold is the honesty half of every route:
+   *   anomalies → `detectors.undetermined` (which detectors could not evaluate)
+   *   activity  → `chain` (intact / broken / UNVERIFIABLE — the tamper signal)
+   *   pipeline  → release_lag, eval_canary, signals_hit_rate, position_checks
+   *
+   * And the asymmetry was exactly backwards: a panel that SUCCEEDED returned an
+   * object and vanished; one that FAILED returned null, which is a scalar, and
+   * rendered as trivia in the grey meta line. Success invisible, failure as
+   * small print, under a header promising "a failed read is never rendered as a
+   * healthy system".
+   */
+  const objects = Object.entries(data)
+    .filter(([k, v]) => !isCaveat(k) && v != null && typeof v === "object" && !Array.isArray(v)) as [string, Record<string, unknown>][];
 
   return (
     <div style={{ maxWidth: 1100 }}>
@@ -167,7 +228,28 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
         </div>
       ) : null}
 
-      {lists.length === 0 ? (
+      {objects.length > 0 ? (
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 18 }}>
+          {objects.map(([key, obj]) => (
+            <div key={key} className="card" style={{ flex: "1 1 300px", margin: 0 }}>
+              <div className="card-t"><span>{key}</span></div>
+              <div className="note" style={{ marginTop: 8 }}>
+                {Object.entries(obj).map(([k, v]) => (
+                  <div key={k} style={{ margin: "3px 0" }}>
+                    <b>{k}:</b>{" "}
+                    {v == null ? <span style={{ color: "var(--ink-meta)" }}>—</span>
+                      : Array.isArray(v) ? (v.length === 0 ? "none" : v.map((x) => (typeof x === "object" ? JSON.stringify(x) : String(x))).join(", "))
+                      : typeof v === "object" ? <ObjectLines obj={v as Record<string, unknown>} />
+                      : String(v)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {lists.length === 0 && objects.length === 0 ? (
         <Empty title="Nothing to show">
           <span className="note">
             The route returned no rows. On this screen that means the ledgers hold nothing
@@ -197,6 +279,34 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
 }
 
 /** Severity/state colouring, derived from whatever the row happens to carry. */
+/** One more level, so a nested object is read rather than JSON-dumped. */
+function ObjectLines({ obj }: { obj: Record<string, unknown> }) {
+  return (
+    <span>
+      {Object.entries(obj).map(([k, v], i) => (
+        <span key={k} style={{ color: "var(--ink-meta)" }}>
+          {i > 0 ? " · " : ""}{k}: {v == null ? "—" : typeof v === "object" ? JSON.stringify(v).slice(0, 80) : String(v)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** An array rendered as countable items rather than one truncated string. */
+function ValueList({ items }: { items: unknown[] }) {
+  return (
+    <span>
+      {items.slice(0, 8).map((x, i) => (
+        <span key={i} style={{ color: "var(--ink-meta)" }}>
+          {i > 0 ? " · " : ""}
+          {x != null && typeof x === "object" ? <ObjectLines obj={x as Record<string, unknown>} /> : String(x)}
+        </span>
+      ))}
+      {items.length > 8 ? <span style={{ color: "var(--ink-meta)" }}> · +{items.length - 8} more</span> : null}
+    </span>
+  );
+}
+
 function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
   if (row == null || typeof row !== "object") {
     return <div className="note">{String(row)}</div>;
@@ -209,10 +319,17 @@ function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
     (typeof r.detector === "string" && `${r.detector}${r.subject ? ` · ${r.subject}` : ""}`) ||
     (typeof r.worker === "string" && r.worker) ||
     (typeof r.name === "string" && r.name) ||
+    // `action` is what /api/ops/activity actually returns. Its absence here
+    // meant every row in that tab fell through to the literal string "row" —
+    // N identical cards, the tab unreadable. The same omission of `at` cost it
+    // the Age chip. This is the `body as T` class the file's header warns
+    // about, committed by the renderer written to avoid it: the probe chain
+    // was a GUESS at the shape, and nothing failed when the guess was wrong.
+    (typeof r.action === "string" && r.action) ||
     (typeof r.actor === "string" && r.actor) ||
     (typeof r.id === "string" && r.id) ||
     "row";
-  const when = ["last_seen", "created_at", "observed_at", "finished_at", "connected_at"]
+  const when = ["last_seen", "created_at", "observed_at", "finished_at", "connected_at", "at", "first_seen"]
     .map((k) => r[k]).find((v) => typeof v === "string") as string | undefined;
 
   // Everything already shown in the header is dropped from the body: the
@@ -221,6 +338,10 @@ function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
   const shown = new Set([
     "title", "detector", "subject", "severity", "resolved_at", "id", "name", "count",
     "last_seen", "created_at", "observed_at", "finished_at", "connected_at", "worker", "actor",
+    // `action` and `at` render in the header now. `first_seen` was the one
+    // timestamp NOT in this set, so it printed as a raw ISO string beside the
+    // relative Age chip — the exact duplication this set exists to remove.
+    "action", "at", "first_seen",
   ]);
   const rest = Object.entries(r).filter(([k]) => !shown.has(k));
 
@@ -244,10 +365,28 @@ function OpsRow({ row, tab }: { row: unknown; tab: TabKey }) {
         {when ? <span className="r"><Age iso={when} /></span> : null}
       </div>
       <div className="note" style={{ marginTop: 8, wordBreak: "break-word" }}>
+        {/*
+          * Structured values get their own line rather than a 140-char cut.
+          *
+          * A tenant row carries `participation`, `desks`, `users`,
+          * `channel_accounts` and `recent_actions`; a flows row carries eight
+          * `stages` and a `stall`. All were JSON.stringify'd and sliced
+          * mid-token, which put `needs_reconnect` — a thing the route calls an
+          * operator-visible incident — inside an unreadable blob.
+          */}
         {rest.slice(0, 12).map(([k, v]) => (
-          <span key={k} style={{ marginRight: 12 }}>
-            <b>{k}:</b> {v == null ? "—" : typeof v === "object" ? JSON.stringify(v).slice(0, 140) : String(v)}
-          </span>
+          typeof v === "object" && v !== null ? (
+            <div key={k} style={{ margin: "4px 0" }}>
+              <b>{k}:</b>{" "}
+              {Array.isArray(v)
+                ? (v.length === 0 ? "none" : <ValueList items={v} />)
+                : <ObjectLines obj={v as Record<string, unknown>} />}
+            </div>
+          ) : (
+            <span key={k} style={{ marginRight: 12 }}>
+              <b>{k}:</b> {v == null ? "—" : String(v)}
+            </span>
+          )
         ))}
       </div>
     </div>

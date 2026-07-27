@@ -7,6 +7,7 @@ import { InboxView } from "@/components/InboxView";
 import { TonnageView } from "@/components/TonnageView";
 import { UpdatesView } from "@/components/UpdatesView";
 import { NegotiationView } from "@/components/NegotiationView";
+import type { Seat } from "@/lib/ui/seats";
 import { PrecisionView } from "@/components/PrecisionView";
 import { SignIn } from "@/components/SignIn";
 import { Onboarding } from "@/components/Onboarding";
@@ -30,6 +31,7 @@ export default function App() {
    * them with `onboarded_at`, which is set even when the seat list is empty.
    */
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean | null>(null);
+  const [seats, setSeats] = useState<Seat[]>([]);
   const [view, setView] = useState<ViewKey>("threads");
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -66,15 +68,22 @@ export default function App() {
    * instance this session of two correct halves with a dead join.
    */
   useEffect(() => {
-    if (!signedIn) { setNeedsOnboarding(null); return; }
+    if (!signedIn) { setNeedsOnboarding(null); setSeats([]); return; }
     let live = true;
     void (async () => {
       try {
-        const r = await api<{ onboarded_at: string | null }>("/api/onboarding");
-        if (live) setNeedsOnboarding(r.onboarded_at == null);
+        const r = await api<{ onboarded_at: string | null; seats?: Seat[] }>("/api/onboarding");
+        if (!live) return;
+        setNeedsOnboarding(r.onboarded_at == null);
+        // The seats are carried out of the call we were ALREADY making. This
+        // is what stops `users.seats` being a write-only column: without it
+        // onboarding promises to frame rates by seat and nothing reads it.
+        setSeats(Array.isArray(r.seats) ? r.seats : []);
       } catch {
         // Never TRAP a signed-in broker behind a failed onboarding check —
-        // the product is more use than the questionnaire.
+        // the product is more use than the questionnaire. Seats stay empty,
+        // which `defaultActingFor` reads as "no default" — it asks rather
+        // than guessing a side.
         if (live) setNeedsOnboarding(false);
       }
     })();
@@ -215,7 +224,7 @@ export default function App() {
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
         {view === "updates" ? <UpdatesView onFlag={onFlag} onCountChanged={() => setCountNonce((n) => n + 1)} /> : null}
-        {view === "negotiation" ? <NegotiationView onFlag={onFlag} /> : null}
+        {view === "negotiation" ? <NegotiationView onFlag={onFlag} seats={seats} /> : null}
         {view === "precision" ? <PrecisionView /> : null}
       </Shell>
       {toastNode}

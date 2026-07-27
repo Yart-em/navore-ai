@@ -25,11 +25,14 @@ export default function OpsPage() {
   useEffect(() => {
     if (!isConfigured()) { setReady(true); return; }
     let live = true;
-    void currentSession().then((s) => {
-      if (!live) return;
-      setSignedIn(Boolean(s));
-      setReady(true);
-    });
+    // `.catch` is not optional here: `if (!ready) return null` below means a
+    // rejected session read left this route rendering an entirely blank page —
+    // no message, no sign-in, nothing to click. Failing to read a session is
+    // not being signed in, so it falls through to the sign-in screen.
+    void currentSession()
+      .then((s) => { if (live) setSignedIn(Boolean(s)); })
+      .catch((e) => { console.error("[ops] session read failed", e); })
+      .finally(() => { if (live) setReady(true); });
     const { data } = supabaseBrowser()!.auth.onAuthStateChange((_e, s) => {
       if (live) setSignedIn(Boolean(s));
     });

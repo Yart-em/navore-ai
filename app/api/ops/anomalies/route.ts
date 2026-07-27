@@ -129,7 +129,6 @@ const SPIKE_BASELINE_HOURS = 72;
  */
 const MESSAGE_SCAN = 20_000;
 const EXTRACTION_RUN_SCAN = 20_000;
-const PRIVATE_EVIDENCE_SCAN = 5_000;
 const PRIVATE_THREAD_SCAN = 5_000;
 
 /**
@@ -522,17 +521,28 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
      * a filter that discloses while reporting that it filtered.
      */
     const excludedMessageIds = new Set<string>();
-    const { data: privEv, error: privErr } = await db
-      .from("evidence")
-      .select("source_message_id")
-      .eq("private", true)
-      .gte("extracted_at", iso(baselineStart))
-      .limit(PRIVATE_EVIDENCE_SCAN);
-    if (privErr) throw new Error(`P&C evidence: ${privErr.message}`);
-    if ((privEv ?? []).length >= PRIVATE_EVIDENCE_SCAN) {
-      throw new Error(`P&C evidence scan hit ${PRIVATE_EVIDENCE_SCAN} — the exclusion set is incomplete, so no rate is reported`);
-    }
-    for (const r of (privEv ?? []) as { source_message_id: string | null }[]) {
+    /*
+     * PAGED, not capped — the fifth instance of this bug, found by the test
+     * written after the fourth.
+     *
+     * The guard below used to be `length >= 5_000` against PostgREST's
+     * `db-max-rows` of 1 000: the response was truncated at 1 000, the
+     * comparison was against 5 000, and so the refusal the comment above
+     * promises could never fire. The exclusion set came back short and the
+     * route reported that it had held. Paging removes the choice between
+     * serving an incomplete filter and serving nothing.
+     */
+    const privEv = await fetchAllPrivate<{ source_message_id: string | null }>(
+      "anomalies:evidence",
+      (from, to) => db
+        .from("evidence")
+        .select("source_message_id")
+        .eq("private", true)
+        .gte("extracted_at", iso(baselineStart))
+        .order("id")
+        .range(from, to),
+    );
+    for (const r of privEv) {
       if (r.source_message_id) excludedMessageIds.add(r.source_message_id.toLowerCase());
     }
     for (const chunk of chunksOf([...denylist], IN_CHUNK)) {

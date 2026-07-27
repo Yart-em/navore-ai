@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SEATS, SEAT_MEANING } from "../lib/ui/seats";
+import { defaultActingFor, ACTING_SEATS } from "../lib/ui/seats";
 
 /**
  * Onboarding: the seat vocabulary, and the two promises the screen makes.
@@ -16,6 +17,13 @@ import { SEATS, SEAT_MEANING } from "../lib/ui/seats";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+function walk(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.name === "node_modules" || e.name.startsWith(".")
+      ? []
+      : e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+  );
+}
 const migration = () => {
   const f = readdirSync(join(ROOT, "supabase/migrations")).find((x) => x.startsWith("0047"));
   assert.ok(f, "0047 is missing");
@@ -68,6 +76,117 @@ test("skipping is recorded, so it is not asked again forever", () => {
   assert.match(route, /onboarded_at: new Date\(\)\.toISOString\(\)/);
   const page = read("app/page.tsx");
   assert.match(page, /onboarded_at == null/, "the app must gate on onboarded_at, not on seats.length");
+});
+
+/**
+ * The test that the previous version of this file could not be.
+ *
+ * It asserted `opens.length >= 2` and a blurb longer than 15 characters, and
+ * passed while EIGHT of eleven lines were false — every one of them describing
+ * an engine that exists behind a route no signed-in human can call. Counting
+ * lines cannot detect a lie; this pins each claim to reachability.
+ */
+test("no seat advertises a capability that is machine-only", () => {
+  const SECRET_GATED: [string, RegExp][] = [
+    ["app/api/matching/run/route.ts", /funnel|cargo → ships|ship → cargo|shortlist|ranked by TCE/i],
+    ["app/api/matching/cargoes/route.ts", /best cargo|cargo → ships/i],
+    ["app/api/engine/laytime/route.ts", /laytime|demurrage/i],
+    ["app/api/voyages/route.ts", /voyage alert|ETA slip|laycan risk|waiting for berth|voyage execution|deviation/i],
+  ];
+  const lines = SEATS.flatMap((s) => SEAT_MEANING[s].opens);
+
+  for (const [route, topic] of SECRET_GATED) {
+    // If the gate is ever REMOVED, this test must stop forbidding the claim —
+    // otherwise it becomes a rule that outlives its reason and blocks true copy.
+    const gated = /x-ingest-secret/.test(read(route));
+    if (!gated) continue;
+    for (const line of lines) {
+      assert.ok(
+        !topic.test(line),
+        `onboarding promises "${line}", but ${route} is x-ingest-secret-gated — ` +
+        `no signed-in broker can reach it. Either open the route or drop the claim.`,
+      );
+    }
+  }
+
+  // `port_context` is read by four call sites and written by none, so any
+  // congestion/port-cost promise could never fire under any circumstances.
+  const writers = ["lib", "app"].flatMap((d) => walk(join(ROOT, d)))
+    .filter((f) => /\.ts$/.test(f))
+    .filter((f) => /from\("port_context"\)[\s\S]{0,120}?(insert|upsert)/.test(readFileSync(f, "utf8")));
+  if (writers.length === 0) {
+    for (const line of lines) {
+      assert.ok(
+        !/congestion|port cost/i.test(line),
+        `onboarding promises "${line}", but nothing writes port_context — it can never fire.`,
+      );
+    }
+  }
+});
+
+test("seats are READ, not just written — the framing promise is kept", () => {
+  /*
+   * `users.seats` was a write-only column: onboarding said the seat decides
+   * whether a walk-away is a floor or a ceiling, and NOTHING read it. An owner
+   * who picked "Owner" still got a CEILING, because the negotiation view
+   * hardcoded "charterer". The claim was false in the most expensive possible
+   * place — the wrong side of the number they are about to quote.
+   */
+  assert.equal(defaultActingFor(["owner"]), "owner");
+  assert.equal(defaultActingFor(["charterer"]), "charterer");
+  assert.equal(defaultActingFor(["operator"]), "operator");
+  // A broker is a job, not a side.
+  assert.equal(defaultActingFor(["broker"]), null, "broker alone names no side");
+  // Ambiguity must ASK, never guess: this is the case that used to silently
+  // pick charterer.
+  assert.equal(defaultActingFor(["owner", "charterer"]), null);
+  assert.equal(defaultActingFor([]), null);
+
+  const nv = read("components/NegotiationView.tsx");
+  assert.match(nv, /defaultActingFor/, "the negotiation view must seed its seat from the saved seats");
+  /*
+   * The presence of `defaultActingFor` somewhere in the file is NOT enough:
+   * the first version of this assertion stayed green while the seat state was
+   * reverted to a hardcoded "charterer", because the helper was still
+   * referenced further down. What matters is that no literal side is baked
+   * into the state itself.
+   */
+  const seatState = nv.match(/const \[seat, setSeat\] = useState<string>\(([^;]*)\);/);
+  assert.ok(seatState, "could not find the seat state — this test must be updated with it");
+  for (const side of ACTING_SEATS) {
+    assert.ok(
+      !new RegExp(`["']${side}["']`).test(seatState[1]),
+      `the seat state defaults to the literal "${side}" — it must come from the user's saved seats, ` +
+      `or be empty and ask. A hardcoded side prices an owner's walk-away as a ceiling.`,
+    );
+  }
+  assert.match(nv, /ACTING_SEATS/, "the seat chips must use the shared vocabulary, not a private copy");
+  assert.ok(
+    !/const SEATS = \[/.test(nv),
+    "NegotiationView must not redeclare the seat vocabulary — that copy drifted and omitted a seat",
+  );
+  const page = read("app/page.tsx");
+  assert.match(page, /seats=\{seats\}/, "page.tsx must pass the saved seats into the negotiation view");
+});
+
+test("a user with no roster row is never trapped on the onboarding screen", () => {
+  /*
+   * Continue is disabled when `!known`, and Skip used to POST anyway, take the
+   * 404 that such a user ALWAYS gets, and never call onDone(). Both buttons
+   * dead-ended and a reload replayed it forever — on a screen whose own
+   * docstring says "It does not block".
+   */
+  const c = read("components/Onboarding.tsx");
+  assert.match(
+    c, /seats\.length === 0 && !known/,
+    "skipping with nothing to save must not need the server's permission",
+  );
+  assert.match(
+    c, /onSkip/,
+    "a failed save must offer the same escape hatch a failed load does",
+  );
+  const escapes = c.match(/Continue anyway/g) ?? [];
+  assert.ok(escapes.length >= 2, "both the load-failure and save-failure branches need an escape");
 });
 
 test("every seat names at least two things it opens, and they are concrete", () => {

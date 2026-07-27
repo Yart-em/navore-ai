@@ -259,7 +259,17 @@ test("the ops:view action name is X11.1's, verbatim", () => {
   // The Activity tab (X11.3.2) filters by action prefix; a renamed literal makes
   // operator reads invisible to the very view that exists to show them.
   assert.equal(OPS_VIEW_ACTION, "ops:view");
-  assert.match(opsAuthSrc(), /operator_id: operatorId,[\s\S]{0,120}view: descriptor\.view,[\s\S]{0,120}tenant_filter/);
+  /*
+   * Asserted as a SET of fields, not as adjacent lines. The previous version
+   * pinned all three within 120 characters of each other and went red when a
+   * comment was added between them — a test that fails on a comment trains
+   * people to edit the test rather than read it.
+   */
+  const src = opsAuthSrc();
+  const payload = src.slice(src.indexOf("export async function logOpsView"), src.indexOf("return { ok: true }"));
+  for (const field of ["operator_id: operatorId", "view: descriptor.view", "tenant_filter"]) {
+    assert.ok(payload.includes(field), `logOpsView must record ${field}`);
+  }
 });
 
 // ───────────────────────────── the P&C exclusion ─────────────────────────────

@@ -35,7 +35,7 @@ interface OnboardingState {
   seats: Seat[];
   onboarded_at: string | null;
   desk_id: string | null;
-  market_access: { allowed: boolean; inbox_connected: boolean; terms_accepted: boolean };
+  market_access: { allowed: boolean; inbox_connected: boolean; terms_accepted: boolean; determined?: boolean };
 }
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
@@ -43,6 +43,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const [picked, setPicked] = useState<Seat[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const known = state?.known ?? false;
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
@@ -64,6 +65,18 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   useEffect(() => { void load(); }, [load]);
 
   const save = useCallback(async (seats: Seat[]) => {
+    /*
+     * Skipping with nothing to save does not need the server's permission.
+     *
+     * This route used to POST regardless, take the 404 that a user with no
+     * roster row always gets, set `error`, and never call `onDone()` — with
+     * Continue already disabled for the same reason. Both buttons dead-ended
+     * and a reload replayed it, so the one user who most needs to look around
+     * before finding an owner was the one permanently locked out of the
+     * product. There is no state to persist for an empty selection by a user
+     * we cannot write to, so we let them in.
+     */
+    if (seats.length === 0 && !known) { onDone(); return; }
     setBusy(true);
     try {
       await api("/api/onboarding", { method: "POST", body: JSON.stringify({ seats }) });
@@ -73,7 +86,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [onDone]);
+  }, [onDone, known]);
 
   if (!state) {
     return error ? (
@@ -94,6 +107,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       error={error}
       onToggle={(s) => setPicked((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]))}
       onSave={(seats) => void save(seats)}
+      onSkip={onDone}
     />
   );
 }
@@ -106,7 +120,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
  * looking at is a different one.
  */
 export function OnboardingScreen({
-  state, picked, busy, error, onToggle, onSave,
+  state, picked, busy, error, onToggle, onSave, onSkip,
 }: {
   state: OnboardingState;
   picked: Seat[];
@@ -114,6 +128,7 @@ export function OnboardingScreen({
   error: string | null;
   onToggle: (s: Seat) => void;
   onSave: (seats: Seat[]) => void;
+  onSkip: () => void;
 }) {
   const toggle = onToggle;
   const opens = [...new Set(picked.flatMap((s) => SEAT_MEANING[s].opens))];
@@ -126,10 +141,11 @@ export function OnboardingScreen({
           Which side of the table are you on?
         </h1>
         <p className="sub">
-          Pick every one that applies — most desks are more than one, and you can change
-          it later. It decides which way we frame a rate: whether walk-away is a floor or
-          a ceiling, and which direction a counter should push. <b>It does not change what
-          you are allowed to see.</b>
+          Pick every one that applies — most desks are more than one. It sets which way we
+          frame a rate by <i>default</i>: whether walk-away is a floor or a ceiling. You
+          change it per deal on the negotiation card, and if you pick more than one side we
+          ask there rather than guessing. <b>It does not change what you are allowed to
+          see.</b>
         </p>
 
         {!state.known ? (
@@ -178,8 +194,8 @@ export function OnboardingScreen({
               <div className="card-t"><Icon name="spark" /><span>What that opens</span></div>
               {opens.length === 0 ? (
                 <div className="note" style={{ marginTop: 10, color: "var(--ink-meta)" }}>
-                  Pick a seat and this fills in. Everything listed here already works —
-                  nothing on this panel is a roadmap.
+                  Pick a seat and this fills in. Everything listed here is reachable from
+                  the product today — nothing on this panel is a roadmap.
                 </div>
               ) : (
                 <ul style={{ margin: "10px 0 0 18px", padding: 0 }}>
@@ -193,7 +209,14 @@ export function OnboardingScreen({
         </div>
 
         {error ? (
-          <div className="note" role="alert" style={{ marginTop: 14, color: "var(--ink-err)" }}>{error}</div>
+          <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block", marginTop: 14, maxWidth: 820 }}>
+            {error}{" "}
+            {/* The escape hatch existed only on the pre-load failure branch,
+                which is unreachable once the GET has succeeded — so every
+                save failure was a dead end on a screen whose own docstring
+                says "it does not block". */}
+            <button className="btn quiet" onClick={onSkip}>Continue anyway</button>
+          </div>
         ) : null}
 
         <div style={{ marginTop: 20, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -249,11 +272,22 @@ function ConnectStep({ access }: { access: OnboardingState["market_access"] }) {
     },
   ];
 
+  // `determined === false` means the check FAILED, which is not the same as
+  // "not done yet" and must not be rendered as it — telling a firm with a
+  // connected inbox to connect one is how a checklist loses its authority.
+  const undetermined = access.determined === false;
+
   return (
     <div style={{ marginTop: 30, maxWidth: 820 }}>
       <div className="eyebrow" style={{ marginBottom: 10 }}>
         Two things before the product does anything
       </div>
+      {undetermined ? (
+        <div className="banner err" role="alert" style={{ borderRadius: 10, display: "block", marginBottom: 12 }}>
+          We could not check the status of these two — the read failed. What you see below is
+          not a report on your firm, so if you have already done one of them, it is still done.
+        </div>
+      ) : null}
       {steps.map((s) => (
         <div key={s.label} className="card">
           <div className="card-t">
@@ -261,7 +295,9 @@ function ConnectStep({ access }: { access: OnboardingState["market_access"] }) {
             <span style={{ fontSize: 14, letterSpacing: "normal", textTransform: "none", color: "var(--bone)" }}>
               {s.label}
             </span>
-            <span className={s.done ? "chip good" : "chip warn"}>{s.done ? "done" : "not yet"}</span>
+            <span className={undetermined ? "chip" : s.done ? "chip good" : "chip warn"}>
+              {undetermined ? "unknown" : s.done ? "done" : "not yet"}
+            </span>
           </div>
           <div className="note" style={{ marginTop: 8 }}>{s.why}</div>
           {!s.done ? (

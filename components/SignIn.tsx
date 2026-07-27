@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
 import { supabaseBrowser, isConfigured } from "@/lib/ui/client";
 
@@ -43,20 +43,52 @@ export function SignIn() {
         // a provider redirect has no idea whether it worked.
         redirectTo: typeof window !== "undefined" ? `${window.location.origin}/` : undefined,
         // Identity only. No mail, calendar or contacts scope is requested here.
-        scopes: provider === "google" ? "openid email profile" : "openid email profile",
+        // Identical for both, stated once: the ternary that used to be here had
+        // the same string in each branch, which reads as a difference that
+        // does not exist.
+        scopes: "openid email profile",
       },
     });
-    // On success the browser navigates away, so reaching here at all is a
-    // failure — including a provider that is not enabled in the Supabase
-    // project, which is the likeliest cause and worth naming.
-    if (error) {
-      setBusy(false);
-      setErr(
-        `${error.message} — if this says the provider is not enabled, it has to be turned on ` +
-        `in Supabase Auth for this project first.`,
-      );
-    }
+    /*
+     * This branch is very nearly unreachable, and that is the point.
+     *
+     * `signInWithOAuth` builds the authorize URL in the browser and calls
+     * `window.location.assign` — no network request — so it returns
+     * `{error: null}` whatever the provider's state. A provider that is turned
+     * OFF is rejected by GoTrue at /authorize, which bounces back to
+     * `redirectTo` with `?error=…`. Nothing read that, so clicking "Continue
+     * with Microsoft" on a project without azure enabled did a full round trip
+     * and re-rendered this screen with no message at all — indistinguishable
+     * from a mis-click. The effect below is what actually reports it; this is
+     * kept only for a genuine client-side throw.
+     */
+    if (error) { setBusy(false); setErr(error.message); }
   }
+
+  /*
+   * Report an OAuth failure that came back on the redirect.
+   *
+   * GoTrue puts it in the query string (PKCE) or the hash fragment (implicit),
+   * so both are read. The URL is then cleaned with replaceState — leaving
+   * `?error=` in the bar means a reload re-raises an error the user already
+   * dismissed, and the sign-in URL is one people bookmark.
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const q = new URLSearchParams(window.location.search);
+    const h = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const code = q.get("error") ?? h.get("error");
+    if (!code) return;
+    const desc = q.get("error_description") ?? h.get("error_description") ?? "";
+    const readable = desc.replace(/\+/g, " ");
+    setErr(
+      `Sign-in failed: ${readable || code}` +
+      (/provider|not enabled|unsupported/i.test(`${code} ${readable}`)
+        ? " — that provider has to be turned on in Supabase Auth for this project first."
+        : ""),
+    );
+    window.history.replaceState({}, "", window.location.pathname);
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -145,5 +177,13 @@ export function SignIn() {
 const inputStyle: React.CSSProperties = {
   width: "100%", marginTop: 5, padding: "9px 11px", fontSize: 14,
   background: "var(--onyx)", color: "var(--bone)",
-  border: "1px solid var(--ink-icon)", borderRadius: 8, outline: "none",
+  border: "1px solid var(--ink-icon)", borderRadius: 8,
+  /*
+   * NO `outline: "none"` here. An inline declaration beats the stylesheet's
+   * `:focus-visible { outline: 1.5px solid var(--steel) }` regardless of
+   * pseudo-class, so setting it removed the only keyboard focus cue these
+   * fields had — WCAG 2.4.7, on the sign-in form, which is the one screen
+   * every user must operate. `globals.css:263` records the identical bug being
+   * found and fixed on the composer textarea; this was the second instance.
+   */
 };

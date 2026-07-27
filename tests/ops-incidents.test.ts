@@ -344,9 +344,32 @@ test("the P&C exclusion is joined into the counting paths, and a failure to reso
   // The rate counts: messages behind privately-flagged evidence leave both the
   // numerator and the denominator.
   assert.match(src, /excludedMessageIds/);
-  assert.match(src, /throw new Error\(`P&C evidence: /,
-    "a failed exclusion query must abort the rate detectors — a denylist short by the rows we could not read " +
-    "is worse than none, because the result would still be reported as filtered");
+  /*
+   * Asserted as the BEHAVIOUR, not as an error string.
+   *
+   * This used to pin the literal `throw new Error(\`P&C evidence: ` and so went
+   * red when the query moved to `fetchAllPrivate`, which throws on any failed
+   * page — a strictly stronger guarantee than the one it replaced. The rule is
+   * that a failure to resolve the exclusion is FATAL and that the scan is not
+   * capped; how the throw is spelled is not the rule.
+   */
+  // Anchored FORWARD from the start of the block. Searching the whole file for
+  // the closing anchor found an earlier `chunksOf` at the pending-incident
+  // loop, which made this slice empty — and an empty string satisfies a
+  // "does not contain .limit(" assertion silently. A slice used as evidence
+  // has to be proven non-empty.
+  const scanStart = src.indexOf("const excludedMessageIds");
+  assert.ok(scanStart > 0, "could not locate the P&C evidence scan");
+  const scan = src.slice(scanStart, src.indexOf("for (const chunk of chunksOf", scanStart));
+  assert.ok(scan.length > 100, "the P&C evidence scan slice is empty — this test is not reading the code");
+  assert.match(scan, /fetchAllPrivate</,
+    "the private-evidence scan must page to exhaustion — a `.limit()` here is truncated by " +
+    "PostgREST at db-max-rows before any saturation guard can see it, so the denylist comes " +
+    "back short while the route reports that it filtered");
+  assert.ok(
+    !/\.limit\(/.test(scan),
+    "a capped exclusion scan silently truncates; fetchAllPrivate pages instead",
+  );
 });
 
 test("no content column is ever selected", () => {

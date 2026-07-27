@@ -193,6 +193,24 @@ export async function logOpsView(
   try {
     await appendAuditLog(db, OPS_VIEW_ACTION, {
       operator_id: operatorId,
+      /*
+       * `actor` and `tenant_id` are written because two readers require those
+       * exact keys, and without them the cockpit's central promise — "opening
+       * a desk's timeline puts you in that timeline" — was false twice over:
+       *
+       *   `redactAuditRow` reads the human from `tool_call.actor`, so every
+       *   ops:view entry rendered `by: null` — a read by nobody.
+       *
+       *   `/api/ops/activity` filters on `tool_call->>tenant_id`, so an
+       *   ops:view of ONE desk was dropped from precisely that desk's
+       *   filtered timeline. The read that most needs to be visible was the
+       *   one guaranteed to be missing.
+       *
+       * `tenant_id` is only set for a scoped read; a platform-wide sweep
+       * belongs to no single tenant and must not be attributed to one.
+       */
+      actor: operatorId,
+      ...(descriptor.tenantFilter ? { tenant_id: descriptor.tenantFilter } : {}),
       view: descriptor.view,
       tenant_filter: descriptor.tenantFilter,
       ...(descriptor.params ? { params: descriptor.params } : {}),
