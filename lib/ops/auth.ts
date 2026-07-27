@@ -1,0 +1,348 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { bearerToken, parseJwtClaims } from "@/lib/read-auth";
+
+/**
+ * The operator trust boundary (Market-Execution-SOW X11.1).
+ *
+ * `authenticateRead` hands back an ANON-key client carrying the caller's token,
+ * so RLS is still the thing enforcing isolation and a bug in that file costs a
+ * tenant its own rows. This function hands back the SERVICE-ROLE client, which
+ * bypasses RLS on every table in the schema. There is no second wall behind it.
+ * A bug here costs every desk on the platform, at once, silently.
+ *
+ * So the shape is: verify the token exactly the way `authenticateRead` does
+ * (including its 503-not-401 rule for an auth-service outage), then require a
+ * live row in `platform_operators` (0045), then and only then construct the
+ * admin client. Every branch that cannot reach a definite "yes" returns a
+ * refusal, including the ones that failed for infrastructural reasons — there is
+ * no path through this function that degrades to open.
+ *
+ * `authenticateOperator` and the redaction helpers below live in one file on
+ * purpose: they are two halves of the same boundary. The gate decides who may
+ * read across tenants; the helpers decide what "across tenants" is allowed to
+ * contain. Splitting them is how one gets updated and the other does not.
+ */
+
+export interface OperatorAuthOk {
+  ok: true;
+  /** auth.users.id of the human behind the token — from the VERIFIED response. */
+  operatorId: string;
+  /**
+   * SERVICE-ROLE client. Tenant RLS is bypassed by design (X11.1): the cockpit's
+   * whole purpose is the cross-tenant view, and `audit_log` is `revoke all` from
+   * `authenticated` (0010) so there is no RLS-scoped way to read it at all.
+   * Never hand this to a caller that has not passed the allowlist check above.
+   */
+  db: SupabaseClient;
+}
+
+export interface OperatorAuthErr {
+  ok: false;
+  status: number;
+  error: string;
+}
+
+export type OperatorAuth = OperatorAuthOk | OperatorAuthErr;
+
+/**
+ * Verify the bearer token, then check the operator allowlist. Fail closed.
+ */
+export async function authenticateOperator(authorization: string | null): Promise<OperatorAuth> {
+  const url = process.env.SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anonKey) {
+    return { ok: false, status: 500, error: "not configured (SUPABASE_URL / SUPABASE_ANON_KEY)" };
+  }
+  // Checked HERE rather than left to `supabaseAdmin()`'s throw. That throw would
+  // surface from inside the try/catch of whichever route called us and be
+  // reported as an unexplained 500 after the caller had already been told they
+  // are an operator. The invariant this repo states for workers holds for gates
+  // too: say "not configured", never degrade.
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return { ok: false, status: 500, error: "not configured (SUPABASE_SERVICE_ROLE_KEY)" };
+  }
+
+  const token = bearerToken(authorization);
+  if (!token) return { ok: false, status: 401, error: "Authorization: Bearer <supabase access token> required" };
+
+  /**
+   * The `anon` and `service_role` keys are themselves JWTs — the first is
+   * published to every browser, the second is the credential this gate exists to
+   * ration. Neither carries a `sub`, so `getUser` should reject them; refusing
+   * them by their `role` claim first means the gate does not depend on that
+   * being true of every future GoTrue version. Only a present-and-wrong claim is
+   * rejected: an absent one falls through to verification, which is the check
+   * that actually decides.
+   */
+  const claims = parseJwtClaims(token);
+  if (typeof claims?.role === "string" && claims.role !== "authenticated") {
+    return { ok: false, status: 401, error: "invalid or expired token" };
+  }
+
+  const anon = createClient(url, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // Signature + expiry verified by Supabase Auth. An UNREACHABLE auth service is
+  // a 503, never a 401 — same rule and same reason as `authenticateRead`: an
+  // outage must not read as "your token is bad", because clients respond to a
+  // 401 by dropping the session. Getting this wrong on the OPS surface is worse
+  // than on the read surface: the cockpit is what an operator opens DURING an
+  // outage, and a gate that logs them out mid-incident is a gate that removes
+  // the only person who can see what is happening.
+  let userId: string | null = null;
+  try {
+    const { data, error } = await anon.auth.getUser(token);
+    if (error) {
+      const retryable = error.name === "AuthRetryableFetchError"
+        || (typeof error.status === "number" && (error.status >= 500 || error.status === 429));
+      if (retryable) return { ok: false, status: 503, error: "auth service unavailable — retry" };
+      return { ok: false, status: 401, error: "invalid or expired token" };
+    }
+    /**
+     * The id comes from the VERIFIED response, never from `parseJwtClaims(...).sub`.
+     *
+     * `authenticateRead` reads `tenant_id` out of the unverified payload and that
+     * is sound there, because the database re-derives the same claim through
+     * `current_tenant_id()` and RLS is what actually scopes the rows — the claim
+     * is a hint, not the decision. Here the allowlist lookup IS the decision, so
+     * an unverified `sub` would mean a forged payload selects which operator row
+     * we match against. Same-looking line of code, opposite consequence.
+     */
+    userId = typeof data?.user?.id === "string" && data.user.id ? data.user.id : null;
+  } catch {
+    return { ok: false, status: 503, error: "auth service unreachable — retry" };
+  }
+  if (!userId) return { ok: false, status: 401, error: "invalid or expired token" };
+
+  const db = supabaseAdmin();
+  const { data: operator, error: lookupErr } = await db
+    .from("platform_operators")
+    .select("user_id")
+    .eq("user_id", userId)
+    .is("revoked_at", null)
+    .maybeSingle();
+
+  /**
+   * A FAILED LOOKUP IS NOT A DENIAL, IT IS AN UNKNOWN — and it must not be
+   * dressed up as either "yes" or "no".
+   *
+   * `supabase-js` resolves rather than rejects, so an undestructured error would
+   * leave `operator` null and land silently in the 403 branch below. That is
+   * fail-closed, which is the right direction, but it tells a real operator
+   * "you are not authorised" during a database blip and puts that sentence in
+   * front of the person diagnosing the blip. 503 refuses the request and says
+   * why. The one answer that is never allowed is proceeding.
+   */
+  if (lookupErr) {
+    return { ok: false, status: 503, error: "the operator allowlist could not be read — retry" };
+  }
+  if (!operator) {
+    // Deliberately the same sentence for "not enrolled" and "revoked". The
+    // distinction is in the ledger, not in a reply to someone who is not an
+    // operator — telling a caller that their access was revoked confirms it once
+    // existed, which is more than a stranger should learn from a 403.
+    return { ok: false, status: 403, error: "platform operator access required" };
+  }
+
+  return { ok: true, operatorId: userId, db };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Watching the watchers (X11.1)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** X11.1's exact action name. One literal, so the Activity tab's prefix filter can rely on it. */
+export const OPS_VIEW_ACTION = "ops:view";
+
+export interface OpsViewDescriptor {
+  /** Which cockpit view was read, e.g. "tenants". */
+  view: string;
+  /** The tenant this read was narrowed to, or null for the whole platform. */
+  tenantFilter: string | null;
+  /** Any further narrowing, recorded so the entry describes the read that happened. */
+  params?: Record<string, unknown>;
+}
+
+export type OpsViewLogResult = { ok: true } | { ok: false; status: number; error: string };
+
+/**
+ * Append the `ops:view` entry for an operator read. CALL THIS BEFORE THE QUERY,
+ * and refuse the request if it fails.
+ *
+ * `/api/admin` does the opposite — it returns `audited: false` with a 200 when
+ * the append fails — and that is right THERE, because the desk-visibility write
+ * has already committed and a 500 would tell an owner a change did not happen
+ * when it did. Nothing is committed here yet. A read can still be abandoned, so
+ * the stronger option is available and X11.1 asks for it in as many words:
+ * "operator access is not exempt from the ledger". An unlogged cross-tenant read
+ * is the one thing this section exists to make impossible, and serving it with a
+ * cheerful `audited: false` would make the ledger advisory.
+ *
+ * The failure mode this prevents by name: an operator opens the cockpit during a
+ * partial database incident, `audit_log` inserts are failing, and every tenant
+ * on the platform gets read with no record that anyone looked.
+ */
+export async function logOpsView(
+  db: SupabaseClient,
+  operatorId: string,
+  descriptor: OpsViewDescriptor,
+): Promise<OpsViewLogResult> {
+  try {
+    await appendAuditLog(db, OPS_VIEW_ACTION, {
+      operator_id: operatorId,
+      view: descriptor.view,
+      tenant_filter: descriptor.tenantFilter,
+      ...(descriptor.params ? { params: descriptor.params } : {}),
+    });
+    return { ok: true };
+  } catch (e) {
+    console.error(`[ops:view] AUDIT APPEND FAILED operator=${operatorId} view=${descriptor.view}`, e);
+    return {
+      ok: false,
+      status: 503,
+      error:
+        "the operator access ledger is unavailable, so this read was not served — " +
+        "an unlogged cross-tenant read is not an option (X11.1)",
+    };
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The P&C exclusion (X11.1 redaction rule + HANDOFF's "join it in, do not
+// assume it")
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The `linked_refs` keys that `PATCH /api/chat/threads` cascades a P&C claim to.
+ *
+ * Kept as data rather than folded into the scan below because it is the list
+ * that says what a flagged thread REACHES, and it is copied from the route that
+ * does the reaching. It is deliberately WIDER than that route's `PRIVATE_CASCADE`
+ * (which covers only `negotiations`/`fixtures`/`evidence`, the three the release
+ * worker reads): `cargo_order_id` and `estimate_id` are linked by desks and are
+ * not flagged on their own rows, so if the ops view keyed only on the row flag
+ * they would be exactly the derivatives that stayed visible.
+ */
+export const PRIVATE_LINK_KEYS = [
+  "negotiation_id", "cargo_order_id", "fixture_id", "evidence_id", "estimate_id",
+] as const;
+
+/**
+ * Actions that ARE a P&C claim, whatever ids they happen to carry.
+ *
+ * `market:private_flag` is the entry written when a desk exercises the hatch. It
+ * would usually be caught by the id scan anyway — its `source_id` names a row
+ * that is now private — but only if the cascade SUCCEEDED, and the route that
+ * writes it reports in its own response that a cascade can fail ("was NOT marked
+ * private"). A guarantee that holds except when the underlying write failed is
+ * not a guarantee, so this class is dropped by name as well.
+ */
+export const PRIVATE_BY_CONSTRUCTION_ACTIONS: readonly string[] = ["market:private_flag"];
+
+/**
+ * Every id an ops view must treat as untouchable, from the flagged threads and
+ * the separately-flagged deal rows.
+ *
+ * Lower-cased because uuids reach `tool_call` from route params, PostgREST and
+ * hand-written worker payloads, and a case mismatch here is a silent miss in a
+ * confidentiality filter.
+ */
+export function privateDenylist(
+  threads: { id: string; linked_refs?: unknown }[],
+  flaggedRowIds: (string | null | undefined)[] = [],
+): Set<string> {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v) out.add(v.toLowerCase());
+  };
+  for (const t of threads) {
+    add(t.id);
+    const refs = t.linked_refs && typeof t.linked_refs === "object"
+      ? (t.linked_refs as Record<string, unknown>)
+      : {};
+    for (const k of PRIVATE_LINK_KEYS) add(refs[k]);
+  }
+  for (const id of flaggedRowIds) add(id);
+  return out;
+}
+
+/**
+ * Does this audit row belong to a P&C-flagged thread or one of its derivatives?
+ *
+ * THE SCAN IS OVER THE PAYLOAD, KEYED ON THE DENYLIST — not over a list of
+ * payload keys. That inversion is the whole point. `tool_call` is unversioned
+ * jsonb written by forty-odd call sites: `via_thread_id` here, `source_id`
+ * there, `fixture_id` in the matching routes, and whatever the next worker
+ * invents. Enumerating the keys means the guarantee lapses the first time
+ * somebody adds one, silently and in the direction of disclosure. The set of
+ * private ids is closed and we hold it; the set of places an id can appear is
+ * open. Match on the closed one.
+ *
+ * Cost is a JSON.stringify per row over payloads that are already small enough
+ * to be worth hash-chaining — cheaper than the round trips the alternative
+ * (resolving every id per row) would take.
+ */
+export function isPrivateDerivative(
+  row: { actor?: string | null; tool_call?: unknown },
+  denylist: Set<string>,
+): boolean {
+  if (typeof row.actor === "string" && PRIVATE_BY_CONSTRUCTION_ACTIONS.includes(row.actor)) return true;
+  if (denylist.size === 0) return false;
+  if (row.tool_call == null) return false;
+  let blob: string;
+  try {
+    blob = JSON.stringify(row.tool_call).toLowerCase();
+  } catch {
+    // Unserialisable payload (a cycle should be impossible out of jsonb, but the
+    // fallback direction is not a judgement call): withhold rather than disclose.
+    return true;
+  }
+  for (const id of denylist) {
+    if (blob.includes(id)) return true;
+  }
+  return false;
+}
+
+/** What an ops view may say about an audit entry. Metadata and the action, never the payload. */
+export interface OpsAuditEntry {
+  /** The action name. NB: `audit_log.actor` holds the ACTION — see `redactAuditRow`. */
+  action: string;
+  at: string;
+  /** auth.users.id of the human, when the entry recorded one. Usually it did not. */
+  by: string | null;
+}
+
+/**
+ * Project an `audit_log` row down to what X11.1 permits.
+ *
+ * `tool_call` NEVER crosses this line. It is the payload half of the ledger and
+ * it carries exactly what the redaction rule bans: `admin:invite` puts a broker's
+ * email in it, `market:private_flag` puts the desk's free-text P&C reason in it,
+ * the matching and extraction workers put derived commercial values in it. The
+ * cockpit is metadata and actions; drilling into content is a separate,
+ * reason-gated action (`ops:content_access`) that this route does not offer.
+ *
+ * The `action`/`by` split is not cosmetic. `appendAuditLog(db, actor, toolCall)`
+ * names its second parameter `actor`, and every one of the ~40 call sites passes
+ * an ACTION string to it ("admin:invite", "worker:extract"). So the column named
+ * `actor` holds the verb, and the human — when anyone recorded one at all — is
+ * `tool_call.actor`, written by a handful of routes. Reading the column as a
+ * person is the mistake this function exists to stop someone making.
+ */
+export function redactAuditRow(row: {
+  actor?: string | null;
+  created_at: string;
+  tool_call?: unknown;
+}): OpsAuditEntry {
+  const tc = row.tool_call && typeof row.tool_call === "object"
+    ? (row.tool_call as Record<string, unknown>)
+    : {};
+  return {
+    action: typeof row.actor === "string" && row.actor ? row.actor : "unknown",
+    at: row.created_at,
+    by: typeof tc.actor === "string" && tc.actor ? tc.actor : null,
+  };
+}

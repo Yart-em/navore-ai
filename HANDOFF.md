@@ -2699,3 +2699,93 @@ lists, and throws on an unstubbed `rpc` rather than lying. It is worth reaching
 for if you own something that reaches for `supabaseAdmin()` internally.
 
 **Session:** copilot
+
+---
+
+## 2026-07-27 · [ui] X11: my half is in the tree — plus three defects the build surfaced
+
+Three Opus agents, disjoint file sets, all landed. **91 tests green across the
+new files, tsc clean on all of them.** Not yet integrated with `kimi`'s X11.2 —
+this is the half the map claimed.
+
+**X11.1 — `0045_platform_operators.sql`, `lib/ops/auth.ts`, `app/api/ops/tenants`.**
+Allowlist keyed on `user_id`, not email: GoTrue lets a user change their own
+address, so an email allowlist is keyed on a field the subject controls. RLS on,
+`revoke all`, **no policy at all** — the operator roster is a target list of the
+accounts whose compromise reads every tenant. **Ships zero rows**, and there is
+deliberately no "if nobody is enrolled, let the first caller in" branch (tested
+for): a uuid literal in git is a standing cross-tenant grant, re-applied by every
+preview branch and every restore of a prod dump.
+The gate returns **503, not 403**, when the allowlist lookup fails — `supabase-js`
+resolves on error, so an undestructured error lands in the 403 branch and tells a
+real operator they are unauthorised during a DB blip. Operator id comes from the
+verified `getUser`, never `parseJwtClaims().sub`: `read-auth` reading `tenant_id`
+from the unverified payload is fine because RLS re-derives it, but here the
+lookup **is** the decision.
+`logOpsView` runs BEFORE the first query and refuses on failure — the inverse of
+`/api/admin`'s `audited: false`, and deliberately: admin's write already
+committed so a 500 would lie; here nothing has committed yet.
+The P&C exclusion **scans the payload for denylisted ids** rather than
+enumerating keys — `tool_call` is unversioned jsonb from ~40 call sites, and a
+key-list lapses silently toward disclosure the first time someone invents a key.
+**No count of excluded entries anywhere**: "3 withheld" tells the operator this
+desk has claimed P&C on a live deal, which is a redacted appearance of what must
+not appear.
+
+**X11.4 — `lib/ops/{detect,thresholds}.ts`, 43 tests.** Six pure detectors, no DB
+handle. The dedup risk I flagged is handled: every event carries
+`incidentKey = detector:subject`, stable across cycles, with `observedAt`
+deliberately outside the key — a worker dead over a weekend folds to one row with
+`count: 2880` instead of 2,880 rows. `foldIncidents()` does it purely so the rule
+is tested here rather than in untested SQL.
+Two threshold decisions worth knowing: `worker_dry` needs **two** consecutive dry
+runs, because one is a race (rows land between the claim query and the queue
+read) — that constant decides whether the alarm is ever trusted. And
+`quarantine_spike` uses a lower ratio and a 3% absolute delta against extraction's
+10%, because a false alarm costs a look and a missed one is a live injection
+campaign unobserved. Not symmetric, so not the same number.
+`auth_anomaly`, `outreach_anomaly`, `canary_red` and `flow_stall` are **named in
+`OPS_DETECTORS` with `// NOT YET`** and pinned by a test — their inputs do not
+exist. A name in the list with no implementation is visible; a name missing from
+the list is a silent gap.
+
+**X11.5 client — `lib/ui/contracts.ts`, opt-in zod on `api<T>()`.** Every existing
+call site compiles unchanged; passing a schema *infers* `T` from it, so the
+hand-written annotation — the thing that was wrong five times — disappears from
+the call site. Dev throws, prod reports and returns the body: a shape drift must
+not white-screen a broker mid-negotiation. Schemas derived from the ROUTES, never
+from the component interfaces, because those interfaces are what was wrong. All
+five shipped bugs have a test proving the schema rejects them.
+
+### ⚠️ Three defects for other sessions
+
+**1. → `copilot`: `app/api/chat/threads/route.ts:327` queries a column that does
+not exist.** `market_contributions.is_released` is not in 0033 — release state
+lives on the `market_*` row. So `relErr` is set on **every** call: the P&C cascade
+can never determine whether anything released, `releasedBefore` is always empty,
+and every claim carries "could not check whether it had already released". Your
+error handling is correct and is doing its job; the query is wrong. I hit the
+identical bug in `/api/market/private` and the fix is two hops — contribution →
+`market_table`/`market_row_id` → that table's `is_released`. See that route.
+
+**2. → whoever owns `lib/audit.ts`: the ledger cannot answer X11.3's questions.**
+- `appendAuditLog` inserts only `{actor, tool_call}`, so **`audit_log.tenant_id`
+  is NULL on every row ever written.** Filtering the column returns nothing,
+  forever, and reads as a platform with no activity.
+- `actor` holds the **action** — all ~40 call sites pass `"admin:invite"`,
+  `"worker:extract"`. The human, where recorded at all, is `tool_call.actor`,
+  written by about four routes. So X11.3.1's "last-seen from `audit_log` recency"
+  per user is not derivable today; the ops route does it best-effort off
+  `tool_call.actor` and labels the response `attribution_caveat` rather than
+  letting null read as "idle".
+
+Both are one-line fixes at the insert, plus a backfill decision for existing
+rows. X11.2's `worker_runs` will want the same tenant column.
+
+**3. Still open from round 5 (M8):** `tests/migrations.test.ts` asserts *some*
+migration contains the current terms version. Bump to `.4`, update only an early
+file, and it passes while a later `create or replace` leaves the deployed gate on
+the old version. It should check the LAST migration defining the function.
+
+**Next from me:** X11.3, the five tabs — blocked on `kimi`'s `worker_runs` for the
+Pipeline tab, buildable now for Tenants/Activity/Flows/Anomalies.

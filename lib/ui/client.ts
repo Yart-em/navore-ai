@@ -1,6 +1,8 @@
 "use client";
 
 import { createClient, type SupabaseClient, type Session } from "@supabase/supabase-js";
+import type { ZodType } from "zod";
+import { checkResponse } from "@/lib/ui/contracts";
 
 /**
  * Browser session + API access for the F12 surface.
@@ -41,8 +43,25 @@ export class ApiError extends Error {
   }
 }
 
-/** Fetch a JSON API with the caller's bearer token. Errors carry their status. */
-export async function api<T>(path: string, init?: RequestInit & { token?: string }): Promise<T> {
+/**
+ * Fetch a JSON API with the caller's bearer token. Errors carry their status.
+ *
+ * `schema` is OPTIONAL and per call (SOW X11.5). Without it this is the same
+ * function it always was — an unchecked `body as T` — because there are many
+ * call sites and breaking them all would get the check reverted, not adopted.
+ * With it, the response is validated against `lib/ui/contracts.ts`: loud in
+ * development, reported and degraded in production.
+ *
+ * The cast is the bug, not the caller: `body as T` has shipped five defects
+ * (object rendered as string, snake_case read camelCase, keyed object read as
+ * an array, `string[]` read as `boolean`, a discarded query error) that `tsc`
+ * cannot see, because it only ever checked the annotation against itself.
+ */
+export async function api<T>(
+  path: string,
+  init?: RequestInit & { token?: string },
+  schema?: ZodType<T>,
+): Promise<T> {
   // The tenant's access token rides this request. Refuse anything that could
   // send it off-origin — a protocol-relative "//evil.example/x" would.
   if (!path.startsWith("/") || path.startsWith("//")) {
@@ -65,5 +84,22 @@ export async function api<T>(path: string, init?: RequestInit & { token?: string
     const msg = (body as { error?: string } | null)?.error ?? text.slice(0, 200) ?? res.statusText;
     throw new ApiError(res.status, msg || `request failed (${res.status})`);
   }
+  // The contract is checked only on the SUCCESS path. A 4xx/5xx body is an
+  // error envelope, not this endpoint's shape, and validating it would report a
+  // violation for every ordinary 403.
+  if (schema) return checkResponse(path, schema, body);
   return body as T;
+}
+
+/**
+ * `api()` with the contract required and the schema in front, so a call site
+ * reads as "this endpoint returns this shape" and the type comes from the
+ * schema rather than from a hand-written annotation nothing verifies.
+ */
+export async function apiChecked<T>(
+  path: string,
+  schema: ZodType<T>,
+  init?: RequestInit & { token?: string },
+): Promise<T> {
+  return api(path, init, schema);
 }
