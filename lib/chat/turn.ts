@@ -19,6 +19,8 @@ import {
   renderSiblingUnits, renderStateUnits, renderTurnUnits,
 } from "./prompt";
 import { loadSiblingSignals } from "./siblings";
+import { runSourcingLoop, type SourcingLoopInput, type SourcingLoopResult } from "@/lib/copilot/runner";
+import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 import { generateReply, type AssistantReply } from "./reply";
 import {
   appendMessage, getThread, loadBacklogSince, loadOutcomes, loadRecentTurns,
@@ -185,6 +187,14 @@ export async function runTurn(
      * this is how you see exactly what the model WOULD have been given.
      */
     skip_reply?: boolean;
+    /**
+     * X12: the sourcing loop (plan → execute → outcomes) runs by default on
+     * every turn. Pass `sourcing: false` for memory-only turns (inspection,
+     * tests, a caller that sources its own retrieved units). The loop needs
+     * OPENROUTER_API_KEY and skips itself quietly without it — the same
+     * degrade posture as the reply path.
+     */
+    sourcing?: boolean;
   },
 ): Promise<TurnResult> {
   const warnings: string[] = [];
@@ -412,13 +422,58 @@ export async function runTurn(
   });
   warnings.push(...siblings.warnings);
 
+  // --- X12 sourcing loop: plan → execute → outcomes, into the retrieved socket
+  // Additive and degrade-safe: no OPENROUTER_API_KEY means no planner (same
+  // posture as the reply path), and any loop failure lands as a warning with
+  // the memory path intact — the sourcing loop can ADD units and outcomes,
+  // never subtract what the memory layer assembled. skip_reply inspects
+  // assembly only; skip_sourcing inspects memory without the planner.
+  let sourcing: SourcingLoopResult | null = null;
+  if (input.sourcing !== false && !input.skip_reply && !!process.env.OPENROUTER_API_KEY && input.user_message.trim()) {
+    try {
+      sourcing = await runSourcingLoop({
+        db,
+        tenantId: input.tenant_id,
+        threadId: input.thread_id,
+        deskId: thread.desk_id ?? null,
+        userMessage: input.user_message,
+        windowSummary: [
+          renderProfileDigest(profile),
+          `recent thread tail:\n${tailBefore.slice(-3).map((t) => `${t.role}: ${renderedTurnText(t.role, t.content).slice(0, 240)}`).join("\n")}`,
+        ].filter(Boolean).join("\n"),
+        priorOutcomes: outcomes,
+        threadIsPrivate: (thread as { private?: boolean }).private ?? false,
+        linkedRefs: (thread.linked_refs ?? null) as SourcingLoopInput["linkedRefs"],
+        now: new Date(),
+      });
+      if (sourcing.degraded) warnings.push(`copilot sourcing degraded — memory-only answer (${sourcing.degraded.reason})`);
+      for (const w of sourcing.warnings) warnings.push(`sourcing: ${w}`);
+    } catch (e) {
+      warnings.push(`sourcing loop failed and was skipped (the memory path is intact): ${(e as Error).message}`);
+      sourcing = null;
+    }
+  }
+  const sourcedRetrieved = sourcing?.retrieved ?? [];
+  // The loop's outcomes are citable THIS turn: plan, context_pack, engine runs,
+  // candidate sets, drafts — without these ids the reply's citations to them
+  // would be dropped as forged provenance (turn.ts:574).
+  const sourcingOutcomeIds = new Set<string>(
+    sourcing
+      ? [
+          sourcing.planOutcomeId,
+          sourcing.contextPackOutcomeId,
+          ...sourcing.results.map((r) => r.outcomeId),
+        ].filter((id): id is string => !!id)
+      : [],
+  );
+
   const context = assembleContext({
     system: SYSTEM_LAYER,
     profile: renderProfileDigest(profile),
     state: renderStateUnits(finalState),
     outcomes: renderOutcomeUnits(outcomes),
     turns: renderTurnUnits(verbatim, unconserved),
-    current: renderCurrentUnits(input.user_message, input.retrieved ?? [], message.id),
+    current: renderCurrentUnits(input.user_message, [...(input.retrieved ?? []), ...sourcedRetrieved], message.id),
     siblings: renderSiblingUnits(siblings.signals),
     budgetTokens: input.budget_tokens,
   });
@@ -481,9 +536,36 @@ export async function runTurn(
   // the caller the memory work above.
   let reply: AssistantReply | null = null;
   let assistant_message_id: string | null = null;
-  const outcomeIds = new Set(outcomes.map((o) => o.id));
+  const outcomeIds = new Set([...outcomes.map((o) => o.id), ...sourcingOutcomeIds]);
 
-  if (!input.skip_reply) {
+  if (!input.skip_reply && sourcing?.clarify) {
+    // X12.3: exactly one question, never both — the plan asked instead of
+    // fetching, and the answer to give IS the question. Cited to the plan
+    // outcome so the desk can see why it was asked.
+    reply = {
+      text: sourcing.clarify,
+      cited_ids: sourcing.planOutcomeId ? [sourcing.planOutcomeId] : [],
+      asked: sourcing.clarify,
+      model_id: sourcing.planModelId ?? "none",
+      latency_ms: 0,
+      reply_version: COPILOT_PROMPTS_VERSION,
+      unverified_numbers: [],
+      unit_mismatched_numbers: [],
+      nothing_sent: true,
+    };
+    try {
+      const row = await appendMessage(db, {
+        tenant_id: input.tenant_id,
+        thread_id: input.thread_id,
+        role: "assistant",
+        content: reply.text,
+        outcome_ids: reply.cited_ids,
+      });
+      assistant_message_id = row.id;
+    } catch (e) {
+      warnings.push(`clarifying reply not persisted (${(e as Error).message}) — shown, not remembered`);
+    }
+  } else if (!input.skip_reply) {
     // Verified against the window MINUS the assistant's own prior prose.
     //
     // A flagged figure was still shown and still persisted, so on the next turn
