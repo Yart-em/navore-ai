@@ -156,36 +156,57 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
      * supports neither and the message says so by name.
      */
     /*
-     * A 404 HERE IS A ROUTING-FILTER PROBLEM BEFORE IT IS A MODEL PROBLEM.
+     * A 404 MEANS WE SENT A PARAMETER THIS MODEL DOES NOT TAKE.
      *
-     * `require_parameters` above filters the pool to endpoints advertising
-     * every parameter we sent. That fixed the real defect — routing to a
-     * provider that cannot do structured outputs and taking a 400 — but it is
-     * a filter over ADVERTISED capability, and advertisement is not always
-     * complete. `moonshotai/kimi-k3` is served by one endpoint that reports
-     * `structured_outputs: true`, and the filtered request still 404s while the
-     * identical unfiltered request succeeds. Measured, not assumed.
+     * `require_parameters` filters routing to endpoints advertising EVERY
+     * parameter in the request — and it is right to. `deepseek-chat-v3.1` is
+     * served by eight providers and SambaNova's endpoint reports
+     * `structured_outputs: false`; the filter is the only thing keeping a
+     * schema request off it.
      *
-     * So the filter is a PREFERENCE, and this is the ladder:
+     * So a 404 is not the filter being wrong, it is us over-asking. The case
+     * that took chat down: `moonshotai/kimi-k3` has ONE endpoint and it
+     * advertises `temperature: false`. We send `temperature: 0` on every call,
+     * so nothing matched — nothing to do with JSON at all. Measured:
      *
-     *   1. schema + filter   — the common case, and the one that avoids a
-     *                          wasted call to an incapable provider.
-     *   2. schema, no filter — the filter was the obstacle, not the format.
-     *   3. json_object       — the format was the obstacle.
+     *   k3  temperature:0  + require_parameters   404
+     *   k3  NO temperature + require_parameters   ok
      *
-     * Three attempts only ever happen on a misconfigured model, and the throw
-     * at the end names it. An unconditional filter is a guard that turns one
-     * provider's bad advertisement into a total outage, which is what it just
-     * did in production.
+     * The ladder therefore drops what we can most afford to lose FIRST, and
+     * keeps the capability filter as long as possible:
+     *
+     *   1. everything
+     *   2. minus `temperature`  — an optional hint; see the note below on why
+     *                             losing it costs nothing here
+     *   3. minus the filter     — the advertisement really is incomplete
+     *   4. `json_object`        — the format itself was the obstacle
+     *
+     * Dropping the filter BEFORE temperature would have been the wrong order:
+     * it trades a guarantee (never route a schema request to SambaNova) for a
+     * hint, and the hint is the thing that was actually unsupported.
+     *
+     * ON DETERMINISM: `temperature: 0` is not lost here, because an endpoint
+     * advertising `temperature: false` was never applying it. Sending it bought
+     * us nothing but a 404 — the reproducibility we believed the backbone had
+     * was already imaginary. Rung 2 makes the request honest about that rather
+     * than changing what the model does.
      */
     if (res.status === 404) {
       const errText = await res.text();
       if (/No endpoints found/i.test(errText)) {
-        // Rung 2 — keep the schema, drop the filter.
-        delete body.provider;
-        res = await postChat(body, apiKey);
+        // Rung 2 — an unsupported optional hint is the likeliest cause.
+        if ("temperature" in body) {
+          delete body.temperature;
+          res = await postChat(body, apiKey);
+        }
 
-        // Rung 3 — the format itself.
+        // Rung 3 — the endpoint's advertisement is genuinely incomplete.
+        if (res.status === 404) {
+          delete body.provider;
+          res = await postChat(body, apiKey);
+        }
+
+        // Rung 4 — the format.
         if (res.status === 404 || res.status === 400) {
           body.response_format = { type: "json_object" };
           res = await postChat(body, apiKey);
@@ -193,10 +214,10 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
 
         if (!res.ok) {
           throw new Error(
-            `OpenRouter ${res.status}: no provider serves "${opts.model}" with the JSON output ` +
-            `this call requires, filtered or unfiltered. That is a property of the model, not an ` +
-            `outage — check its endpoints for response_format/structured_outputs and set the ` +
-            `matching MODEL_* env var to a variant that has them.`,
+            `OpenRouter ${res.status}: no provider serves "${opts.model}" with the request this ` +
+            `call makes, even after dropping temperature, the capability filter and the JSON ` +
+            `schema. That is a property of the model, not an outage — check its endpoints for ` +
+            `response_format/structured_outputs and set the matching MODEL_* env var.`,
           );
         }
       } else {
