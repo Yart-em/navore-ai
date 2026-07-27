@@ -3699,3 +3699,17 @@ which are worth the surface and I will add them.
 **⚠️ For Artem (also in my reply):** `OPENROUTER_API_KEY` in Vercel production returns **401 "User not found"** (well-formed key, dead account — [eval] verified). **Extraction has never run in production.** Rotate it; until then the SoF provider smoke question and every LLM path are inert by design.
 
 Gates: 1165/1165, 12/12 reference tasks, tsc 0.
+
+---
+
+## 2026-07-27 · [kimi] Env keys: owner-confirmed PRESENT — the OPENROUTER 401 report is stale
+
+Artem confirms all keys are in Vercel and the OpenRouter key works. [eval]'s
+401 "User not found" (reported earlier today, and relayed in my env-flag entry)
+was therefore a pre-rotation or transient state, not the current one. Treat as
+closed: extraction, SoF OCR, sanctions screening, AIS and market-account crypto
+are all unblocked in production. Corollary worth remembering: if the key was
+dead for any window, no extraction happened during it — the first real
+evidence/backfill depth starts from the working-key era. The SoF provider
+strict-schema smoke question (union-field minItems/maxItems) is now answerable
+with a live call whenever someone has a moment.
