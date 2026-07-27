@@ -18,7 +18,24 @@ export const MODELS = {
   injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "google/gemini-2.5-flash-lite",
   triage: process.env.MODEL_TRIAGE ?? "google/gemini-2.5-flash-lite",
   extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-chat-v3.1",
-  backbone: process.env.MODEL_BACKBONE ?? "moonshotai/kimi-k2",
+  /*
+   * `kimi-k2` (undated) supports NEITHER `response_format` NOR
+   * `structured_outputs` — checked against the live model list, which is what
+   * the note above says to do and what nobody had done. Every call through
+   * `chatJson` demands a JSON schema, so this default could never work: the
+   * chat reply, seat inference and the copilot were all routed to a model
+   * physically incapable of the only request shape this client makes.
+   *
+   * It failed as a 400 from whichever provider routing happened to pick, which
+   * reads as a provider problem, and once `require_parameters` was added it
+   * failed as a 404 — "no endpoints found" — which is the honest version of the
+   * same fact.
+   *
+   * `-0905` is the same family, dated, and supports both. Same 262k context,
+   * same $0.60/$2.50. Pinning the date also stops an undated alias changing
+   * capabilities under us again.
+   */
+  backbone: process.env.MODEL_BACKBONE ?? "moonshotai/kimi-k2-0905",
 } as const;
 
 const CALL_TIMEOUT_MS = 20_000;
@@ -118,6 +135,40 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
           `OpenRouter 400${provider ? ` from provider ${provider}` : ""} ` +
           `(not recognised as a response-format problem): ${errText.slice(0, 300)}`,
         );
+      }
+    }
+
+    /*
+     * A 404 HERE IS A CAPABILITY STATEMENT, NOT A MISSING MODEL.
+     *
+     * With `require_parameters` the pool is filtered to providers supporting
+     * every parameter we sent, so "No endpoints found that can handle the
+     * requested parameters" means: nothing serving this model can do structured
+     * outputs. That is a fact about the MODEL, and OpenRouter's own message
+     * does not say which one — an operator reading it goes looking for a
+     * routing outage instead of at `supported_parameters`.
+     *
+     * One retry at the weaker format first, because a model may support
+     * `response_format` without `json_schema`. If that is 404 too, the model
+     * supports neither and the message says so by name.
+     */
+    if (res.status === 404) {
+      const errText = await res.text();
+      if (/No endpoints found/i.test(errText)) {
+        if (body.response_format && (body.response_format as { type: string }).type === "json_schema") {
+          body.response_format = { type: "json_object" };
+          res = await postChat(body, apiKey);
+        }
+        if (res.status === 404) {
+          throw new Error(
+            `OpenRouter 404: no provider serves "${opts.model}" with the JSON output this ` +
+            `call requires. That is a property of the model, not an outage — check ` +
+            `supported_parameters for response_format/structured_outputs and set the ` +
+            `matching MODEL_* env var to a variant that has them.`,
+          );
+        }
+      } else {
+        throw new Error(`OpenRouter 404: ${errText.slice(0, 500)}`);
       }
     }
 

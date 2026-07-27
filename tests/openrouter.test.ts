@@ -182,3 +182,58 @@ test("the downgrade happens at most once", async () => {
   assert.ok(error, "a second failure surfaces");
   assert.equal(calls.length, 2, "two attempts, never three");
 });
+
+test("a 404 from require_parameters is diagnosed as a MODEL capability, by name", async () => {
+  // With `require_parameters` the pool is filtered to providers supporting
+  // every parameter sent, so "No endpoints found" means nothing serving this
+  // model can produce the JSON this client requires. OpenRouter's own message
+  // does not name the model, so an operator reads it as a routing outage and
+  // goes looking in the wrong place — which is exactly what happened.
+  const noEndpoints = {
+    status: 404,
+    body: JSON.stringify({
+      error: {
+        message: "No endpoints found that can handle the requested parameters.",
+        code: 404,
+      },
+    }),
+  };
+
+  // A model that supports response_format but not json_schema recovers on the
+  // weaker format rather than failing.
+  const recovered = await withFetch([noEndpoints, ok({ text: "hi" })], () =>
+    chatJson({ model: "some/model", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.equal(recovered.error, null, "one retry at json_object");
+  assert.equal(recovered.calls.length, 2);
+  assert.deepEqual(recovered.calls[1].body.response_format, { type: "json_object" });
+
+  // A model that supports NEITHER — which is what `moonshotai/kimi-k2` is —
+  // must say so, name itself, and point at the thing to look at.
+  const hopeless = await withFetch([noEndpoints, noEndpoints], () =>
+    chatJson({ model: "moonshotai/kimi-k2", system: "s", user: "u", jsonSchema: SCHEMA }));
+  assert.ok(hopeless.error);
+  assert.match(hopeless.error!.message, /moonshotai\/kimi-k2/, "the model is named");
+  assert.match(hopeless.error!.message, /property of the model, not an outage/);
+  assert.match(hopeless.error!.message, /supported_parameters/, "and where to look");
+  assert.equal(hopeless.calls.length, 2, "two attempts, never a loop");
+});
+
+test("the default backbone can actually produce structured output", () => {
+  // The comment above MODELS says to VERIFY each id against the live model
+  // list. Nobody had, and the default was `moonshotai/kimi-k2`, which supports
+  // neither `response_format` nor `structured_outputs` — so every call through
+  // this client, whose only request shape is a JSON schema, was impossible.
+  //
+  // A unit test cannot query OpenRouter, so it pins the one property that made
+  // the old value wrong: an UNDATED alias can change capabilities underneath
+  // us, and this one did. The dated snapshot cannot.
+  assert.notEqual(
+    MODELS.backbone, "moonshotai/kimi-k2",
+    "that id cannot do JSON output at all — see the note on MODELS.backbone",
+  );
+  assert.match(
+    MODELS.backbone, /-\d{4}$|\d+\.\d+/,
+    `${MODELS.backbone} is an undated alias; pin a dated or versioned snapshot so its ` +
+    `capabilities cannot change under a deploy`,
+  );
+});
