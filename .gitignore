@@ -15,3 +15,4 @@ tools/routing-bakery/pub151/golden_refs.json
 tools/eval/runs/
 supabase/apply-pending.sql
 tools/eval/.sabotage.lock
+.sabotage-probe-*.ts

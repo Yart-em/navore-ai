@@ -196,18 +196,26 @@ export function formatReport(run: EvalRun): string {
    * artifact to learn WHICH case moved — the first thing anyone wants, in CI
    * where the artifact is the awkward thing to reach.
    *
-   * It also gives the sabotage harness something specific to assert on. Its
-   * `catch { caught = true }` could not tell a scored failure from a crashed
-   * process, and both reported CAUGHT; a per-case id in the output is the
-   * discriminator, because a crash never prints one.
+   * It also gives the sabotage harness something specific to assert on, since
+   * its `expect` names the case that should fail.
+   *
+   * NOT truncated. A 12-case cap inverted the severity of the harness's own
+   * verdict: gutting the contributor-key check — a strictly WORSE defect than
+   * the shipped sabotage — fails 21 cases, the named one lands past the cap
+   * behind "… and 9 more", and the harness reports "1 of 1 defects would ship
+   * UNDETECTED". The worse the defect, the more likely the guard was called
+   * broken. Case ids are short; print them all.
+   *
+   * (And to correct a claim made in an earlier version of this comment: a
+   * crash CAN print case ids. An adapter that throws is scored as a failed
+   * case, so a total failure lists every id in the set. The ids discriminate a
+   * scored failure from a dead process only in combination with the run
+   * completing at all — which is why `expect` should name a case the defect
+   * REALLY moves, not just any id.)
    */
   const failed = run.case_results.filter((c) => !c.passed);
   if (failed.length) {
-    const shown = failed.slice(0, 12).map((c) => c.case_id);
-    L.push(
-      `  failing cases: ${shown.join(", ")}` +
-        (failed.length > shown.length ? ` … and ${failed.length - shown.length} more` : ""),
-    );
+    L.push(`  failing cases: ${failed.map((c) => c.case_id).join(", ")}`);
   }
   L.push("  gates:");
   for (const f of run.gate_report.findings) {

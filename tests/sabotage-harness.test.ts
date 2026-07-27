@@ -10,7 +10,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import "../tools/eval/test-env";
 import { execFileSync } from "node:child_process";
@@ -64,12 +66,17 @@ function gate(task: Task): void {
      * case it should fail on, so dropping that line made every one of them
      * unverifiable.
      */
+    // ANSI-stripped for the same reason ops-sabotage.test.ts documents: a
+    // colour env var must not be able to disarm the filter.
+    // eslint-disable-next-line no-control-regex
+    const plain = (s: string) => s.replace(/\u001B\[[0-9;]*m/g, "");
     const keep = (s: string) =>
-      s.split("\n").filter((l) => /failing cases:|^\s*FAIL|^(PASS|FAIL)\s|Error|error/.test(l));
+      plain(s).split("\n").filter((l) => /failing cases:|^\s*FAIL|^(PASS|FAIL)\s|Error|error/.test(l));
     const say = (s: string) => {
       const sig = keep(s);
       if (sig.length) return sig.join("\n");
-      return s.length > 600 ? `${s.slice(0, 300)}\n…\n${s.slice(-300)}` : s;
+      const q = plain(s);
+      return q.length > 600 ? `${q.slice(0, 300)}\n…\n${q.slice(-300)}` : q;
     };
     throw new Error(`${task} gate failed:\n${say(stdout)}\n${say(stderr)}`.trim());
   }
@@ -125,7 +132,9 @@ test("the file is restored byte-for-byte, and the restore path is actually reach
   let sawTheDefect = false;
 
   const r = await runSabotage(
-    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60", label: "restore" },
+    // `expect` matches what this test's own check throws — an expect-less
+    // sabotage is UNVERIFIED now, never caught.
+    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60", label: "restore", expect: "defect observed on disk" },
     () => {
       if (readFileSync(path, "utf8").includes("RELEASE_BUCKET_MINUTES = 60")) {
         sawTheDefect = true;
@@ -324,4 +333,107 @@ test("the SoF set catches the reconciliation defect that empties the claim lane"
       expect: "sr-adv-10-berth-tagged-vs-untagged-still-confirms" },
   ];
   await assertAllCaught(defects, () => gate("sof_reconcile"));
+});
+
+test("an unlocked runSabotage process must not delete a live holder's lock", () => {
+  /*
+   * The critical one, and it was causal.
+   *
+   * `restoreAll()` unlinked the lock UNCONDITIONALLY, and it is armed on
+   * `process.on("exit")` by `runSabotage` — which takes no lock at all and is
+   * used directly by six tests in this file. So an unlocked process exiting
+   * deleted a live holder's lock; a third run then walked in, and a defect was
+   * left PERMANENTLY on disk while the run that owned it reported green.
+   * Measured at 4 concurrent runs: exclusion broken 3 of 6 rounds. Pid-guarding
+   * that single unlink took it to 0 of 6.
+   *
+   * A SUBPROCESS is required: the offending unlink lives in the `exit` handler,
+   * so an in-process version of this test asserts before the bug can happen and
+   * passes either way. (It did. That is why this one spawns.)
+   */
+  const lock = fileURLToPath(new URL("../tools/eval/.sabotage.lock", import.meta.url));
+  const foreign = `999999 ${new Date().toISOString()}\n`;
+  rmSync(lock, { force: true });
+  writeFileSync(lock, foreign);
+  try {
+    // Inside the repo so the relative import resolves, and wrapped in an async
+    // IIFE because tsx will not take top-level await here.
+    const f = join(REPO, `.sabotage-probe-${process.pid}.ts`);
+    writeFileSync(f, [
+      'import { runSabotage } from "./tools/eval/sabotage";',
+      'import { readFileSync } from "node:fs";',
+      'void (async () => {',
+      '  const p = "lib/market/embargo.ts";',
+      '  await runSabotage(',
+      '    { file: p, find: "RELEASE_BUCKET_MINUTES = 15", replace: "RELEASE_BUCKET_MINUTES = 60",',
+      '      label: "no-lock", expect: "seen" },',
+      '    () => { if (readFileSync(p, "utf8").includes("= 60")) throw new Error("seen"); },',
+      '    { skipCleanRun: true },',
+      '  );',
+      '})();',
+    ].join("\n"));
+    try {
+      execFileSync("npx", ["tsx", f], { cwd: REPO, stdio: "pipe", encoding: "utf8" });
+    } finally {
+      rmSync(f, { force: true });
+    }
+
+    assert.equal(
+      readFileSync(lock, "utf8"),
+      foreign,
+      "runSabotage takes no lock, so its exit handler must never release one — deleting another " +
+        "run's lock lets a third run in and strands a live defect on disk",
+    );
+  } finally {
+    rmSync(lock, { force: true });
+  }
+});
+
+test("a lock whose owner is gone is stolen at once, not waited out", async () => {
+  /*
+   * LOCK_WAIT_MS (10 min) used to be SHORTER than LOCK_STALE_MS (15 min), so
+   * the age-based steal could never fire for the crash it was written for: a
+   * waiter arriving at lock-age A times out at A+10 min and steals only if
+   * A > 5 min. SIGKILL leaves a FRESH lock every time, so the next run wedged
+   * for the full ten minutes and then failed.
+   *
+   * Liveness is what actually recovers, and it is instant. Pid 999999 is not
+   * running, so this must return promptly rather than after any timeout.
+   */
+  const lock = fileURLToPath(new URL("../tools/eval/.sabotage.lock", import.meta.url));
+  rmSync(lock, { force: true });
+  writeFileSync(lock, `999999 ${new Date().toISOString()}\n`);
+  const began = Date.now();
+  try {
+    await assertAllCaught(
+      [{ file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15",
+         replace: "RELEASE_BUCKET_MINUTES = 60", label: "steal", expect: "defect observed" }],
+      () => {
+        const p = fileURLToPath(new URL("../lib/market/embargo.ts", import.meta.url));
+        if (readFileSync(p, "utf8").includes("= 60")) throw new Error("defect observed");
+      },
+    );
+    assert.ok(Date.now() - began < 30_000, `a dead owner must be recovered from at once, took ${Date.now() - began}ms`);
+  } finally {
+    rmSync(lock, { force: true });
+  }
+});
+
+test("a sabotage with no `expect` is UNVERIFIED, never caught", () => {
+  /*
+   * This used to set `caught = true`, and assertAllCaught filters survivors on
+   * `!r.caught` — so an expect-less sabotage passed the suite on a pure
+   * module-load crash with nothing but a console.error, contradicting the
+   * field's own docstring. Every shipped sabotage has one, so the exposure was
+   * always the NEXT sabotage added.
+   */
+  return runSabotage(
+    { file: "lib/market/embargo.ts", find: "RELEASE_BUCKET_MINUTES = 15",
+      replace: "RELEASE_BUCKET_MINUTES = 60", label: "no-expect" },
+    () => { throw new Error("anything at all"); },
+    { skipCleanRun: true },
+  ).then((r) => {
+    assert.equal(r.caught, false, "no `expect` proves nothing, so it cannot count as a catch");
+    assert.match(r.unverified ?? "", /no `expect`/);
+  });
 });

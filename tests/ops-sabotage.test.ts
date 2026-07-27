@@ -51,8 +51,18 @@ function opsSuite(): void {
      * from a catch.
      */
     const { stdout = "", stderr = "" } = e as { stdout?: string; stderr?: string };
-    const names = stdout.split("\n").filter((l) => /^\s*(not ok \d+|✖)/.test(l));
-    const detail = names.length ? names.join("\n") : `${stdout.slice(-300)}\n${stderr.slice(-300)}`;
+    /*
+     * Strip ANSI first. The anchored `/^\s*(not ok \d+|✖)/` matched nothing
+     * whenever FORCE_COLOR was set — even to the EMPTY STRING — because node's
+     * spec reporter then emits `\x1b[31m✖ …`. Measured: 5 matched lines unset,
+     * 0 with it set, and the two shipped spike sabotages went from caught to
+     * "2 of 2 defects would ship UNDETECTED". A colour env var silently
+     * disarming the harness is exactly the kind of green nobody questions.
+     */
+    // eslint-disable-next-line no-control-regex
+    const plain = (s: string) => s.replace(/\u001B\[[0-9;]*m/g, "");
+    const names = plain(stdout).split("\n").filter((l) => /^\s*(not ok \d+|✖)/.test(l));
+    const detail = names.length ? names.join("\n") : `${plain(stdout).slice(-300)}\n${plain(stderr).slice(-300)}`;
     throw new Error(`ops-detect suite failed:\n${detail}`);
   }
 }
