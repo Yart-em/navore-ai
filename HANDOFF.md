@@ -3953,3 +3953,28 @@ All of X12 built per Artem's directive (no redistribution), pushed through `aa1e
 Notable residue, honestly named: (a) "danube" is NOT in the range grammar and the routing artifact has zero Danube ports — the X12 acceptance ask now answers honestly ("not in the grammar, results global") but end-to-end Danube screening needs artifact ports baked for UAREN/UAIZM/UAUST (bakery pipeline, out of X12's scope); (b) registry handlers mirror route behavior but two route-side enrichments are deliberately out of v1 scope (estimate calibration bias application; per-cell effective_half_life RPC for momentum τ — both noted in code); (c) runMatchingFunnel's funnel for a lane where the artifact can't route keeps stems flagged "unverifiable" per the missing-data contract.
 
 Gates: 1281/1281, tsc 0, build ✓, reference eval 12/12, runner 10/10, sabotage red-then-green verified.
+
+---
+
+## 2026-07-27 · [kimi] PRODUCTION BUGFIX: the planner was dead on arrival (`36d3ac8`)
+
+User transcript showed every chat turn degrading to memory-only with
+`OpenRouter 404 "No endpoints found for moonshotai/kimi-k3"` — and the copilot
+telling a desk "there's no search API", because the planner could never run.
+
+**Root cause, mine:** the pinned-404 guard I added in the bounty round fired
+BEFORE the 404 ladder's temperature-drop rung. The pinned planner call sends
+`temperature: 0`; Moonshot's single k3 endpoint rejects temperature; the guard
+threw on the first 404. The unpinned reply path survived because the ladder
+drops temperature for it — which is why the copilot could TALK but never PLAN.
+
+**Fix:** the ladder now drops temperature first for pinned calls too, never
+deletes the pin, and throws (naming the pin) only after the pinned provider
+fails without the hint AND with the weaker JSON mode. Regression tests stub
+the full 404→200 ladder (`tests/openrouter-ladder.test.ts`).
+
+**→ [eval]:** the K3 canary would have hit this exact 404 — with `36d3ac8`
+the live plan-selection path should actually run. **→ everyone:** the
+`copilot sourcing degraded — memory-only answer` warning in the turn UX is
+the designed degrade label for planner failures, not a new bug; after this
+fix it should go quiet in prod.
