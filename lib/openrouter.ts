@@ -93,6 +93,11 @@ interface ChatJsonOptions {
   user: string;
   jsonSchema: { name: string; schema: Record<string, unknown> };
   temperature?: number;
+  /** X12/D1: extra OpenRouter provider preferences, merged OVER the default
+   *  `{ require_parameters: true }` — e.g. `{ order: ["Moonshot AI"],
+   *  allow_fallbacks: false }` pins the copilot to one upstream so a silent
+   *  reroute cannot change planner behavior between identical asks. */
+  provider?: Record<string, unknown>;
   /** X11.5: presence opts the call into Langfuse generation tracing
    *  (model/latency/tokens/tenant — never content). Absent = untraced. */
   trace?: { feature: string; tenantId?: string };
@@ -258,7 +263,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
      * Without it the failure is INTERMITTENT and looks like a model problem —
      * the worst shape to debug, because retrying often "fixes" it.
      */
-    provider: { require_parameters: true },
+    provider: { require_parameters: true, ...(opts.provider ?? {}) },
   };
   // Omitted from the start once we have learned this model rejects it — see
   // `droppedParams`. Sending it anyway costs a guaranteed extra round-trip.
