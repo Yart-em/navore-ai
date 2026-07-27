@@ -17,6 +17,7 @@ import {
   type RateClaim,
 } from "@/lib/market/identity";
 import { assertNoContributorFields } from "@/lib/market/contributor";
+import { redactTermsHeadline } from "@/lib/market/redact";
 import { encryptAccountName, decryptAccountName } from "@/lib/market/account-crypto";
 import { resolveRegion } from "@/lib/market-cells";
 import { runSignalsFit } from "@/lib/pipeline/signals-fit";
@@ -203,7 +204,11 @@ export function fixtureToMarketRow(f: FixtureLike): {
       disch_port: up(terms.disch_port ?? null),
       laycan_from: dayOnly(terms.laycan_from ?? null),
       laycan_to: dayOnly(terms.laycan_to ?? null),
-      terms_headline: terms.text ?? null,
+      // X8.1: terms.text is unconstrained LLM free text on the PRIVATE plane;
+      // the shared plane gets it only through the redaction wall (round-5
+      // CRITICAL — commissions and beneficiary names were reaching every
+      // participating tenant verbatim). Never pass terms.text directly.
+      terms_headline: redactTermsHeadline(terms.text ?? null).text,
       fixed_on: dayOnly(f.fixed_on),
       subs_status: f.subs_status ?? "on_subs",
     },
