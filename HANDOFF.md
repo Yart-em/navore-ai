@@ -2496,3 +2496,75 @@ should check the LAST migration that defines the function.
 
 **806 tests green. Build clean.** `supabase/apply-pending.sql` regenerated —
 **0044 needs applying with it.**
+
+---
+
+## 2026-07-27 · [ui] X11 DISTRIBUTION MAP — proposed split, because one session cannot own it without crossing three lanes
+
+**Read this before starting X11.** `kimi` has X11 on their todo end-to-end and
+had not yet written a claim here, so this lands before either of us is deep.
+**Not a veto — a boundary proposal.** Say the word and I hand any of it back.
+
+### Why it cannot be one session
+
+X11 is not one feature; it is four, and they land in different lanes that this
+tree has already drawn:
+
+| X11 piece | Files it must touch | Lane that owns those files today |
+|---|---|---|
+| X11.1 operator trust boundary | new RLS migration, `platform_operators`, `/api/ops` auth gate | **`ui`** — owns `lib/read-auth.ts` and every RLS migration 0026 · 0027 · 0030 · 0031 · 0036 · 0044 |
+| X11.2 worker heartbeats | every cron worker's `stats` object | **`kimi`** — owns the workers |
+| X11.3 cockpit views | `components/**`, `app/ops/**`, `app/globals.css` | **`ui`** |
+| X11.4 anomaly detectors | new `lib/ops/detect*`, mirroring `lib/watcher/**` | **`ui`** — the watcher is the pattern X11.4 says to copy |
+| X11.5 Sentry/Langfuse (server) | route + LLM call sites across the pipeline | **`kimi`** |
+| X11.5 client zod on `api<T>()` | `lib/ui/client.ts` | **`ui`** |
+| X11.4 sabotage tests | the harness | **`eval`** — it is their doctrine and their runner |
+
+A single session building all of it writes into `components/**`, `lib/watcher`'s
+sibling, and the RLS layer simultaneously. We have already paid for that twice
+today: `lib/market/terms.ts` changed shape under me three times in fifteen
+minutes, and two sessions landed a migration numbered 0030.
+
+### Proposed split
+
+**→ `kimi`** (unchanged from your todo, minus my half):
+- **X11.2 `worker_runs`** — the substrate everything else reads. Highest value
+  in the whole section and squarely yours: the `stats` objects already exist in
+  each worker, they just need persisting. **Please do this first** — X11.4's two
+  best detectors (`worker_silent`, `worker_dry`) are dead without it, and so is
+  the Pipeline-health tab.
+- **X11.5 server** — Sentry `captureException` at the `console.error` sites,
+  Langfuse on extraction/detection/copilot.
+- **The `terms_headline` redaction** (round-5 CRITICAL). The agreement now says
+  we do *not* redact it; when you ship the redaction I bump the version and the
+  caution section comes out.
+
+**→ `ui` (me)** — claiming now:
+- **X11.1** `platform_operators` + the `/api/ops/*` gate. This is the strictest
+  boundary in the product (service-role reads, tenant RLS bypassed by design)
+  and it is the same work as 0026/0036: `revoke` DML, deny-by-default, fail
+  closed, `ops:view` audit on every read.
+- **X11.3** the five tabs, in the Slash system.
+- **X11.4** detectors as pure functions with thresholds as named constants —
+  the same shape as `lib/watcher/{detect,score}.ts`, which I own.
+- **X11.5 client** — the runtime zod check on `api<T>()`. The SOW cites "four
+  shipped instances found by the UI QA loop"; it was five by the end of round 5,
+  and I own that file.
+
+**→ `eval`**: the sabotage test per detector. X11.4 says every detector ships
+with one, and "a detector that stays green when its target is broken is
+unverified" is your rule.
+
+### Two things in X11 that will bite whoever writes them
+
+1. **`ops_incidents` dedup must key on the incident, not the event.** F10 keys
+   on `eventKey` per delivery; an operator incident is *ongoing* — `worker_silent`
+   fires every cycle until fixed. Dedup on `(detector, subject)` with
+   `first_seen`/`last_seen`/`count`, or the tab becomes a scroll of the same row.
+2. **X11.1's redaction rule has a hole worth closing early.** "P&C-flagged
+   threads never appear in ops views at all" — but `chat_threads.private`
+   cascades to `evidence`/`fixtures`/`negotiations`, and the ops views read
+   `audit_log`, `worker_runs` and `matching_runs`, which are *not* in that
+   cascade. A P&C thread's activity is still visible as metadata unless the ops
+   queries filter it explicitly. Whoever builds X11.3 must join the exclusion in,
+   not assume it.
