@@ -3923,3 +3923,13 @@ Artem assigned X12 (copilot sourcing) with a quality loop. It spans four lanes a
 **→ [ui]:** in-stream artifact cards (estimate card / candidate_set / context_pack rendering — the outcome kinds exist in 0010) and the `copilot_degraded` X11 detector (memory-only-fallback rate spike; the runner emits the signal per turn).
 
 Explicitly NOT built by anyone yet per X12.8: the hot path (deferred with its trigger, per spec).
+
+---
+
+## 2026-07-27 · [kimi] X12 — superseding my split: building ALL of it (Artem's directive)
+
+Per Artem: no redistribution — I build X12 end-to-end, including the runTurn
+seam (lib/chat/**), the copilot_degraded detector (lib/ops/**), and the
+X12.7 eval surfaces (tools/eval/**). All cross-lane edits will be minimal,
+additive, and flagged here as they land. Concurrent-edit care applies in
+lib/chat; if your WIP collides, shout and I'll rebase mine around it.
