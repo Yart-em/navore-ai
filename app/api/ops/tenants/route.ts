@@ -6,7 +6,11 @@ import {
   privateDenylist,
   isPrivateDerivative,
   redactAuditRow,
-  type OpsAuditEntry, mapLimit} from "@/lib/ops/auth";
+  type OpsAuditEntry,
+  mapLimit,
+  projectTenantActions,
+  auditTenantFilter,
+} from "@/lib/ops/auth";
 import { numberParam } from "@/lib/http-query";
 import { marketAccess } from "@/lib/market/participation";
 
@@ -204,24 +208,25 @@ export async function GET(req: NextRequest) {
       .select("actor, created_at, tool_call")
       .order("created_at", { ascending: false })
       .limit(AUDIT_SCAN);
-    if (tenantFilter) auditQuery = auditQuery.eq("tool_call->>tenant_id", tenantFilter);
+    if (tenantFilter) {
+      // BOTH the column and the payload — see `auditTenantFilter`. The column
+      // is correct for new rows and NULL for every historical one; the payload
+      // is populated only by the call sites that bother. A refusal on an
+      // unparseable id, never a silently unscoped read.
+      const pred = auditTenantFilter(tenantFilter);
+      if (!pred) return NextResponse.json({ error: "tenant_id must be a uuid" }, { status: 400 });
+      auditQuery = auditQuery.or(pred);
+    }
     const { data: auditRows, error: aErr } = await auditQuery;
     if (aErr) throw new Error(aErr.message);
 
-    const perTenantActions = new Map<string, OpsAuditEntry[]>();
-    for (const raw of (auditRows ?? []) as { actor: string | null; created_at: string; tool_call: unknown }[]) {
-      // Exclusion BEFORE anything is derived from the row — including the
-      // per-user last-seen below. A timestamp computed from a withheld entry is
-      // still that entry leaking: "this broker was active at 03:12" is exactly
-      // the metadata a P&C clause covers.
-      if (isPrivateDerivative(raw, denylist)) continue;
-      const tc = raw.tool_call && typeof raw.tool_call === "object" ? (raw.tool_call as Record<string, unknown>) : {};
-      const tid = typeof tc.tenant_id === "string" ? tc.tenant_id : null;
-      if (!tid || !tenantIds.includes(tid)) continue;
-      const bucket = perTenantActions.get(tid) ?? [];
-      if (bucket.length < ACTIONS_PER_TENANT) bucket.push(redactAuditRow(raw));
-      perTenantActions.set(tid, bucket);
-    }
+    // Exclude → derive → bucket, in lib/ops/auth.ts so it can be tested by
+    // CALLING it. Inlined, the exclusion could be neutered — or moved BELOW the
+    // derivation — with the whole suite green.
+    const perTenantActions = projectTenantActions(
+      (auditRows ?? []) as { actor: string | null; created_at: string; tool_call: unknown }[],
+      denylist, tenantIds, ACTIONS_PER_TENANT,
+    );
 
     const byTenant = <T extends { tenant_id: string }>(rows: unknown): Map<string, T[]> => {
       const m = new Map<string, T[]>();

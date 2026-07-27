@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { auditTenantFilter } from "../lib/ops/auth";
 
 import { fakeSupabase } from "./fake-supabase";
 
@@ -215,28 +216,63 @@ test("the ops:view entry is appended BEFORE the first data query, in both routes
   }
 });
 
-test("defect 1: neither route filters on audit_log.tenant_id, and both say why", () => {
-  // `lib/audit.ts` inserts only {actor, tool_call} and is the sole writer, so
-  // that column is NULL on every row ever written. A filter on it returns
-  // nothing forever — which renders as a platform where nobody has done
-  // anything, the most convincing possible wrong answer.
+test("defect 1 REVISITED: audit_log is filtered on the column AND the payload", () => {
+  /*
+   * The original defect: `appendAuditLog` wrote only `{actor, tool_call}`, so
+   * the `tenant_id` COLUMN was NULL on every row ever written and a filter on
+   * it matched nothing — which renders as a platform where nobody has done
+   * anything, the most convincing possible wrong answer. Both routes therefore
+   * filtered on `tool_call->>tenant_id`.
+   *
+   * That has now changed underneath us: another session's commit made
+   * `lib/audit.ts` write the column. The assertion that used to pin the old
+   * shape said, in its own failure message, that this "should be revisited, not
+   * left" — and this is the revisit. The column is correct for NEW rows and
+   * NULL for every historical one, so either filter ALONE is wrong in a
+   * different direction. Both routes now match on either.
+   */
   assert.match(
-    read("lib/audit.ts"), /insert\(\{ actor, tool_call: toolCall \}\)/,
-    "lib/audit.ts changed shape — if it now writes tenant_id, these workarounds should be revisited, not left",
+    read("lib/audit.ts"), /insert\(\{ actor, tool_call: toolCall, tenant_id \}\)/,
+    "lib/audit.ts changed shape again — the two-sided filter below is calibrated to what it writes",
   );
-  for (const [name, src] of [["activity", activitySrc()], ["flows", flowsSrc()]] as const) {
-    const auditBlock = src.slice(src.indexOf('from("audit_log")'));
+
+  for (const [name, src] of [["activity", "app/api/ops/activity/route.ts"], ["tenants", "app/api/ops/tenants/route.ts"]] as const) {
+    const code = read(src);
+    assert.match(code, /auditTenantFilter\(tenantFilter\)/, `${name} must use the shared two-sided predicate`);
+    // A bare column filter would silently drop every historical row.
+    const auditBlock = code.slice(code.indexOf('from("audit_log")'));
     assert.doesNotMatch(
       auditBlock.slice(0, 1500), /\.eq\("tenant_id"/,
-      `${name} filters audit_log on the NULL tenant_id column`,
+      `${name} filters audit_log on the column alone — historical rows have NULL there`,
     );
   }
+
   const src = activitySrc();
-  assert.match(src, /\.eq\("tool_call->>tenant_id", tenantFilter\)/, "the tenant filter must go through the payload");
   assert.match(
-    src, /tenant_filter_caveat[\s\S]{0,600}NULL ON EVERY ROW/,
+    src, /tenant_filter_caveat[\s\S]{0,900}(NULL|historical)/,
     "the caveat must ship in the response — a caveat that lives only in a comment does not travel with the data",
   );
+});
+
+test("the audit tenant predicate covers both homes, and refuses a non-uuid", () => {
+  /*
+   * A PostgREST `or=` string is PARSED, not parameterised, so an unvalidated
+   * tenant id is an injection into the filter that scopes one desk's timeline
+   * from another's. The route 400s rather than issuing an unscoped read.
+   */
+  const id = "11111111-1111-4111-8111-111111111111";
+  const pred = auditTenantFilter(id);
+  assert.ok(pred, "a uuid must produce a predicate");
+  assert.match(pred, new RegExp(`(^|,)tenant_id\\.eq\\.${id}(,|$)`), "the column must be matched");
+  assert.match(pred, new RegExp(`tool_call->>tenant_id\\.eq\\.${id}`), "and the payload, for historical rows");
+
+  for (const bad of ["", "not-a-uuid", "*", `${id},actor.eq.x`, `${id}) or (true`, "11111111-1111-4111-8111"]) {
+    assert.equal(auditTenantFilter(bad), null, `"${bad}" must be refused, never interpolated into an or= filter`);
+  }
+  // And the routes must REFUSE on null rather than fall through unscoped.
+  for (const f of ["app/api/ops/activity/route.ts", "app/api/ops/tenants/route.ts"]) {
+    assert.match(read(f), /if \(!pred\) return NextResponse\.json/, `${f} must refuse an unparseable tenant id`);
+  }
 });
 
 test("defect 2: the human is read from tool_call.actor, never from the actor column", () => {
@@ -286,7 +322,17 @@ test("audit_log_verify() actually exists in the migrations under that name", () 
 test("the P&C exclusion is joined in, and a saturated denylist is a refusal", () => {
   for (const [name, src] of [["activity", activitySrc()], ["flows", flowsSrc()]] as const) {
     assert.match(src, /privateDenylist\(/, `${name} does not build a denylist`);
-    assert.match(src, /isPrivateDerivative\(/, `${name} does not apply it to ledger rows`);
+    /*
+     * The exclusion may be applied INLINE or through one of the shared
+     * projections — all three routes now delegate, which is what made the
+     * neutering (`if (false && isPrivateDerivative(…))`) catchable at all.
+     * A grep for the identifier alone cannot tell a call from an obeyed call;
+     * `tests/ops-ledger.test.ts` runs the projections.
+     */
+    assert.match(
+      src, /isPrivateDerivative\(|project(Ledger|TenantActions|ApprovalIndex)\(/,
+      `${name} does not apply the P&C exclusion to its ledger rows`,
+    );
     assert.match(src, /chat_threads/, `${name} must read the flagged threads, not just the flagged rows`);
     // audit_log is in no cascade, so a flagged thread's activity is fully
     // visible to anything that reads the ledger and stops there.

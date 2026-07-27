@@ -6,6 +6,7 @@ import {
   logOpsView,
   privateDenylist,
   projectLedger,
+  auditTenantFilter,
 } from "@/lib/ops/auth";
 import { numberParam } from "@/lib/http-query";
 
@@ -165,7 +166,15 @@ export async function GET(req: NextRequest) {
      * column is NULL on every row, so the obvious filter is a filter that
      * matches nothing on a healthy platform.
      */
-    if (tenantFilter) q = q.eq("tool_call->>tenant_id", tenantFilter);
+    if (tenantFilter) {
+      // BOTH the column and the payload — see `auditTenantFilter`. The column
+      // is correct for new rows and NULL for every historical one; the payload
+      // is populated only by the call sites that bother. A refusal on an
+      // unparseable id, never a silently unscoped read.
+      const pred = auditTenantFilter(tenantFilter);
+      if (!pred) return NextResponse.json({ error: "tenant_id must be a uuid" }, { status: 400 });
+      q = q.or(pred);
+    }
     /**
      * `tool_call->>actor` for the human, for defect 2. The `actor` COLUMN would
      * match an action name, so `?user_id=<uuid>` against it returns empty for
@@ -434,10 +443,12 @@ function envelope(o: { scan: number; limit: number; saturated: boolean; tenantFi
       "no count of omitted entries is reported — a count would itself disclose that the desk has claimed " +
       "P&C. This notice is unconditional: its presence says nothing about whether anything was excluded.",
     tenant_filter_caveat:
-      "audit_log.tenant_id is NULL ON EVERY ROW EVER WRITTEN — lib/audit.ts inserts only {actor, tool_call} " +
-      "and is the sole writer. This route therefore filters on tool_call->>tenant_id, which only ~26 of the " +
-      "~50 appendAuditLog call sites populate. So: a tenant-filtered timeline is a SUBSET of that tenant's " +
-      "real activity, and entries.tenant_id is null for every action whose call site records no tenant. " +
+      "A tenant filter matches EITHER audit_log.tenant_id OR tool_call->>tenant_id, because neither alone is " +
+      "complete. The column was added recently and is NULL on every HISTORICAL row, so filtering on it alone " +
+      "would silently drop everything written before that change; the payload key is populated only by the " +
+      "~26 of ~50 appendAuditLog call sites that pass one. So a tenant-filtered timeline is still a SUBSET of " +
+      "that tenant's real activity — smaller the further back you look — and entries.tenant_id is null for " +
+      "any older action whose call site recorded no tenant. " +
       (o.tenantFiltered
         ? "This read IS tenant-filtered, so every unattributed entry in the range was dropped by the database."
         : "This read is platform-wide; attribution.without_tenant is how many entries a tenant filter would drop."),

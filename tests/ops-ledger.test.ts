@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectLedger, privateDenylist, tenantOfRow } from "../lib/ops/auth";
+import {
+  projectLedger, projectTenantActions, projectApprovalIndex, privateDenylist, tenantOfRow,
+} from "../lib/ops/auth";
+import { readdirSync } from "node:fs";
 
 /**
  * The ledger exclusion, tested by RUNNING it.
@@ -107,4 +110,102 @@ test("all three ledger routes go through the tested projection", () => {
   const activity = readFileSync(join(ROOT, "app/api/ops/activity/route.ts"), "utf8");
   assert.match(activity, /projectLedger\(rows, denylist, limit\)/,
     "the activity timeline must use the tested projection rather than an inline loop");
+});
+
+test("the TENANTS tab excludes before it derives anything from a row", () => {
+  /*
+   * `projectLedger` covered the activity timeline only, so tenants kept an
+   * inline loop — and neutering ITS exclusion, or moving it below the
+   * tenant/bucket derivation, was still green. A timestamp derived from a
+   * withheld entry is that entry leaking: "this broker was active at 03:12" is
+   * exactly the metadata a P&C clause covers.
+   */
+  const deny = privateDenylist([{ id: THREAD }]);
+  const rows = [
+    row("chat:turn", { via_thread_id: THREAD, tenant_id: "t1" }),
+    row("estimate:run", { tenant_id: "t1" }),
+    row("estimate:run", { tenant_id: "t2" }),
+    row("estimate:run", { tenant_id: "other" }),
+  ];
+  const out = projectTenantActions(rows, deny, ["t1", "t2"], 10);
+  assert.deepEqual([...out.keys()].sort(), ["t1", "t2"], "a tenant outside the page must not appear");
+  assert.equal(out.get("t1")!.length, 1, "the flagged row must not reach the bucket");
+  assert.ok(!JSON.stringify([...out]).includes(THREAD));
+
+  // The per-tenant cap bounds the bucket, and the exclusion still runs first.
+  const many = Array.from({ length: 8 }, () => row("estimate:run", { tenant_id: "t1" }));
+  assert.equal(projectTenantActions(many, new Set(), ["t1"], 3).get("t1")!.length, 3);
+  // A row with no tenant is attributable to nobody and must be dropped, not
+  // guessed into the first bucket.
+  assert.equal(projectTenantActions([row("x", {})], new Set(), ["t1"], 3).size, 0);
+});
+
+test("the FLOWS approval index excludes first, and keeps the EARLIEST date", () => {
+  /*
+   * Two rules, both previously unpinned. Flipping "first entry wins" to
+   * last-wins let a re-approval after a status flip overwrite the original
+   * approval date, which the comment it replaced explicitly forbids.
+   */
+  const deny = privateDenylist([{ id: THREAD }]);
+  const rows = [
+    { actor: "outreach:approve", created_at: "2026-07-01T00:00:00Z", tool_call: { outreach_id: "o1" } },
+    { actor: "outreach:approve", created_at: "2026-07-09T00:00:00Z", tool_call: { outreach_id: "o1" } },
+    { actor: "outreach:approve", created_at: "2026-07-05T00:00:00Z", tool_call: { outreach_id: "o2", via_thread_id: THREAD } },
+  ];
+  const idx = projectApprovalIndex(rows, deny);
+  assert.equal(idx.get("o1"), "2026-07-01T00:00:00Z", "a re-approval must not overwrite the original date");
+  assert.equal(idx.has("o2"), false, "a P&C-flagged approval must not be indexed at all");
+});
+
+test("no ops route asks for the rows it is NOT trying to exclude", () => {
+  /*
+   * `.eq("private", true)` → `.eq("private", false)` survived in the flows
+   * denylist loader, and it is the worst mutation in the round: the denylist
+   * becomes the set of NON-private rows, so the exclusion filters out
+   * everything EXCEPT the flagged deals, while the envelope reports that it
+   * held.
+   */
+  const dir = join(ROOT, "app/api/ops");
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true } as never) as unknown as
+    { name: string; parentPath: string }[];
+  let seen = 0;
+  for (const f of files) {
+    if (f.name !== "route.ts") continue;
+    const src = readFileSync(join(f.parentPath, f.name), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    for (const m of src.matchAll(/\.eq\("private",\s*([^)]+)\)/g)) {
+      seen++;
+      assert.equal(
+        m[1].trim(), "true",
+        `${f.parentPath}/${f.name} selects private=${m[1].trim()} for an exclusion — that inverts the denylist ` +
+        `into the set of rows a desk did NOT flag, so the filter removes everything except the flagged deals`,
+      );
+    }
+  }
+  assert.ok(seen >= 7, `expected the P&C exclusion queries to be found, saw ${seen} — this scan has gone blind`);
+});
+
+test("no guard anywhere is short-circuited by a literal", () => {
+  /*
+   * The shape that defeated every grep in this codebase:
+   *   if (false && isPrivateDerivative(raw, denylist)) continue;
+   * The identifier is still present, so every `assert.match(src, /name\(/)`
+   * stays green while the guard does nothing. There are no legitimate uses of
+   * this pattern in the tree, so it is simply banned.
+   */
+  const roots = ["app", "lib", "components", "tools"];
+  const offenders: string[] = [];
+  const walk = (d: string): string[] =>
+    readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.name === "node_modules" || e.name.startsWith(".") ? []
+      : e.isDirectory() ? walk(join(d, e.name))
+      : /\.tsx?$/.test(e.name) ? [join(d, e.name)] : []);
+  for (const r of roots) {
+    for (const f of walk(join(ROOT, r))) {
+      const code = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+      const m = /(^|[^\w.])(false\s*&&|&&\s*false\b|\|\|\s*true\b|if\s*\(\s*false\s*\))/.exec(code);
+      if (m) offenders.push(`${f.slice(ROOT.length + 1)}: ${m[2]}`);
+    }
+  }
+  assert.deepEqual(offenders, [], `a guard is disabled by a constant:\n  ${offenders.join("\n  ")}`);
 });

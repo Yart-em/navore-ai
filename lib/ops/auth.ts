@@ -548,6 +548,84 @@ export function projectLedger(
   return { entries, matched, withTenant, withActor };
 }
 
+/**
+ * Per-tenant recent actions, excluded first — the tenants tab's half of the
+ * same rule as `projectLedger`.
+ *
+ * Extracted after the same finding: neutering the exclusion here
+ * (`if (false && isPrivateDerivative(…))`) was green, because the only guard
+ * was a grep for the identifier. A timestamp derived from a withheld entry is
+ * still that entry leaking — "this broker was active at 03:12" is exactly the
+ * metadata a P&C clause covers.
+ */
+export function projectTenantActions(
+  rows: LedgerRow[],
+  denylist: Set<string>,
+  tenantIds: string[],
+  perTenantCap: number,
+): Map<string, OpsAuditEntry[]> {
+  const out = new Map<string, OpsAuditEntry[]>();
+  const allowed = new Set(tenantIds);
+  for (const raw of rows) {
+    // BEFORE anything is derived from the row, including the bucket it lands in.
+    if (isPrivateDerivative(raw, denylist)) continue;
+    const tid = tenantOfRow(raw);
+    if (!tid || !allowed.has(tid)) continue;
+    const bucket = out.get(tid) ?? [];
+    if (bucket.length < perTenantCap) bucket.push(redactAuditRow(raw));
+    out.set(tid, bucket);
+  }
+  return out;
+}
+
+/**
+ * The approval index: outreach id → the EARLIEST approval timestamp, excluded
+ * first.
+ *
+ * "First entry wins" is load-bearing and was also unpinned — flipping it to
+ * last-wins let a re-approval after a status flip overwrite the original
+ * approval date, which the comment it replaced explicitly forbids. The caller
+ * scans ascending.
+ */
+export function projectApprovalIndex(
+  rows: LedgerRow[],
+  denylist: Set<string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const raw of rows) {
+    if (isPrivateDerivative(raw, denylist)) continue;
+    const tc = raw.tool_call && typeof raw.tool_call === "object" ? (raw.tool_call as Record<string, unknown>) : {};
+    const id = typeof tc.outreach_id === "string" ? tc.outreach_id : null;
+    if (id && !out.has(id)) out.set(id, raw.created_at);
+  }
+  return out;
+}
+
+/**
+ * The tenant predicate for `audit_log`, covering BOTH places a tenant id lives.
+ *
+ * History: `appendAuditLog` wrote only `{actor, tool_call}`, so the `tenant_id`
+ * COLUMN was NULL on every row ever written and a filter on it matched nothing
+ * — which renders as a platform where nobody has done anything, the most
+ * convincing possible wrong answer. Routes therefore filtered on
+ * `tool_call->>tenant_id`, which only the call sites that happen to include it
+ * ever populate.
+ *
+ * The column is now written (`lib/audit.ts`, another session's change), so it
+ * is correct for NEW rows and NULL for every historical one. Either filter
+ * alone is wrong in a different direction, so this matches on either.
+ *
+ * The id is validated as a uuid before it is interpolated: a PostgREST `or=`
+ * string is parsed, not parameterised, so an unvalidated value is an injection
+ * into the filter that scopes one desk's timeline from another's.
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function auditTenantFilter(tenantId: string): string | null {
+  if (!UUID.test(tenantId)) return null;
+  return `tenant_id.eq.${tenantId},tool_call->>tenant_id.eq.${tenantId}`;
+}
+
 /** The tenant a row is attributable to, from the payload the ledger carries. */
 export function tenantOfRow(row: { tool_call?: unknown }): string | null {
   const tc = row.tool_call && typeof row.tool_call === "object" ? (row.tool_call as Record<string, unknown>) : {};

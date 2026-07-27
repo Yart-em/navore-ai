@@ -405,8 +405,17 @@ test("the ops view returns no message bodies, no evidence payloads, and no raw t
   }
   // `evidence` IS queried, but only for the ids of P&C-flagged rows.
   assert.match(src, /from\(table\)\.select\("id"\)/);
-  // The only path from a ledger row into the response.
-  assert.match(src, /bucket\.push\(redactAuditRow\(raw\)\)/);
+  /*
+   * The only path from a ledger row into the response. It MOVED into
+   * `projectTenantActions` in lib/ops/auth.ts, so it could be tested by calling
+   * rather than by grepping — neutering the exclusion beside it was green while
+   * every grep for the identifier stayed satisfied.
+   */
+  assert.match(src, /projectTenantActions\(/, "the tenants tab must use the tested projection");
+  const authSrc = opsAuthSrc();
+  const fn = authSrc.slice(authSrc.indexOf("export function projectTenantActions"), authSrc.indexOf("export function projectApprovalIndex"));
+  assert.match(fn, /bucket\.push\(redactAuditRow\(raw\)\)/,
+    "the projection is still the only permitted view of a ledger row");
 
   // `channel_accounts` is asserted as an exact column allowlist rather than a
   // "must not contain" — `provider_account_id` is a live handle into the desk's
@@ -566,14 +575,25 @@ test("participation status is read from the one gate definition, not re-derived"
   );
 });
 
-test("the ops view reads tool_call->>tenant_id, because the tenant_id COLUMN is never written", () => {
-  // `appendAuditLog` inserts only `actor` and `tool_call`, so `audit_log.tenant_id`
-  // is NULL on every row ever written. Filtering on the column returns nothing,
-  // forever, and reads as a platform with no activity.
+test("the tenant filter reads BOTH homes of a tenant id", () => {
+  /*
+   * This test used to assert the opposite — that the column is never written,
+   * and that routes must therefore read `tool_call->>tenant_id` only. That was
+   * true when it was written: `appendAuditLog` inserted `{actor, tool_call}`,
+   * so the column was NULL on every row and a filter on it matched nothing,
+   * forever, reading as a platform with no activity.
+   *
+   * Another session has since made `lib/audit.ts` write the column. Its own
+   * failure message said this should be revisited rather than left, and this is
+   * the revisit: the column is right for NEW rows, NULL for every historical
+   * one, so the routes match on either.
+   */
   const audit = read("lib/audit.ts");
-  assert.match(audit, /\.insert\(\{ actor, tool_call: toolCall \}\)/);
-  assert.doesNotMatch(audit, /tenant_id/, "if appendAuditLog starts writing tenant_id, prefer the column here");
-  assert.match(opsRouteSrc(), /\.eq\("tool_call->>tenant_id", tenantFilter\)/);
+  assert.match(
+    audit, /\.insert\(\{ actor, tool_call: toolCall, tenant_id \}\)/,
+    "lib/audit.ts changed shape — the two-sided filter is calibrated to what it writes",
+  );
+  assert.match(opsRouteSrc(), /auditTenantFilter\(tenantFilter\)/, "the route must use the shared predicate");
 });
 
 /** A fake table that behaves like PostgREST: keyset filter, then a server cap. */

@@ -6,6 +6,7 @@ import {
   logOpsView,
   privateDenylist,
   isPrivateDerivative,
+  projectApprovalIndex,
 } from "@/lib/ops/auth";
 import { numberParam } from "@/lib/http-query";
 
@@ -557,15 +558,12 @@ async function approvalTimestamps(db: SupabaseClient, denylist: Set<string>): Pr
     console.error("[ops:flows] outreach:approve ledger scan failed", error.message);
     return { ok: false };
   }
-  const byOutreachId = new Map<string, string>();
-  for (const raw of (data ?? []) as unknown as { actor: string | null; created_at: string; tool_call: unknown }[]) {
-    if (isPrivateDerivative(raw, denylist)) continue;
-    const tc = raw.tool_call && typeof raw.tool_call === "object" ? (raw.tool_call as Record<string, unknown>) : {};
-    const id = typeof tc.outreach_id === "string" ? tc.outreach_id : null;
-    // Ascending scan, so the FIRST entry seen for an id is the earliest. A
-    // re-approval after a status flip must not overwrite the original date.
-    if (id && !byOutreachId.has(id)) byOutreachId.set(id, raw.created_at);
-  }
+  // Ascending scan, so the FIRST entry seen for an id is the earliest — and
+  // that rule, like the exclusion beside it, is now testable by calling.
+  const byOutreachId = projectApprovalIndex(
+    (data ?? []) as unknown as { actor: string | null; created_at: string; tool_call: unknown }[],
+    denylist,
+  );
   return { ok: true, byOutreachId };
 }
 
