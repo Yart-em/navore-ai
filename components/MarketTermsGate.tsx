@@ -57,7 +57,11 @@ export function MarketTermsGate({ isOwner, onAccepted }: { isOwner: boolean; onA
   const live = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => () => { live.current = false; }, []);
+  /* True on mount, not only false on cleanup. StrictMode double-invokes and
+     PRESERVES refs, so a cleanup-only guard latches false and every response is
+     discarded — this page rendered "Loading…" forever in dev. Six other
+     components in this tree already had the correct form. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async () => {
     try {
@@ -104,9 +108,38 @@ export function MarketTermsGate({ isOwner, onAccepted }: { isOwner: boolean; onA
     }
   }, [load, onAccepted]);
 
-  if (!state) return null;
+  if (!state) {
+    // A failed load must not look like "no agreement to sign". This is the
+    // gate's own instance of the class it exists to prevent: an empty state
+    // asserting absence when it means failure.
+    if (error) {
+      return (
+        <div className="card" style={{ maxWidth: 760 }}>
+          <div className="card-t">
+            <Icon name="shield" />
+            <span>Market participation agreement</span>
+            <span className="chip warn">Could not load</span>
+          </div>
+          <div className="note" role="alert" style={{ marginTop: 10, color: "var(--ink-err)" }}>
+            {error}
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <button className="btn ghost" onClick={() => void load()}>Try again</button>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
 
-  if (state.accepted_at) {
+  /* Accepted, but to WHICH text? `market_access.terms_accepted` is
+     version-pinned server-side, so when it is false while `accepted_at` is set,
+     the firm signed a superseded version. Showing "Accepted" there — beside a
+     red "not accepted yet" — asserted a signature on text nobody has seen, and
+     hid the only control that could fix it. */
+  const supersededConsent = Boolean(state.accepted_at) && !state.market_access.terms_accepted;
+
+  if (state.accepted_at && !supersededConsent) {
     return (
       <div className="card" style={{ maxWidth: 760 }}>
         <div className="card-t">
@@ -132,9 +165,16 @@ export function MarketTermsGate({ isOwner, onAccepted }: { isOwner: boolean; onA
       <div className="card-t">
         <Icon name="shield" />
         <span>Market participation agreement</span>
-        <span className="chip warn">Not accepted</span>
+        <span className="chip warn">{supersededConsent ? "Updated — needs re-accepting" : "Not accepted"}</span>
         <span className="r">{MARKET_TERMS_VERSION}</span>
       </div>
+
+      {supersededConsent ? (
+        <div className="note" style={{ marginTop: 10, color: "var(--ink-err)" }}>
+          Your firm accepted an earlier version of this agreement. Market-plane access is
+          paused until an owner accepts the current one — what changed is in the text below.
+        </div>
+      ) : null}
 
       <p className="sub" style={{ marginTop: 10, marginBottom: 12 }}>
         Navore pools what your desks hear into a shared market picture. Your firm reads it
@@ -190,7 +230,7 @@ export function MarketTermsGate({ isOwner, onAccepted }: { isOwner: boolean; onA
           style={!isOwner || !readToEnd || busy ? { opacity: 0.55, cursor: "not-allowed" } : undefined}
           onClick={() => { if (isOwner && readToEnd && !busy) void accept(); }}
         >
-          {busy ? "Recording…" : "Accept on behalf of the firm"}
+          {busy ? "Recording…" : supersededConsent ? "Accept the updated agreement" : "Accept on behalf of the firm"}
         </button>
         <span id="terms-accept-why" className="note" role="status" aria-live="polite">
           {!isOwner

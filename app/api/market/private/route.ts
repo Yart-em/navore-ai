@@ -50,6 +50,10 @@ export const maxDuration = 15;
  * than no control: the desk stops looking for a real one. 0037 flagged this.
  */
 const MARKABLE = ["fixtures", "negotiations", "evidence"] as const;
+
+/** The four published projections (0033). An allowlist because the table name
+ *  comes out of a database row and must never reach the query builder raw. */
+const MARKET_TABLES = new Set(["market_tonnage", "market_cargoes", "market_negos", "market_fixtures"]);
 type Markable = (typeof MARKABLE)[number];
 
 export async function POST(req: NextRequest) {
@@ -93,14 +97,53 @@ export async function POST(req: NextRequest) {
      * marked private going forward (future contributions from it are withheld),
      * but the caller is told plainly that what has gone cannot be recalled.
      */
-    const { data: released } = await db
+    /**
+     * Release state lives on the MARKET ROW, not on the contribution.
+     * `market_contributions` (0033:128) has no `is_released` column — the
+     * previous query asked for one, PostgREST answered 42703, the `error` was
+     * discarded, and `alreadyReleased` was therefore **always false**. So the
+     * 409 below could never fire and a desk could clear the flag on a fixture
+     * other firms already held, while every successful mark reported an
+     * unqualified "private" for data that had already left.
+     *
+     * Two hops, because the contribution is the only link between a private-
+     * plane row and its published projection: source → contribution →
+     * market_table/market_row_id → that table's `is_released`.
+     */
+    const { data: contribs, error: cErr } = await db
       .from("market_contributions")
-      .select("id")
+      .select("market_table, market_row_id")
       .eq("source_table", table)
-      .eq("source_id", b.id)
-      .eq("is_released", true)
-      .limit(1);
-    const alreadyReleased = Boolean(released && released.length > 0);
+      .eq("source_id", b.id);
+    // Fail CLOSED. Not knowing whether it released is not the same as knowing
+    // it did not, and this answer gates an irreversible contractual claim.
+    if (cErr) {
+      console.error(`[market:private] contribution lookup ${table}/${b.id}`, cErr);
+      return NextResponse.json(
+        { error: "could not determine whether this record has already been released — nothing was changed" },
+        { status: 503 },
+      );
+    }
+
+    let alreadyReleased = false;
+    const byTable = new Map<string, string[]>();
+    for (const c of contribs ?? []) {
+      const t = String((c as { market_table: string }).market_table);
+      if (!MARKET_TABLES.has(t)) continue;   // never let a stored name reach the query builder
+      byTable.set(t, [...(byTable.get(t) ?? []), String((c as { market_row_id: string }).market_row_id)]);
+    }
+    for (const [mt, ids] of byTable) {
+      const { data: rows, error: mErr } = await db
+        .from(mt).select("id").in("id", ids).eq("is_released", true).limit(1);
+      if (mErr) {
+        console.error(`[market:private] release lookup ${mt}`, mErr);
+        return NextResponse.json(
+          { error: "could not determine whether this record has already been released — nothing was changed" },
+          { status: 503 },
+        );
+      }
+      if (rows && rows.length > 0) { alreadyReleased = true; break; }
+    }
 
     if (!b.private && alreadyReleased) {
       return NextResponse.json(

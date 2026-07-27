@@ -55,12 +55,24 @@ export async function GET(req: NextRequest) {
     console.error(`[admin:GET] tenant=${auth.tenantId}`, error);
     return NextResponse.json({ error: "the roster could not be loaded" }, { status: 500 });
   }
-  const { data: desks } = await auth.db.from("desks").select("id, name, created_at");
+  const { data: desks, error: dErr } = await auth.db.from("desks").select("id, name, created_at");
+  if (dErr) {
+    console.error(`[admin:GET] desks tenant=${auth.tenantId}`, dErr);
+    return NextResponse.json({ error: "the desk list could not be loaded" }, { status: 500 });
+  }
   // Layer-2 desk visibility (0027). Absent row = OFF; surfaced so the admin
   // screen shows the real state rather than assuming a default.
-  const { data: visibility } = await auth.db
+  const { data: visibility, error: vErr } = await auth.db
     .from("desk_visibility")
     .select("desk_id, sibling_layer, min_rows, enabled_by, enabled_reason, updated_at");
+  // NOT `?? []`. An empty array here renders as "every desk is closed", stated
+  // in the affirmative — and DeskVisibilityList's own docblock says an absent
+  // row means "not visible to you", never "off". Reporting a boundary as shut
+  // on a read that failed is the worst direction to be wrong in.
+  if (vErr) {
+    console.error(`[admin:GET] desk_visibility tenant=${auth.tenantId}`, vErr);
+    return NextResponse.json({ error: "desk visibility could not be read" }, { status: 500 });
+  }
   // Only for an owner: a member sees just their own desk's row (0031), and
   // enriching it would tell them which colleague opened their desk without
   // adding anything they can act on.

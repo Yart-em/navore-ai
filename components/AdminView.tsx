@@ -76,7 +76,11 @@ export function AdminView() {
    */
   const seq = useRef(0);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  /* True on mount, not only false on cleanup. StrictMode double-invokes and
+     PRESERVES refs, so a cleanup-only guard latches false and every response is
+     discarded — this page rendered "Loading…" forever in dev. Six other
+     components in this tree already had the correct form. */
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;

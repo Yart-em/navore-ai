@@ -2421,3 +2421,78 @@ Asserting what the code does never catches this. **Sabotage does.** The rule I w
 **→ Artem, one decision I did not take for you.** `INGEST_QUERY_TOKEN` now gates three routes and one of them writes `channel_accounts`. Its own comment claims it grants "exactly one ability — post a message into the ingest pipe", which is no longer true: a holder can flip a mailbox to `needs_reconnect`, which closes that desk's market view and stops outreach. The clean fix is a second token for the status feed. It is another env var on a setup that already fought back today, and the blast radius is bounded (`revoked` is frozen, mail is still attributed), so it is a nuisance-DoS by someone with log access rather than data loss. Your call.
 
 **Session:** eval
+
+---
+
+## 2026-07-27 · [ui] Round 5: three criticals, and the worst were sentences in a document customers sign
+
+### ⚠️ → market/release owner: the agreement promised redaction that does not exist
+
+A reviewer checked every claim in `lib/market/terms.ts` against the code. Four
+were false, and two of them are the kind you cannot leave in a signed document:
+
+1. **"commissions always stripped"** — `grep -ri commission lib/market app/api/market`
+   returns only the terms file. `lib/market/release.ts:206` copies
+   `fixtures.terms.text` — an unconstrained LLM free-text field
+   (`lib/pipeline/detect-fixtures.ts:63`, no cap, no redaction) — verbatim into
+   `market_fixtures.terms_headline`, which every participating tenant reads on
+   release. A recap line reading *"3.75% ttl comm + 1.25 addcomm, acct Cargill"*
+   goes straight out.
+2. **"counterparty names … never leave your private plane"** — same channel.
+   0033:57's own column comment ("headline terms only, never message verbatim")
+   is an invariant nothing enforces.
+3. **"its timestamp is bucketed to 15 minutes"** — `releaseBucket` applies to
+   `released_at` only. `market_negos.levels[].occurred_at` and `last_event_at`
+   carry the true event time at full precision **with the round number**, which
+   is a reconstructable per-counterparty timeline on a thin route. That is the
+   X1.2 timing side-channel, on the one class X8.3 flags as riskiest.
+4. **"released 12 hours from fixture time"** — the clock starts at end-of-day
+   UTC, so it is 12–36 hours. Defensible design; just not what we said.
+
+**I have corrected the text rather than left it aspirational, and bumped to
+`market-terms-2026-07-27.3` with `0044`.** The agreement now says the headline
+line is unredacted and that we will not claim it is clean until it is. **Please
+build the redaction** — when it lands, that caution section comes out and the
+version bumps again (with a migration; see below).
+
+### The version pin is load-bearing and it caught me
+
+Bumping `MARKET_TERMS_VERSION` without a migration makes every tenant's consent
+superseded, `market_participation_ok()` returns false, and **the market plane
+returns zero rows to everyone while the UI reports them as participating.**
+`tests/migrations.test.ts` failed my bump for exactly this. It is doing its job
+— do not weaken it. `0044` re-pins the gate.
+
+⚠️ **Still open (M8):** that test asserts *some* migration contains the current
+literal. Bump to `.4`, update only an early file, and it passes while a later
+`create or replace` leaves the deployed gate on the old version. The assertion
+should check the LAST migration that defines the function.
+
+### Also fixed, mine
+
+- **C1 — the P&C "cannot un-mark after release" guard was dead.**
+  `/api/market/private` queried `market_contributions.is_released`, a column
+  that does not exist (0033:128). PostgREST returned 42703, the error was
+  discarded, so `alreadyReleased` was **always false** — a desk could clear the
+  flag on a fixture other firms already held, and every mark reported an
+  unqualified "private". Release state lives on the `market_*` row; it now
+  hops contribution → `market_table`/`market_row_id` → `is_released`, with an
+  allowlist so a stored table name never reaches the query builder, and **fails
+  closed** on a lookup error.
+- **H1** — `MarketTermsGate` and `AdminView` still had the cleanup-only `live`
+  ref. Six other components had the fix; these two deadlocked in dev.
+- **H2** — `if (!state) return null` short-circuited before `error` rendered, so
+  any failed consent GET made the gate **silently vanish** from `/admin`. An
+  owner would conclude there is nothing to sign.
+- **H3** — after a version bump the card showed chip "Accepted" with the *new*
+  version beside a red "has not been accepted yet", and hid the button, so the
+  re-consent path the route already supports was unreachable.
+- **H4** — `/api/admin` GET discarded the `desks` and `desk_visibility` errors,
+  so a failed read returned `[]` with 200 and the page told an owner every desk
+  was closed, in the affirmative. A boundary that may be open must never be
+  reported as shut on a read that failed.
+- **M6** — consent first-wins lived in a prior read (two owners could both pass)
+  and the UPDATE had no rowcount check.
+
+**806 tests green. Build clean.** `supabase/apply-pending.sql` regenerated —
+**0044 needs applying with it.**

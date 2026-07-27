@@ -35,7 +35,15 @@ test("the residual de-anonymisation risk is disclosed, not just the ladder", () 
   // tells a firm WHAT releases without telling it what that can cost.
   const all = MARKET_TERMS.flatMap((s) => s.body).join(" ").toLowerCase();
   assert.match(all, /thin route/, "the thin-route de-anonymisation risk must be stated");
-  assert.match(all, /not anonymity|is not anonymity/, "bucketing must not be presented as anonymity");
+  // The PROPERTY — somewhere the text must deny that the mitigations amount to
+  // anonymity — not one spelling of it. This assertion went red when the
+  // sentence was rewritten from "that is not anonymity" to "None of that is
+  // anonymity", which is the stronger claim: the test was pinning wording.
+  assert.ok(
+    /\bnot anonymity\b/.test(all) || /none of (that|this) is anonymity/.test(all),
+    "the text must state plainly that the mitigations are not anonymity; " +
+    "found no such sentence in: " + all.slice(0, 400),
+  );
   assert.match(all, /more aggressive/, "the 3h firm-nego rung must be named as more aggressive than market practice");
 });
 
