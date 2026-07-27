@@ -374,3 +374,38 @@ test("missing Supabase configuration is a 500 that says so, never a degraded rea
   const body = (await res.json()) as { error: string };
   assert.match(body.error, /not configured/);
 });
+
+test("the envelope does not claim the error tail is free of tenant content", () => {
+  /*
+   * The header said "There is no tenant content on this tab at all" and the
+   * envelope said error strings "carry row ids rather than content". Both were
+   * false: `error_tail` returns `worker_runs.errors` verbatim, and
+   * `lib/pipeline/resolve.ts:465` builds those as
+   * `${tenantId}|${factType}|${sKey}: …` — a subject key being a vessel or
+   * counterparty name.
+   *
+   * We do not scrub them (unbounded free text from ~40 call sites, and the tail
+   * is what makes an incident diagnosable) so the CLAIM is what had to change.
+   * This test pins the correction, because the tempting edit is to restore the
+   * cleaner sentence.
+   */
+  const src = routeSrc();
+  assert.ok(
+    !/There is no tenant content on this tab at all/.test(src),
+    "the unqualified 'no tenant content' claim is false while error_tail is verbatim",
+  );
+  assert.ok(
+    !/which carry row ids rather than content/.test(src),
+    "worker error strings are free text, not row ids",
+  );
+  assert.match(src, /error_tail carries worker error strings VERBATIM/,
+    "the exception must be named in the envelope the operator reads");
+  // And the source of the leak must still be true — if resolve.ts stops
+  // interpolating subject keys, this warning can be revisited rather than
+  // left standing as folklore.
+  const resolveSrc = readFileSync(join(ROOT, "lib/pipeline/resolve.ts"), "utf8");
+  assert.match(
+    resolveSrc, /stats\.errors\.push\(`\$\{tenantId\}\|\$\{factType\}\|\$\{sKey\}/,
+    "the cited interpolation must still exist, or the envelope's warning needs rewording",
+  );
+});

@@ -340,7 +340,10 @@ test("the P&C exclusion is joined into the counting paths, and a failure to reso
   // by a desk's own P&C claim, not by our breach. Counting it reports a
   // permanent unfixable breach AND discloses the claim.
   assert.match(src, /\.is\("excluded_at", null\)/);
-  assert.match(src, /denylist\.has\(String\(c\.source_id\)\.toLowerCase\(\)\)/);
+  // The contribution's own source id, still checked directly — the round→
+  // negotiation resolution is an ADDITION to this, not a replacement for it.
+  assert.match(src, /const sourceId = String\(c\.source_id\)\.toLowerCase\(\);/);
+  assert.match(src, /denylist\.has\(sourceId\)/);
   // The rate counts: messages behind privately-flagged evidence leave both the
   // numerator and the denominator.
   assert.match(src, /excludedMessageIds/);
@@ -442,4 +445,39 @@ test("an unauthenticated request is refused 401 — and not 500, which would mea
     body: JSON.stringify({ incident_key: "worker_silent:extract", action: "ack" }),
   }));
   assert.equal(post.status, 401, "POST accepted a mutation without the operator gate");
+});
+
+test("a P&C-flagged NEGOTIATION excludes its rounds from the embargo count", () => {
+  /*
+   * The exclusion was a no-op for the one market table whose embargo rung is
+   * shortest.
+   *
+   * `privateDenylist` holds thread ids and the `linked_refs` keys — including
+   * `negotiation_id`. But for `source_table = "negotiation_rounds"` the
+   * contribution's `source_id` is a ROUND id, and a round id is never in that
+   * set, so `denylist.has(source_id)` was ALWAYS false for negotiations. Every
+   * P&C-flagged negotiation was counted as a live overdue contribution — a
+   * breach we can never fix, because the row is dark by the desk's own claim,
+   * and reporting it discloses that the claim exists.
+   *
+   * `lib/market/release.ts` resolves this by joining rounds to
+   * `negotiations.private`: privacy lives on the negotiation, never on the
+   * round, so a check that stops at the round asks about the wrong row.
+   */
+  const src = routeSrc();
+  const block = src.slice(src.indexOf("const live = new Set<string>()"));
+  assert.match(
+    block, /from\("negotiation_rounds"\)\s*\.select\("id, negotiation_id"\)/,
+    "round ids must be resolved to their negotiation before the denylist is consulted",
+  );
+  assert.match(
+    block, /denylist\.has\(String\(parent\)\.toLowerCase\(\)\)/,
+    "the PARENT negotiation id is the one the denylist can actually match",
+  );
+  // Fail closed, exactly as the release worker's privacyCheckFailed does.
+  assert.match(
+    block, /source_table === "negotiation_rounds" && !parent/,
+    "an unresolvable round must be treated as private, not as live",
+  );
+  assert.match(block, /throw new Error\(`P&C round resolution/, "a failed resolution must abort, not degrade");
 });

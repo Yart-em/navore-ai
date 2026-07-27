@@ -21,10 +21,23 @@ export const maxDuration = 30;
  *
  * Follows `/api/ops/tenants` exactly on the X11.1 boundary: `authenticateOperator`
  * first, `logOpsView` BEFORE the first data query and a refusal if it fails,
- * metadata only. There is no tenant content on this tab at all — it reads
- * `worker_runs`, claim tables and counters — so the redaction rule is satisfied
- * by construction rather than by filtering, and the envelope says so instead of
- * implying a filter that does not exist.
+ * metadata only: it reads `worker_runs`, claim tables and counters, never a
+ * message body, an evidence payload or `audit_log.tool_call`.
+ *
+ * ⚠️ ONE EXCEPTION, STATED RATHER THAN GLOSSED. `error_tail` returns
+ * `worker_runs.errors` VERBATIM, and those strings are unbounded free text
+ * written by some forty call sites. Several interpolate tenant-derived values:
+ * `lib/pipeline/resolve.ts:465` builds `${tenantId}|${factType}|${sKey}: …`,
+ * where the subject key is a vessel or counterparty name. So "no tenant content
+ * at all" was FALSE, and it was false in the envelope the operator is invited
+ * to trust.
+ *
+ * We do not scrub them, and we do not claim to. A best-effort scrubber over
+ * free text written by forty call sites would let us repeat the same promise
+ * with a thinner excuse, and the error tail is the one thing on this tab that
+ * makes an incident diagnosable. The claim is corrected instead — the same
+ * choice `lib/market/terms.ts` makes about the headline-terms line, for the
+ * same reason: a promise a reader relies on must not be aspirational.
  *
  * ── THE STATE THIS SCREEN EXISTS FOR ────────────────────────────────────────
  *
@@ -1024,9 +1037,11 @@ function envelope() {
       "queue is genuinely drained. Several depths are explicitly upper or lower bounds; the bound is stated on the " +
       "row rather than rounded away.",
     redaction:
-      "X11.1: this tab reads worker_runs, claim-table counts and platform counters only. No tenant is named, no " +
-      "message body, evidence payload or audit_log.tool_call is read, and error strings come from worker stats " +
-      "objects, which carry row ids rather than content.",
+      "X11.1: this tab reads worker_runs, claim-table counts and platform counters only. No message body, evidence " +
+      "payload or audit_log.tool_call is read. ONE EXCEPTION: error_tail carries worker error strings VERBATIM, and " +
+      "those are unbounded free text — some interpolate a tenant id, and some a subject key such as a vessel or " +
+      "counterparty name. They are not scrubbed and we do not claim they are clean. Treat the error tail as the one " +
+      "place on this tab where tenant-derived text can appear.",
     partial_reads:
       "ok=false with a populated degraded list means at least one sub-query failed. Any worker or panel it names is " +
       "reporting less than the whole truth — a failed sub-query is never rendered as a healthy worker.",

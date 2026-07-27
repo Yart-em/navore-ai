@@ -346,18 +346,63 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
        * failed — still reads as live in that column alone.
        */
       const live = new Set<string>();
+      const allContribs: { market_row_id: string; source_id: string; source_table: string }[] = [];
       for (const chunk of chunksOf(pending.map((r) => r.id), IN_CHUNK)) {
         const { data: contribs, error: cErr } = await db
           .from("market_contributions")
-          .select("market_row_id, source_id")
+          .select("market_row_id, source_id, source_table")
           .eq("market_table", table)
           .is("excluded_at", null)
           .in("market_row_id", chunk);
         if (cErr) throw new Error(`market_contributions ${table}: ${cErr.message}`);
-        for (const c of (contribs ?? []) as { market_row_id: string; source_id: string }[]) {
-          if (denylist.has(String(c.source_id).toLowerCase())) continue;
-          live.add(c.market_row_id);
+        allContribs.push(...((contribs ?? []) as typeof allContribs));
+      }
+
+      /*
+       * ROUND ids resolved to their NEGOTIATION before the denylist is asked.
+       *
+       * `privateDenylist` holds thread ids and the `linked_refs` keys —
+       * `negotiation_id` among them — but for `source_table =
+       * "negotiation_rounds"` the contribution's `source_id` is a ROUND id.
+       * A round id is never in the denylist, so `denylist.has(source_id)` was
+       * ALWAYS false for negotiations: the exclusion was a no-op for the one
+       * market table whose embargo rung is shortest, and every P&C-flagged
+       * negotiation was counted as a live overdue contribution.
+       *
+       * That is the disclosure this block exists to prevent. The count is a
+       * breach we can never fix — the row is dark because a desk claimed P&C —
+       * and reporting it says a claim exists.
+       *
+       * `lib/market/release.ts:827-835` already resolves this the same way, by
+       * joining rounds to `negotiations.private`. Privacy lives on the
+       * negotiation, never on the round, so any check that stops at the round
+       * is answering a question about the wrong row.
+       */
+      const roundIds = [...new Set(
+        allContribs.filter((c) => c.source_table === "negotiation_rounds").map((c) => c.source_id),
+      )];
+      const roundToNegotiation = new Map<string, string>();
+      for (const chunk of chunksOf(roundIds, IN_CHUNK)) {
+        const { data, error: rErr } = await db
+          .from("negotiation_rounds").select("id, negotiation_id").in("id", chunk);
+        // Fail CLOSED, as the release worker does: if we cannot resolve the
+        // parent we cannot prove the negotiation is not flagged, and a count
+        // that might disclose a claim is not worth reporting.
+        if (rErr) throw new Error(`P&C round resolution: ${rErr.message}`);
+        for (const r of (data ?? []) as { id: string; negotiation_id: string | null }[]) {
+          if (r.negotiation_id) roundToNegotiation.set(r.id, r.negotiation_id);
         }
+      }
+
+      for (const c of allContribs) {
+        const sourceId = String(c.source_id).toLowerCase();
+        const parent = roundToNegotiation.get(c.source_id);
+        if (denylist.has(sourceId)) continue;
+        if (parent && denylist.has(String(parent).toLowerCase())) continue;
+        // An unresolvable round is treated as private, for the same reason the
+        // release worker's `privacyCheckFailed` marks every source private.
+        if (c.source_table === "negotiation_rounds" && !parent) continue;
+        live.add(c.market_row_id);
       }
       for (const r of pending) {
         // A row with no live contribution is dark by a desk's own claim, or is
