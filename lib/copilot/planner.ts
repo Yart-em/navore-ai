@@ -117,6 +117,11 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
       system,
       user,
       jsonSchema: RETRIEVAL_PLAN_JSON_SCHEMA,
+      // 90s, not the 25s default: the 404 ladder's temperature-drop round trip
+      // spends from the same deadline, and a structured plan over the full
+      // catalog + window needs the rest. Far under the route's 300s ceiling
+      // with room for capabilities and the reply (production timeout proof).
+      timeoutMs: 90_000,
       trace: { feature: "copilot-plan", tenantId: input.tenantId },
     });
     const parsed = RetrievalPlan.safeParse(raw.data);
