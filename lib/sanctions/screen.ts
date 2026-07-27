@@ -35,6 +35,8 @@ interface DueEntity {
   id: string | number;
   name: string;
   imo?: number | null;
+  /** present for tenant-scoped tables (contacts/companies); null for vessels */
+  tenantId?: string | null;
 }
 
 export interface SanctionsStats {
@@ -63,11 +65,11 @@ async function dueEntities(db: ReturnType<typeof supabaseAdmin>, table: DueEntit
   }
   const { data } = await db
     .from(table)
-    .select("id, name")
+    .select("id, name, tenant_id")
     .or(`sanctions_checked_at.is.null,sanctions_checked_at.lt.${staleBefore}`)
     .order("sanctions_checked_at", { ascending: true, nullsFirst: true })
     .limit(limit);
-  return (data ?? []).map((r) => ({ table, id: r.id as string, name: (r.name as string) ?? "" }));
+  return (data ?? []).map((r) => ({ table, id: r.id as string, name: (r.name as string) ?? "", tenantId: (r.tenant_id as string) ?? null }));
 }
 
 export async function runSanctionsBatch(limit = BATCH): Promise<SanctionsStats> {
@@ -109,7 +111,7 @@ export async function runSanctionsBatch(limit = BATCH): Promise<SanctionsStats> 
     }
     if (status === "review") {
       // the human lane: park as unknown with a review note in the audit log
-      await appendAuditLog(db, "sanctions:review", { table: e.table, id: e.id, name: e.name, best: outcome.best?.caption, score: outcome.best?.score });
+      await appendAuditLog(db, "sanctions:review", { table: e.table, id: e.id, name: e.name, best: outcome.best?.caption, score: outcome.best?.score }, e.tenantId ?? undefined);
       stats.review++;
     } else {
       stats[status === "flagged" ? "flagged" : "clear"]++;

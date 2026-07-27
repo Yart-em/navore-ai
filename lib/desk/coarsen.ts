@@ -196,6 +196,13 @@ const FORBIDDEN_KEYS = new Set([
   "tenant_id",
 ]);
 
+/** Keys arrive in every convention the codebase writes — snake_case from the
+ *  DB, camelCase from API payloads. Normalise before comparing, or
+ *  `{tenantId: …}` sails through a guard named for `{tenant_id: …}` (owner
+ *  review probe: all three camelCase forms passed uncaught). */
+const normKey = (k: string): string => k.toLowerCase().replace(/[-_]/g, "");
+const FORBIDDEN_NORMED = new Set([...FORBIDDEN_KEYS].map(normKey));
+
 /**
  * The boundary assertion: throws when an identity field survives into an
  * outbound payload, at any depth. Retrieval wraps anything sibling-derived in
@@ -209,7 +216,7 @@ export function assertNoIdentityFields(payload: unknown, path = "payload"): void
     return;
   }
   for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
-    if (FORBIDDEN_KEYS.has(k.toLowerCase())) {
+    if (FORBIDDEN_NORMED.has(normKey(k))) {
       throw new Error(
         `desk-visibility boundary violation: "${path}.${k}" carries identity. ` +
           `Sibling rows must be coarsened at retrieval, never quoted raw.`,

@@ -21,8 +21,16 @@ export async function appendAuditLog(
   db: SupabaseClient,
   actor: string,
   toolCall: Record<string, unknown>,
+  tenantId?: string,
 ): Promise<void> {
-  const { error } = await db.from("audit_log").insert({ actor, tool_call: toolCall });
+  // tenant_id column: RLS on this table scopes by it, and ~40 call sites wrote
+  // tenant-NULL entries — an unscopeable ledger (round-17 flag). The tenant is
+  // taken from the explicit argument, else promoted from the payload (most
+  // tenant-scoped writers already carry it there — zero-churn promotion).
+  // NULL remains correct for genuinely cross-tenant worker runs.
+  const tenant_id =
+    tenantId ?? (typeof toolCall.tenant_id === "string" ? toolCall.tenant_id : null);
+  const { error } = await db.from("audit_log").insert({ actor, tool_call: toolCall, tenant_id });
   // A silent audit failure is worse than a noisy worker: the run it was meant
   // to record happened either way, and only the record of it is missing.
   if (error) throw new Error(`audit append failed for ${actor}: ${error.message}`);

@@ -236,3 +236,16 @@ test("a non-finite min_rows does not REMOVE the hard floor", () => {
   // And a finite configured floor above the clamp is still honoured.
   assert.equal(coarsenSiblingRows([row(33), row(40)], { now: NOW, minRows: 5 }), null);
 });
+
+test("the boundary assertion catches identity keys in EVERY casing convention", () => {
+  for (const p of [
+    { tenantId: "x" }, { tenant_id: "x" }, { "tenant-id": "x" },
+    { deskId: "y" }, { desk_id: "y" },
+    { vesselName: "z" }, { vessel_name: "z" },
+    { nested: { deeper: [{ deskId: "w" }] } },
+  ]) {
+    assert.throws(() => assertNoIdentityFields(p), /boundary violation/, JSON.stringify(p));
+  }
+  // legitimate keys pass
+  assert.doesNotThrow(() => assertNoIdentityFields({ market_cell_id: 5, band_low: 30, n_rows: 2 }));
+});
