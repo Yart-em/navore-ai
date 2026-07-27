@@ -64,6 +64,8 @@ import { isHolidayDate } from "../../lib/engine/laytime/holidays";
 import { localizeSofEvents, reconcileReads } from "../../lib/pipeline/sof";
 import { runMatchingFunnel } from "../../lib/engine/matching/funnel";
 import { runCargoFunnel } from "../../lib/engine/matching/cargo-funnel";
+import { planRetrieval } from "../../lib/copilot/planner";
+import { catalogText } from "../../lib/copilot/registry";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -357,9 +359,47 @@ export const liveExtractionAdapter: Adapter = async (c: GoldenCase): Promise<Ada
   };
 };
 
+// ─────────────────────────── copilot_plans (X12.7) ───────────────────────────
+
+/**
+ * The plan-SELECTION adapter: the case is an ask, the scored output is the
+ * plan's ask type + capability set + whether it asked instead of fetching.
+ * The catalog text comes from the SHIPPED registry, never from the case — a
+ * case cannot smuggle in a capability, and a registry addition shows up here
+ * the day it lands (the FLOORS ratchet then forces the set to grow with it).
+ * The negative cases are the point of the set: a recall ask must fetch
+ * NOTHING, and an ambiguous ask must ask exactly one question.
+ */
+export const copilotPlansAdapter: Adapter = async (c: GoldenCase): Promise<AdapterOutput> => {
+  const p = JSON.parse(c.input_text) as {
+    message: string;
+    window_summary?: string;
+    prior_outcomes_summary?: string;
+  };
+  const { plan, modelId } = await planRetrieval({
+    message: p.message,
+    windowSummary: p.window_summary ?? "(no thread content — a fresh thread on a new desk)",
+    catalogText: catalogText(),
+    priorOutcomesSummary: p.prior_outcomes_summary ?? "(none)",
+  });
+  return {
+    output: {
+      ask_type: plan.ask_type,
+      capabilities: [...new Set(plan.calls.map((x) => x.capability))].sort(),
+      clarify: plan.clarify != null,
+    },
+    json_valid: true,
+    model_id: modelId,
+  };
+};
+
 /** Live adapters, by task. Absent = that task has no live path yet. */
 export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
   extraction_bulk: liveExtractionAdapter,
+  // X12.7: plan-SELECTION by the copilot model — the drift canary for the
+  // K3 slug (D1), and the only honest way to score it: the system under test
+  // IS the model's planning, so no deterministic adapter can stand in.
+  copilot_plans: copilotPlansAdapter,
 };
 
 /* ────────────────── signals & timing v2 (SOW X4 / X9) ────────────────── */
@@ -753,3 +793,4 @@ export const cargoFunnelAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
     model_id: "cargo-funnel-reference",
   };
 };
+

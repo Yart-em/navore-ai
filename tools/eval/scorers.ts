@@ -614,6 +614,7 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   sof_reconcile: exactOutputScorer("sof_reconcile"),
   funnel_v2: exactOutputScorer("funnel_v2"),
   cargo_funnel: exactOutputScorer("cargo_funnel"),
+  copilot_plans: exactOutputScorer("copilot_plans"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

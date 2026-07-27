@@ -19,7 +19,7 @@ import { SCORERS } from "./scorers";
 import {
   LIVE_ADAPTERS,
   anonymizerAdapter, corroborationAdapter, factMergeAdapter, replayAdapter,
-  cargoFunnelAdapter, funnelAdapter, laytimeTzAdapter, marketEmbargoAdapter, resolutionAdapter, sofReconcileAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter,
+  cargoFunnelAdapter, funnelAdapter, laytimeTzAdapter, marketEmbargoAdapter, resolutionAdapter, sofReconcileAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter, copilotPlansAdapter,
 } from "./adapters";
 import { persistRun } from "./store";
 import { mcnemar } from "./metrics";

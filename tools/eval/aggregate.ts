@@ -243,6 +243,10 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   sof_reconcile: { min_accuracy: 1 },
   funnel_v2: { min_accuracy: 1 },
   cargo_funnel: { min_accuracy: 1 },
+  // X12.7: plan-SELECTION by a live model — the floor sits at the SOW's
+  // power rule (~32/stream detects a 15% drop), not at 1: model variance is
+  // real, and a 100% floor would flake green↔red on the same code.
+  copilot_plans: { min_accuracy: 0.85 },
 };
 
 export interface GateOptions {

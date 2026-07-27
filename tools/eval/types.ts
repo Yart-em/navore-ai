@@ -34,6 +34,7 @@ export const TASKS = [
   "sof_reconcile",
   "funnel_v2",
   "cargo_funnel",
+  "copilot_plans",
 ] as const;
 export type Task = (typeof TASKS)[number];
 
