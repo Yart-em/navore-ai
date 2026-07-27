@@ -441,3 +441,54 @@ test("an unconditional envelope paragraph is a notice, not a caveat", () => {
   assert.match(strip(html), /How to read this view/, "it belongs in the notices region");
   assert.match(strip(html), /the last 24 hours/, "envelope prose must not fall into the grey meta line");
 });
+
+test("the banner formatter is plain(), and plain() has its own bounds", () => {
+  /*
+   * `fmt` could use `String(v)` instead of `plain(v)` and stay green: the array
+   * test written for this checks for the JSON SIGNATURE (`["`, escaped quotes)
+   * and `String(["a","b"])` is `"a,b"` — no signature, still wrong. On an
+   * OBJECT it is `[object Object]`, in the caveat banner, for `degraded` — the
+   * single most important field on the pipeline tab.
+   *
+   * And `plain`'s own depth bound was removable while `Value`'s was held, so a
+   * cyclic or deeply-nested caveat value recursed until the render died. These
+   * are different code paths; testing one proves nothing about the other.
+   */
+  const objectValued = render("pipeline", {
+    view: "pipeline",
+    degraded: { release: "queue depth: connection reset", eval_canary: "relation does not exist" },
+  });
+  assert.ok(!/\[object Object\]/.test(objectValued), `fmt must go through plain(): ${objectValued.slice(0, 200)}`);
+  assert.match(objectValued, /connection reset/, "and the failure text must survive it");
+
+  // plain()'s depth bound, exercised through a CAVEAT key so it is `fmt` doing
+  // the work rather than `Value`.
+  const deep = (n: number): unknown => (n === 0 ? "bottom" : { level: n, next: deep(n - 1) });
+  const deepOut = render("pipeline", { view: "pipeline", degraded: deep(12) });
+  assert.ok(!/bottom/.test(deepOut), "plain() must bound its own recursion, not rely on Value's");
+
+  // A cycle must not take the render down.
+  const cyclic: Record<string, unknown> = { note: "loop" };
+  cyclic.self = cyclic;
+  assert.doesNotThrow(() => render("pipeline", { view: "pipeline", degraded: cyclic }));
+
+  // And plain()'s caps, which were also removable.
+  const many = render("pipeline", {
+    view: "pipeline", degraded: Array.from({ length: 40 }, (_, i) => `err${i}`),
+  });
+  /*
+   * The COUNT of what rendered, not just the presence of the marker. The cap
+   * and the message were two independent numbers, so raising the cap alone
+   * left "+32 more" claiming items had been dropped that were in fact all
+   * rendered — a truncation notice that does not match the truncation, which
+   * is a false statement about how much the reader is missing.
+   */
+  assert.match(many, /\+32 more/, "plain() must cap a long array and say how much it dropped");
+  const rendered = (many.match(/err\d+/g) ?? []).length;
+  assert.equal(rendered, 8, `the cap and the "+N more" figure must agree — ${rendered} items rendered`);
+  const wide = render("pipeline", {
+    view: "pipeline",
+    degraded: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, i])),
+  });
+  assert.match(wide, /\+18 more/, "and cap a wide object the same way");
+});

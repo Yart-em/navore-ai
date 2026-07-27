@@ -15,6 +15,7 @@ import {
   mapLimit,
   fetchAllComplete,
   fetchUpTo,
+  logOpsView,
 } from "../lib/ops/auth";
 
 /**
@@ -937,5 +938,50 @@ test("the runaway row ceiling refuses rather than walking forever", async () => 
      */
     /exceeded 200000 rows/,
     "the ROW ceiling must be what refuses here — not the request bound behind it",
+  );
+});
+
+test("logOpsView REFUSES on a failed append — an unlogged operator read is not served", async () => {
+  /*
+   * Every route greps `if (!logged.ok) return …`, and nothing checked what
+   * `logOpsView` RETURNS. So `catch { return { ok: true } }` was green, as was
+   * dropping the `await` — and then every cross-tenant operator read is served
+   * unlogged during an `audit_log` outage, which is precisely the failure the
+   * 30-line docstring above the function says it exists to prevent.
+   */
+  const failing = { from: () => ({ insert: () => Promise.resolve({ error: { message: "connection reset" } }) }) };
+  const bad = await logOpsView(failing as never, "op_1", { view: "tenants", tenantFilter: null });
+  assert.equal(bad.ok, false, "a failed append must be reported, not swallowed");
+  assert.equal(bad.status, 503, "and it must read as an outage, not as a bad request");
+
+  /*
+   * And a client that THROWS rather than resolving an error — a network fault
+   * rather than a Postgres one. This is a separate code path (the catch, not
+   * the `if (error)`), and `catch { return { ok: true } }` was green until a
+   * test exercised it.
+   */
+  const throwing = { from: () => ({ insert: () => { throw new Error("socket hang up"); } }) };
+  const thrown = await logOpsView(throwing as never, "op_1", { view: "flows", tenantFilter: null });
+  assert.equal(thrown.ok, false, "a thrown append must refuse just as a returned error does");
+  assert.equal(thrown.status, 503);
+
+  // The happy path, and the payload its two readers need.
+  const rows: Record<string, unknown>[] = [];
+  const recording = { from: () => ({ insert: (r: Record<string, unknown>) => { rows.push(r); return Promise.resolve({ error: null }); } }) };
+  const ok = await logOpsView(recording as never, "op_9", { view: "activity", tenantFilter: "t_9", params: { limit: 10 } });
+  assert.equal(ok.ok, true);
+  assert.equal(rows.length, 1, "the append must actually be awaited, not fired and forgotten");
+  const [entry] = rows as { actor: string; tool_call: Record<string, unknown> }[];
+  assert.equal(entry.actor, OPS_VIEW_ACTION, "the Activity tab filters by this action prefix");
+  assert.equal(entry.tool_call.actor, "op_9", "redactAuditRow reads the human from tool_call.actor");
+  assert.equal(entry.tool_call.tenant_id, "t_9", "a scoped read must land in that desk's filtered timeline");
+  assert.deepEqual(entry.tool_call.params, { limit: 10 }, "the params are what make two reads distinguishable");
+
+  // A platform-wide sweep belongs to no tenant and must not claim one.
+  rows.length = 0;
+  await logOpsView(recording as never, "op_9", { view: "tenants", tenantFilter: null });
+  assert.ok(
+    !("tenant_id" in (rows[0] as { tool_call: Record<string, unknown> }).tool_call),
+    "an unscoped sweep must not be attributed to a tenant",
   );
 });

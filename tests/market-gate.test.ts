@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { marketAccess } from "../lib/market/participation";
 import { MARKET_TERMS_VERSION } from "../lib/market/terms";
 
@@ -17,9 +18,24 @@ import { MARKET_TERMS_VERSION } from "../lib/market/terms";
  * It takes its client as an argument, so a stub is all this needs.
  */
 
-/** Minimal PostgREST-shaped stub: only the two calls `marketAccess` makes. */
+/**
+ * A stub FAITHFUL to postgrest-js on the one point that matters here.
+ *
+ * The first version returned `count` whatever `select()` was given, and that
+ * blindness hid a platform-wide outage: dropping `{ count: "exact" }` was green,
+ * and in production `count` is parsed out of `Content-Range` ONLY when the
+ * `Prefer: count=…` header is set — i.e. only when `select()` was passed a
+ * count option (`PostgrestBuilder.ts`). Without it `count` is null for every
+ * tenant, `inbox_connected` is false for everyone, and EVERY firm loses
+ * market-plane access while the gate looks like it is working.
+ *
+ * So this returns a count only when asked for one, and records the columns it
+ * was asked for.
+ */
 function stubDb(opts: {
   inboxes?: number;
+  /** A null count with NO error — the header was absent or unparseable. */
+  nullCount?: boolean;
   inboxError?: string;
   /** A count returned ALONGSIDE an error — PostgREST can do this. */
   inboxCountDespiteError?: number;
@@ -27,14 +43,19 @@ function stubDb(opts: {
   version?: string | null;
   tenantError?: string;
 }) {
-  const seen: { table: string; filters: Record<string, unknown> }[] = [];
+  const seen: { table: string; filters: Record<string, unknown>; cols?: string; count?: string }[] = [];
   return {
     seen,
     from(table: string) {
       const filters: Record<string, unknown> = {};
-      seen.push({ table, filters });
+      const rec: { table: string; filters: Record<string, unknown>; cols?: string; count?: string } = { table, filters };
+      seen.push(rec);
       const chain = {
-        select: () => chain,
+        select: (cols?: string, o?: { count?: string; head?: boolean }) => {
+          rec.cols = cols;
+          rec.count = o?.count;
+          return chain;
+        },
         eq: (k: string, v: unknown) => { filters[k] = v; return chain; },
         maybeSingle: () => Promise.resolve(
           opts.tenantError
@@ -50,7 +71,9 @@ function stubDb(opts: {
         then: (res: (v: unknown) => unknown) => res(
           opts.inboxError
             ? { count: opts.inboxCountDespiteError ?? null, error: { message: opts.inboxError } }
-            : { count: opts.inboxes ?? 0, error: null },
+            // ⚠️ postgrest-js parses `count` from Content-Range ONLY when a
+            // count option was requested. No option, no count — null.
+            : { count: opts.nullCount ? null : rec.count ? (opts.inboxes ?? 0) : null, error: null },
         ),
       };
       return chain;
@@ -145,4 +168,49 @@ test("zero inboxes is zero, not 'some'", async () => {
   // `(inboxes ?? 0) >= 0` was green, and it makes every firm connected.
   assert.equal((await marketAccess(stubDb({ inboxes: 0, ...ACCEPTED }), "t1")).inbox_connected, false);
   assert.equal((await marketAccess(stubDb({ inboxes: 1, ...ACCEPTED }), "t1")).inbox_connected, true);
+});
+
+test("the inbox count is REQUESTED, exactly, or there is no count at all", () => {
+  /*
+   * postgrest-js only parses `count` out of Content-Range when a count option
+   * was passed to `select()`. Dropping `{ count: "exact" }` therefore makes
+   * `count` null for every tenant → `inbox_connected` false for everyone → a
+   * PLATFORM-WIDE market-plane lockout, with the gate's own logic untouched and
+   * every unit assertion still green.
+   *
+   * `"planned"` is a planner ESTIMATE, wrong in both directions on a table that
+   * has not been analyzed recently. A confidentiality gate may not be decided
+   * by a guess.
+   */
+  const src = readFileSync(new URL("../lib/market/participation.ts", import.meta.url), "utf8");
+  const call = src.slice(src.indexOf('from("channel_accounts")'), src.indexOf('from("tenants")'));
+  assert.match(call, /count:\s*"exact"/, "an exact count, or inbox_connected is null for every tenant");
+  assert.match(call, /head:\s*true/, "head:true — the rows are never used, only the count");
+});
+
+test("the stub itself is faithful: no count option means no count", async () => {
+  /*
+   * Guarding the guard. If this stub ever goes back to returning a count
+   * unconditionally, the test above is the only thing standing between a
+   * dropped count option and a platform-wide lockout — and a stub that lies is
+   * how the first version of this file missed it.
+   */
+  const db = stubDb({ inboxes: 5, ...ACCEPTED });
+  await marketAccess(db, "t1");
+  const rec = (db as unknown as { seen: { table: string; count?: string }[] })
+    .seen.find((x) => x.table === "channel_accounts");
+  assert.equal(rec?.count, "exact", "the stub must record what select() was actually asked for");
+});
+
+test("a null count is NOT 'at least one inbox'", () => {
+  /*
+   * `(inboxes ?? 0)` → `(inboxes ?? 1)` was green. A null count with no error
+   * is a real shape — the Content-Range header absent or unparseable — and
+   * defaulting it to 1 opens the give-to-get gate for a firm contributing
+   * nothing, on the strength of a number we did not receive.
+   */
+  return marketAccess(stubDb({ nullCount: true, ...ACCEPTED }), "t1").then((a) => {
+    assert.equal(a.inbox_connected, false, "an absent count is not evidence of an inbox");
+    assert.equal(a.allowed, false);
+  });
 });

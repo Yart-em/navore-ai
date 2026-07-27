@@ -477,19 +477,33 @@ export function OpsPayload({ tab, data }: { tab: TabKey; data: Record<string, un
  * escaped-quote JSON arrays into the banner carrying the most important
  * failures on the screen.
  */
+/** How much of a list or an object a single line shows before it says so. */
+const LIST_CAP = 8;
+const KEY_CAP = 12;
+
 export function plain(v: unknown, depth = 0): string {
   if (v == null) return "—";
   if (typeof v !== "string" && typeof v !== "object") return String(v);
   if (typeof v === "string") return v;
   if (depth >= 3) return Array.isArray(v) ? `(${v.length} items)` : `(${Object.keys(v).length} keys)`;
+  /*
+   * The cap and the "+N more" message are derived from ONE number each.
+   *
+   * They used to be two independent literals — `slice(0, 8)` and
+   * `length > 8` — so raising the cap alone left the marker claiming items had
+   * been dropped that were in fact rendered. A truncation notice that does not
+   * match the truncation is worse than none: it is a false statement about how
+   * much the reader is missing.
+   */
   if (Array.isArray(v)) {
     if (v.length === 0) return "none";
-    const shown = v.slice(0, 8).map((x) => plain(x, depth + 1)).join("; ");
-    return v.length > 8 ? `${shown}; +${v.length - 8} more` : shown;
+    const shownItems = v.slice(0, LIST_CAP);
+    const text = shownItems.map((x) => plain(x, depth + 1)).join("; ");
+    return v.length > shownItems.length ? `${text}; +${v.length - shownItems.length} more` : text;
   }
   const all = Object.entries(v as Record<string, unknown>);
   if (all.length === 0) return "none";
-  const entries = all.slice(0, 12);
+  const entries = all.slice(0, KEY_CAP);
   const text = entries.map(([k, val]) => `${k}: ${plain(val, depth + 1)}`).join(" · ");
   return all.length > entries.length ? `${text} · +${all.length - entries.length} more` : text;
 }

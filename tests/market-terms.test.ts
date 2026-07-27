@@ -88,3 +88,53 @@ test("the version is bumped whenever the text is, and the summary is not empty",
   assert.ok(MARKET_TERMS_SUMMARY.trim().length > 40, "the one-line summary carries the gate");
   assert.ok(MARKET_TERMS.length >= 5, "sections were dropped — check what left the agreement");
 });
+
+/**
+ * A content fingerprint over the agreement text, pinned to its version.
+ *
+ * Every one of these survived a full suite run: rolling MARKET_TERMS_VERSION
+ * back from .4 to .3; changing the negotiation embargo from "3 hours" to
+ * "30 minutes"; rewriting "What it cannot remove: a party name written with no
+ * marker" into "Every party name is removed."; turning give-to-get into "open
+ * to all participants"; and softening "No desk can ever tell which other desk a
+ * record came from" to "usually".
+ *
+ * A version rollback re-opens the gate to firms that only ever accepted the
+ * older document. A silent text edit means the consent record on file points at
+ * words nobody was shown. The file's own docstring says "bump on any
+ * substantive change" — and nothing enforced it, so the instruction was a
+ * request rather than a rule.
+ *
+ * To change the text: edit it, bump MARKET_TERMS_VERSION, write the migration
+ * that re-pins market_participation_ok(), then update the hash below. Three
+ * deliberate steps, which is the point — a customer has to re-accept.
+ */
+const TERMS_FINGERPRINT: Record<string, string> = {
+  "market-terms-2026-07-27.4": "83b7b3f4",
+};
+
+function djb2(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = (((h << 5) + h) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(16).padStart(8, "0");
+}
+
+test("the agreement text cannot change without a version bump", () => {
+  const text = MARKET_TERMS_SUMMARY + "\u0000" +
+    MARKET_TERMS.map((s) => `${s.heading}\u0001${s.body.join("\u0002")}`).join("\u0003");
+  const actual = djb2(text);
+  const expected = TERMS_FINGERPRINT[MARKET_TERMS_VERSION];
+
+  assert.ok(
+    expected !== undefined,
+    `MARKET_TERMS_VERSION is "${MARKET_TERMS_VERSION}", which has no fingerprint recorded. If you bumped the ` +
+    `version, add "${MARKET_TERMS_VERSION}": "${actual}" to TERMS_FINGERPRINT — and make sure the migration ` +
+    `re-pinning market_participation_ok() went with it, or the market plane returns zero rows to every tenant.`,
+  );
+  assert.equal(
+    actual, expected,
+    `The agreement text changed but MARKET_TERMS_VERSION is still "${MARKET_TERMS_VERSION}". Consent is to a ` +
+    `SPECIFIC document: leaving the version alone means every stored acceptance now points at words the signer ` +
+    `never saw. Bump the version, add the migration, and record the new fingerprint (${actual}).`,
+  );
+});
