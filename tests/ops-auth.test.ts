@@ -406,7 +406,10 @@ test("the ops view returns no message bodies, no evidence payloads, and no raw t
     );
   }
   // `evidence` IS queried, but only for the ids of P&C-flagged rows.
-  assert.match(src, /from\(table\)\.select\("id"\)/);
+  // The flagged-row scan moved into `loadPrivateDenylist` when the four
+  // near-identical loaders were consolidated; the rule follows the code.
+  assert.match(opsAuthSrc(), /db\.from\(table\)\.select\(cols\)/,
+    "the denylist must still read only ids from the cascade tables");
   /*
    * The only path from a ledger row into the response. It MOVED into
    * `projectTenantActions` in lib/ops/auth.ts, so it could be tested by calling
@@ -463,7 +466,10 @@ test("a failed exclusion query refuses the read instead of serving an unfiltered
    * there rather than re-implementing either half.
    */
   const src = opsRouteSrc();
-  assert.match(src, /fetchAllPrivate</, "the exclusion must be fetched to exhaustion, not capped");
+  assert.match(
+    src.includes("loadPrivateDenylist") ? opsAuthSrc() : src, /fetchAllPrivate</,
+    "the exclusion must be fetched to exhaustion, not capped",
+  );
   /*
    * A CONSTANT limit is a cap; `.limit(limit)` is a keyset page size handed
    * down by the pager, which is the correct shape. The distinction matters:

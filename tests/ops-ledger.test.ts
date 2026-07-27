@@ -225,8 +225,9 @@ test("no guard anywhere is short-circuited by a literal", () => {
     for (const f of walk(join(ROOT, r))) {
       const code = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
       /*
-       * Widened after `0 &&` and `length === -1` walked straight past the first
-       * version. This is a TRIPWIRE, not a guarantee — it can only ever catch
+       * Widened three times, each after a round walked straight past it:
+       * `0 &&`, then `length === -1`, then `!true &&` and `false as boolean`.
+       * That history is the argument for the sentence below, not against it. This is a TRIPWIRE, not a guarantee — it can only ever catch
        * the spellings it enumerates, and the durable answer is the behavioural
        * tests above that call the projections and the denylist loader. It is
        * kept because the one spelling it started with was the one actually used
@@ -245,7 +246,7 @@ test("no guard anywhere is short-circuited by a literal", () => {
        * one spelling it started with is the one actually used against this
        * codebase, twice.
        */
-      const m = /(false\s*&&|&&\s*false\b|!1\s*&&|\|\|\s*true\b|if\s*\(\s*(?:false|0)\s*\)|(?<![>=<!+\-*/%\w.$]\s{0,4})0\s*&&)/.exec(code);
+      const m = /(false(\s+as\s+\w+)?\)?\s*&&|&&\s*\(?false\b|!true\)?\s*&&|&&\s*!true\b|!1\s*&&|\|\|\s*\(?true\b|if\s*\(\s*\(?(?:false|0|!true)(\s+as\s+\w+)?\)?\s*\)|(?<![>=<!+\-*/%\w.$]\s{0,4})0\s*&&)/.exec(code);
       if (m) offenders.push(`${f.slice(ROOT.length + 1)}: ${m[0].trim()}`);
     }
   }
