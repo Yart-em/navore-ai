@@ -15,8 +15,11 @@
 import { traceLlmGeneration } from "@/lib/telemetry";
 
 export const MODELS = {
-  injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "google/gemini-2.5-flash-lite",
-  triage: process.env.MODEL_TRIAGE ?? "google/gemini-2.5-flash-lite",
+  // X15 (2026-07-28): the sub-backbone fleet consolidates on deepseek-v4-flash
+  // ($0.14/$0.28, 1M ctx, structured outputs) — full strict-schema decode, so
+  // the parse-failure threat class on the security lane is eliminated, not managed.
+  injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "deepseek/deepseek-v4-flash",
+  triage: process.env.MODEL_TRIAGE ?? "deepseek/deepseek-v4-flash",
   /*
    * v3.2 over v3.1 for HEADROOM, not for cleverness. Read per endpoint:
    *
@@ -37,7 +40,7 @@ export const MODELS = {
    * MODEL_EXTRACTION_BULK moves it back to v3.1 without a deploy if the
    * endpoint is withdrawn or its behaviour shifts.
    */
-  extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-v3.2-exp",
+  extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-v4-flash",
   /*
    * VERIFY EVERY ID AGAINST THE LIVE MODEL LIST BEFORE CHANGING IT.
    *
@@ -483,3 +486,21 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     throw e;
   }
 }
+
+/**
+ * X15: the extraction/security fleet's provider allowlist. 4 of v4-flash's
+ * ~21 endpoints lack structured outputs (incl. first-party), so naked routing
+ * can land a schema call on an endpoint that cannot serve it — the allowlist
+ * pins schema-capable big-cap upstreams, and a wrong pin fails LOUDLY (the
+ * pinned-404 rule), never silently reroutes. Env override moves it without a
+ * deploy: comma-separated OpenRouter provider slugs.
+ */
+export const EXTRACTION_PROVIDER_ORDER: string[] = (process.env.EXTRACTION_PROVIDER_ORDER ?? "fireworks,alibaba")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+export const EXTRACTION_PROVIDER: Record<string, unknown> = {
+  order: EXTRACTION_PROVIDER_ORDER,
+  allow_fallbacks: false,
+};

@@ -53,7 +53,7 @@ export const REPLY_TIMEOUT_MS = 280_000;
  * time, and defaulting to this repo's known-good backbone degrades to a working
  * answer instead of a broken one. Set MODEL_COPILOT once the slug is confirmed.
  */
-export const COPILOT_MODEL = process.env.MODEL_COPILOT ?? MODELS.backbone;
+export const COPILOT_MODEL = process.env.MODEL_COPILOT ?? "z-ai/glm-5.2";
 
 const ReplyResult = z.object({
   reply: z.string(),

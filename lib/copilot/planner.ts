@@ -16,8 +16,10 @@ import { P_PLAN, COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
  * against the registry's own zod schema at execute time.
  */
 
-/** Model decision (Artem, X12): Kimi K3, already the backbone default. */
-export const COPILOT_MODEL = process.env.MODEL_COPILOT ?? MODELS.backbone;
+/** Model decision (Artem, X12/X15): the PLANNER is Kimi K3, protected — the
+ *  hardest job in the system and the live-canary baseline. MODEL_PLANNER
+ *  overrides; MODEL_COPILOT is composer-only now (reply.ts's GLM 5.2). */
+export const PLANNER_MODEL = process.env.MODEL_PLANNER ?? MODELS.backbone;
 
 /** D1 provider pinning: the plan must come from the same upstream every
  *  time — a silent reroute between identical asks is a drift the canary
@@ -112,7 +114,7 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
 
   try {
     const raw = await chatJson<unknown>({
-      model: COPILOT_MODEL,
+      model: PLANNER_MODEL,
       provider: COPILOT_PROVIDER,
       system,
       user,

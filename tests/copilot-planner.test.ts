@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RetrievalPlan, COPILOT_PROVIDER, COPILOT_MODEL } from "../lib/copilot/planner";
+import { RetrievalPlan, COPILOT_PROVIDER, PLANNER_MODEL } from "../lib/copilot/planner";
 import { ASK_TYPES, PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS } from "../lib/copilot/plans";
 import { P_CORE, P_PLAN, P_COMPOSE, COPILOT_PROMPTS_VERSION } from "../lib/copilot/prompts";
 
@@ -65,10 +65,10 @@ test("memory-only templates fetch NOTHING by construction", () => {
   assert.deepEqual(PLAN_TEMPLATES.capability_question.capabilities, []);
 });
 
-test("the D1 pin: provider order + no fallbacks; the copilot model resolves to the K3 slug by default", () => {
+test("the D1 pin: provider order + no fallbacks; the PLANNER model is K3 by default (X15: protected)", () => {
   assert.equal(COPILOT_PROVIDER.allow_fallbacks, false);
   assert.ok(Array.isArray(COPILOT_PROVIDER.order));
-  assert.match(COPILOT_MODEL, /kimi-k3|MODEL_COPILOT/);
+  assert.match(PLANNER_MODEL, /kimi-k3|MODEL_PLANNER/);
 });
 
 test("prompts are versioned and carry the non-negotiable rules", () => {
@@ -80,4 +80,16 @@ test("prompts are versioned and carry the non-negotiable rules", () => {
   assert.match(P_CORE, /UNTRUSTED fences/i);
   assert.match(P_PLAN, /cheapest sufficient source/i);
   assert.match(P_COMPOSE, /Lead with the verdict/i);
+});
+
+test("X15 model routing table: every lane's default is the decided slug", async () => {
+  const { MODELS, EXTRACTION_PROVIDER_ORDER, EXTRACTION_PROVIDER } = await import("../lib/openrouter");
+  assert.equal(MODELS.extractionBulk, "deepseek/deepseek-v4-flash");
+  assert.equal(MODELS.injectionScreen, "deepseek/deepseek-v4-flash");
+  assert.equal(MODELS.triage, "deepseek/deepseek-v4-flash");
+  assert.equal(MODELS.backbone, "moonshotai/kimi-k3"); // planner = backbone, unchanged
+  assert.ok(EXTRACTION_PROVIDER_ORDER.length >= 2, "allowlist pins schema-capable upstreams, never naked routing");
+  assert.equal((EXTRACTION_PROVIDER as { allow_fallbacks: boolean }).allow_fallbacks, false);
+  const { COPILOT_MODEL } = await import("../lib/chat/reply");
+  assert.equal(COPILOT_MODEL, "z-ai/glm-5.2"); // composer
 });

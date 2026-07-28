@@ -232,9 +232,13 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
 
   const transcript = seatTranscript(turns);
 
-  try {
-    const raw = await chatJson<unknown>({
-      model: MODELS.backbone,
+  // X15: seat inference runs on GLM 5.2 by default (MODEL_SEAT), with ONE
+  // escalation to the planner model (K3) when the read is ambiguous — a wrong
+  // seat inverts verdicts, so the cheap model only holds the confident cases.
+  const SEAT_MODEL = process.env.MODEL_SEAT ?? "z-ai/glm-5.2";
+  const read = (model: string) =>
+    chatJson<unknown>({
+      model,
       system: SYSTEM,
       user: transcript,
       jsonSchema: SEAT_SCHEMA,
@@ -248,8 +252,17 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
        */
       timeoutMs: SEAT_TIMEOUT_MS,
     });
-    const parsed = SeatResult.parse(raw.data);
-    const seat = toActingFor(parsed);
+
+  try {
+    let raw = await read(SEAT_MODEL);
+    let parsed = SeatResult.parse(raw.data);
+    let seat = toActingFor(parsed);
+    if ((!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) && SEAT_MODEL !== MODELS.backbone) {
+      // the X15 escalation: ambiguous → the planner model reads it once more
+      raw = await read(process.env.MODEL_PLANNER ?? MODELS.backbone);
+      parsed = SeatResult.parse(raw.data);
+      seat = toActingFor(parsed);
+    }
 
     if (!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) {
       // NAME THE ACTUAL CAUSE. The reason blamed the confidence floor even when
