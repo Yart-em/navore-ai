@@ -52,6 +52,24 @@ export async function POST(req: NextRequest) {
   if (!apiKey) return NextResponse.json({ error: "DATALASTIC_API_KEY not configured" }, { status: 500 });
 
   const q = req.nextUrl.searchParams;
+
+  // Per-vessel raw passthrough (?imo=NNN[&ep=vessel_pro|vessel]) — returns the
+  // vendor payload verbatim so field coverage (draught, dwt, any owner/manager
+  // data) is established from a real response, not from docs or guesses.
+  const imo = num(q.get("imo"));
+  if (imo != null) {
+    const ep = q.get("ep") === "vessel" ? "vessel" : "vessel_pro";
+    try {
+      const res = await fetch(`https://api.datalastic.com/api/v0/${ep}?api-key=${apiKey}&imo=${imo}`, { signal: AbortSignal.timeout(30_000) });
+      const bodyText = await res.text();
+      let parsed: unknown;
+      try { parsed = JSON.parse(bodyText); } catch { parsed = { non_json: bodyText.slice(0, 500) }; }
+      return NextResponse.json({ status: res.ok ? "ok" : "vendor_error", http: res.status, endpoint: ep, vendor_payload: parsed });
+    } catch (e) {
+      return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    }
+  }
+
   const lat = num(q.get("lat"));
   const lon = num(q.get("lon"));
   // clamped to the vendor's documented ceiling; never a silent adjustment
