@@ -138,6 +138,20 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
     const batch = await provider.latestPositions(tracked);
     fixes = batch.fixes;
     stats.errors.push(...batch.errors); // per-vessel failures are loud, never swallowed
+    // X14.2: draught is pro-only (`current_draught`, 3 credits/call). It goes
+    // to the vessels whose ballast state is a LIVE question — active voyages
+    // — never fleet-wide (credit doctrine; the batch already says where it
+    // spends). Pro fixes merge into the basic ones by imo.
+    const voyageImos = [...voyageByImo.keys()].filter((i) => tracked.includes(i));
+    if (voyageImos.length) {
+      const pro = await provider.latestPositions(voyageImos, { pro: true });
+      stats.errors.push(...pro.errors);
+      const byImo = new Map(fixes.map((f) => [f.imo, f]));
+      for (const pf of pro.fixes) {
+        if (byImo.has(pf.imo)) byImo.get(pf.imo)!.draughtM = pf.draughtM ?? byImo.get(pf.imo)!.draughtM;
+        else { byImo.set(pf.imo, pf); fixes.push(pf); }
+      }
+    }
   } catch (e) {
     if (e instanceof AisNotConfigured) {
       stats.not_configured = true;
