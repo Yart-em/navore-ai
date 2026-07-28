@@ -1,0 +1,107 @@
+import { NextRequest, NextResponse } from "next/server";
+import { secretEquals } from "@/lib/secret-compare";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+/**
+ * /api/workers/ais-probe — TEMPORARY X14.1 diagnostic (session: fable, 2026-07-28).
+ *
+ * Read-only Datalastic probe against the DOCUMENTED area endpoint,
+ * `/api/v0/vessel_inradius` (lat+lon or port_unlocode, radius ≤ 50 NM) — the
+ * sweep provider currently calls `vessel_inarea`, which 404s in production
+ * (see HANDOFF dated entry; stats from the live run are quoted there).
+ *
+ * No DB writes, no registry stubs — it returns what the vendor returns, so the
+ * AIS-lane session can fix the provider against a real response shape instead
+ * of a guessed one. Docs note: inradius does NOT return dwt/draught — the
+ * small-tonnage filter cannot be applied here; type/type_specific only.
+ *
+ * DELETE this route once the provider speaks the real endpoint.
+ */
+
+interface ProbeVessel {
+  name: string | null;
+  imo: number | null;
+  mmsi: number | null;
+  type: string | null;
+  type_specific: string | null;
+  lat: number | null;
+  lon: number | null;
+  speed_kn: number | null;
+  nav_status: string | null;
+  destination: string | null;
+  observed_at: string | null;
+}
+
+const num = (x: unknown): number | null => {
+  if (x == null) return null;
+  if (typeof x === "string" && x.trim() === "") return null;
+  const n = Number(x);
+  return isFinite(n) ? n : null;
+};
+const str = (x: unknown): string | null => (typeof x === "string" && x.trim() !== "" ? x : null);
+
+export async function POST(req: NextRequest) {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+  if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+  const apiKey = process.env.DATALASTIC_API_KEY;
+  if (!apiKey) return NextResponse.json({ error: "DATALASTIC_API_KEY not configured" }, { status: 500 });
+
+  const q = req.nextUrl.searchParams;
+  const lat = num(q.get("lat"));
+  const lon = num(q.get("lon"));
+  // clamped to the vendor's documented ceiling; never a silent adjustment
+  const radiusRaw = num(q.get("radius")) ?? 50;
+  const radius = Math.min(Math.max(radiusRaw, 1), 50);
+  if (lat == null || lon == null) {
+    return NextResponse.json({ error: "lat and lon are required (radius optional, ≤50 nm)" }, { status: 400 });
+  }
+
+  const url =
+    `https://api.datalastic.com/api/v0/vessel_inradius?api-key=${apiKey}` +
+    `&lat=${lat}&lon=${lon}&radius=${radius}`;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    const bodyText = await res.text();
+    if (!res.ok) {
+      return NextResponse.json({ error: `datalastic ${res.status}`, vendor_body: bodyText.slice(0, 500) }, { status: 502 });
+    }
+    let payload: { data?: { vessels?: Record<string, unknown>[] } | Record<string, unknown>[] };
+    try {
+      payload = JSON.parse(bodyText);
+    } catch {
+      return NextResponse.json({ error: "vendor returned non-JSON", vendor_body: bodyText.slice(0, 300) }, { status: 502 });
+    }
+    const rows: Record<string, unknown>[] = Array.isArray(payload.data)
+      ? payload.data
+      : Array.isArray((payload.data as { vessels?: unknown[] })?.vessels)
+        ? ((payload.data as { vessels: Record<string, unknown>[] }).vessels)
+        : [];
+    const vessels: ProbeVessel[] = rows.map((d) => ({
+      name: str(d.name) ?? str(d.vessel_name),
+      imo: num(d.imo),
+      mmsi: num(d.mmsi),
+      type: str(d.type) ?? str(d.ship_type),
+      type_specific: str(d.type_specific),
+      lat: num(d.lat ?? d.latitude),
+      lon: num(d.lon ?? d.longitude),
+      speed_kn: num(d.speed ?? d.sog),
+      nav_status: str(d.navigation_status) ?? str(d.nav_status),
+      destination: str(d.destination),
+      observed_at: str(d.last_position_epoch != null ? new Date(Number(d.last_position_epoch) * 1000).toISOString() : null) ?? str(d.last_position_UTC) ?? str(d.timestamp),
+    }));
+    return NextResponse.json({
+      status: "ok",
+      center: { lat, lon },
+      radius_nm: radius,
+      count: vessels.length,
+      vessels,
+    });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}

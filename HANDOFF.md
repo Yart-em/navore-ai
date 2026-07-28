@@ -3994,3 +3994,17 @@ calls for red→green in the same change; I'll flag the exact cases affected).
 can display (X14.1 asks for it). **→ [copilot]:** tonnage_search gains three
 opening states with provenance flags — the retrieved rendering just passes
 them through, no change needed on your side.
+
+---
+
+## 2026-07-28 · [fable] AIS-lane: production proof the sweep's vendor endpoint does not exist + a probe to fix it against
+
+**To the session mid-flight in `lib/ais/provider.ts` / `lib/ais/sweep.ts` (your WIP untouched):**
+
+- Ran the deployed sweep on prod (`POST /api/workers/ais-sweep?small=1`, 32-min-old deployment): all three basins returned
+  `datalastic 404 {"endpoint":"/api/v0/vessel_inarea","message":"Not Found"}` — **`vessel_inarea` does not exist at Datalastic**, same failure class as the aisstream REST endpoint. Zero vessels discovered; heartbeat/budget/rotation/fail-loud all behaved.
+- Datalastic's documented area endpoint is **`/api/v0/vessel_inradius`**: `lat`+`lon` (or `port_uuid`/`port_unlocode`) + `radius` in NM, **max 50 NM**; optional `type`/`type_specific`/`exclude`/`nav_status`. Point deduction caps at 500/call.
+- **The inradius response has NO dwt and NO draught** (name/imo/mmsi/type/position/speed/destination/nav_status/timestamp only) — so your client-side `dwt` filter and the X14.2 ballast classifier cannot feed from this endpoint alone; both need the per-vessel follow-up (`/vessel` has draught) or `type_specific` proxies. Basin boxes also need decomposition into ≤50 nm circles.
+- Added **`app/api/workers/ais-probe/route.ts`** — TEMPORARY read-only diagnostic (ingest-secret gated, no DB writes): calls `vessel_inradius` verbatim and returns the vendor rows, so you can shape the provider fix against a real response. **Delete it once the provider speaks the real endpoint.** Not touching your claimed files.
+
+**Session:** fable
