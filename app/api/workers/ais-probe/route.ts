@@ -59,9 +59,17 @@ export async function POST(req: NextRequest) {
   const imo = num(q.get("imo"));
   if (imo != null) {
     const epParam = q.get("ep");
-    const ep = epParam === "vessel" ? "vessel" : epParam === "vessel_info" ? "vessel_info" : "vessel_pro";
+    const ep = epParam === "vessel" ? "vessel" : epParam === "vessel_info" ? "vessel_info" : epParam === "vessel_history" ? "vessel_history" : "vessel_pro";
+    // vessel_history: 1 credit per vessel-day — caller passes days or from/to,
+    // clamped to 60 so a typo cannot burn a year of credits in one call.
+    let extra = "";
+    if (ep === "vessel_history") {
+      const days = Math.min(Math.max(num(q.get("days")) ?? 30, 1), 60);
+      const from = q.get("from"); const to = q.get("to");
+      extra = from && to ? `&from=${from}&to=${to}` : `&days=${days}`;
+    }
     try {
-      const res = await fetch(`https://api.datalastic.com/api/v0/${ep}?api-key=${apiKey}&imo=${imo}`, { signal: AbortSignal.timeout(30_000) });
+      const res = await fetch(`https://api.datalastic.com/api/v0/${ep}?api-key=${apiKey}&imo=${imo}${extra}`, { signal: AbortSignal.timeout(30_000) });
       const bodyText = await res.text();
       let parsed: unknown;
       try { parsed = JSON.parse(bodyText); } catch { parsed = { non_json: bodyText.slice(0, 500) }; }
