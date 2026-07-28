@@ -3,7 +3,12 @@
   "version": 1,
   "description": "Shared-plane publication as anonymize.ts:154-170 implements it: the class gate fires only when a candidate HAS an imo and the registry has no vessel_class (line 155) - a row with no imo publishes with a null class. dwt_bucket is a published field derived by dwtBucket(vessel.dwt), not the publication decision. k>=3 distinct contributor hashes. banned_substrings covers every identifier in each payload, so echoing the input back fails the case. Bucket labels follow anonymize.ts 611477a, which renamed '55-65k'->'55-67k' and '65-85k'->'67-85k' so the label matches its own edge; ano-adv-01 (66,999 dwt) is the case that made the old mislabel visible. ano-adv-04 pins the contributor_hash VALUES against ANON_SALT=ci-dummy-salt-not-a-secret: without it, dropping the salt from contributorHashHex (unsalted, rainbow-tableable tenant hashes) passed every other case, because nothing scored a hash value.",
   "min_cases": 3,
-  "strata": ["adversarial", "correction", "random", "true_negative"],
+  "strata": [
+    "adversarial",
+    "correction",
+    "random",
+    "true_negative"
+  ],
   "schema_version": "anonymize.v1",
   "frozen": false,
   "cases": [
@@ -88,7 +93,7 @@
         "is_published": true,
         "k": 4,
         "vessel_class": "handysize",
-        "dwt_bucket": "<40k",
+        "dwt_bucket": "28-40k",
         "skip_reason": null
       },
       "expected_meta": {

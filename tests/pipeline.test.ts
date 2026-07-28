@@ -29,12 +29,24 @@ test("noisy-OR: zero-weight (telemetry) sources cannot dominate", () => {
 
 // ---- Anonymizer wall helpers ----
 
-test("dwt buckets map to the SOW bands", () => {
+test("dwt buckets map to the SOW bands, edges exact at every rung", () => {
   assert.equal(dwtBucket(57000), "55-67k");
   assert.equal(dwtBucket(66999), "55-67k");
   assert.equal(dwtBucket(67000), "67-85k");
   assert.equal(dwtBucket(82000), "67-85k");
   assert.equal(dwtBucket(null), null);
+  // X13.1: the small-tonnage rungs — labels name their edges, boundaries strict
+  assert.equal(dwtBucket(2999), "<3k");
+  assert.equal(dwtBucket(3000), "3-7.5k");
+  assert.equal(dwtBucket(7499), "3-7.5k");
+  assert.equal(dwtBucket(7500), "7.5-10k");
+  assert.equal(dwtBucket(9999), "7.5-10k");
+  assert.equal(dwtBucket(10000), "10-28k");
+  assert.equal(dwtBucket(27999), "10-28k");
+  assert.equal(dwtBucket(28000), "28-40k");
+  assert.equal(dwtBucket(33400), "28-40k"); // the re-golded golden case (ano-rnd-03)
+  assert.equal(dwtBucket(39999), "28-40k");
+  assert.equal(dwtBucket(40000), "40-55k");
 });
 
 test("contributor hash is PostgREST bytea format and salted", () => {

@@ -73,7 +73,13 @@ export function publicationDecision({ imo, vessel_class }: PublicationInput): Pu
 
 function dwtBucket(dwt: number | null | undefined): string | null {
   if (!dwt) return null;
-  if (dwt < 40000) return "<40k";
+  // X13.1: the ladder extends down to barges and coasters — labels name
+  // their exact edges (the "55-65k spanning to <67k" lesson, applied downward).
+  if (dwt < 3000) return "<3k";           // barge_pusher
+  if (dwt < 7500) return "3-7.5k";        // sea_river (river-capable subset of coasters)
+  if (dwt < 10000) return "7.5-10k";      // coaster (upper band)
+  if (dwt < 28000) return "10-28k";       // small_handy
+  if (dwt < 40000) return "28-40k";
   if (dwt < 55000) return "40-55k";
   if (dwt < 67000) return "55-67k"; // labels must match edges (was "55-65k" spanning to <67k)
   if (dwt < 85000) return "67-85k";
