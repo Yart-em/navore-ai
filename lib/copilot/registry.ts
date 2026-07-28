@@ -286,6 +286,26 @@ const tonnage_search: Capability = {
         v.risk_gate_reason = gate.reason;
       }
     }
+    // X16.1 enrichment join: the licensed ownership record rides the shortlist
+    // (commercial manager = who fixes her; registry_confirmed, fetch date on it)
+    if (resultImos.length) {
+      const { data: owners, error: oErr } = await ctx.db.from("vessel_ownership")
+        .select("imo, commercial_manager, commercial_manager_country, operator, beneficial_owner, flag, class_society, fetched_at")
+        .in("imo", resultImos)
+        .limit(500);
+      qErr("vessel_ownership", oErr);
+      const byImo = new Map((owners ?? []).map((o) => [o.imo as number, o]));
+      for (const v of out) {
+        const o = v.imo != null ? byImo.get(v.imo as number) : undefined;
+        if (!o) continue;
+        v.commercial_manager = o.commercial_manager ?? null;
+        v.commercial_manager_country = o.commercial_manager_country ?? null;
+        v.operator = o.operator ?? null;
+        v.beneficial_owner = o.beneficial_owner ?? null;
+        v.ownership_tier = "registry_confirmed";
+        v.ownership_fetched_at = o.fetched_at;
+      }
+    }
     // the cascade's ordering: ring asc, mailbox-known before cold, then input order
     out.sort((x, y) => ((x.ring as number) - (y.ring as number)) || (Number(y.mailbox_known) - Number(x.mailbox_known)));
 
@@ -1020,6 +1040,7 @@ const updates_read: Capability = {
 };
 
 import { mailboxXref } from "@/lib/discovery/mailbox-xref";
+import { syncOwnership } from "@/lib/discovery/ownership";
 import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
 
@@ -1078,7 +1099,7 @@ const regulatory_reachability: Capability = {
     }
     const verdict = evaluateReachability({ imo: a.imo ?? null, flag, built_year, vessel_class, bannedImos, pscDetentions: null }, a.range);
     if (bannedImos.size === 0) gaps.push("the Paris MoU banned list has not been fetched yet (news-refresh hasn't run) — ban evaluation is 'no data', not 'clear'");
-    gaps.push("PSC detention history: unknown until the ownership registry is procured (X16.1) — stated, not assumed");
+    gaps.push("PSC detention history: unknown — the Inspections & Detention add-on is not procured (X16.1 covers OWNERSHIP, not PSC) — stated, not assumed");
     return {
       summary: `${a.range}: ${verdict.reachable ? "reachable" : `NOT reachable — ${verdict.rule}`} (${verdict.note})`,
       payload: { range: a.range, ...verdict, packs_available: RULE_PACKS.map((p) => p.range), banned_list_size: bannedImos.size },
@@ -1141,9 +1162,83 @@ const port_situation: Capability = {
   },
 };
 
+const vessel_ownership: Capability = {
+  name: "vessel_ownership",
+  class: "read",
+  freshnessHours: 24 * 30,
+  description:
+    "who owns and commercially manages her — the LICENSED registry record (X16.1, Datalastic ownership add-on): " +
+    "beneficial owner / operator / technical & commercial manager with countries, flag, class society, built year, dwt, " +
+    "and the REGISTRY name (diverges from the AIS broadcast name — divergences are aliased). This is the registry_confirmed " +
+    "rung of the X16.2a ladder; name similarity is never evidence. A missing or >30 d stale record is refreshed live " +
+    "(1 credit/vessel, stated); null parties are the vendor's honest non-coverage — the X16.2 waterfall is the fallback, named.",
+  input: z.object({
+    imo: z.number().int().positive().nullish(),
+    name: z.string().nullish(),
+  }),
+  handler: async (args, ctx) => {
+    const a = vessel_ownership.input.parse(args) as { imo?: number | null; name?: string | null };
+    const gaps: string[] = [];
+    let imo = a.imo ?? null;
+    if (imo == null && a.name) {
+      const { data: v, error: vErr } = await ctx.db.from("vessels").select("imo").ilike("name", `%${a.name}%`).limit(1).maybeSingle();
+      qErr("vessels", vErr);
+      imo = (v?.imo as number) ?? null;
+      if (imo == null) {
+        return { summary: `no vessel on the registry for "${a.name}"`, payload: { found: false }, evidence_refs: [], gaps: ["vessel not in the shared registry — the ownership feed is keyed by IMO"] };
+      }
+    }
+    if (imo == null) throw new CapabilityError("vessel_ownership needs an imo or a name");
+
+    let { data: rec, error: rErr } = await ctx.db.from("vessel_ownership").select("*").eq("imo", imo).maybeSingle();
+    qErr("vessel_ownership", rErr);
+    const stale = rec && Date.now() - Date.parse(rec.fetched_at as string) > 30 * 86_400_000;
+    if (!rec || stale) {
+      // refresh-on-read: 1 credit per vessel, named in the description — a
+      // stored record never silently pretends to be fresh
+      try {
+        const s = await syncOwnership(ctx.db, [imo]);
+        if (s.not_covered > 0) gaps.push("not on the ownership feed (vendor 404 — honest non-coverage, no credit burned) — the X16.2 waterfall (aggregator lead → operator site → LinkedIn → BetterContact) is the fallback");
+        for (const e of s.errors) gaps.push(e);
+        if (s.stored > 0) {
+          const reread = await ctx.db.from("vessel_ownership").select("*").eq("imo", imo).maybeSingle();
+          rec = reread.data ?? rec;
+        }
+      } catch (e) {
+        gaps.push(`live ownership refresh failed: ${(e as Error).message}${rec ? " — showing the stored record with its fetch date" : ""}`);
+      }
+    } else if (!rec) {
+      gaps.push("no ownership record and the live refresh produced none");
+    }
+
+    if (!rec) {
+      return { summary: `no ownership record for IMO ${imo}`, payload: { found: false, imo }, evidence_refs: [], gaps };
+    }
+    const parties = ["beneficial_owner", "operator", "technical_manager", "commercial_manager"] as const;
+    const nullParties = parties.filter((p) => rec![p] == null);
+    if (nullParties.length === parties.length) {
+      gaps.push("the feed covers the vessel but ALL parties are null (HENKE class) — registry confirms existence, not ownership; the X16.2 waterfall is the fallback");
+    }
+    if (rec.class_society == null || rec.class_society === "XX") {
+      gaps.push(`class society: ${rec.class_society ?? "none recorded"}${rec.class_society === "XX" ? " (UNCLASSED — the screening lane's poster child)" : ""}`);
+    }
+    return {
+      summary:
+        `IMO ${imo}${rec.registered_name ? ` (registry: ${rec.registered_name})` : ""} — ` +
+        `commercial manager: ${rec.commercial_manager ?? "not covered"}${rec.commercial_manager_country ? ` (${rec.commercial_manager_country})` : ""}; ` +
+        `operator: ${rec.operator ?? "not covered"}; beneficial owner: ${rec.beneficial_owner ?? "not covered"}; ` +
+        `flag ${rec.flag ?? "?"}, class ${rec.class_society ?? "?"}, built ${rec.built_year ?? "?"} [registry_confirmed, fetched ${String(rec.fetched_at).slice(0, 10)}]`,
+      payload: { found: true, ...(rec as Record<string, unknown>) },
+      evidence_refs: [],
+      gaps,
+    };
+  },
+};
+
 export const READ_CAPABILITIES_PART2: Capability[] = [
   market_read, timing_verdict, fixture_search, nego_reads, voyage_status, insurance_read,
   thread_search, inbox_read, client_profile, updates_read, mailbox_xref, regulatory_reachability, port_situation,
+  vessel_ownership,
 ];
 
 /* ─────────────────────────── ENGINE class ─────────────────────────── */

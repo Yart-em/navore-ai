@@ -42,7 +42,7 @@ export interface PlanTemplate {
 export const PLAN_TEMPLATES: Record<AskType, PlanTemplate> = {
   tonnage_screening: {
     when: "who is open, where — vessel availability by area/range/class",
-    capabilities: ["tonnage_search", "port_call_history", "insurance_read"],
+    capabilities: ["tonnage_search", "port_call_history", "insurance_read", "vessel_ownership"],
     engineRuns: 0,
     degradeNote: "no corroborated tonnage in range — checked own positions, the released market plane, and AIS-inferred openings",
   },
