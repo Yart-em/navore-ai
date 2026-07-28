@@ -14,6 +14,8 @@
 import { ARTIFACT_JSON, GRAPH_VERSION } from "./data/routing-graph-v1";
 import { Router, type PortRef } from "./router";
 import type { RouteOptions, RouteResult, RoutingArtifact } from "./types";
+import { riverSegment, assertRiverDraft, withRiverSegment, RIVER_SEGMENTS } from "./river-segments";
+export { RIVER_SEGMENTS, riverSegment } from "./river-segments";
 
 export { Router } from "./router";
 export type { PortRef } from "./router";
@@ -53,9 +55,37 @@ export function getRouter(): Router {
  * Sea distance between two ports (spec §4). Throws a typed RoutingError rather
  * than returning a guess — unknown port, unreachable pair, or a vessel that
  * cannot transit any available gate are all loud failures.
+ *
+ * X13.4: a river-port code (UAREN/UAIZM/UAUST) routes as sea-leg-to/from-
+ * gateway + the fixed river segment (river-segments.ts) — never a gridded
+ * river path, and the via line says so.
  */
 export function routeBetween(from: PortRef, to: PortRef, opts?: RouteOptions): RouteResult {
-  return getRouter().route(from, to, opts);
+  const fromRiver = typeof from === "string" ? riverSegment(from) : null;
+  const toRiver = typeof to === "string" ? riverSegment(to) : null;
+  if (!fromRiver && !toRiver) return getRouter().route(from, to, opts);
+
+  if (fromRiver && toRiver) {
+    assertRiverDraft(fromRiver, opts);
+    assertRiverDraft(toRiver, opts);
+    if (fromRiver.gateway === toRiver.gateway) {
+      const nm = Math.abs(fromRiver.river_nm - toRiver.river_nm);
+      return {
+        distance_nm: nm, distance_nm_raw: nm, polyline: [],
+        via: [`danube-river (river-to-river ${fromRiver.code}→${toRiver.code}, fixed segments — advisory)`],
+        zone_miles: {}, graph_version: "river-segments/v1",
+        distance_source: "navore-routing/v1",
+      };
+    }
+    const sea = getRouter().route(fromRiver.gateway, toRiver.gateway, opts);
+    return withRiverSegment(withRiverSegment(sea, fromRiver, "out"), toRiver, "in");
+  }
+  if (toRiver) {
+    assertRiverDraft(toRiver, opts);
+    return withRiverSegment(getRouter().route(from, toRiver.gateway, opts), toRiver, "in");
+  }
+  assertRiverDraft(fromRiver!, opts);
+  return withRiverSegment(getRouter().route(fromRiver!.gateway, to, opts), fromRiver!, "out");
 }
 
 /** Every port code the artifact can route, with its snapped position. */

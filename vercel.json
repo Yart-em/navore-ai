@@ -51,6 +51,10 @@
     {
       "path": "/api/workers/voyage-progress",
       "schedule": "19 * * * *"
+    },
+    {
+      "path": "/api/workers/ais-sweep",
+      "schedule": "23 5 * * *"
     }
   ]
 }

@@ -5,6 +5,7 @@ import { greatCircleNm } from "@/lib/engine/routing";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { AisNotConfigured, defaultProvider, type AisProvider, type PositionFix } from "./provider";
 import { inferCall, shouldCloseCall } from "./port-calls";
+import { assessBallast } from "./ballast";
 
 /**
  * AIS position layer (SOW F4: "AIS ballast/idle inference"). Two jobs:
@@ -55,13 +56,15 @@ export interface AisStats {
   stale: number;
   contradicts: number;
   port_calls: number;
+  ballast_assessments: number;
+  ballast_contradictions: number;
   errors: string[];
   not_configured: boolean;
 }
 
 export async function runAisBatch(provider: AisProvider = defaultProvider(), limitImos = 200): Promise<AisStats> {
   const db = supabaseAdmin();
-  const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, port_calls: 0, errors: [], not_configured: false };
+  const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, port_calls: 0, ballast_assessments: 0, ballast_contradictions: 0, errors: [], not_configured: false };
 
   // vessels of interest: recent open-tonnage evidence
   const { data: ev } = await db
@@ -112,6 +115,24 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
   stats.imos_tracked = tracked.length;
   if (!tracked.length) return stats;
 
+  // X14.2 support reads (all three are error-checked — a swallowed failure
+  // would silently null every ballast ratio this run)
+  const { data: draftRows, error: draftErr } = await db.from("vessels").select("imo, summer_draft_m").in("imo", tracked);
+  if (draftErr) stats.errors.push(`vessels summer-draft read: ${draftErr.message}`);
+  const summerDraftByImo = new Map<number, number | null>((draftRows ?? []).map((v) => [v.imo as number, (v.summer_draft_m as number | null) ?? null]));
+  const { data: activeVoyageRows, error: voyageErr } = await db.from("voyages").select("vessel_imo, status").in("vessel_imo", tracked).neq("status", "complete");
+  if (voyageErr) stats.errors.push(`voyages read: ${voyageErr.message}`);
+  const voyageByImo = new Map<number, { status: string }>();
+  for (const v of activeVoyageRows ?? []) {
+    if (!voyageByImo.has(v.vessel_imo as number)) voyageByImo.set(v.vessel_imo as number, { status: v.status as string });
+  }
+  const { data: lastCalls, error: callsErr } = await db.from("port_calls").select("imo, last_seen_at").in("imo", tracked).order("last_seen_at", { ascending: false }).limit(2000);
+  if (callsErr) stats.errors.push(`port_calls read: ${callsErr.message}`);
+  const lastCallAtByImo = new Map<number, string>();
+  for (const c of lastCalls ?? []) {
+    if (!lastCallAtByImo.has(c.imo as number)) lastCallAtByImo.set(c.imo as number, c.last_seen_at as string);
+  }
+
   let fixes: PositionFix[] = [];
   try {
     const batch = await provider.latestPositions(tracked);
@@ -135,6 +156,7 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
       speed_kn: fix.speedKn ?? null,
       course_deg: fix.courseDeg ?? null,
       status: fix.status ?? null,
+      draught_m: fix.draughtM ?? null,
       observed_at: fix.observedAt,
       source: fix.source,
     });
@@ -168,6 +190,34 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
     });
     if (chkErr) stats.errors.push(`check ${fix.imo}: ${chkErr.message}`);
     else stats.checks++;
+
+    // X14.2 ballast inference: draught vs the voyage's own declared state. A
+    // voyage in `laden`/`discharging` (a "loaded, en route" claim, the
+    // voyage's own words) meeting a ballast draught is a contradiction worth
+    // surfacing; `ballast` + laden draught is NOT flagged (part-laden and
+    // sticky crew values make the reverse too soft to accuse with).
+    if (fix.draughtM != null) {
+      stats.ballast_assessments++;
+      const assessment = assessBallast({
+        draughtM: fix.draughtM,
+        summerDraftM: summerDraftByImo.get(fix.imo) ?? null,
+        draughtObservedAt: fix.observedAt,
+        lastPortCallAt: lastCallAtByImo.get(fix.imo) ?? null,
+        now: new Date(now),
+      });
+      const voyage = voyageByImo.get(fix.imo);
+      if (assessment.state === "ballast" && voyage && (voyage.status === "laden" || voyage.status === "discharging")) {
+        stats.ballast_contradictions++;
+        const { error: bErr } = await db.from("position_checks").insert({
+          imo: fix.imo,
+          claimed_port: null, // not a port claim — a draught-vs-voyage-state contradiction
+          claimed_at: null,
+          distance_nm: null,
+          verdict: "contradicts",
+        });
+        if (bErr) stats.errors.push(`ballast check ${fix.imo}: ${bErr.message}`);
+      }
+    }
 
     // F4 port-call inference: slow + near a routing port = calling at it.
     // Open calls close when the vessel moves on — history accumulates, the

@@ -110,6 +110,10 @@ export class MatchInputError extends Error {
 }
 
 function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string | null {
+  // X13.5: a barge pusher is NOT a ship — convoy composition is unmodelled,
+  // so the class is analysis-only (visible via AIS and lookups) and the
+  // funnel says so rather than matching a pusher like a self-propelled vessel.
+  if (c.vessel_class?.toLowerCase() === "barge_pusher") return "barge convoy — analysis-only in v1 (convoy composition unmodelled, X13.5)";
   // X2.1: an unknown dwt is UNVERIFIED, not zero — it is flagged downstream,
   // never spec-dropped as "dwt 0 below minimum".
   if (req.min_dwt != null && c.dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;

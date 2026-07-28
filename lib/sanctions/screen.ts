@@ -37,6 +37,8 @@ interface DueEntity {
   imo?: number | null;
   /** present for tenant-scoped tables (contacts/companies); null for vessels */
   tenantId?: string | null;
+  /** vessels only, X13.2 — an MMSI-keyed row is an identity CLAIM, never proof */
+  identityKind?: string | null;
 }
 
 export interface SanctionsStats {
@@ -57,11 +59,11 @@ async function dueEntities(db: ReturnType<typeof supabaseAdmin>, table: DueEntit
   if (table === "vessels") {
     const { data } = await db
       .from("vessels")
-      .select("imo, name")
+      .select("imo, name, identity_kind")
       .or(`sanctions_checked_at.is.null,sanctions_checked_at.lt.${staleBefore}`)
       .order("sanctions_checked_at", { ascending: true, nullsFirst: true })
       .limit(limit);
-    return (data ?? []).map((v) => ({ table, id: v.imo as number, name: v.name as string, imo: v.imo as number }));
+    return (data ?? []).map((v) => ({ table, id: v.imo as number, name: v.name as string, imo: v.imo as number, identityKind: (v.identity_kind as string | null) ?? "imo" }));
   }
   const { data } = await db
     .from(table)
@@ -100,7 +102,11 @@ export async function runSanctionsBatch(limit = BATCH): Promise<SanctionsStats> 
       continue; // stays due — an API failure is never a clearance
     }
     const status = mapScreening(outcome.best, e.imo ?? null);
-    const patch = { sanctions_status: status === "review" ? "unknown" : status, sanctions_checked_at: outcome.checked_at };
+    // X13.2: an MMSI-only vessel screens on name+flag alone — that can clear
+    // a name, never an identity. "Clear" downgrades to unknown (UNVERIFIED,
+    // stated) — never a silent pass on a reassignable key.
+    const effective = status === "clear" && e.identityKind === "mmsi" ? "unknown" : status === "review" ? "unknown" : status;
+    const patch = { sanctions_status: effective, sanctions_checked_at: outcome.checked_at };
     const { error } = await db
       .from(e.table)
       .update(patch)

@@ -109,6 +109,10 @@ const WORKERS: readonly WorkerReg[] = [
   { worker: "calibration-fit", cron: "53 3 1 * *",      intervalMinutes: 43200, queue: null },
   { worker: "backtest-eval",   cron: "59 4 * * *",      intervalMinutes: 1440,  queue: null },
   { worker: "ais",             cron: "9,29,49 * * * *", intervalMinutes: 20,    queue: null },
+  // X14.1: the discovery sweep. Distinct from `ais` (the verifier) — daily,
+  // budget-capped by SWEEP_MAX_AREAS_PER_RUN, and its "queue" is the basin
+  // rotation, not a table.
+  { worker: "ais-sweep",       cron: "23 5 * * *",      intervalMinutes: 1440,  queue: null },
   { worker: "outreach-send",   cron: "7 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "release",         cron: "13 * * * *",      intervalMinutes: 60,    queue: "release_overdue" },
   { worker: "voyage-progress", cron: "19 * * * *",      intervalMinutes: 60,    queue: null },

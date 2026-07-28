@@ -713,6 +713,13 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
       "No claim queue. The watched fleet is assembled per run from active voyages, recent matching candidates and " +
       "open-tonnage evidence, then capped — a priority slice, not a backlog. Depth is not defined for it.",
   },
+  "ais-sweep": {
+    kind: "none",
+    note:
+      "No claim queue. The X14.1 discovery sweep rotates WATCHED_BASINS by day, capped at SWEEP_MAX_AREAS_PER_RUN " +
+      "per run (credit budget) — the basin rotation is the backlog, and it is a named constant, not a table. " +
+      "Basins skipped today are in basins_skipped_budget on the heartbeat stats.",
+  },
   "signals-fit": {
     kind: "none",
     note: "No claim queue. A weekly refit over the whole fixture/evidence history; nothing waits for it in a countable sense.",

@@ -73,7 +73,8 @@ const PRIVATE_REFUSAL: CapabilityResult = {
 
 import { matchRange, rangeMemberPorts, resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
-import { inferOpeningsFromPortCalls } from "@/lib/engine/matching/ais-openings";
+import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
+import { assessBallast } from "@/lib/ais/ballast";
 import { resolveRegion } from "@/lib/market-cells";
 
 const tonnage_search: Capability = {
@@ -145,19 +146,49 @@ const tonnage_search: Capability = {
       });
     }
 
-    // AIS-inferred openings (reveal willingness where nothing was reported)
+    // AIS-inferred openings — the three-state ladder (X14.3): discharging /
+    // open / departed_ballast, each with its basis and the ballast evidence
+    // behind the departed leg
     const { data: calls, error: callsErr } = await ctx.db.from("port_calls")
       .select("imo, port, first_seen_at, last_seen_at, departed_at")
       .gte("last_seen_at", hoursAgo(ctx.now, 24 * 30))
       .order("last_seen_at", { ascending: false })
       .limit(500);
     qErr("port_calls", callsErr);
-    const inferred = inferOpeningsFromPortCalls(
+    const { data: posRows, error: posErr } = await ctx.db.from("vessel_positions")
+      .select("imo, draught_m, observed_at, lat, lon")
+      .gte("observed_at", hoursAgo(ctx.now, 24 * 30))
+      .order("observed_at", { ascending: false })
+      .limit(1000);
+    qErr("vessel_positions", posErr);
+    const { data: draftRows, error: draftErr } = await ctx.db.from("vessels").select("imo, summer_draft_m");
+    qErr("vessels", draftErr);
+    const summerByImo = new Map((draftRows ?? []).map((v) => [v.imo as number, (v.summer_draft_m as number | null) ?? null]));
+    const latestFix = new Map<number, { draught_m: number | null; observed_at: string }>();
+    for (const p of posRows ?? []) {
+      if (!latestFix.has(p.imo as number)) latestFix.set(p.imo as number, { draught_m: (p.draught_m as number | null) ?? null, observed_at: p.observed_at as string });
+    }
+    const lastCallAt = new Map<number, string>();
+    for (const c of calls ?? []) {
+      if (!lastCallAt.has(c.imo as number)) lastCallAt.set(c.imo as number, c.last_seen_at as string);
+    }
+    const inferred = inferOpeningStates(
       (calls ?? []).map((c) => ({ imo: c.imo as number, port: c.port as string, first_seen_at: c.first_seen_at as string, last_seen_at: c.last_seen_at as string, departed_at: c.departed_at as string | null })),
+      {
+        ballastByImo: (imo) => {
+          const fix = latestFix.get(imo);
+          if (!fix?.draught_m) return null;
+          return assessBallast({ draughtM: fix.draught_m, summerDraftM: summerByImo.get(imo) ?? null, draughtObservedAt: fix.observed_at, lastPortCallAt: lastCallAt.get(imo) ?? null, now: ctx.now });
+        },
+        destinationByImo: () => null, // AIS destination text is not persisted on fixes yet — departed_ballast fires only when a destination is readable, and we do not guess one
+      },
     );
     for (const o of inferred) {
       if (rangePorts && !rangePorts.includes(String(o.open_port).toUpperCase())) continue;
-      out.push({ source: "ais_inferred", imo: o.imo, open_port: o.open_port, open_date: o.open_date, idle_hours: o.idle_hours, basis: o.basis });
+      out.push({
+        source: "ais_inferred", imo: o.imo, open_port: o.open_port, open_date: o.open_date,
+        opening_state: o.state, opens_in_hours: o.opens_in_hours ?? null, idle_hours: o.idle_hours, basis: o.basis,
+      });
     }
 
     const trimmed = out.slice(0, a.limit);

@@ -1,0 +1,155 @@
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { defaultProvider, AisNotConfigured, type AisProvider, type DiscoveredVessel, type SweepArea } from "@/lib/ais/provider";
+
+/**
+ * X14.1 — the discovery sweep. The AIS layer was a VERIFIER (per-IMO polling
+ * of inbox-introduced vessels); this is the DISCOVERER: area/type queries
+ * over named watched basins, so a vessel nobody emailed about becomes
+ * visible. A discovered vessel lands as an `ais_discovered` registry stub —
+ * trackable from that moment like any other.
+ *
+ * Budget doctrine: sweeps are CAPPED per run and the cap is a named constant
+ * (the cockpit displays it via worker_runs stats). Basins rotate by day, so
+ * every basin cycles over days rather than one hot basin eating the whole
+ * credit budget every run. Skipped basins are logged by name — no silent caps.
+ */
+
+export const WATCHED_BASINS: SweepArea[] = [
+  { key: "black-sea", latMin: 40, latMax: 47.5, lonMin: 27, lonMax: 42 },
+  { key: "azov", latMin: 45, latMax: 47.5, lonMin: 34.5, lonMax: 40 },
+  { key: "marmara", latMin: 40, latMax: 41.5, lonMin: 26, lonMax: 31 },
+  { key: "danube-mouth", latMin: 44, latMax: 46.5, lonMin: 28, lonMax: 30.5 },
+  { key: "caspian-gateway", latMin: 40, latMax: 43.5, lonMin: 47.5, lonMax: 51.5 },
+  { key: "med-short-sea", latMin: 30.5, latMax: 41.5, lonMin: -6, lonMax: 37 },
+];
+
+/** Credit budget guard (X14.1): basins per run, rotating by day. */
+export const SWEEP_MAX_AREAS_PER_RUN = 3;
+
+export interface SweepStats {
+  basins_swept: string[];
+  basins_skipped_budget: string[];
+  vessels_discovered: number;
+  stubs_inserted: number;
+  stubs_updated: number;
+  positions_upserted: number;
+  skipped_mmsi_only: number;
+  errors: string[];
+  budget_cap: number;
+}
+
+/** Today's basin slice, rotating by day so every basin cycles. */
+export function basinsForRun(basins: SweepArea[], cap: number, now: Date): { sweep: SweepArea[]; skipped: string[] } {
+  const dayNumber = Math.floor(now.getTime() / 86_400_000);
+  const start = dayNumber % basins.length;
+  const rotated = [...basins.slice(start), ...basins.slice(0, start)];
+  return { sweep: rotated.slice(0, cap), skipped: rotated.slice(cap).map((b) => b.key) };
+}
+
+/**
+ * One discovered vessel → registry stub. Match by IMO when present, else by
+ * MMSI. Insert when absent; when matched, fill ONLY null identity fields and
+ * touch updated_at — "ais_discovered" never downgrades a stronger
+ * identity_confidence (e.g. "inbox_corroborated").
+ */
+async function upsertDiscoveredStub(
+  db: ReturnType<typeof supabaseAdmin>,
+  v: DiscoveredVessel,
+  stats: SweepStats,
+): Promise<void> {
+  if (v.imo == null && v.mmsi == null) {
+    stats.errors.push(`${v.name ?? "unknown"}: no IMO and no MMSI — cannot register an identity-less vessel`);
+    return;
+  }
+  const found = v.imo != null
+    ? await db.from("vessels").select("imo, mmsi, identity_confidence").eq("imo", v.imo).maybeSingle()
+    : await db.from("vessels").select("imo, mmsi, identity_confidence").eq("mmsi", v.mmsi!).limit(2);
+  if (found.error) { stats.errors.push(`vessels lookup ${v.imo ?? v.mmsi}: ${found.error.message}`); return; }
+
+  const rows = Array.isArray(found.data) ? found.data : found.data ? [found.data] : [];
+  if (rows.length > 1) {
+    // MMSI reuse in the wild — the human merge queue is the lane for this,
+    // never a silent pick (X13.2)
+    stats.errors.push(`mmsi ${v.mmsi}: ${rows.length} registry rows share it — MMSI reuse, to the merge queue, no stub touched`);
+    return;
+  }
+
+  if (rows.length === 1) {
+    const row = rows[0] as { imo: number; mmsi: number | null; identity_confidence: string | null };
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (row.mmsi == null && v.mmsi != null) patch.mmsi = v.mmsi;
+    if (row.identity_confidence == null) patch.identity_confidence = "ais_discovered";
+    const { error } = await db.from("vessels").update(patch).eq("imo", row.imo);
+    if (error) stats.errors.push(`vessels update ${row.imo}: ${error.message}`);
+    else stats.stubs_updated++;
+    return;
+  }
+
+  const { error } = await db.from("vessels").insert({
+    imo: v.imo,
+    mmsi: v.mmsi,
+    name: v.name ?? (v.mmsi != null ? `mmsi ${v.mmsi}` : `imo ${v.imo}`),
+    vessel_class: null, // never guessed from AIS type text — class comes from the registry lane or stays unknown
+    dwt: v.dwt,
+    identity_kind: v.imo != null ? "imo" : "mmsi",
+    identity_confidence: "ais_discovered",
+    updated_at: new Date().toISOString(),
+  });
+  if (error) stats.errors.push(`vessels insert ${v.imo ?? v.mmsi}: ${error.message}`);
+  else stats.stubs_inserted++;
+}
+
+export async function runAisDiscoverySweep(
+  provider: AisProvider = defaultProvider(),
+  opts: { smallTonnageOnly?: boolean; now?: Date; db?: ReturnType<typeof supabaseAdmin> } = {},
+): Promise<SweepStats> {
+  const now = opts.now ?? new Date();
+  const stats: SweepStats = {
+    basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,
+    stubs_inserted: 0, stubs_updated: 0, positions_upserted: 0, skipped_mmsi_only: 0,
+    errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
+  };
+  if (!provider.areaSweep) {
+    stats.errors.push(`provider ${provider.source} has no area endpoint — discovery is off, the per-IMO verifier path is unaffected (named, never faked)`);
+    return stats;
+  }
+
+  const { sweep, skipped } = basinsForRun(WATCHED_BASINS, SWEEP_MAX_AREAS_PER_RUN, now);
+  stats.basins_skipped_budget = skipped;
+
+  const db = opts.db ?? supabaseAdmin();
+  for (const area of sweep) {
+    let batch;
+    try {
+      batch = await provider.areaSweep(area, { smallTonnageOnly: opts.smallTonnageOnly });
+    } catch (e) {
+      if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return stats; }
+      stats.errors.push(`area ${area.key}: ${(e as Error).message}`);
+      continue;
+    }
+    stats.errors.push(...batch.errors);
+    stats.basins_swept.push(area.key);
+
+    for (const v of batch.vessels) {
+      stats.vessels_discovered++;
+      if (v.imo == null) {
+        // positions are imo-keyed today — the stub still lands (X13.2 MMSI
+        // lane); a synthetic key is FORBIDDEN (invented keys are worse)
+        stats.skipped_mmsi_only++;
+      } else {
+        const { error } = await db.from("vessel_positions").upsert({
+          imo: v.imo,
+          lat: v.lat, lon: v.lon,
+          speed_kn: null, course_deg: null, status: null,
+          draught_m: v.draughtM,
+          observed_at: v.observedAt,
+          source: `ais_discovered:${provider.source}`,
+        });
+        if (error) stats.errors.push(`position upsert ${v.imo}: ${error.message}`);
+        else stats.positions_upserted++;
+      }
+      await upsertDiscoveredStub(db, v, stats);
+    }
+  }
+  return stats;
+}
