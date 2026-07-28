@@ -156,17 +156,17 @@ const tonnage_search: Capability = {
       .limit(500);
     qErr("port_calls", callsErr);
     const { data: posRows, error: posErr } = await ctx.db.from("vessel_positions")
-      .select("imo, draught_m, observed_at, lat, lon")
+      .select("imo, draught_m, destination_text, observed_at, lat, lon")
       .gte("observed_at", hoursAgo(ctx.now, 24 * 30))
       .order("observed_at", { ascending: false })
       .limit(1000);
     qErr("vessel_positions", posErr);
-    const { data: draftRows, error: draftErr } = await ctx.db.from("vessels").select("imo, summer_draft_m");
+    const { data: draftRows, error: draftErr } = await ctx.db.from("vessels").select("imo, summer_draft_m, dwt").limit(10000);
     qErr("vessels", draftErr);
     const summerByImo = new Map((draftRows ?? []).map((v) => [v.imo as number, (v.summer_draft_m as number | null) ?? null]));
-    const latestFix = new Map<number, { draught_m: number | null; observed_at: string }>();
+    const latestFix = new Map<number, { draught_m: number | null; destination_text: string | null; observed_at: string }>();
     for (const p of posRows ?? []) {
-      if (!latestFix.has(p.imo as number)) latestFix.set(p.imo as number, { draught_m: (p.draught_m as number | null) ?? null, observed_at: p.observed_at as string });
+      if (!latestFix.has(p.imo as number)) latestFix.set(p.imo as number, { draught_m: (p.draught_m as number | null) ?? null, destination_text: (p.destination_text as string | null) ?? null, observed_at: p.observed_at as string });
     }
     const lastCallAt = new Map<number, string>();
     for (const c of calls ?? []) {
@@ -175,12 +175,23 @@ const tonnage_search: Capability = {
     const inferred = inferOpeningStates(
       (calls ?? []).map((c) => ({ imo: c.imo as number, port: c.port as string, first_seen_at: c.first_seen_at as string, last_seen_at: c.last_seen_at as string, departed_at: c.departed_at as string | null })),
       {
+        smallTonnageByImo: (imo) => {
+          const d = (draftRows ?? []).find((v) => (v.imo as number) === imo)?.dwt as number | null | undefined;
+          return d != null && d <= 30_000;
+        },
         ballastByImo: (imo) => {
           const fix = latestFix.get(imo);
           if (!fix?.draught_m) return null;
           return assessBallast({ draughtM: fix.draught_m, summerDraftM: summerByImo.get(imo) ?? null, draughtObservedAt: fix.observed_at, lastPortCallAt: lastCallAt.get(imo) ?? null, now: ctx.now });
         },
-        destinationByImo: () => null, // AIS destination text is not persisted on fixes yet — departed_ballast fires only when a destination is readable, and we do not guess one
+        destinationByImo: (imo) => {
+          // AIS destination text as broadcast (0056) — free text, resolved to
+          // a code when the registry matcher knows it, passed through raw
+          // otherwise (never a guess; "FOR ORDERS" is not a port)
+          const t = latestFix.get(imo)?.destination_text;
+          if (!t || !t.trim() || /for orders/i.test(t)) return null;
+          return matchPortCode(t) ?? t.trim().toUpperCase();
+        },
       },
     );
     for (const o of inferred) {

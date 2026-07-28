@@ -8,7 +8,7 @@
  * no registry position) are kept and flagged, never discarded.
  */
 
-import { routeBetween, RoutingError } from "@/lib/engine/routing";
+import { routeBetween, riverSegment, RoutingError } from "@/lib/engine/routing";
 import { buildMiniEstimateInput, miniEstimate } from "./tce";
 
 export interface CargoRequirement {
@@ -113,7 +113,9 @@ function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string
   // X13.5: a barge pusher is NOT a ship — convoy composition is unmodelled,
   // so the class is analysis-only (visible via AIS and lookups) and the
   // funnel says so rather than matching a pusher like a self-propelled vessel.
-  if (c.vessel_class?.toLowerCase() === "barge_pusher") return "barge convoy — analysis-only in v1 (convoy composition unmodelled, X13.5)";
+  // Class strings arrive in every convention ("Barge Pusher", "barge-pusher")
+  // — normalize before comparing (round-1 MEDIUM).
+  if (c.vessel_class?.toLowerCase().replace(/[\s-]+/g, "_") === "barge_pusher") return "barge convoy — analysis-only in v1 (convoy composition unmodelled, X13.5)";
   // X2.1: an unknown dwt is UNVERIFIED, not zero — it is flagged downstream,
   // never spec-dropped as "dwt 0 below minimum".
   if (req.min_dwt != null && c.dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
@@ -194,14 +196,23 @@ export function runMatchingFunnel(
       // only a total failure makes the position unverifiable.
       let best: { nm: number; port: string } | null = null;
       let routingFailures = 0;
+      let draftCapError: string | null = null;
       for (const code of positionCodes) {
         try {
-          const r = routeBetween(code, req.load_port);
+          // X13.4: a river load port enforces its draft cap per CANDIDATE —
+          // a deep-draft vessel never transits, and that is a hard drop, not
+          // a "feasibility unverifiable" flag (round-1 HIGH)
+          const r = routeBetween(code, req.load_port, c.draft_m != null ? { max_draft_m: c.draft_m } : undefined);
           if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: code };
         } catch (e) {
-          if (e instanceof RoutingError) routingFailures++;
+          if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
+          else if (e instanceof RoutingError) routingFailures++;
           else throw e;
         }
+      }
+      if (draftCapError && !best) {
+        dropped.push({ candidate: c, stage: "spec", reason: draftCapError });
+        continue;
       }
       if (!best) {
         flags.push(`position unverifiable in routing graph (all ${routingFailures} member(s) failed) — kept, needs manual check`);
@@ -251,6 +262,7 @@ export function runMatchingFunnel(
   let intakeStage: { in: number; out: number } | undefined;
   if (req.disch_port) {
     intakeStage = { in: layOut.length, out: 0 };
+    const dischRiver = riverSegment(req.disch_port);
     let ladenNm: number | null = null;
     try {
       ladenNm = routeBetween(req.load_port, req.disch_port).distance_nm;
@@ -265,8 +277,22 @@ export function runMatchingFunnel(
         stillIn.push(s); // unverifiable-position candidates stay kept-and-flagged
         continue;
       }
+      // X13.4: a river discharge enforces its draft cap per CANDIDATE — the
+      // shared lane distance is correct only for candidates that fit
+      let ladenForCandidate = ladenNm;
+      if (dischRiver && s.draft_m != null) {
+        try {
+          ladenForCandidate = routeBetween(req.load_port, req.disch_port, { max_draft_m: s.draft_m }).distance_nm;
+        } catch (e) {
+          if (e instanceof RoutingError && /river cap/i.test(e.message)) {
+            dropped.push({ candidate: s, stage: "spec", reason: e.message });
+            continue;
+          }
+          if (!(e instanceof RoutingError)) throw e;
+        }
+      }
       const assumed: string[] = [];
-      const st = buildMiniEstimateInput(s, req, s.ballast_from_port, { ballast: s.ballast_nm, laden: ladenNm }, assumed);
+      const st = buildMiniEstimateInput(s, req, s.ballast_from_port, { ballast: s.ballast_nm, laden: ladenForCandidate }, assumed);
       const me = miniEstimate(st, assumed);
       if (me.intake.over_intake) {
         dropped.push({

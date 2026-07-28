@@ -234,11 +234,16 @@ export async function runVoyageProgress(): Promise<ProgressStats> {
         }
       }
 
-      // X5.6: position_checks contradicts on a voyage vessel → deviation event
+      // X5.6: position_checks contradicts on a voyage vessel → deviation event.
+      // Only DISTANCE-bearing checks count here — X14.2's ballast-vs-voyage-state
+      // rows (claimed_port/distance null) are a different incident class, and a
+      // latest-row shadow would otherwise swallow a real distance deviation
+      // (round-1 MEDIUM).
       const { data: chk } = await db
         .from("position_checks")
         .select("id, verdict, distance_nm, claimed_port, claimed_at")
         .eq("imo", v.vessel_imo)
+        .not("distance_nm", "is", null)
         .order("id", { ascending: false })
         .limit(1)
         .maybeSingle();

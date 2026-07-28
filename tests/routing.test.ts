@@ -29,3 +29,11 @@ test("X13.4: reverse direction folds the segment on the way out", () => {
   assert.ok(r.distance_nm > 150);
   assert.match(r.via[0] + r.via[r.via.length - 1], /danube-river/);
 });
+
+test("X13.4: cross-arm river-to-river routes via the junction, never the naive difference", () => {
+  const sameArm = routeBetween("UAREN", "UAIZM");
+  assert.equal(sameArm.distance_nm, 15); // |150 − 165|
+  const crossArm = routeBetween("UAREN", "UAUST");
+  assert.equal(crossArm.distance_nm, 120); // (150−80) + (130−80), never 20
+  assert.match(crossArm.via[0], /via Sulina junction/);
+});

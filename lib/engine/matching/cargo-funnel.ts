@@ -284,12 +284,20 @@ export function runCargoFunnel(
 
     const ladenNm = (() => {
       try {
-        return routeBetween(stem.load_port, stem.disch_port).distance_nm;
+        // X13.4: a river discharge enforces its draft cap against the VESSEL's
+        // draft — a vessel that never transits drops with the reason, not an
+        // "unresolvable" flag (round-1 HIGH)
+        return routeBetween(stem.load_port, stem.disch_port, vessel.draft_m != null ? { max_draft_m: vessel.draft_m } : undefined).distance_nm;
       } catch (e) {
+        if (e instanceof RoutingError && /river cap/i.test(e.message)) {
+          dropped.push({ stem, stage: "spec", reason: e.message });
+          return undefined;
+        }
         if (e instanceof RoutingError) return null;
         throw e;
       }
     })();
+    if (ladenNm === undefined) continue; // river-cap drop already recorded
     if (ladenNm == null) {
       survivors.push({
         ...stem, rate_basis: rateBasis, flags: [...flags, `laden leg ${stem.load_port}→${stem.disch_port} unresolvable — TCE uncomputable, ranked last`],

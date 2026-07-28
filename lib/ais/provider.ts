@@ -174,8 +174,7 @@ export class DatalasticProvider implements AisProvider {
     if (!apiKey) throw new AisNotConfigured(this.source);
     const url =
       `https://api.datalastic.com/api/v0/vessel_inarea?api-key=${apiKey}` +
-      `&lat_min=${area.latMin}&lat_max=${area.latMax}&lon_min=${area.lonMin}&lon_max=${area.lonMax}` +
-      (opts?.smallTonnageOnly ? "&dwt_max=30000" : "");
+      `&lat_min=${area.latMin}&lat_max=${area.latMax}&lon_min=${area.lonMin}&lon_max=${area.lonMax}`;
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!res.ok) return { vessels: [], errors: [`area ${area.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
@@ -183,21 +182,33 @@ export class DatalasticProvider implements AisProvider {
       const rows = Array.isArray(payload.data) ? payload.data : [];
       const vessels: DiscoveredVessel[] = [];
       const errors: string[] = [];
+      // Number("") is 0 — an empty-string field would pass isFinite and mint
+      // a synthetic identity key (IMO 0 / a 0,0° fix). Guard the trim first.
+      const num = (x: unknown): number | null => {
+        if (x == null) return null;
+        if (typeof x === "string" && x.trim() === "") return null;
+        const n = Number(x);
+        return isFinite(n) ? n : null;
+      };
       for (const d of rows) {
-        const lat = Number(d.lat ?? d.latitude);
-        const lon = Number(d.lon ?? d.longitude);
-        if (!isFinite(lat) || !isFinite(lon)) { errors.push(`area ${area.key}: a row without position was dropped`); continue; }
+        const lat = num(d.lat ?? d.latitude);
+        const lon = num(d.lon ?? d.longitude);
+        if (lat == null || lon == null) { errors.push(`area ${area.key}: a row without position was dropped`); continue; }
         const ts = d.timestamp ?? d.last_position_time ?? d.updated_at;
         if (!ts) { errors.push(`area ${area.key}: a row without a timestamp was dropped — freshness is never fabricated`); continue; }
         const tsStr = String(ts);
+        const dwt = num(d.dwt) ?? num(d.deadweight);
+        // the small-tonnage filter is CLIENT-side: no verified vendor param
+        // exists for it, and an invented one is silently ignored (round-1)
+        if (opts?.smallTonnageOnly && dwt != null && dwt > 30_000) continue;
         vessels.push({
-          imo: d.imo != null && isFinite(Number(d.imo)) ? Number(d.imo) : null,
-          mmsi: d.mmsi != null && isFinite(Number(d.mmsi)) ? Number(d.mmsi) : null,
+          imo: num(d.imo),
+          mmsi: num(d.mmsi),
           name: (d.name as string) ?? (d.vessel_name as string) ?? null,
           typeText: (d.type as string) ?? (d.ship_type as string) ?? null,
-          dwt: d.dwt != null && isFinite(Number(d.dwt)) ? Number(d.dwt) : (d.deadweight != null && isFinite(Number(d.deadweight)) ? Number(d.deadweight) : null),
+          dwt,
           lat, lon,
-          draughtM: (() => { const x = d.draught ?? d.draft; return x != null && isFinite(Number(x)) ? Number(x) : null; })(),
+          draughtM: num(d.draught ?? d.draft),
           destinationText: (d.destination as string) ?? null,
           observedAt: /([zZ]|[+-]\d{2}:?\d{2})\s*$/.test(tsStr) ? tsStr : `${tsStr.replace(" ", "T")}Z`,
         });

@@ -14,7 +14,7 @@
 import { ARTIFACT_JSON, GRAPH_VERSION } from "./data/routing-graph-v1";
 import { Router, type PortRef } from "./router";
 import type { RouteOptions, RouteResult, RoutingArtifact } from "./types";
-import { riverSegment, assertRiverDraft, withRiverSegment, RIVER_SEGMENTS } from "./river-segments";
+import { riverSegment, assertRiverDraft, withRiverSegment, riverToRiverNm, RIVER_SEGMENTS } from "./river-segments";
 export { RIVER_SEGMENTS, riverSegment } from "./river-segments";
 
 export { Router } from "./router";
@@ -69,10 +69,10 @@ export function routeBetween(from: PortRef, to: PortRef, opts?: RouteOptions): R
     assertRiverDraft(fromRiver, opts);
     assertRiverDraft(toRiver, opts);
     if (fromRiver.gateway === toRiver.gateway) {
-      const nm = Math.abs(fromRiver.river_nm - toRiver.river_nm);
+      const nm = riverToRiverNm(fromRiver, toRiver);
       return {
         distance_nm: nm, distance_nm_raw: nm, polyline: [],
-        via: [`danube-river (river-to-river ${fromRiver.code}→${toRiver.code}, fixed segments — advisory)`],
+        via: [`danube-river (river-to-river ${fromRiver.code}→${toRiver.code}, ${fromRiver.arm === toRiver.arm ? "same arm" : "via Sulina junction"}, fixed segments — advisory)`],
         zone_miles: {}, graph_version: "river-segments/v1",
         distance_source: "navore-routing/v1",
       };

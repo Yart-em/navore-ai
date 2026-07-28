@@ -26,3 +26,8 @@ comment on column vessels.identity_kind is 'imo | mmsi — which key this regist
 comment on column vessels.identity_confidence is 'MMSI-only rows: permanent flag (e.g. ais_discovered | inbox_corroborated) — MMSI is reassignable, so it is an identity CLAIM, never proof. Surfaced, never hidden.';
 comment on column vessels.summer_draft_m is 'Reference summer draft for ballast_ratio (X14.2). NULL = ratio never computed, never guessed.';
 comment on column vessel_positions.draught_m is 'AIS-reported draught at fix time (crew-set, sticky). Consumers compare against observed_at, not against now().';
+
+-- 0051's doctrine: a migration that adds a column the REST layer is asked
+-- for says so — the schema cache serves PGRST204 until it reloads, and the
+-- AIS worker writes draught_m on every fix.
+notify pgrst, 'reload schema';

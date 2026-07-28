@@ -163,6 +163,22 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'worker_runs' and column_name = 'ok'
   ) then raise warning 'worker_runs predates the ok/stats columns (a first-draft 0045 shape?) — drop and re-run 0046'; end if;
+  -- 0052-0055 era: the AIS discovery layer. draught_m missing means every AIS
+  -- position upsert fails PGRST204 silently per fix (credits burn, nothing
+  -- persists); the MMSI lane missing means every stub insert fails loudly.
+  for rec_col in select 'summer_draft_m' as col union select 'mmsi' union select 'identity_kind' union select 'identity_confidence'
+  loop
+    if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'vessels' and column_name = rec_col.col)
+      then raise warning 'MISSING vessels.% (re-run 0054)', rec_col.col; end if;
+  end loop;
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'vessel_positions' and column_name = 'draught_m')
+    then raise warning 'MISSING vessel_positions.draught_m (re-run 0054)'; end if;
+  if to_regclass('public.vessel_mmsi_stubs') is null then raise warning 'MISSING table vessel_mmsi_stubs (re-run 0055)'; end if;
+  if to_regclass('public.port_calls') is not null and not exists (
+    select 1 from pg_policies where tablename = 'port_calls' and policyname = 'read_all'
+  ) then raise warning 'port_calls has no read policy — copilot reads return empty (re-run 0052)'; end if;
+  if not exists (select 1 from pg_policies where tablename = 'position_checks' and policyname = 'read_all')
+    then raise warning 'position_checks has no read policy (re-run 0053)'; end if;
   -- The version-pinned give-to-get gate: the function must name the current
   -- terms version AND the four read policies must call it. An older function
   -- body means consent is no longer pinned (re-run 0039/0043).

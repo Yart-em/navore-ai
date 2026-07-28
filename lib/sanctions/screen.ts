@@ -115,12 +115,20 @@ export async function runSanctionsBatch(limit = BATCH): Promise<SanctionsStats> 
       stats.errors.push(`${e.table} ${e.id}: ${error.message}`);
       continue;
     }
+    if (effective !== status) {
+      // the downgrade is STATED, not just persisted (X13.2): an "unknown"
+      // with fresh checked_at says only "screened and not cleared" — the
+      // audit carries WHY (an identity claim, not a failed screen)
+      await appendAuditLog(db, "sanctions:mmsi_unverified", { table: e.table, id: e.id, name: e.name, screened: status, persisted: effective }, e.tenantId ?? undefined);
+    }
     if (status === "review") {
       // the human lane: park as unknown with a review note in the audit log
       await appendAuditLog(db, "sanctions:review", { table: e.table, id: e.id, name: e.name, best: outcome.best?.caption, score: outcome.best?.score }, e.tenantId ?? undefined);
       stats.review++;
     } else {
-      stats[status === "flagged" ? "flagged" : "clear"]++;
+      // stats count the PERSISTED status — a stats/DB divergence tells the
+      // operator "clear" while the DB holds "unknown" (round-1 MEDIUM)
+      stats[effective === "flagged" ? "flagged" : effective === "unknown" ? "review" : "clear"]++;
     }
     stats.screened++;
   }

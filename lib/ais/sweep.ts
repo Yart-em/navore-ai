@@ -52,6 +52,13 @@ export function basinsForRun(basins: SweepArea[], cap: number, now: Date): { swe
  * touch updated_at — "ais_discovered" never downgrades a stronger
  * identity_confidence (e.g. "inbox_corroborated").
  */
+/**
+ * One discovered vessel → registry stub. IMO vessels live in `vessels`;
+ * MMSI-only vessels live in `vessel_mmsi_stubs` (0055 — vessels.imo is a PK
+ * with 12 FK dependents, so the MMSI lane is its own table, never a null-imo
+ * row). Match before insert; when matched, fill ONLY null identity fields —
+ * "ais_discovered" never downgrades a stronger identity_confidence.
+ */
 async function upsertDiscoveredStub(
   db: ReturnType<typeof supabaseAdmin>,
   v: DiscoveredVessel,
@@ -61,21 +68,38 @@ async function upsertDiscoveredStub(
     stats.errors.push(`${v.name ?? "unknown"}: no IMO and no MMSI — cannot register an identity-less vessel`);
     return;
   }
-  const found = v.imo != null
-    ? await db.from("vessels").select("imo, mmsi, identity_confidence").eq("imo", v.imo).maybeSingle()
-    : await db.from("vessels").select("imo, mmsi, identity_confidence").eq("mmsi", v.mmsi!).limit(2);
-  if (found.error) { stats.errors.push(`vessels lookup ${v.imo ?? v.mmsi}: ${found.error.message}`); return; }
 
-  const rows = Array.isArray(found.data) ? found.data : found.data ? [found.data] : [];
-  if (rows.length > 1) {
-    // MMSI reuse in the wild — the human merge queue is the lane for this,
-    // never a silent pick (X13.2)
-    stats.errors.push(`mmsi ${v.mmsi}: ${rows.length} registry rows share it — MMSI reuse, to the merge queue, no stub touched`);
+  // ── MMSI-only: the stubs table (0055) ──
+  if (v.imo == null) {
+    const found = await db.from("vessel_mmsi_stubs").select("mmsi, identity_confidence").eq("mmsi", v.mmsi!).maybeSingle();
+    if (found.error) { stats.errors.push(`mmsi stub lookup ${v.mmsi}: ${found.error.message}`); return; }
+    if (found.data) {
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if ((found.data as { identity_confidence: string | null }).identity_confidence == null) patch.identity_confidence = "ais_discovered";
+      const { error } = await db.from("vessel_mmsi_stubs").update(patch).eq("mmsi", v.mmsi!);
+      if (error) stats.errors.push(`mmsi stub update ${v.mmsi}: ${error.message}`);
+      else stats.stubs_updated++;
+      return;
+    }
+    const { error } = await db.from("vessel_mmsi_stubs").insert({
+      mmsi: v.mmsi!,
+      name: v.name ?? `mmsi ${v.mmsi}`,
+      dwt: v.dwt,
+      vessel_class: null, // never guessed from AIS type text
+      identity_confidence: "ais_discovered",
+      updated_at: new Date().toISOString(),
+    });
+    if (error) stats.errors.push(`mmsi stub insert ${v.mmsi}: ${error.message}`);
+    else stats.stubs_inserted++;
     return;
   }
 
-  if (rows.length === 1) {
-    const row = rows[0] as { imo: number; mmsi: number | null; identity_confidence: string | null };
+  // ── IMO: the main registry ──
+  const found = await db.from("vessels").select("imo, mmsi, identity_confidence").eq("imo", v.imo).maybeSingle();
+  if (found.error) { stats.errors.push(`vessels lookup ${v.imo}: ${found.error.message}`); return; }
+
+  if (found.data) {
+    const row = found.data as { imo: number; mmsi: number | null; identity_confidence: string | null };
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (row.mmsi == null && v.mmsi != null) patch.mmsi = v.mmsi;
     if (row.identity_confidence == null) patch.identity_confidence = "ais_discovered";
@@ -88,14 +112,14 @@ async function upsertDiscoveredStub(
   const { error } = await db.from("vessels").insert({
     imo: v.imo,
     mmsi: v.mmsi,
-    name: v.name ?? (v.mmsi != null ? `mmsi ${v.mmsi}` : `imo ${v.imo}`),
+    name: v.name ?? `imo ${v.imo}`,
     vessel_class: null, // never guessed from AIS type text — class comes from the registry lane or stays unknown
     dwt: v.dwt,
-    identity_kind: v.imo != null ? "imo" : "mmsi",
+    identity_kind: "imo",
     identity_confidence: "ais_discovered",
     updated_at: new Date().toISOString(),
   });
-  if (error) stats.errors.push(`vessels insert ${v.imo ?? v.mmsi}: ${error.message}`);
+  if (error) stats.errors.push(`vessels insert ${v.imo}: ${error.message}`);
   else stats.stubs_inserted++;
 }
 
@@ -132,6 +156,10 @@ export async function runAisDiscoverySweep(
 
     for (const v of batch.vessels) {
       stats.vessels_discovered++;
+      // stub FIRST, position second: vessel_positions.imo references
+      // vessels(imo), so a first-discovery position before its stub is a
+      // foreign-key violation by construction (round-1 MEDIUM).
+      await upsertDiscoveredStub(db, v, stats);
       if (v.imo == null) {
         // positions are imo-keyed today — the stub still lands (X13.2 MMSI
         // lane); a synthetic key is FORBIDDEN (invented keys are worse)
@@ -142,6 +170,7 @@ export async function runAisDiscoverySweep(
           lat: v.lat, lon: v.lon,
           speed_kn: null, course_deg: null, status: null,
           draught_m: v.draughtM,
+          destination_text: v.destinationText,
           observed_at: v.observedAt,
           source: `ais_discovered:${provider.source}`,
         });

@@ -136,3 +136,12 @@ test("dischargePaceH: median of completed dwells, small-sample ports excluded", 
 test("X13.3: the small-tonnage threshold is its own constant, and it is shorter", () => {
   assert.ok(AIS_INFERENCE_MIN_DWELL_SMALL_H < AIS_INFERENCE_MIN_DWELL_H);
 });
+
+test("X13.3: small tonnage infers open at 12h, big tonnage still needs 24h — per-imo threshold", () => {
+  const calls = [call(10, "BRSSZ", "2026-07-26T00:00:00Z", "2026-07-26T18:00:00Z", null)]; // 18h dwell
+  const big = inferOpeningStates(calls, { smallTonnageByImo: () => false });
+  assert.equal(big.length, 0, "18h < 24h for a big vessel");
+  const small = inferOpeningStates(calls, { smallTonnageByImo: () => true });
+  assert.equal(small.length, 1);
+  assert.equal(small[0].state, "open", "18h ≥ 12h for a small vessel");
+});

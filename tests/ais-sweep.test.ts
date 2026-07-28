@@ -60,16 +60,18 @@ test("budget guard: at most SWEEP_MAX_AREAS_PER_RUN basins per run, every skip n
   assert.deepEqual([...swept].sort(), WATCHED_BASINS.map((b) => b.key).sort(), "every basin cycles over days");
 });
 
-test("mmsi-only vessel: position skipped with a named entry, stub still lands with identity_kind mmsi", async () => {
+test("mmsi-only vessel: position skipped with a named entry, stub lands in vessel_mmsi_stubs (0055)", async () => {
   const { db, writes } = fakeSupabase({});
   const provider = new FixtureProvider([], [dv({ imo: null, name: null })]);
   const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
   assert.ok(stats.skipped_mmsi_only >= 1);
   assert.equal(stats.positions_upserted, 0);
   assert.ok(stats.stubs_inserted >= 1);
-  const ins = writes.find((w) => w.table === "vessels" && w.op === "insert")!.row as Record<string, unknown>;
-  assert.equal(ins.identity_kind, "mmsi");
+  const ins = writes.find((w) => w.table === "vessel_mmsi_stubs" && w.op === "insert")!.row as Record<string, unknown>;
+  assert.equal(ins.mmsi, 271000001);
+  assert.equal(ins.identity_confidence, "ais_discovered");
   assert.equal(ins.name, "mmsi 271000001");
+  assert.ok(!writes.some((w) => w.table === "vessels" && w.op === "insert"), "an mmsi-only vessel never enters the imo-keyed registry");
 });
 
 test("a provider without an area endpoint degrades loudly, never fakes discovery", async () => {
@@ -85,4 +87,14 @@ test("a row without a timestamp is dropped by the provider's own defense, never 
   // produce one by construction (observedAt is required) — assert the type.
   const v = dv({});
   assert.ok(v.observedAt.length > 0);
+});
+
+test("write order: the stub lands BEFORE the position (vessel_positions.imo references vessels)", async () => {
+  const { db, writes } = fakeSupabase({});
+  const provider = new FixtureProvider([], [dv({})]);
+  await runAisDiscoverySweep(provider, { now: NOW, db });
+  const vesselsInsert = writes.findIndex((w) => w.table === "vessels" && w.op === "insert");
+  const posUpsert = writes.findIndex((w) => w.table === "vessel_positions");
+  assert.ok(vesselsInsert >= 0 && posUpsert >= 0);
+  assert.ok(vesselsInsert < posUpsert, "stub before position, or the FK rejects the first discovery");
 });

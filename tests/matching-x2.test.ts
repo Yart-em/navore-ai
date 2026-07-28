@@ -140,3 +140,16 @@ test("X2.6: toCandidate routes area text to open_ports, port text to open_port, 
   assert.equal(junk.open_port, undefined);
   assert.equal(junk.open_ports, undefined);
 });
+
+test("X13.5: a barge pusher spec-drops as analysis-only, in every class-string convention", () => {
+  const req = { qty_mt: 40000, load_port: "NLRTM", laycan_from: "2026-08-01", laycan_to: "2026-08-10" };
+  for (const cls of ["barge_pusher", "Barge Pusher", "barge-pusher", "BARGE_PUSHER"]) {
+    const r = runMatchingFunnel(req, [{ name: "PUSHER 1", dwt: 55000, vessel_class: cls, open_port: "NLRTM", open_date: "2026-07-28", confidence: 0.8 }], { now: NOW });
+    assert.equal(r.survivors.length, 0, cls);
+    assert.equal(r.dropped.length, 1, cls);
+    assert.match(r.dropped[0].reason, /analysis-only/, cls);
+  }
+  // a normal supramax with the same shape is NOT caught by the guard
+  const ok = runMatchingFunnel(req, [{ name: "MV NORMAL", dwt: 55000, vessel_class: "supramax", open_port: "NLRTM", open_date: "2026-07-28", confidence: 0.8 }], { now: NOW });
+  assert.equal(ok.dropped.filter((d) => /analysis-only/.test(d.reason)).length, 0);
+});

@@ -90,13 +90,18 @@ export function inferOpeningStates(
   calls: readonly PortCallLike[],
   opts: {
     minDwellH?: number;
+    /** X13.3: small tonnage turns in days — per-imo dwell threshold
+     *  (12h under this, 24h above) keyed by the vessel's size */
+    smallTonnageByImo?: (imo: number) => boolean;
     /** imo → ballast assessment (X14.2), for the departed_ballast leg */
     ballastByImo?: (imo: number) => { state: "ballast" | "not_ballast" | "no_reference" } | null;
     /** imo → AIS destination text, if the network reports one */
     destinationByImo?: (imo: number) => string | null;
   } = {},
 ): StatefulOpening[] {
-  const minDwellH = opts.minDwellH ?? AIS_INFERENCE_MIN_DWELL_H;
+  const defaultDwellH = opts.minDwellH ?? AIS_INFERENCE_MIN_DWELL_H;
+  const minDwellFor = (imo: number): number =>
+    opts.smallTonnageByImo?.(imo) ? AIS_INFERENCE_MIN_DWELL_SMALL_H : defaultDwellH;
   const pace = dischargePaceH(calls);
   const latestByImo = new Map<number, PortCallLike>();
   for (const c of calls) {
@@ -110,7 +115,7 @@ export function inferOpeningStates(
     if (!Number.isFinite(dwellH)) continue;
 
     if (c.departed_at == null) {
-      if (dwellH >= minDwellH) {
+      if (dwellH >= minDwellFor(c.imo)) {
         openings.push({
           imo: c.imo, open_port: c.port, open_date: c.last_seen_at.slice(0, 10), idle_hours: Math.round(dwellH),
           state: "open",

@@ -76,7 +76,7 @@ export function matchPortCode(portText: string | null | undefined): string | nul
 export function toCandidate(
   row: OpenTonnageRow,
   latest: EvidencePayload | null,
-  registry: { built_year?: number | null; draft_m?: number | null; geared?: boolean | null; grain_fitted?: boolean | null } | null,
+  registry: { built_year?: number | null; draft_m?: number | null; summer_draft_m?: number | null; geared?: boolean | null; grain_fitted?: boolean | null } | null,
 ): TonnageCandidate {
   // X2.6: the open position may be a port OR an area ("Skaw-Passero", "ECSA").
   const position = resolvePositionText(latest?.load_port, matchPortCode);
@@ -91,7 +91,9 @@ export function toCandidate(
     dwt: row.dwt ?? null, // X2.1: unknown stays unknown — never coerced to 0
     vessel_class: row.vessel_class ?? undefined,
     built_year: registry?.built_year ?? undefined,
-    draft_m: registry?.draft_m ?? undefined,
+    // the registry's only draft column is summer_draft_m (0054); draft_m is
+    // the legacy name. Either drives the river-cap check; neither is guessed.
+    draft_m: registry?.summer_draft_m ?? registry?.draft_m ?? undefined,
     geared: registry?.geared ?? undefined,
     grain_fitted: registry?.grain_fitted ?? undefined,
     open_port: position?.kind === "port" ? position.code : undefined,

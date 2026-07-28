@@ -4,7 +4,7 @@ import { resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
 import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
-import { inferOpeningsFromPortCalls } from "@/lib/engine/matching/ais-openings";
+import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
 
 /**
  * The market-wide matching pool (X2): own open tonnage ∪ released market
@@ -64,7 +64,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   if (allImos.length) {
     const { data: vessels, error: vErr } = await db
       .from("vessels")
-      .select("imo, name, built_year, dwt, geared, grain_fitted, vessel_class, sanctions_status, sanctions_checked_at")
+      .select("imo, name, built_year, dwt, geared, grain_fitted, vessel_class, sanctions_status, sanctions_checked_at, summer_draft_m")
       .in("imo", allImos);
     if (vErr) throw new Error(`vessels enrich: ${vErr.message}`); // silent degradation is not an option
     for (const v of vessels ?? []) registry.set(v.imo as number, v);
@@ -120,7 +120,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
       dwt: r.dwt ?? null,
       vessel_class: r.vessel_class ?? undefined,
       built_year: (reg?.built_year as number | undefined) ?? undefined,
-      draft_m: (reg?.draft_m as number | undefined) ?? undefined,
+      draft_m: ((reg?.summer_draft_m ?? reg?.draft_m) as number | undefined) ?? undefined,
       geared: (reg?.geared as boolean | undefined) ?? undefined,
       grain_fitted: (reg?.grain_fitted as boolean | undefined) ?? undefined,
       open_port: position?.kind === "port" ? position.code : undefined,
@@ -136,7 +136,18 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     if (seen(candidate)) continue;
     pool.push(candidate);
   }
-  for (const o of inferOpeningsFromPortCalls(portCalls ?? [])) {
+  for (const o of inferOpeningStates(portCalls ?? [], {
+    // X13.3: a coaster's voyage is days, not weeks — small tonnage reads
+    // "open" at the shorter dwell threshold (dwt-keyed, never class-guessed)
+    smallTonnageByImo: (imo) => {
+      const d = registry.get(imo)?.dwt as number | null | undefined;
+      return d != null && d <= 30_000;
+    },
+  })) {
+    // the matching pool takes ships usable NOW: open, or departed in ballast
+    // (ETA computable). "discharging" is the prospective lane — tonnage_search
+    // shows it, the funnel never matches a not-yet-open ship as if open.
+    if (o.state === "discharging") continue;
     const reg = registry.get(o.imo);
     const candidate: TonnageCandidate = {
       imo: o.imo,
@@ -144,7 +155,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
       dwt: (reg?.dwt as number | undefined) ?? null,
       vessel_class: (reg?.vessel_class as string | undefined) ?? undefined,
       built_year: (reg?.built_year as number | undefined) ?? undefined,
-      draft_m: (reg?.draft_m as number | undefined) ?? undefined,
+      draft_m: ((reg?.summer_draft_m ?? reg?.draft_m) as number | undefined) ?? undefined,
       geared: (reg?.geared as boolean | undefined) ?? undefined,
       grain_fitted: (reg?.grain_fitted as boolean | undefined) ?? undefined,
       open_port: o.open_port,
