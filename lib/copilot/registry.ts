@@ -11,9 +11,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  *
  * Execution context is the turn's RLS-scoped client (auth.db): the copilot
  * reads exactly what the signed-in desk can read — own plane + released
- * market rows + coarsened sibling signals. No service role anywhere in this
- * file. Reads that touch P&C-flagged deal rows exclude them inside the query
- * (X12.5 — enforced by construction, not by prompt).
+ * market rows + coarsened sibling signals. Reads that touch P&C-flagged
+ * deal rows exclude them inside the query (X12.5 — enforced by construction,
+ * not by prompt). The ONLY service-role touch is dynamic and one-purpose:
+ * propose_outreach's draft insert and the X16.1 ownership refresh (shared
+ * reference data, RLS select-only) go through module-owned admin helpers;
+ * every READ here stays on the scoped client.
  */
 
 export interface CapabilityContext {

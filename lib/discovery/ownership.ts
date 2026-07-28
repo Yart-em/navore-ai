@@ -151,15 +151,18 @@ export async function syncOwnership(db: SupabaseClient, imos: number[]): Promise
     // vessel_ownership.imo references vessels(imo) — a vessel the registry
     // has never seen gets a minimal IMO-keyed stub FIRST (the paid record
     // must not die on the FK), name from the registry record, never invented
-    const { data: exists } = await db.from("vessels").select("imo").eq("imo", imo).maybeSingle();
+    const { data: exists, error: exErr } = await db.from("vessels").select("imo").eq("imo", imo).maybeSingle();
+    if (exErr) { stats.errors.push(`vessel existence check ${imo}: ${exErr.message} — the paid ownership record is NOT stored`); continue; }
     if (!exists) {
-      const { error: sErr } = await db.from("vessels").insert({
+      // upsert+ignoreDuplicates: a concurrent refresh for the same unseen IMO
+      // must not make the loser's paid record die on a unique violation
+      const { error: sErr } = await db.from("vessels").upsert({
         imo,
         name: rec.registered_name ?? `IMO ${imo}`,
         ...(rec.dwt != null ? { dwt: rec.dwt } : {}),
         ...(rec.built_year != null ? { built_year: rec.built_year } : {}),
         ...(rec.flag != null ? { flag: rec.flag } : {}),
-      });
+      }, { onConflict: "imo", ignoreDuplicates: true });
       if (sErr) { stats.errors.push(`vessel stub ${imo}: ${sErr.message} — the paid ownership record is NOT stored`); continue; }
       stats.stubs_created++;
     }

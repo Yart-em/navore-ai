@@ -119,7 +119,7 @@ test("a vessel the registry has never seen gets an IMO-keyed stub BEFORE the pai
   const stats = await syncOwnership(db, [9558050]);
   assert.equal(stats.stubs_created, 1);
   assert.equal(stats.stored, 1);
-  const stub = writes.find((w) => w.table === "vessels" && w.op === "insert")!.row as Record<string, unknown>;
+  const stub = writes.find((w) => w.table === "vessels" && (w.op === "insert" || w.op === "upsert"))!.row as Record<string, unknown>;
   assert.equal(stub.imo, 9558050);
   assert.equal(stub.name, "KIMBERLY C", "the stub takes the REGISTRY name, never an invented one");
   // order matters: the stub precedes the ownership upsert (the FK demands it)
