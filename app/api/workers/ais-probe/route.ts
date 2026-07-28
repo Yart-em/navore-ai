@@ -58,7 +58,8 @@ export async function POST(req: NextRequest) {
   // data) is established from a real response, not from docs or guesses.
   const imo = num(q.get("imo"));
   if (imo != null) {
-    const ep = q.get("ep") === "vessel" ? "vessel" : "vessel_pro";
+    const epParam = q.get("ep");
+    const ep = epParam === "vessel" ? "vessel" : epParam === "vessel_info" ? "vessel_info" : "vessel_pro";
     try {
       const res = await fetch(`https://api.datalastic.com/api/v0/${ep}?api-key=${apiKey}&imo=${imo}`, { signal: AbortSignal.timeout(30_000) });
       const bodyText = await res.text();
