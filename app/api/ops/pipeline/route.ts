@@ -713,6 +713,12 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
       "No claim queue. The watched fleet is assembled per run from active voyages, recent matching candidates and " +
       "open-tonnage evidence, then capped — a priority slice, not a backlog. Depth is not defined for it.",
   },
+  "news-refresh": {
+    kind: "none",
+    note:
+      "No claim queue. The X17 situation layer fetches whitelisted sources twice daily; notes and bans land as " +
+      "rows, not as a queue waiting to drain.",
+  },
   "ais-sweep": {
     kind: "none",
     note:

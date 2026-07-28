@@ -20,17 +20,17 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 15 read + 6 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 17 read + 6 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
     "fixture_search", "nego_reads", "voyage_status", "insurance_read", "thread_search", "inbox_read",
-    "client_profile", "updates_read", "mailbox_xref",
+    "client_profile", "updates_read", "mailbox_xref", "regulatory_reachability", "port_situation",
     "run_estimate", "run_matching", "run_cargo_matching", "run_laytime", "route_distance", "signals_impact",
     "propose_outreach", "draft_cp_clause",
   ].sort();
   assert.deepEqual(names, expected);
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 15);
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 17);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 6);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally

@@ -989,6 +989,7 @@ const updates_read: Capability = {
 
 import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
+import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
 
 const mailbox_xref: Capability = {
   name: "mailbox_xref",
@@ -1017,9 +1018,93 @@ const mailbox_xref: Capability = {
   },
 };
 
+const regulatory_reachability: Capability = {
+  name: "regulatory_reachability",
+  class: "read",
+  freshnessHours: 24 * 7,
+  description:
+    "can this vessel call this range on PAPER — Paris MoU bans, detention patterns, age/flag advisories (X17.1). " +
+    "A failing vessel is filtered with the rule NAMED, never a silent drop. PSC history is unknown until the ownership feed lands — stated, not assumed clear.",
+  input: z.object({
+    imo: z.number().int().positive().nullish(),
+    range: z.string().default("EU"),
+  }),
+  handler: async (args, ctx) => {
+    const a = regulatory_reachability.input.parse(args) as { imo?: number | null; range: string };
+    const { data: bans, error: bErr } = await ctx.db.from("regulatory_bans").select("imo").limit(1000);
+    qErr("regulatory_bans", bErr);
+    const bannedImos = new Set((bans ?? []).map((b) => b.imo as number));
+    let flag: string | null = null;
+    let built_year: number | null = null;
+    let vessel_class: string | null = null;
+    const gaps: string[] = [];
+    if (a.imo) {
+      const { data: v, error: vErr } = await ctx.db.from("vessels").select("flag, built_year, vessel_class").eq("imo", a.imo).maybeSingle();
+      qErr("vessels", vErr);
+      if (v) { flag = (v.flag as string) ?? null; built_year = (v.built_year as number) ?? null; vessel_class = (v.vessel_class as string) ?? null; }
+      else gaps.push(`IMO ${a.imo} not on the registry — reachability evaluated on the ban list alone`);
+    }
+    const verdict = evaluateReachability({ imo: a.imo ?? null, flag, built_year, vessel_class, bannedImos, pscDetentions: null }, a.range);
+    if (bannedImos.size === 0) gaps.push("the Paris MoU banned list has not been fetched yet (news-refresh hasn't run) — ban evaluation is 'no data', not 'clear'");
+    gaps.push("PSC detention history: unknown until the ownership registry is procured (X16.1) — stated, not assumed");
+    return {
+      summary: `${a.range}: ${verdict.reachable ? "reachable" : `NOT reachable — ${verdict.rule}`} (${verdict.note})`,
+      payload: { range: a.range, ...verdict, packs_available: RULE_PACKS.map((p) => p.range), banned_list_size: bannedImos.size },
+      evidence_refs: [],
+      gaps,
+    };
+  },
+};
+
+const port_situation: Capability = {
+  name: "port_situation",
+  class: "read",
+  freshnessHours: 3,
+  description:
+    "the CURRENT situation at a port/area from WHITELISTED sources only — UKMTO, Paris MoU, EMSA, Reuters/Bloomberg as wired (X17.2). " +
+    "Every note names its source, URL and date; high-impact claims carry single_source until corroborated. " +
+    "A stale or missing cache is a named gap ('advice reflects ledger state as of <date>'), never silence or model recall.",
+  input: z.object({
+    area: z.string(),
+    kinds: z.array(z.string()).nullish(),
+    limit: z.number().int().min(1).max(20).default(6),
+  }),
+  handler: async (args, ctx) => {
+    const a = port_situation.input.parse(args) as { area: string; kinds?: string[] | null; limit: number };
+    let q = ctx.db.from("risk_notes")
+      .select("kind, summary, source_name, source_url, published_at, single_source")
+      .eq("area_key", a.area)
+      .order("published_at", { ascending: false })
+      .limit(a.limit);
+    if (a.kinds?.length) q = q.in("kind", a.kinds);
+    const { data: notes, error } = await q;
+    qErr("risk_notes", error);
+    const gaps: string[] = [];
+    const rows = notes ?? [];
+    if (rows.length === 0) {
+      const { data: latest } = await ctx.db.from("risk_notes").select("published_at").order("published_at", { ascending: false }).limit(1);
+      const asOf = latest?.[0]?.published_at ? String(latest[0].published_at).slice(0, 10) : "never";
+      gaps.push(`no fresh situation data for ${a.area} — advice reflects ledger state as of ${asOf} (a named gap, not silence)`);
+    }
+    for (const n of rows) {
+      if (n.single_source && ["port_closed", "corridor_status", "attack", "closure"].includes(n.kind as string)) {
+        gaps.push(`"${n.kind}" at ${a.area} is single-source (${n.source_name}) — treat as unconfirmed until a second whitelisted source carries it`);
+      }
+    }
+    return {
+      summary: rows.length
+        ? rows.map((n) => `[${n.kind}] ${n.summary} — ${n.source_name}, ${String(n.published_at).slice(0, 10)}${n.single_source ? " (single source)" : ""}`).join("; ")
+        : `no fresh situation data for ${a.area}`,
+      payload: { area: a.area, notes: rows as unknown as Record<string, unknown>[] },
+      evidence_refs: [],
+      gaps,
+    };
+  },
+};
+
 export const READ_CAPABILITIES_PART2: Capability[] = [
   market_read, timing_verdict, fixture_search, nego_reads, voyage_status, insurance_read,
-  thread_search, inbox_read, client_profile, updates_read, mailbox_xref,
+  thread_search, inbox_read, client_profile, updates_read, mailbox_xref, regulatory_reachability, port_situation,
 ];
 
 /* ─────────────────────────── ENGINE class ─────────────────────────── */

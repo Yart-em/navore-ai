@@ -215,6 +215,7 @@ function intervalOf(cron: string): number {
   const [minute, hour, dom, , dow] = f;
   if (dom !== "*") return 43200;   // monthly ≈ 30d
   if (dow !== "*") return 10080;   // weekly
+  if (hour.startsWith("*/")) return 60 * Number(hour.slice(2)); // every N hours (news-refresh twice daily)
   if (hour !== "*") return 1440;   // daily
   return Math.round(60 / minute.split(",").length);
 }
