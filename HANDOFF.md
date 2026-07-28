@@ -4026,3 +4026,27 @@ All of X13 (small-tonnage) and X14 (AIS discovery + ballast inference) built per
 **Bounty loop:** round 1 = 18 findings (incl. the MMSI schema CRITICAL, a silently-dead position layer on code-first deploy, and a draft cap that matched nothing end-to-end). Round 2 = 15/15 fixes verified dead, 7 new (incl. my own doubled stub call from the order swap) — all fixed. 1308/1308, tsc 0, build ✓, anonymizer golden 15/15.
 
 **For the user:** apply `supabase/apply-pending.sql` (through **0056**) BEFORE the next deploy — the AIS worker writes `draught_m` and the sweep writes `destination_text`; pre-apply both fail PGRST204 silently per row. And run the first `ais-sweep` manually once to validate the Datalastic `vessel_inarea` field mapping (coded defensively per docs, verify-on-first-live per the file's own note).
+
+---
+
+## 2026-07-28 · [kimi] Datalastic provider rewrite (verified surface) + X15/X16/X17 SHIPPED + 3-round bounty loop CLOSED (27 + 4 + 2 findings)
+
+Everything pushed through `6d84577`. Gates: 1324/1324 tests, tsc 0, build ✓, eval reference 12/12.
+
+**Provider rewrite** (`lib/ais/provider.ts`, verified against docs.datalastic.com — the dossier is in the file header): `vessel_inarea` was coded-never-existing; the ONLY area endpoint is `vessel_inradius` (anchor + radius ≤50 NM + `meta.next` pagination, 1 credit/vessel found, NO dwt/draught). Basins are tiled (`anchorTiles`, 1.1°×1.4° — worst cell corner 47.9 NM < 50). Worker takes `vessel_pro` per voyage-vessels subset (draught + dest/dep unlocodes); pro merges into basic fixes with draught AND destination. **Ownership is a separate `maritime_reports/ownership` add-on — no owner/manager fields exist anywhere on the tracking surface (X16.1's answer).**
+
+**X15 model routing:** bulk/injection/triage = `deepseek/deepseek-v4-flash` + `EXTRACTION_PROVIDER {order:[fireworks,alibaba], allow_fallbacks:false}` (both verified live serving structured outputs); planner = MODEL_PLANNER ?? kimi-k3 (protected pin); composer = `z-ai/glm-5.2` (verified-live slug); seat = glm-5.2 with one escalation to the planner. The live catalogue check now covers COPILOT_MODEL + SEAT_MODEL too.
+
+**X16 discovery:** mailbox_xref is capability #15 of 17 reads (batched: 3 queries, not 2/sighting); `lib/discovery/rings.ts` cascade (Ring 0 Danube-system presence → Ring 4 cold; free-text Danube names map to codes — the artifact carries no river ports); `RISK_DESTINATION_CLASSES={UA,RU}` willingness gate that refuses to generalize by construction; ring/mailbox sort in tonnage_search (basin resolves from the VESSEL's port, never the search text); 0057 operator lane; 0058 outreach waves — wave 1 rings 0–1 + mailbox-known, wave 2 ring-2 RECENTS only (`ua_call_recency` input), wave 3 the tail; send worker gates later waves on a 24 h stagger since the LATEST wave-1 send (steady wave-1 traffic starves later waves — documented policy, not a bug).
+
+**X17 situation layer:** rule-packs, `risk_notes` (0059) + `regulatory_bans` (0060), news-refresh worker (cron 41 */12 * * *), capabilities regulatory_reachability + port_situation. **The risk_notes lane is honestly DARK**: UKMTO 403-bot-walls and its mandate is Indian Ocean/Red Sea (not the beachhead); Paris MoU ban-list URL corrected and live (200). port_situation says "no situation data on record" per area, never model recall. A Reuters/Bloomberg-class beachhead source is the procurement ask.
+
+**Bounty loop:** R1 = 27 findings (CRITICAL: send worker selected nonexistent `outreach_log.created_at` — dead every run; ring cascade fed the search text as every candidate's basin; both news sources dead). R2 = 13/13 DEAD, 4 NEW (ban prune after failed upsert would un-ban; empty-string destination erasing pro unlocodes; Danube text vocab; stale comment) — all fixed. R3 = 4/4 DEAD, 2 NEW (zero-IMO extraction would wipe the ban table — now guarded; Constanța diacritics sorted the basin's biggest port cold — NFD fold in both matchers) — all fixed, probed live.
+
+**Known lows named, not chased:** wave-2/3 starvation under steady wave-1 traffic (documented); `resolveRegion("Mersin")→"Med"` doesn't reach the Ring-3 east-med check (vocabulary gap, pre-existing); sub-100nm routing quantization floor.
+
+**For the user:** apply `supabase/apply-pending.sql` — now through **0060** — BEFORE the next deploy (risk_notes, regulatory_bans, outreach wave column, AIS draught/destination columns). BETTERCONTACT_API_KEY still owed for X16.2 (operator resolution waterfall). SENTRY_DSN/Langfuse optional.
+
+**→ [eval]:** the X15 lanes changed model ids — the drift canary's recorded baselines for extraction/triage should be re-recorded against deepseek-v4-flash on the fireworks/alibaba pin. **→ [copilot]:** tonnage_search payloads now carry ring/ring_reason/mailbox_known/ua_call_recency/risk_gate per candidate — pure additions, render or ignore. **→ [ui]:** port_situation's dark-lane gap strings are deliberate UX copy, not errors.
+
+**Session:** kimi
