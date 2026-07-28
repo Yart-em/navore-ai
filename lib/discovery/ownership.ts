@@ -37,6 +37,7 @@ export interface OwnershipRecord {
   commercial_manager_country: string | null;
   flag: string | null;
   class_society: string | null;
+  pi_club: string | null;
   built_year: number | null;
   dwt: number | null;
 }
@@ -68,6 +69,7 @@ export function ownershipFromVendor(imo: number, d: Record<string, unknown>): Ow
     commercial_manager_country: txt(d.commercial_manager_country),
     flag: txt(d.flag_name),
     class_society: txt(d.class1_code),
+    pi_club: txt(d.pi_club), // live-verified 2026-07-29: the payload carries it (docs lag)
     built_year: num(d.built_year), // documented as a STRING ("2023")
     dwt: num(d.dwt_design),
   };

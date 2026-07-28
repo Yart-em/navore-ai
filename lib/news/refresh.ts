@@ -37,8 +37,13 @@ export const NEWS_SOURCES: NewsSource[] = [
   {
     key: "paris-mou-banned",
     name: "Paris MoU",
-    // verified reachable 2026-07: the old /inspections-risks/banned-ships 404s
-    url: "https://parismou.org/refusal-access-banning",
+    // the canonical list page — the OLD procedure page carried no list at all.
+    // KNOWN LIMIT (live-verified 2026-07-29): the list renders inside an EMSA
+    // THiS JS iframe (publicSiteBan portlet) — our text fetch sees the shell,
+    // never the rows, so extraction returns zero and the guard retains the
+    // stored list. The unblock is the Datalastic Inspections & Detention
+    // add-on (same vendor bill as ownership) or a licensed PSC feed.
+    url: "https://parismou.org/Inspection-Database/current-bannings",
     kind: "paris_ban_list",
     areas: [],
   },
@@ -69,15 +74,19 @@ export interface NewsRefreshStats {
   errors: string[];
 }
 
-async function fetchText(url: string): Promise<string> {
+async function fetchText(url: string): Promise<{ text: string; emsaIframe: boolean }> {
   const res = await fetch(url, {
     signal: AbortSignal.timeout(30_000),
     headers: { "user-agent": "navore-news-refresh/1.0 (contact: ops)" },
   });
   if (!res.ok) throw new Error(`fetch ${url}: HTTP ${res.status}`);
   const html = await res.text();
+  // the EMSA THiS portlet marker — the list behind it is JS-rendered, so a
+  // zero-extraction on such a page is a RENDERING limit, named as such
+  const emsaIframe = /publicSiteBan|portal\.emsa\.europa\.eu/i.test(html);
   // strip to text-ish content; the model does the reading, not a scraper
-  return html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 30_000);
+  const text = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 30_000);
+  return { text, emsaIframe };
 }
 
 export async function runNewsRefresh(): Promise<NewsRefreshStats> {
@@ -86,8 +95,11 @@ export async function runNewsRefresh(): Promise<NewsRefreshStats> {
 
   for (const src of NEWS_SOURCES) {
     let text: string;
+    let emsaIframe = false;
     try {
-      text = await fetchText(src.url);
+      const got = await fetchText(src.url);
+      text = got.text;
+      emsaIframe = got.emsaIframe;
       stats.sources_fetched++;
     } catch (e) {
       stats.errors.push(`${src.key}: ${(e as Error).message}`);
@@ -95,6 +107,12 @@ export async function runNewsRefresh(): Promise<NewsRefreshStats> {
     }
 
     if (src.kind === "paris_ban_list") {
+      if (emsaIframe) {
+        // the list is JS-rendered behind the EMSA portlet — no extraction
+        // call to waste: the cause is known, name it, keep the stored list
+        stats.errors.push(`${src.key}: the ban list renders in a JS iframe (EMSA THiS portlet) that the text fetch cannot read — existing ban list retained; the unblock is the Datalastic Inspections & Detention add-on or a licensed PSC feed (named in NEWS_SOURCES)`);
+        continue;
+      }
       try {
         const raw = await chatJson<unknown>({
           model: MODELS.extractionBulk,

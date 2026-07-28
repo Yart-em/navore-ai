@@ -16,3 +16,4 @@ tools/eval/runs/
 supabase/apply-pending.sql
 .sabotage-probe-*.ts
 tools/eval/.sabotage.lock*
+.env.qa

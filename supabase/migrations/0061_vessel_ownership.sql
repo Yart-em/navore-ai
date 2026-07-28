@@ -24,6 +24,7 @@ create table if not exists vessel_ownership (
   commercial_manager_country text,
   flag                       text,
   class_society              text,
+  pi_club                    text,  -- P&I club as recorded (null = not covered) — a real screening data point
   built_year                 smallint,
   dwt                        integer,
   -- the X16.2a tier: an ownership-add-on record IS registry_confirmed by
