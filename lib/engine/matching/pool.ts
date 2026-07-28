@@ -5,6 +5,7 @@ import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
 import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
+import { assessBallast } from "@/lib/ais/ballast";
 
 /**
  * The market-wide matching pool (X2): own open tonnage ∪ released market
@@ -50,10 +51,26 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   const { data: portCalls, error: pcErr } = await db
     .from("port_calls")
     .select("imo, port, first_seen_at, last_seen_at, departed_at")
-    .is("departed_at", null)
     .order("last_seen_at", { ascending: false })
-    .limit(2000);
+    .limit(4000);
   if (pcErr) throw new Error(`port calls fetch: ${pcErr.message}`);
+
+  // X14.3: draught/destination per imo from the position layer (for the
+  // departed_ballast leg) + the last call per imo (for the sticky-draught flag)
+  const { data: posRows, error: posErr } = await db
+    .from("vessel_positions")
+    .select("imo, draught_m, destination_text, observed_at")
+    .order("observed_at", { ascending: false })
+    .limit(2000);
+  if (posErr) throw new Error(`vessel positions fetch: ${posErr.message}`);
+  const latestFix = new Map<number, { draught_m: number | null; destination_text: string | null; observed_at: string }>();
+  for (const p of posRows ?? []) {
+    if (!latestFix.has(p.imo as number)) latestFix.set(p.imo as number, { draught_m: (p.draught_m as number | null) ?? null, destination_text: (p.destination_text as string | null) ?? null, observed_at: p.observed_at as string });
+  }
+  const lastCallAt = new Map<number, string>();
+  for (const c of portCalls ?? []) {
+    if (!lastCallAt.has(c.imo as number)) lastCallAt.set(c.imo as number, c.last_seen_at as string);
+  }
 
   // ---- reference plane for every pool imo (registry enrichment) ----
   const ownImos = (openRows ?? []).map((r) => r.imo).filter((x): x is number => x != null);
@@ -142,6 +159,24 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     smallTonnageByImo: (imo) => {
       const d = registry.get(imo)?.dwt as number | null | undefined;
       return d != null && d <= 30_000;
+    },
+    // X14.3: the departed_ballast leg needs draught evidence and a readable
+    // destination — latest fix per imo from vessel_positions
+    ballastByImo: (imo) => {
+      const fix = latestFix.get(imo);
+      if (!fix?.draught_m) return null;
+      return assessBallast({
+        draughtM: fix.draught_m,
+        summerDraftM: (registry.get(imo)?.summer_draft_m as number | null | undefined) ?? null,
+        draughtObservedAt: fix.observed_at,
+        lastPortCallAt: lastCallAt.get(imo) ?? null,
+        now: new Date(),
+      });
+    },
+    destinationByImo: (imo) => {
+      const t = latestFix.get(imo)?.destination_text;
+      if (!t || !t.trim() || /for orders/i.test(t)) return null;
+      return matchPortCode(t) ?? t.trim().toUpperCase();
     },
   })) {
     // the matching pool takes ships usable NOW: open, or departed in ballast

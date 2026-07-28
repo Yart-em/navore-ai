@@ -280,6 +280,9 @@ export function runMatchingFunnel(
       // X13.4: a river discharge enforces its draft cap per CANDIDATE — the
       // shared lane distance is correct only for candidates that fit
       let ladenForCandidate = ladenNm;
+      if (dischRiver && s.draft_m == null) {
+        s.flags.push(`draft unverified — the ${dischRiver.name} river cap (${dischRiver.draft_cap_m} m) is not enforceable on this candidate (X13.4)`);
+      }
       if (dischRiver && s.draft_m != null) {
         try {
           ladenForCandidate = routeBetween(req.load_port, req.disch_port, { max_draft_m: s.draft_m }).distance_nm;

@@ -174,6 +174,8 @@ begin
   if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'vessel_positions' and column_name = 'draught_m')
     then raise warning 'MISSING vessel_positions.draught_m (re-run 0054)'; end if;
   if to_regclass('public.vessel_mmsi_stubs') is null then raise warning 'MISSING table vessel_mmsi_stubs (re-run 0055)'; end if;
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'vessel_positions' and column_name = 'destination_text')
+    then raise warning 'MISSING vessel_positions.destination_text (re-run 0056) — sweep upserts fail PGRST204 per fix'; end if;
   if to_regclass('public.port_calls') is not null and not exists (
     select 1 from pg_policies where tablename = 'port_calls' and policyname = 'read_all'
   ) then raise warning 'port_calls has no read policy — copilot reads return empty (re-run 0052)'; end if;

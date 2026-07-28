@@ -158,26 +158,29 @@ export async function runAisDiscoverySweep(
       stats.vessels_discovered++;
       // stub FIRST, position second: vessel_positions.imo references
       // vessels(imo), so a first-discovery position before its stub is a
-      // foreign-key violation by construction (round-1 MEDIUM).
+      // foreign-key violation by construction (round-1 MEDIUM). Exactly ONCE
+      // per vessel — a duplicated call double-counts every stat (round-2).
       await upsertDiscoveredStub(db, v, stats);
       if (v.imo == null) {
         // positions are imo-keyed today — the stub still lands (X13.2 MMSI
         // lane); a synthetic key is FORBIDDEN (invented keys are worse)
         stats.skipped_mmsi_only++;
       } else {
-        const { error } = await db.from("vessel_positions").upsert({
+        // last-writer-wins per payload column on the single-row table: a null
+        // destination or kinematic must NOT erase a captured one — only the
+        // fields the sweep actually knows are written (round-2 LOW)
+        const posRow: Record<string, unknown> = {
           imo: v.imo,
           lat: v.lat, lon: v.lon,
-          speed_kn: null, course_deg: null, status: null,
           draught_m: v.draughtM,
-          destination_text: v.destinationText,
           observed_at: v.observedAt,
           source: `ais_discovered:${provider.source}`,
-        });
+        };
+        if (v.destinationText != null) posRow.destination_text = v.destinationText;
+        const { error } = await db.from("vessel_positions").upsert(posRow);
         if (error) stats.errors.push(`position upsert ${v.imo}: ${error.message}`);
         else stats.positions_upserted++;
       }
-      await upsertDiscoveredStub(db, v, stats);
     }
   }
   return stats;

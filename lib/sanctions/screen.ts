@@ -115,10 +115,11 @@ export async function runSanctionsBatch(limit = BATCH): Promise<SanctionsStats> 
       stats.errors.push(`${e.table} ${e.id}: ${error.message}`);
       continue;
     }
-    if (effective !== status) {
+    if (effective !== status && e.identityKind === "mmsi" && status === "clear") {
       // the downgrade is STATED, not just persisted (X13.2): an "unknown"
       // with fresh checked_at says only "screened and not cleared" — the
-      // audit carries WHY (an identity claim, not a failed screen)
+      // audit carries WHY (an identity claim, not a failed screen). Fires
+      // ONLY for the mmsi downgrade class — review-parks have their own entry.
       await appendAuditLog(db, "sanctions:mmsi_unverified", { table: e.table, id: e.id, name: e.name, screened: status, persisted: effective }, e.tenantId ?? undefined);
     }
     if (status === "review") {

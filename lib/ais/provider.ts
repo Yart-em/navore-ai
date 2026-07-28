@@ -190,6 +190,12 @@ export class DatalasticProvider implements AisProvider {
         const n = Number(x);
         return isFinite(n) ? n : null;
       };
+      // an identity number can never be zero (IMO ≥ 1M, MMSI is 9 digits) —
+      // a numeric zero is the vendor's null, not an identity (round-2 LOW)
+      const idNum = (x: unknown): number | null => {
+        const n = num(x);
+        return n != null && n > 0 ? n : null;
+      };
       for (const d of rows) {
         const lat = num(d.lat ?? d.latitude);
         const lon = num(d.lon ?? d.longitude);
@@ -202,8 +208,8 @@ export class DatalasticProvider implements AisProvider {
         // exists for it, and an invented one is silently ignored (round-1)
         if (opts?.smallTonnageOnly && dwt != null && dwt > 30_000) continue;
         vessels.push({
-          imo: num(d.imo),
-          mmsi: num(d.mmsi),
+          imo: idNum(d.imo),
+          mmsi: idNum(d.mmsi),
           name: (d.name as string) ?? (d.vessel_name as string) ?? null,
           typeText: (d.type as string) ?? (d.ship_type as string) ?? null,
           dwt,

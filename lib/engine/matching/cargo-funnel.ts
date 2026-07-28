@@ -13,7 +13,7 @@
  * ever silently dropped" invariant as the vessel side.
  */
 
-import { routeBetween, RoutingError } from "@/lib/engine/routing";
+import { routeBetween, riverSegment, RoutingError } from "@/lib/engine/routing";
 import { intake, runMode, price } from "@/lib/engine/voyage-v2/engine";
 import type { EstimateInput } from "@/lib/engine/voyage-v2/types";
 import { ecsa, suez, baltic } from "@/lib/engine/voyage-v2/fixtures";
@@ -282,6 +282,10 @@ export function runCargoFunnel(
       continue;
     }
 
+    const dischRiver = riverSegment(stem.disch_port);
+    if (dischRiver && vessel.draft_m == null) {
+      flags.push(`draft unverified — the ${dischRiver.name} river cap (${dischRiver.draft_cap_m} m) is not enforceable on this vessel (X13.4)`);
+    }
     const ladenNm = (() => {
       try {
         // X13.4: a river discharge enforces its draft cap against the VESSEL's
