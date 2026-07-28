@@ -47,22 +47,32 @@ function fixTime(d: Record<string, unknown>): string | null {
 }
 
 /** Pull the raw fix stream for one vessel over `days` (chunked at the
- *  vendor's 30-day from→to cap). Credits = days; named in the stats. */
-async function fetchHistory(imo: number, days: number, now: Date): Promise<HistoryFix[]> {
+ *  vendor's 30-day from→to cap, chunks DISJOINT — a shared boundary day would
+ *  be returned twice and billed twice). Returns the fixes plus the BILLED
+ *  day-credits (a 404 chunk is free) and any truncation note. */
+async function fetchHistory(imo: number, days: number, now: Date): Promise<{ fixes: HistoryFix[]; billedDays: number; truncatedNote: string | null }> {
   const apiKey = process.env.DATALASTIC_API_KEY;
   if (!apiKey) throw new AisNotConfigured("datalastic");
   const fixes: HistoryFix[] = [];
-  for (let end = now.getTime(), left = days; left > 0; ) {
+  let billedDays = 0;
+  let truncatedNote: string | null = null;
+  const ymd = (d: Date) => d.toISOString().slice(0, 10);
+  for (let end = now.getTime(), left = days, chunk = 1; left > 0; chunk++) {
     const span = Math.min(left, 30);
     const to = new Date(end);
     const from = new Date(end - span * 86_400_000);
-    const ymd = (d: Date) => d.toISOString().slice(0, 10);
     const res = await fetch(
       `https://api.datalastic.com/api/v0/vessel_history?api-key=${apiKey}&imo=${imo}&from=${ymd(from)}&to=${ymd(to)}`,
       { signal: AbortSignal.timeout(30_000) },
     );
-    if (res.status === 404) return fixes; // unseen by the network — free, honest empty
+    if (res.status === 404) {
+      // free — but a MID-WINDOW 404 means the vendor's coverage stops here;
+      // silently returning the recent slice would label a 31-day pull "90 d"
+      if (chunk > 1) truncatedNote = `history truncated: the vendor has no coverage before ${ymd(to)} (404 on chunk ${chunk}) — the pull covers less than the ${days} d tier`;
+      break;
+    }
     if (!res.ok) throw new Error(`datalastic vessel_history ${res.status}: ${(await res.text()).slice(0, 120)}`);
+    billedDays += span;
     const payload = (await res.json()) as { data?: { positions?: Record<string, unknown>[] }; meta?: { success?: boolean } };
     if (payload.meta?.success === false || !Array.isArray(payload.data?.positions)) {
       throw new Error(`datalastic vessel_history: malformed or failed envelope (meta.success=${payload.meta?.success ?? "absent"})`);
@@ -79,11 +89,11 @@ async function fetchHistory(imo: number, days: number, now: Date): Promise<Histo
         observedAt: at,
       });
     }
-    end = from.getTime();
+    end = from.getTime() - 86_400_000; // the next chunk ends the day BEFORE this one starts
     left -= span;
   }
   fixes.sort((a, b) => a.observedAt.localeCompare(b.observedAt)); // vendor order never assumed
-  return fixes;
+  return { fixes, billedDays, truncatedNote };
 }
 
 export interface ReconstructedCall {
@@ -112,7 +122,8 @@ export function reconstructCalls(imo: number, fixes: HistoryFix[]): Reconstructe
     cur = null;
   };
   for (const f of fixes) {
-    const slow = (f.speedKn ?? 99) < SLOW_KN;
+    if (f.speedKn == null) continue; // speed unreported — the fix neither extends nor closes a segment (inventing 99 kn would fabricate a departure)
+    const slow = f.speedKn < SLOW_KN;
     const near = slow ? nearestPort(f.lat, f.lon) : null;
     if (near && cur && near.code === cur.port) {
       cur.last_seen_at = f.observedAt;
@@ -155,16 +166,20 @@ export async function runHistoryBackfill(
   const days = HISTORY_WINDOW_TIERS[tier];
   const now = opts?.now ?? new Date();
   const stats: HistoryBackfillStats = {
-    imo, tier, days, credits_spent: days, fixes_read: 0,
+    imo, tier, days, credits_spent: 0, fixes_read: 0,
     calls_reconstructed: 0, calls_inserted: 0, calls_skipped_overlap: 0,
     destinations_seen: 0, errors: [],
   };
 
-  const fixes = await fetchHistory(imo, days, now);
+  const { fixes, billedDays, truncatedNote } = await fetchHistory(imo, days, now);
+  stats.credits_spent = billedDays; // the BILLED day-credits — 404 chunks are free, stated honestly
+  if (truncatedNote) stats.errors.push(truncatedNote);
   stats.fixes_read = fixes.length;
   stats.destinations_seen = new Set(fixes.map((f) => f.destinationText).filter(Boolean)).size;
   const calls = reconstructCalls(imo, fixes);
   stats.calls_reconstructed = calls.length;
+  // what the pull ACTUALLY covers — never the tier label on a truncated window
+  const coveredDays = fixes.length ? Math.max(1, Math.round((now.getTime() - Date.parse(fixes[0].observedAt)) / 86_400_000)) : 0;
 
   for (const c of calls) {
     // overlap test: an existing call for the same vessel at the same port
@@ -187,7 +202,7 @@ export async function runHistoryBackfill(
       fixes_count: c.fixes_count,
       backfilled: true,
       source: "datalastic_history",
-      inferred_note: `reconstructed from a ${days} d vessel_history pull (dwell logic: slow <${SLOW_KN} kn near the port) — backfilled, not observed live`,
+      inferred_note: `reconstructed from a ${coveredDays} d vessel_history pull${truncatedNote ? ` (${days} d tier, truncated — vendor coverage stops early)` : ""} (dwell logic: slow <${SLOW_KN} kn near the port) — backfilled, not observed live`,
     });
     if (iErr) stats.errors.push(`insert ${c.port}: ${iErr.message}`);
     else stats.calls_inserted++;

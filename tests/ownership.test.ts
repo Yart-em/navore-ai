@@ -102,3 +102,28 @@ test("the lane fails closed without DATALASTIC_API_KEY", async () => {
   const { db } = fakeSupabase({});
   await assert.rejects(() => syncOwnership(db, [9558050]), /not configured|not set/i);
 });
+
+test("a row for a DIFFERENT imo is never attributed to the one requested", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify(ownershipPayload({ ...VERTOM_ROW, imo: "1111111", vessel_name: "WRONG VESSEL" })), { status: 200 })) as typeof fetch;
+  const { db, writes } = fakeSupabase({});
+  const stats = await syncOwnership(db, [9558050]);
+  assert.equal(stats.stored, 0);
+  assert.equal(stats.not_covered, 1);
+  assert.match(stats.not_covered_detail[0], /imo_mismatch/);
+  assert.ok(!writes.some((w) => w.table === "vessel_ownership"), "a wrong-vessel row must never reach the registry_confirmed table");
+});
+
+test("a vessel the registry has never seen gets an IMO-keyed stub BEFORE the paid record lands", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify(ownershipPayload(VERTOM_ROW)), { status: 200 })) as typeof fetch;
+  const { db, writes } = fakeSupabase({ vessels: [] }); // no vessel row
+  const stats = await syncOwnership(db, [9558050]);
+  assert.equal(stats.stubs_created, 1);
+  assert.equal(stats.stored, 1);
+  const stub = writes.find((w) => w.table === "vessels" && w.op === "insert")!.row as Record<string, unknown>;
+  assert.equal(stub.imo, 9558050);
+  assert.equal(stub.name, "KIMBERLY C", "the stub takes the REGISTRY name, never an invented one");
+  // order matters: the stub precedes the ownership upsert (the FK demands it)
+  const stubIdx = writes.findIndex((w) => w.table === "vessels");
+  const ownIdx = writes.findIndex((w) => w.table === "vessel_ownership");
+  assert.ok(stubIdx < ownIdx);
+});

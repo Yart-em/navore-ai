@@ -80,31 +80,43 @@ export class OwnershipNotConfigured extends Error {
   }
 }
 
+export interface OwnershipFetch {
+  record: OwnershipRecord | null;
+  /** why record is null: vendor_404 (free, unseen) | empty_result (billed,
+   *  no rows) | imo_mismatch (rows for ANOTHER vessel — never attributed) */
+  reason?: "vendor_404" | "empty_result" | "imo_mismatch";
+}
+
 /** One vessel's ownership record, or null when the vendor doesn't cover her
- *  (404 — free, and an HONEST absence: "not on the registry feed"). */
-export async function fetchOwnership(imo: number): Promise<OwnershipRecord | null> {
+ *  (404 — free, and an HONEST absence: "not on the registry feed"). A row for
+ *  a DIFFERENT imo is never attributed to the one requested (that would poison
+ *  the registry_confirmed rung of the X16.2a ladder). */
+export async function fetchOwnership(imo: number): Promise<OwnershipFetch> {
   const apiKey = process.env.DATALASTIC_API_KEY;
   if (!apiKey) throw new OwnershipNotConfigured();
   const res = await fetch(`https://api.datalastic.com/api/maritime_reports/ownership?api-key=${apiKey}&imo=${imo}`, {
     signal: AbortSignal.timeout(20_000),
   });
-  if (res.status === 404) return null; // vessel not on the registry feed — no credit burned
+  if (res.status === 404) return { record: null, reason: "vendor_404" }; // free — no credit burned
   if (!res.ok) throw new Error(`datalastic ownership ${res.status}: ${(await res.text()).slice(0, 120)}`);
   const payload = (await res.json()) as { data?: Record<string, unknown>[]; meta?: { success?: boolean } };
   if (payload.meta?.success === false || !Array.isArray(payload.data)) {
     throw new Error(`datalastic ownership: malformed or failed envelope (meta.success=${payload.meta?.success ?? "absent"})`);
   }
-  const row = payload.data.find((r) => num(r.imo) === imo) ?? payload.data[0];
-  if (!row) return null; // empty array — covered neither confirmed nor errored
-  return ownershipFromVendor(imo, row);
+  const row = payload.data.find((r) => num(r.imo) === imo);
+  if (!row) return { record: null, reason: payload.data.length === 0 ? "empty_result" : "imo_mismatch" };
+  return { record: ownershipFromVendor(imo, row) };
 }
 
 export interface OwnershipSyncStats {
   fetched: number;
   stored: number;
   not_covered: number;
+  /** per-imo WHY: vendor_404 (free) | empty_result (billed) | imo_mismatch */
+  not_covered_detail: string[];
   aliases_written: number;
   operators_synced: number;
+  stubs_created: number;
   errors: string[];
 }
 
@@ -114,20 +126,43 @@ export interface OwnershipSyncStats {
  * commercial manager) with source 'datalastic_ownership_addon', and record the
  * registry-name↔AIS-name divergence in vessel_aliases (the resolver's lane).
  * Per-IMO failures are named errors, never skips.
+ *
+ * The caller's db MUST be able to write (service role): the rows are shared
+ * reference data, not tenant-scoped — use syncOwnershipLive from request
+ * paths that only hold an RLS-scoped client.
  */
 export async function syncOwnership(db: SupabaseClient, imos: number[]): Promise<OwnershipSyncStats> {
-  const stats: OwnershipSyncStats = { fetched: 0, stored: 0, not_covered: 0, aliases_written: 0, operators_synced: 0, errors: [] };
+  const stats: OwnershipSyncStats = { fetched: 0, stored: 0, not_covered: 0, not_covered_detail: [], aliases_written: 0, operators_synced: 0, stubs_created: 0, errors: [] };
   for (const imo of [...new Set(imos)]) {
     let rec: OwnershipRecord | null;
+    let reason: string | undefined;
     try {
-      rec = await fetchOwnership(imo);
+      const r = await fetchOwnership(imo);
+      rec = r.record;
+      reason = r.reason;
       stats.fetched++;
     } catch (e) {
       if (e instanceof OwnershipNotConfigured) throw e; // lane off — the whole run is off, say so once
       stats.errors.push(`ownership ${imo}: ${(e as Error).message}`);
       continue;
     }
-    if (!rec) { stats.not_covered++; continue; }
+    if (!rec) { stats.not_covered++; stats.not_covered_detail.push(`imo ${imo}: ${reason}`); continue; }
+
+    // vessel_ownership.imo references vessels(imo) — a vessel the registry
+    // has never seen gets a minimal IMO-keyed stub FIRST (the paid record
+    // must not die on the FK), name from the registry record, never invented
+    const { data: exists } = await db.from("vessels").select("imo").eq("imo", imo).maybeSingle();
+    if (!exists) {
+      const { error: sErr } = await db.from("vessels").insert({
+        imo,
+        name: rec.registered_name ?? `IMO ${imo}`,
+        ...(rec.dwt != null ? { dwt: rec.dwt } : {}),
+        ...(rec.built_year != null ? { built_year: rec.built_year } : {}),
+        ...(rec.flag != null ? { flag: rec.flag } : {}),
+      });
+      if (sErr) { stats.errors.push(`vessel stub ${imo}: ${sErr.message} — the paid ownership record is NOT stored`); continue; }
+      stats.stubs_created++;
+    }
 
     const { error } = await db.from("vessel_ownership").upsert({
       ...rec,
@@ -166,4 +201,18 @@ export async function syncOwnership(db: SupabaseClient, imos: number[]): Promise
     }
   }
   return stats;
+}
+
+/**
+ * syncOwnership over the SERVICE-ROLE client. The ownership rows are shared
+ * reference data (vessel_ownership is RLS select-only for authenticated;
+ * vessels/vessel_aliases writes are service-role-only), so a request path
+ * holding only an RLS-scoped client (the copilot registry's ctx.db) must come
+ * through here — otherwise every write is denied, nothing persists, and the
+ * 1-credit vendor call re-burns on every read (bounty round 1, CRITICAL).
+ * The service-role import lives in THIS module, not in the registry file.
+ */
+export async function syncOwnershipLive(imos: number[]): Promise<OwnershipSyncStats> {
+  const { supabaseAdmin } = await import("@/lib/supabase-admin");
+  return syncOwnership(supabaseAdmin(), imos);
 }

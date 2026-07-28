@@ -111,3 +111,37 @@ test("runHistoryBackfill: vendor 404 = honest empty (unseen vessel), never an er
   assert.equal(stats.calls_inserted, 0);
   assert.equal(stats.errors.length, 0);
 });
+
+test("reconstructCalls: a speedless fix neither extends nor closes a segment — no fabricated departure", () => {
+  const cnd = near(44.15, 28.7);
+  const calls = reconstructCalls(9439566, [
+    fix(cnd.lat, cnd.lon, 0.1, "2026-07-01T00:00:00Z"),
+    { lat: cnd.lat, lon: cnd.lon, speedKn: null, destinationText: null, observedAt: "2026-07-02T00:00:00Z" },
+    fix(cnd.lat, cnd.lon, 0.2, "2026-07-03T00:00:00Z"),
+  ]);
+  assert.equal(calls.length, 1, "the null-speed gap must not split one stay into two calls");
+  assert.equal(calls[0].fixes_count, 2);
+  assert.equal(calls[0].departed_at, null);
+});
+
+test("runHistoryBackfill: a mid-window 404 is NAMED, billed days are honest, the note says what it covers", async () => {
+  const cnd = near(44.15, 28.7);
+  let call = 0;
+  globalThis.fetch = (async () => {
+    call++;
+    if (call === 1) {
+      return new Response(JSON.stringify(historyPayload([
+        { lat: cnd.lat, lon: cnd.lon, speed: 0.1, last_position_UTC: "2026-07-10T00:00:00Z" },
+      ])), { status: 200 });
+    }
+    return new Response("not found", { status: 404 }); // older chunks: no vendor coverage
+  }) as typeof fetch;
+  const { db, writes } = fakeSupabase({ port_calls: [] });
+  const stats = await runHistoryBackfill(db, 9439566, "repeat_trader", { now: new Date("2026-07-28T00:00:00Z") });
+  assert.equal(stats.credits_spent, 30, "only the successful chunk bills — a 404 chunk is free");
+  assert.equal(stats.errors.length, 1);
+  assert.match(stats.errors[0], /truncated/);
+  const row = writes.find((w) => w.table === "port_calls")!.row as Record<string, unknown>;
+  assert.match(String(row.inferred_note), /truncated/, "the insert must not claim the full 90 d it did not read");
+  assert.match(String(row.inferred_note), /18 d/);
+});

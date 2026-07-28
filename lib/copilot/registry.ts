@@ -290,9 +290,9 @@ const tonnage_search: Capability = {
     // (commercial manager = who fixes her; registry_confirmed, fetch date on it)
     if (resultImos.length) {
       const { data: owners, error: oErr } = await ctx.db.from("vessel_ownership")
-        .select("imo, commercial_manager, commercial_manager_country, operator, beneficial_owner, flag, class_society, fetched_at")
+        .select("imo, commercial_manager, commercial_manager_country, operator, beneficial_owner, confirmation_tier, fetched_at")
         .in("imo", resultImos)
-        .limit(500);
+        .limit(1000);
       qErr("vessel_ownership", oErr);
       const byImo = new Map((owners ?? []).map((o) => [o.imo as number, o]));
       for (const v of out) {
@@ -302,7 +302,7 @@ const tonnage_search: Capability = {
         v.commercial_manager_country = o.commercial_manager_country ?? null;
         v.operator = o.operator ?? null;
         v.beneficial_owner = o.beneficial_owner ?? null;
-        v.ownership_tier = "registry_confirmed";
+        v.ownership_tier = o.confirmation_tier;
         v.ownership_fetched_at = o.fetched_at;
       }
     }
@@ -1040,7 +1040,7 @@ const updates_read: Capability = {
 };
 
 import { mailboxXref } from "@/lib/discovery/mailbox-xref";
-import { syncOwnership } from "@/lib/discovery/ownership";
+import { syncOwnershipLive } from "@/lib/discovery/ownership";
 import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
 
@@ -1195,10 +1195,17 @@ const vessel_ownership: Capability = {
     const stale = rec && Date.now() - Date.parse(rec.fetched_at as string) > 30 * 86_400_000;
     if (!rec || stale) {
       // refresh-on-read: 1 credit per vessel, named in the description — a
-      // stored record never silently pretends to be fresh
+      // stored record never silently pretends to be fresh. Writes go through
+      // the SERVICE-ROLE lane: ctx.db is RLS-scoped and vessel_ownership is
+      // select-only for authenticated — writing here would deny every write,
+      // persist nothing, and re-burn the vendor credit on every read.
       try {
-        const s = await syncOwnership(ctx.db, [imo]);
-        if (s.not_covered > 0) gaps.push("not on the ownership feed (vendor 404 — honest non-coverage, no credit burned) — the X16.2 waterfall (aggregator lead → operator site → LinkedIn → BetterContact) is the fallback");
+        const s = await syncOwnershipLive([imo]);
+        for (const d of s.not_covered_detail) {
+          gaps.push(d.endsWith("vendor_404")
+            ? "not on the ownership feed (vendor 404 — honest non-coverage, no credit burned) — the X16.2 waterfall (aggregator lead → operator site → LinkedIn → BetterContact) is the fallback"
+            : `ownership feed returned no record for this vessel (${d}) — the X16.2 waterfall is the fallback`);
+        }
         for (const e of s.errors) gaps.push(e);
         if (s.stored > 0) {
           const reread = await ctx.db.from("vessel_ownership").select("*").eq("imo", imo).maybeSingle();
@@ -1207,8 +1214,6 @@ const vessel_ownership: Capability = {
       } catch (e) {
         gaps.push(`live ownership refresh failed: ${(e as Error).message}${rec ? " — showing the stored record with its fetch date" : ""}`);
       }
-    } else if (!rec) {
-      gaps.push("no ownership record and the live refresh produced none");
     }
 
     if (!rec) {
