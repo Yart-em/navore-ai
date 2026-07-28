@@ -58,11 +58,31 @@ export interface RingAssignment {
 
 const daysSince = (iso: string, now: Date): number => (now.getTime() - Date.parse(iso)) / 86_400_000;
 
+/** Free-text Danube names → codes. Evidence payloads and AIS destinations
+ *  state the beachhead ports as TEXT ("Izmail", "Sulina roads") — matchPortCode
+ *  cannot help (the routing artifact carries no river ports; they are fixed
+ *  segments, X13.4), so without this every text-stated Danube port sorts cold. */
+const DANUBE_TEXT_TO_CODE: Record<string, string> = {
+  reni: "UAREN",
+  izmail: "UAIZM", ismail: "UAIZM",
+  "ust-dunaysk": "UAUST", "ust-dunaisk": "UAUST", "ust dunaysk": "UAUST", kiliia: "UAUST", kiliya: "UAUST", kilia: "UAUST",
+  sulina: "ROSUL", "sulina roads": "ROSULINE", "sulina roadstead": "ROSULINE", "sulina anchorage": "ROSULINE",
+};
+
+/** A code passes through (case-normalized); known free text maps; anything
+ *  else stays uppercased text — the basin checks downstream still apply. */
+const danubeCode = (s: string | null): string | null => {
+  if (!s) return null;
+  const up = s.trim().toUpperCase();
+  if (DANUBE_SYSTEM_PORTS.has(up) || riverSegment(up) != null) return up;
+  return DANUBE_TEXT_TO_CODE[s.trim().toLowerCase()] ?? up;
+};
+
 export function assignRing(v: RingInput): RingAssignment {
   // Port codes are matched case-insensitively — callers pass both routing
   // codes (UAREN) and free text that was uppercased upstream or not.
-  const cur = v.currentPort?.toUpperCase() ?? null;
-  const dest = v.destination?.toUpperCase() ?? null;
+  const cur = danubeCode(v.currentPort);
+  const dest = danubeCode(v.destination);
   const danubeHere =
     (cur != null && (DANUBE_SYSTEM_PORTS.has(cur) || riverSegment(cur) != null));
   const danubeBound =

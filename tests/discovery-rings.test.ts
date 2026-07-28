@@ -50,6 +50,13 @@ test("DANUBE_SYSTEM includes the X13.4 river ports", () => {
   for (const c of ["UAREN", "UAIZM", "UAUST"]) assert.ok(DANUBE_SYSTEM_PORTS.has(c), c);
 });
 
+test("free-text Danube ports earn their rings — the artifact carries no river codes", () => {
+  assert.equal(assignRing(v({ currentPort: "Izmail", state: "open" })).ring, 0);
+  assert.equal(assignRing(v({ currentPort: "reni", state: "departed_ballast" })).ring, 0);
+  assert.equal(assignRing(v({ destination: "Sulina roads", state: "underway" })).ring, 1);
+  assert.equal(assignRing(v({ currentPort: "Ust-Dunaysk", state: "discharging" })).ring, 0);
+});
+
 test("ring-2 recency tiers: ≤30 > ≤60 > older > never", () => {
   assert.equal(uaCallRecencyTier("2026-07-10T00:00:00Z", NOW), "recent_30");
   assert.equal(uaCallRecencyTier("2026-06-10T00:00:00Z", NOW), "recent_60");

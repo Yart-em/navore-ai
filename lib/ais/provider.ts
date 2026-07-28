@@ -258,7 +258,9 @@ export class DatalasticProvider implements AisProvider {
             dwt: null, // inradius does not carry dwt — the registry sizes, never this field
             lat, lon,
             draughtM: null, // nor draught (pro-only per vessel)
-            destinationText: (d.destination as string) ?? null,
+            // "" is the vendor's no-destination, NOT a value — writing it would
+            // erase a stored pro-captured unlocode on the conditional upsert
+            destinationText: (typeof d.destination === "string" && d.destination.trim() ? d.destination.trim() : null),
             observedAt,
           });
         }

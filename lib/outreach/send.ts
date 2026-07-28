@@ -123,7 +123,7 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
 
   // X16.6: waves order the queue — wave 1 (rings 0–1 + mailbox-known) first,
   // then wave 2, then 3. A later wave unlocks when no earlier-wave row is due
-  // OR the stagger has passed since the oldest earlier-wave send.
+  // OR the stagger (24 h since the LATEST wave-1 send) has passed.
   const WAVE_STAGGER_HOURS = 24;
   const { data: rows, error } = await db
     .from("outreach_log")

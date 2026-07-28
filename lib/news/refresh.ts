@@ -110,13 +110,21 @@ export async function runNewsRefresh(): Promise<NewsRefreshStats> {
         // upsert-then-prune, never delete-then-insert: a mid-loop failure
         // leaves a superset of the current list, never a partial one
         const runStart = new Date().toISOString();
+        let upsertFailed = false;
         for (const imo of imos) {
           const { error } = await db.from("regulatory_bans").upsert({ imo, source: "paris_mou", fetched_at: runStart });
-          if (error) stats.errors.push(`ban upsert ${imo}: ${error.message}`);
+          if (error) { upsertFailed = true; stats.errors.push(`ban upsert ${imo}: ${error.message}`); }
           else stats.bans_written++;
         }
-        const { error: pruneErr } = await db.from("regulatory_bans").delete().lt("fetched_at", runStart);
-        if (pruneErr) stats.errors.push(`ban prune: ${pruneErr.message} — stale rows retained, named`);
+        if (upsertFailed) {
+          // pruning after a failed upsert would DELETE the row that failed to
+          // refresh — the list would become a subset missing a currently-banned
+          // ship. Stale rows survive instead; the next run repairs.
+          stats.errors.push("ban prune SKIPPED: at least one upsert failed — stale rows retained so no current ban is lost");
+        } else {
+          const { error: pruneErr } = await db.from("regulatory_bans").delete().lt("fetched_at", runStart);
+          if (pruneErr) stats.errors.push(`ban prune: ${pruneErr.message} — stale rows retained, named`);
+        }
       } catch (e) {
         stats.errors.push(`${src.key} parse: ${(e as Error).message}`);
       }
