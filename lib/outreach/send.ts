@@ -121,14 +121,29 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
   const db = supabaseAdmin();
   const stats: SendStats = { scanned: 0, sent: 0, skipped_no_target: 0, already_sent: 0, errors: [], not_configured: false };
 
+  // X16.6: waves order the queue — wave 1 (rings 0–1 + mailbox-known) first,
+  // then wave 2, then 3. A later wave unlocks when no earlier-wave row is due
+  // OR the stagger has passed since the oldest earlier-wave send.
+  const WAVE_STAGGER_HOURS = 24;
   const { data: rows, error } = await db
     .from("outreach_log")
-    .select("id, tenant_id, counterparty_id, imo, cargo_order_id, approved_by")
+    .select("id, tenant_id, counterparty_id, imo, cargo_order_id, approved_by, wave, created_at")
     .eq("status", "approved")
     .is("sent_at", null)
+    .order("wave", { ascending: true })
     .order("id", { ascending: true })
     .limit(limit * 2);
   if (error) throw new Error(`approved fetch: ${error.message}`);
+  const { data: lastWave1 } = await db
+    .from("outreach_log")
+    .select("sent_at")
+    .eq("wave", 1)
+    .not("sent_at", "is", null)
+    .order("sent_at", { ascending: false })
+    .limit(1);
+  const staggerOpen = (lastWave1 ?? []).length === 0 ||
+    Date.now() - Date.parse((lastWave1 ?? [])[0].sent_at as string) > WAVE_STAGGER_HOURS * 3600_000;
+  const due = (rows ?? []).filter((r) => (r.wave as number) <= 1 || staggerOpen);
 
   /*
    * The budget counts ATTEMPTS THAT COULD SEND, not rows examined.
@@ -145,7 +160,7 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
    * sent and left the queue.
    */
   let attempted = 0;
-  for (const row of rows ?? []) {
+  for (const row of due) {
     if (attempted >= limit) break;
     stats.scanned++;
     if (!row.approved_by) {

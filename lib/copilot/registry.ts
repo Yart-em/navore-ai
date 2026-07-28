@@ -1414,9 +1414,15 @@ const propose_outreach: Capability = {
     imo: z.number().int().positive().nullish(),
     cargo_order_id: z.string().nullish(),
     text: z.string().nullish(),
+    /** X16.6 wave input: the candidate's ring and mailbox state from the
+     *  cascade — wave 1 (rings 0–1 + mailbox-known) is personalized first;
+     *  wave 2 ring-2 recents; wave 3 the broad tail */
+    ring: z.number().int().min(0).max(4).nullish(),
+    mailbox_known: z.boolean().nullish(),
   }),
   handler: async (args, ctx) => {
-    const a = propose_outreach.input.parse(args) as { counterparty_id: string; contact_id?: string | null; imo?: number | null; cargo_order_id?: string | null; text?: string | null };
+    const a = propose_outreach.input.parse(args) as { counterparty_id: string; contact_id?: string | null; imo?: number | null; cargo_order_id?: string | null; text?: string | null; ring?: number | null; mailbox_known?: boolean | null };
+    const wave = a.mailbox_known === true || (a.ring != null && a.ring <= 1) ? 1 : a.ring === 2 ? 2 : 3;
     const [companyR, contactR, vesselR, recentR, activeR] = await Promise.all([
       ctx.db.from("companies").select("sanctions_status").eq("id", a.counterparty_id).maybeSingle(),
       a.contact_id ? ctx.db.from("contacts").select("sanctions_status, confirmed_by_user").eq("id", a.contact_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
@@ -1463,14 +1469,15 @@ const propose_outreach: Capability = {
         imo: a.imo ?? null,
         cargo_order_id: a.cargo_order_id ?? null,
         status: "proposed",
-        meta: { via: "copilot", draft_text: a.text ?? null, guardrail_flags: verdict.flags },
+        wave,
+        meta: { via: "copilot", draft_text: a.text ?? null, guardrail_flags: verdict.flags, ring: a.ring ?? null, mailbox_known: a.mailbox_known ?? null },
       })
       .select("id")
       .single();
     qErr("outreach_log insert", error);
     return {
-      summary: `proposal drafted for the desk's approval (guardrails: allow${verdict.flags.length ? `, flags: ${verdict.flags.join("; ")}` : ""}) — nothing is sent until a human approves`,
-      payload: { verdict: "allow", proposal_id: row?.id ?? null, flags: verdict.flags, cooldown_until: verdict.cooldown_until },
+      summary: `proposal drafted for the desk's approval (wave ${wave}${wave > 1 ? `, releases after wave-1 responses or T+24h` : ""}; guardrails: allow${verdict.flags.length ? `, flags: ${verdict.flags.join("; ")}` : ""}) — nothing is sent until a human approves`,
+      payload: { verdict: "allow", proposal_id: row?.id ?? null, wave, flags: verdict.flags, cooldown_until: verdict.cooldown_until },
       evidence_refs: row?.id ? [String(row.id)] : [],
       gaps: [],
     };
