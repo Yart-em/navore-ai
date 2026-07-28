@@ -1,0 +1,122 @@
+/**
+ * X16.5 — the screening cascade: deterministic ring assignment, wide →
+ * narrow. Every vessel keeps its ring on the shortlist; the ring is the
+ * revealed-willingness read before any open-state or fit ranking.
+ *
+ * Ring 0 — already in the UA Danube system and idle: loadable in days,
+ *          willingness proven by presence.
+ * Ring 1 — inbound to discharge at UA/Danube ports (destination set):
+ *          willingness proven by the voyage itself.
+ * Ring 2 — Black Sea / Marmara, idle or ballasting: 1–3 day ballast,
+ *          ranked by UA-call recency (≤30 d > ≤60 d > older).
+ * Ring 3 — East Med, discharging / idle / ballasting: willingness from
+ *          history only.
+ * Ring 4 — the rest: cold, fit-only.
+ *
+ * X16.6a — the risky-destination willingness gate. For destinations on the
+ * NAMED RISK LIST ONLY (UA, RU today): a vessel with no prior call to that
+ * destination class on record is not a persuasion target. HARD SCOPE RULE:
+ * this gate NEVER generalizes to ordinary ports — a Panamax that never
+ * called Mersin will happily call Mersin. The gate is keyed to the risk list
+ * by construction, so it cannot drift into a general familiarity filter.
+ */
+
+import { riverSegment } from "@/lib/engine/routing/river-segments";
+
+/** The UA Danube system: the X13.4 river ports + Sulina roads. */
+export const DANUBE_SYSTEM_PORTS = new Set(["UAREN", "UAIZM", "UAUST", "ROSUL", "ROSULINE"]);
+
+/** Black Sea / Marmara basin ports the cascade treats as Ring 2 territory
+ *  (by routing-artifact code; free-text areas resolve upstream). */
+export const BLACK_SEA_MARMARA_PORTS = new Set(["ROCND", "UAODS", "UAYUZ", "UAMPW", "UABER", "RUNVS", "BGVAR", "TRIST", "TRAMB", "TRHAY", "TRTEK"]);
+
+/** The named risk-destination list for X16.6a (UA + RU today). KEYED, never
+ *  a threshold — extending it is a code decision, not a config one. */
+export const RISK_DESTINATION_CLASSES = new Set(["UA", "RU"]);
+
+export type Ring = 0 | 1 | 2 | 3 | 4;
+
+export interface RingInput {
+  /** where she is now (port code if at anchor, else basin text) */
+  currentPort: string | null;
+  currentBasin: string | null;
+  /** ladder state from X14.3 */
+  state: "discharging" | "open" | "departed_ballast" | "underway" | "unknown";
+  /** AIS destination (resolved code or text), when known */
+  destination: string | null;
+  /** ballast distance to the target load area, nm, when computed */
+  ballastNm: number | null;
+  /** the vessel's last call to the risk-destination class, if the ledger has one */
+  lastRiskCallAt: string | null;
+  now: Date;
+}
+
+export interface RingAssignment {
+  ring: Ring;
+  reason: string;
+}
+
+const daysSince = (iso: string, now: Date): number => (now.getTime() - Date.parse(iso)) / 86_400_000;
+
+export function assignRing(v: RingInput): RingAssignment {
+  const danubeHere =
+    (v.currentPort != null && (DANUBE_SYSTEM_PORTS.has(v.currentPort) || riverSegment(v.currentPort) != null));
+  const danubeBound =
+    v.destination != null && (DANUBE_SYSTEM_PORTS.has(v.destination) || riverSegment(v.destination) != null);
+
+  // Ring 1 first — a vessel ALREADY COMING to the system outranks one sitting
+  if (danubeBound && (v.state === "underway" || v.state === "departed_ballast")) {
+    return { ring: 1, reason: `inbound to ${v.destination} — willingness proven by the voyage itself; opens_in from ETA + discharge pace` };
+  }
+  if (danubeHere && (v.state === "open" || v.state === "discharging" || v.state === "unknown")) {
+    return { ring: 0, reason: `in the UA Danube system at ${v.currentPort}, ${v.state === "open" ? "idle/open" : v.state} — loadable in days, willingness proven by presence` };
+  }
+  if (danubeBound) {
+    // inbound but not provably underway — still Ring 1 on the destination
+    return { ring: 1, reason: `destination ${v.destination} set — willingness proven by the voyage itself` };
+  }
+
+  const basin = (v.currentBasin ?? "").toLowerCase();
+  const inBlackSea = basin.includes("black") || basin.includes("marmara") || basin.includes("azov") ||
+    (v.currentPort != null && BLACK_SEA_MARMARA_PORTS.has(v.currentPort));
+  if (inBlackSea && (v.state === "open" || v.state === "departed_ballast" || v.state === "discharging" || v.state === "unknown")) {
+    const recency = v.lastRiskCallAt ? `last UA call ${Math.round(daysSince(v.lastRiskCallAt, v.now))} d ago` : "no UA call on record";
+    return { ring: 2, reason: `${v.currentBasin ?? v.currentPort}, ${v.state} — 1–3 day ballast; ${recency}` };
+  }
+
+  const inEastMed = basin.includes("east med") || basin.includes("e med") || basin.includes("levant") || basin.includes("aegean");
+  if (inEastMed && v.state !== "underway") {
+    return { ring: 3, reason: `East Med, ${v.state} — 3–6 day ballast; willingness from history only` };
+  }
+
+  return { ring: 4, reason: "cold list — fit only, no willingness evidence" };
+}
+
+/** Recency tier INSIDE ring 2 (≤30 d > ≤60 d > older > never). */
+export function uaCallRecencyTier(lastCallAt: string | null, now: Date): "recent_30" | "recent_60" | "older" | "never" {
+  if (!lastCallAt) return "never";
+  const d = daysSince(lastCallAt, now);
+  return d <= 30 ? "recent_30" : d <= 60 ? "recent_60" : "older";
+}
+
+export interface RiskGateResult {
+  verdict: "pass" | "would_need_converting" | "no_data";
+  reason: string;
+}
+
+/**
+ * X16.6a: the risky-destination willingness gate. Only ever called for
+ * destinations on RISK_DESTINATION_CLASSES — the caller's contract; this
+ * function REFUSES to answer for anything else, by construction.
+ */
+export function riskDestinationGate(destinationClass: string, lastRiskCallAt: string | null, historyWindowDays: number | null): RiskGateResult {
+  if (!RISK_DESTINATION_CLASSES.has(destinationClass.toUpperCase())) {
+    // HARD SCOPE RULE: the gate must never become a general familiarity filter
+    return { verdict: "pass", reason: `${destinationClass} is not on the named risk list — the gate does not apply (and never generalizes)` };
+  }
+  if (lastRiskCallAt) return { verdict: "pass", reason: `prior ${destinationClass} call on record (${lastRiskCallAt.slice(0, 10)})` };
+  if (historyWindowDays == null) {
+    return { verdict: "no_data", reason: `no call history on record — "no data ≠ never called"; flagged, not excluded, until the backfill covers the window` };
+  }
+  return { verdict: "would_need_converting", reason: `no ${destinationClass} call in ${historyWindowDays} d of history — operators who don't do this trade decided it at company level; listed separately, never silently dropped` };
+}
