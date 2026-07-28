@@ -29,28 +29,119 @@ export interface InferredOpening {
 /** A call must dwell at least this long before "still there" reads as "open". */
 export const AIS_INFERENCE_MIN_DWELL_H = 24;
 
+/** X13.3: small tonnage turns in days, not weeks — shorter idle threshold. */
+export const AIS_INFERENCE_MIN_DWELL_SMALL_H = 12;
+
 export function inferOpeningsFromPortCalls(
   calls: readonly PortCallLike[],
   minDwellH: number = AIS_INFERENCE_MIN_DWELL_H,
 ): InferredOpening[] {
+  return inferOpeningStates(calls, { minDwellH })
+    .filter((o) => o.state === "open")
+    .map(({ imo, open_port, open_date, idle_hours, basis }) => ({ imo, open_port, open_date, idle_hours, basis }));
+}
+
+/* ═══════════════════════ X14.3 — the three-state ladder ═══════════════════════ */
+
+export type OpeningState = "discharging" | "open" | "departed_ballast";
+
+export interface StatefulOpening extends InferredOpening {
+  state: OpeningState;
+  /** discharging only: hours until expected open (port-median pace − elapsed), floored */
+  opens_in_hours?: number;
+}
+
+/** The pace statistics a port's own history yields. Fewer than MIN_PACE_CALLS
+ *  completed calls → no pace, and "discharging" is never guessed for it. */
+export const MIN_PACE_CALLS = 3;
+/** "opens in" is never promised tighter than this — pace medians are coarse. */
+export const MIN_OPENS_IN_H = 6;
+
+/** Median completed dwell per port, from the calls themselves. */
+export function dischargePaceH(calls: readonly PortCallLike[]): Map<string, number> {
+  const dwellByPort = new Map<string, number[]>();
+  for (const c of calls) {
+    if (c.departed_at == null) continue;
+    const dwellH = (Date.parse(c.departed_at) - Date.parse(c.first_seen_at)) / 3_600_000;
+    if (!Number.isFinite(dwellH) || dwellH <= 0) continue;
+    (dwellByPort.get(c.port) ?? dwellByPort.set(c.port, []).get(c.port)!).push(dwellH);
+  }
+  const pace = new Map<string, number>();
+  for (const [port, dwells] of dwellByPort) {
+    if (dwells.length < MIN_PACE_CALLS) continue;
+    dwells.sort((a, b) => a - b);
+    pace.set(port, dwells[Math.floor(dwells.length / 2)]);
+  }
+  return pace;
+}
+
+/**
+ * The three-state openings ladder (X14.3), each state flagged with its basis:
+ *   discharging      — at berth, still working (dwell below the port's own
+ *                      median pace): the outreach window BEFORE the ship is
+ *                      officially open; opens_in ≈ pace − elapsed (assumed).
+ *   open             — today's rule: idle ≥ dwell threshold.
+ *   departed_ballast — left port in ballast with a readable destination:
+ *                      open-on-arrival candidate for ports near it.
+ * All three are INFERENCE (ais_inferred provenance, floor confidence); a
+ * heard position always outranks them (X2.7 unchanged).
+ */
+export function inferOpeningStates(
+  calls: readonly PortCallLike[],
+  opts: {
+    minDwellH?: number;
+    /** imo → ballast assessment (X14.2), for the departed_ballast leg */
+    ballastByImo?: (imo: number) => { state: "ballast" | "not_ballast" | "no_reference" } | null;
+    /** imo → AIS destination text, if the network reports one */
+    destinationByImo?: (imo: number) => string | null;
+  } = {},
+): StatefulOpening[] {
+  const minDwellH = opts.minDwellH ?? AIS_INFERENCE_MIN_DWELL_H;
+  const pace = dischargePaceH(calls);
   const latestByImo = new Map<number, PortCallLike>();
   for (const c of calls) {
     const cur = latestByImo.get(c.imo);
     if (!cur || c.last_seen_at > cur.last_seen_at) latestByImo.set(c.imo, c);
   }
 
-  const openings: InferredOpening[] = [];
+  const openings: StatefulOpening[] = [];
   for (const c of latestByImo.values()) {
-    if (c.departed_at != null) continue; // gone to sea — where it opens next is not ours to guess
     const dwellH = (Date.parse(c.last_seen_at) - Date.parse(c.first_seen_at)) / 3_600_000;
-    if (!Number.isFinite(dwellH) || dwellH < minDwellH) continue;
-    openings.push({
-      imo: c.imo,
-      open_port: c.port,
-      open_date: c.last_seen_at.slice(0, 10),
-      idle_hours: Math.round(dwellH),
-      basis: `ais_inferred: stationary/idle at ${c.port} for ${Math.round(dwellH)}h as of ${c.last_seen_at.slice(0, 10)} — never a heard position`,
-    });
+    if (!Number.isFinite(dwellH)) continue;
+
+    if (c.departed_at == null) {
+      if (dwellH >= minDwellH) {
+        openings.push({
+          imo: c.imo, open_port: c.port, open_date: c.last_seen_at.slice(0, 10), idle_hours: Math.round(dwellH),
+          state: "open",
+          basis: `ais_inferred: stationary/idle at ${c.port} for ${Math.round(dwellH)}h as of ${c.last_seen_at.slice(0, 10)} — never a heard position`,
+        });
+        continue;
+      }
+      // discharging: still inside the port's own median working pace
+      const portPaceH = pace.get(c.port);
+      if (portPaceH != null && dwellH < portPaceH) {
+        const opensIn = Math.max(MIN_OPENS_IN_H, Math.round(portPaceH - dwellH));
+        openings.push({
+          imo: c.imo, open_port: c.port, open_date: c.last_seen_at.slice(0, 10), idle_hours: Math.round(dwellH),
+          state: "discharging",
+          opens_in_hours: opensIn,
+          basis: `ais_inferred: at berth at ${c.port} for ${Math.round(dwellH)}h (median discharge pace here ${Math.round(portPaceH)}h) — prospective open in ≈${opensIn}h (assumed), never a heard position`,
+        });
+      }
+      continue;
+    }
+
+    // departed: ballast + readable destination → open-on-arrival
+    const ballast = opts.ballastByImo?.(c.imo);
+    const destination = opts.destinationByImo?.(c.imo) ?? null;
+    if (ballast?.state === "ballast" && destination) {
+      openings.push({
+        imo: c.imo, open_port: destination, open_date: c.departed_at.slice(0, 10), idle_hours: 0,
+        state: "departed_ballast",
+        basis: `ais_inferred: departed ${c.port} in ballast (draught evidence) bound for ${destination} — open-on-arrival candidate, never a heard position`,
+      });
+    }
   }
   return openings.sort((a, b) => a.imo - b.imo);
 }

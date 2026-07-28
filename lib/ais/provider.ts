@@ -22,6 +22,8 @@ export interface PositionFix {
   speedKn?: number;
   courseDeg?: number;
   status?: "underway" | "anchored" | "moored";
+  /** AIS-reported draught at fix time, metres (X14.2; crew-set, sticky). */
+  draughtM?: number;
   observedAt: string;
   source: string;
 }
@@ -32,9 +34,39 @@ export interface PositionBatch {
   errors: string[];
 }
 
+/** X14.1: a vessel found by an area sweep, from AIS static data. */
+export interface DiscoveredVessel {
+  imo: number | null;
+  mmsi: number | null;
+  name: string | null;
+  /** AIS ship_type text ("Bulk Carrier", "General Cargo") — a hint, not a class */
+  typeText: string | null;
+  dwt: number | null;
+  lat: number;
+  lon: number;
+  draughtM: number | null;
+  destinationText: string | null;
+  observedAt: string;
+}
+
+export interface SweepArea {
+  key: string;
+  latMin: number; latMax: number;
+  lonMin: number; lonMax: number;
+}
+
+export interface DiscoveryBatch {
+  vessels: DiscoveredVessel[];
+  errors: string[];
+}
+
 export interface AisProvider {
   readonly source: string;
   latestPositions(imos: number[]): Promise<PositionBatch>;
+  /** X14.1: area/type discovery. Optional — a provider without an area
+   *  endpoint says so by OMISSION (the sweep skips it loudly, never fakes
+   *  discovery by polling the fleet list). */
+  areaSweep?(area: SweepArea, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch>;
 }
 
 export class AisNotConfigured extends Error {
@@ -47,9 +79,15 @@ export class AisNotConfigured extends Error {
 /** Deterministic fixture provider for tests and dry runs. */
 export class FixtureProvider implements AisProvider {
   readonly source = "fixture";
-  constructor(private fixes: PositionFix[]) {}
+  constructor(private fixes: PositionFix[], private discovered: DiscoveredVessel[] = []) {}
   async latestPositions(imos: number[]): Promise<PositionBatch> {
     return { fixes: this.fixes.filter((f) => imos.includes(f.imo)), errors: [] };
+  }
+  async areaSweep(area: SweepArea): Promise<DiscoveryBatch> {
+    return {
+      vessels: this.discovered.filter((v) => v.lat >= area.latMin && v.lat <= area.latMax && v.lon >= area.lonMin && v.lon <= area.lonMax),
+      errors: [],
+    };
   }
 }
 
@@ -101,12 +139,14 @@ export class DatalasticProvider implements AisProvider {
               ? tsStr
               : `${tsStr.replace(" ", "T")}Z`;
             const sog = d.sog != null ? Number(d.sog) : undefined;
+            const draught = d.draught ?? d.draft ?? d.draught_m;
             return {
               imo,
               lat,
               lon,
               speedKn: sog,
               courseDeg: d.cog != null ? Number(d.cog) : undefined,
+              draughtM: draught != null && isFinite(Number(draught)) ? Number(draught) : undefined,
               status: (sog != null && sog < 1 ? "anchored" : "underway") as PositionFix["status"],
               observedAt,
               source: this.source,
@@ -120,6 +160,52 @@ export class DatalasticProvider implements AisProvider {
       for (const f of results) if (f) fixes.push(f);
     }
     return { fixes, errors };
+  }
+
+  /**
+   * X14.1: area discovery via Datalastic's in-area endpoint. NOTE — the exact
+   * endpoint/field names are coded to Datalastic's documented `vessel_inarea`
+   * shape and read defensively; VERIFY against a live response on the first
+   * real sweep and adjust the mapping, never the contract (an unreadable
+   * field yields an error entry, never an invented vessel).
+   */
+  async areaSweep(area: SweepArea, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch> {
+    const apiKey = process.env.DATALASTIC_API_KEY;
+    if (!apiKey) throw new AisNotConfigured(this.source);
+    const url =
+      `https://api.datalastic.com/api/v0/vessel_inarea?api-key=${apiKey}` +
+      `&lat_min=${area.latMin}&lat_max=${area.latMax}&lon_min=${area.lonMin}&lon_max=${area.lonMax}` +
+      (opts?.smallTonnageOnly ? "&dwt_max=30000" : "");
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) return { vessels: [], errors: [`area ${area.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
+      const payload = (await res.json()) as { data?: Record<string, unknown>[] };
+      const rows = Array.isArray(payload.data) ? payload.data : [];
+      const vessels: DiscoveredVessel[] = [];
+      const errors: string[] = [];
+      for (const d of rows) {
+        const lat = Number(d.lat ?? d.latitude);
+        const lon = Number(d.lon ?? d.longitude);
+        if (!isFinite(lat) || !isFinite(lon)) { errors.push(`area ${area.key}: a row without position was dropped`); continue; }
+        const ts = d.timestamp ?? d.last_position_time ?? d.updated_at;
+        if (!ts) { errors.push(`area ${area.key}: a row without a timestamp was dropped — freshness is never fabricated`); continue; }
+        const tsStr = String(ts);
+        vessels.push({
+          imo: d.imo != null && isFinite(Number(d.imo)) ? Number(d.imo) : null,
+          mmsi: d.mmsi != null && isFinite(Number(d.mmsi)) ? Number(d.mmsi) : null,
+          name: (d.name as string) ?? (d.vessel_name as string) ?? null,
+          typeText: (d.type as string) ?? (d.ship_type as string) ?? null,
+          dwt: d.dwt != null && isFinite(Number(d.dwt)) ? Number(d.dwt) : (d.deadweight != null && isFinite(Number(d.deadweight)) ? Number(d.deadweight) : null),
+          lat, lon,
+          draughtM: (() => { const x = d.draught ?? d.draft; return x != null && isFinite(Number(x)) ? Number(x) : null; })(),
+          destinationText: (d.destination as string) ?? null,
+          observedAt: /([zZ]|[+-]\d{2}:?\d{2})\s*$/.test(tsStr) ? tsStr : `${tsStr.replace(" ", "T")}Z`,
+        });
+      }
+      return { vessels, errors };
+    } catch (e) {
+      return { vessels: [], errors: [`area ${area.key}: ${(e as Error).message}`] };
+    }
   }
 }
 
