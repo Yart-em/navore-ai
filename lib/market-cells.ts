@@ -13,7 +13,9 @@
  */
 
 const norm = (s: string): string =>
-  s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  // NFD-fold diacritics (Constanța→constanta): messages carry the local
+  // spelling, this dictionary the ASCII one — same contract as matching/candidates
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 /** Region shorthand brokers actually write, plus the major ports per basin. */
 const REGION_ALIASES: Record<string, string[]> = {

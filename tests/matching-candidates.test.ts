@@ -39,3 +39,8 @@ test("enrichment never invents registry facts", () => {
   assert.equal(e2.sanctions_status, "clear");
   assert.equal(e2.fixture_history, 3);
 });
+
+test("diacritics fold: the local spelling of a port resolves (Constanța → ROCND)", () => {
+  assert.equal(matchPortCode("Constanța"), "ROCND");
+  assert.equal(matchPortCode("Constanta"), "ROCND");
+});

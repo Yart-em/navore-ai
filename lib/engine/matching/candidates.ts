@@ -30,7 +30,11 @@ export interface EvidencePayload {
 
 // ---- port text → UN/LOCODE, exact normalized match only --------------------
 
-const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Diacritics fold (Constanța→constanta, Gdańsk→gdansk): AIS destinations and
+// evidence payloads carry the LOCAL spelling, the artifact the ASCII one —
+// without the fold the correct spelling is the one that never matches.
+const norm = (s: string): string =>
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 let portByName: Map<string, string> | null = null;
 const poisonedNames = new Set<string>(); // 3+ ports share a name — it must never come back (never a guess)

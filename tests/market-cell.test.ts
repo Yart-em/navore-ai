@@ -92,3 +92,8 @@ test("resolveCell returns null only when even the class is unknown", () => {
   assert.equal(resolveCell(MAPS, null, "Santos", "Rotterdam"), null);
   assert.equal(resolveCell(MAPS, "capesize", "Santos", "Rotterdam"), null);
 });
+
+test("diacritics fold: resolveRegion(Constanța) → Black Sea", () => {
+  assert.equal(resolveRegion("Constanța"), "Black Sea");
+  assert.equal(resolveRegion("Constanta"), "Black Sea");
+});

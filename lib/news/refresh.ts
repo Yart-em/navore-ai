@@ -107,6 +107,13 @@ export async function runNewsRefresh(): Promise<NewsRefreshStats> {
           trace: { feature: "news-refresh" },
         });
         const { imos } = ParsedImos.parse(raw.data);
+        if (imos.length === 0) {
+          // zero IMOs off a page that ALWAYS carries banned ships is a parse
+          // failure (walled page, markup change), never an empty list — an
+          // unguarded prune here would silently un-ban every ship on record
+          stats.errors.push(`${src.key}: extraction returned ZERO IMOs — treated as a page failure, existing ban list retained untouched`);
+          continue;
+        }
         // upsert-then-prune, never delete-then-insert: a mid-loop failure
         // leaves a superset of the current list, never a partial one
         const runStart = new Date().toISOString();
