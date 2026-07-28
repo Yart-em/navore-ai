@@ -148,7 +148,11 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
       stats.errors.push(...pro.errors);
       const byImo = new Map(fixes.map((f) => [f.imo, f]));
       for (const pf of pro.fixes) {
-        if (byImo.has(pf.imo)) byImo.get(pf.imo)!.draughtM = pf.draughtM ?? byImo.get(pf.imo)!.draughtM;
+        if (byImo.has(pf.imo)) {
+          const cur = byImo.get(pf.imo)!;
+          cur.draughtM = pf.draughtM ?? cur.draughtM;
+          cur.destinationText = pf.destinationText ?? cur.destinationText;
+        }
         else { byImo.set(pf.imo, pf); fixes.push(pf); }
       }
     }
@@ -163,6 +167,9 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
 
   const now = Date.now();
   for (const fix of fixes) {
+    // draught_m / destination_text are CONDITIONALLY present: on upsert,
+    // PostgREST only updates columns in the payload — an absent key keeps the
+    // stored pro-tier value, a null would erase it.
     const { error } = await db.from("vessel_positions").upsert({
       imo: fix.imo,
       lat: fix.lat,
@@ -170,7 +177,8 @@ export async function runAisBatch(provider: AisProvider = defaultProvider(), lim
       speed_kn: fix.speedKn ?? null,
       course_deg: fix.courseDeg ?? null,
       status: fix.status ?? null,
-      draught_m: fix.draughtM ?? null,
+      ...(fix.draughtM != null ? { draught_m: fix.draughtM } : {}),
+      ...(fix.destinationText != null ? { destination_text: fix.destinationText } : {}),
       observed_at: fix.observedAt,
       source: fix.source,
     });

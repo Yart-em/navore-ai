@@ -127,7 +127,9 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
   const WAVE_STAGGER_HOURS = 24;
   const { data: rows, error } = await db
     .from("outreach_log")
-    .select("id, tenant_id, counterparty_id, imo, cargo_order_id, approved_by, wave, created_at")
+    // outreach_log has no created_at (0001) — order by wave then id; uuid order
+    // within a wave is arbitrary but stable enough for a FIFO-ish drain.
+    .select("id, tenant_id, counterparty_id, imo, cargo_order_id, approved_by, wave")
     .eq("status", "approved")
     .is("sent_at", null)
     .order("wave", { ascending: true })

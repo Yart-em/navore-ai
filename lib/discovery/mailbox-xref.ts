@@ -51,35 +51,41 @@ export async function mailboxXref(
   const { data: ev, error } = await q;
   if (error) throw new Error(`mailbox_xref evidence read: ${error.message}`);
 
-  const sightings: MailboxSighting[] = [];
-  for (const row of (ev ?? []).slice(0, limit)) {
-    const payload = (row.payload ?? {}) as { subject?: string; indicated_rate?: { value?: number; unit?: string | null } };
-    let contact: MailboxSighting["contact"] = null;
-    let threadRef: string | null = null;
-    let channel: string | null = null;
-    if (row.source_message_id) {
-      const { data: msg, error: mErr } = await db.from("messages")
-        .select("thread_ref, channel, contact_id")
-        .eq("id", row.source_message_id as string)
-        .maybeSingle();
-      if (mErr) gaps.push(`message ${row.source_message_id}: ${mErr.message}`);
-      if (msg) {
-        threadRef = (msg.thread_ref as string) ?? null;
-        channel = (msg.channel as string) ?? null;
-        if (msg.contact_id) {
-          const { data: ct } = await db.from("contacts").select("id, name").eq("id", msg.contact_id as string).maybeSingle();
-          if (ct) contact = { id: ct.id as string, name: (ct.name as string) ?? null };
-        }
-      }
+  // Batch the thread/contact resolution: 3 queries total (evidence, messages,
+  // contacts), not 2 per sighting — 41 round trips for a 20-sighting answer.
+  const rows = (ev ?? []).slice(0, limit);
+  const msgIds = [...new Set(rows.map((r) => r.source_message_id as string | null).filter((x): x is string => x != null))];
+  const msgById = new Map<string, { thread_ref: string | null; channel: string | null; contact_id: string | null }>();
+  if (msgIds.length) {
+    const { data: msgs, error: mErr } = await db.from("messages")
+      .select("id, thread_ref, channel, contact_id")
+      .in("id", msgIds);
+    if (mErr) gaps.push(`messages read: ${mErr.message}`);
+    for (const m of msgs ?? []) {
+      msgById.set(m.id as string, { thread_ref: (m.thread_ref as string) ?? null, channel: (m.channel as string) ?? null, contact_id: (m.contact_id as string) ?? null });
     }
+  }
+  const contactIds = [...new Set([...msgById.values()].map((m) => m.contact_id).filter((x): x is string => x != null))];
+  const contactById = new Map<string, { id: string; name: string | null }>();
+  if (contactIds.length) {
+    const { data: cts, error: cErr } = await db.from("contacts").select("id, name").in("id", contactIds);
+    if (cErr) gaps.push(`contacts read: ${cErr.message}`);
+    for (const c of cts ?? []) contactById.set(c.id as string, { id: c.id as string, name: (c.name as string) ?? null });
+  }
+
+  const sightings: MailboxSighting[] = [];
+  for (const row of rows) {
+    const payload = (row.payload ?? {}) as { subject?: string; indicated_rate?: { value?: number; unit?: string | null } };
+    const msg = row.source_message_id ? msgById.get(row.source_message_id as string) ?? null : null;
+    const contact = msg?.contact_id ? contactById.get(msg.contact_id) ?? null : null;
     sightings.push({
       evidence_id: row.id as string,
       seen_at: row.observed_at as string,
       fact_type: row.fact_type as string,
       vessel_name: payload.subject ?? null,
       contact,
-      thread_ref: threadRef,
-      channel,
+      thread_ref: msg?.thread_ref ?? null,
+      channel: msg?.channel ?? null,
       indicated_rate: payload.indicated_rate?.value != null
         ? { value: payload.indicated_rate.value as number, unit: payload.indicated_rate.unit ?? null }
         : null,

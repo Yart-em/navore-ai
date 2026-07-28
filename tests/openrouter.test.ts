@@ -391,6 +391,23 @@ test("every model default really supports what we ask of it (live)", async (t) =
     );
   }
 
+  // The GLM lanes live OUTSIDE MODELS (reply.ts / seat.ts hold their own
+  // constants) — the catalogue check above never covered them, which is how a
+  // bad composer slug could ship green. Same check, same bar.
+  const { COPILOT_MODEL } = await import("../lib/chat/reply");
+  const seatDefault = process.env.MODEL_SEAT ?? "z-ai/glm-5.2";
+  for (const [role, id] of [["COPILOT_MODEL", COPILOT_MODEL], ["SEAT_MODEL", seatDefault]] as const) {
+    const m = find(id);
+    assert.ok(m, `${role} = ${id} is not in the OpenRouter catalogue`);
+    const sp = m!.supported_parameters ?? [];
+    assert.ok(sp.includes("structured_outputs"), `${role} = ${id} has no structured_outputs`);
+    const eps = await endpointsOf(id);
+    assert.ok(
+      eps.some((e) => (e.supported_parameters ?? []).includes("structured_outputs")),
+      `${role} = ${id}: no ENDPOINT advertises structured_outputs`,
+    );
+  }
+
   // The SoF readers additionally have to SEE. A text-only model here fails at
   // runtime on the first scanned statement of facts, which is the worst place
   // to find out — laytime money is computed off what they read.

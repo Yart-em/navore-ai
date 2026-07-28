@@ -180,10 +180,12 @@ export async function runAisDiscoverySweep(
         const posRow: Record<string, unknown> = {
           imo: v.imo,
           lat: v.lat, lon: v.lon,
-          draught_m: v.draughtM,
           observed_at: v.observedAt,
           source: `ais_discovered:${provider.source}`,
         };
+        // inradius carries no draught — the key stays ABSENT (not null) so the
+        // upsert never erases a pro-captured draught on the tracked fleet
+        if (v.draughtM != null) posRow.draught_m = v.draughtM;
         if (v.destinationText != null) posRow.destination_text = v.destinationText;
         const { error } = await db.from("vessel_positions").upsert(posRow);
         if (error) stats.errors.push(`position upsert ${v.imo}: ${error.message}`);

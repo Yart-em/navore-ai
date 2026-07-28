@@ -35,6 +35,16 @@ test("a discovered IMO vessel: stub inserted flagged, position upserted", async 
   assert.equal(posUpsert.draught_m, 5.2);
 });
 
+test("an inradius row without draught writes NO draught_m key — a null would erase a pro-captured draught on conflict", async () => {
+  const { db, writes } = fakeSupabase({});
+  const provider = new FixtureProvider([], [dv({ draughtM: null, destinationText: null })]);
+  const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
+  assert.equal(stats.errors.length, 0);
+  const posUpsert = writes.find((w) => w.table === "vessel_positions" && w.op === "upsert")!.row as Record<string, unknown>;
+  assert.ok(!("draught_m" in posUpsert), "absent key keeps the stored value; null erases it");
+  assert.ok(!("destination_text" in posUpsert));
+});
+
 test("an existing vessel is updated, never duplicated, and stronger confidence is never downgraded", async () => {
   const { db, writes } = fakeSupabase({
     vessels: [{ imo: 9439566, mmsi: 271000001, name: "MV KNOWN", identity_confidence: "inbox_corroborated" }],

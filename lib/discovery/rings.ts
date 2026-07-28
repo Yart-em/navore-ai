@@ -59,16 +59,22 @@ export interface RingAssignment {
 const daysSince = (iso: string, now: Date): number => (now.getTime() - Date.parse(iso)) / 86_400_000;
 
 export function assignRing(v: RingInput): RingAssignment {
+  // Port codes are matched case-insensitively — callers pass both routing
+  // codes (UAREN) and free text that was uppercased upstream or not.
+  const cur = v.currentPort?.toUpperCase() ?? null;
+  const dest = v.destination?.toUpperCase() ?? null;
   const danubeHere =
-    (v.currentPort != null && (DANUBE_SYSTEM_PORTS.has(v.currentPort) || riverSegment(v.currentPort) != null));
+    (cur != null && (DANUBE_SYSTEM_PORTS.has(cur) || riverSegment(cur) != null));
   const danubeBound =
-    v.destination != null && (DANUBE_SYSTEM_PORTS.has(v.destination) || riverSegment(v.destination) != null);
+    dest != null && (DANUBE_SYSTEM_PORTS.has(dest) || riverSegment(dest) != null);
 
   // Ring 1 first — a vessel ALREADY COMING to the system outranks one sitting
   if (danubeBound && (v.state === "underway" || v.state === "departed_ballast")) {
     return { ring: 1, reason: `inbound to ${v.destination} — willingness proven by the voyage itself; opens_in from ETA + discharge pace` };
   }
-  if (danubeHere && (v.state === "open" || v.state === "discharging" || v.state === "unknown")) {
+  // departed_ballast inside the system is an in-system ballaster — she left a
+  // Danube berth in ballast, which is the strongest idle signal there is.
+  if (danubeHere && (v.state === "open" || v.state === "discharging" || v.state === "departed_ballast" || v.state === "unknown")) {
     return { ring: 0, reason: `in the UA Danube system at ${v.currentPort}, ${v.state === "open" ? "idle/open" : v.state} — loadable in days, willingness proven by presence` };
   }
   if (danubeBound) {
@@ -78,7 +84,7 @@ export function assignRing(v: RingInput): RingAssignment {
 
   const basin = (v.currentBasin ?? "").toLowerCase();
   const inBlackSea = basin.includes("black") || basin.includes("marmara") || basin.includes("azov") ||
-    (v.currentPort != null && BLACK_SEA_MARMARA_PORTS.has(v.currentPort));
+    (cur != null && BLACK_SEA_MARMARA_PORTS.has(cur));
   if (inBlackSea && (v.state === "open" || v.state === "departed_ballast" || v.state === "discharging" || v.state === "unknown")) {
     const recency = v.lastRiskCallAt ? `last UA call ${Math.round(daysSince(v.lastRiskCallAt, v.now))} d ago` : "no UA call on record";
     return { ring: 2, reason: `${v.currentBasin ?? v.currentPort}, ${v.state} — 1–3 day ballast; ${recency}` };

@@ -47,6 +47,8 @@ export interface PositionFix {
   status?: "underway" | "anchored" | "moored";
   /** AIS-reported draught at fix time, metres (vessel_pro only — undefined on the basic tier). */
   draughtM?: number;
+  /** AIS destination as broadcast (basic) — on pro, dest_port_unlocode preferred. Never a guess. */
+  destinationText?: string;
   observedAt: string;
   source: string;
 }
@@ -134,12 +136,13 @@ const idNum = (x: unknown): number | null => {
   const n = num(x);
   return n != null && n > 0 ? n : null;
 };
-/** the documented timestamp pair: last_position_UTC (ISO Z) else last_position_epoch (int). */
+/** the documented timestamp pair: last_position_UTC (ISO Z) else last_position_epoch (int).
+ *  An epoch before 2000 is the vendor's zero/unknown, not a 1970 fix. */
 function positionTime(d: Record<string, unknown>): string | null {
   const utc = d.last_position_UTC;
   if (typeof utc === "string" && utc.length >= 16) return utc;
   const epoch = num(d.last_position_epoch);
-  return epoch != null ? new Date(epoch * 1000).toISOString() : null;
+  return epoch != null && epoch > 946_684_800 ? new Date(epoch * 1000).toISOString() : null;
 }
 
 /**
@@ -181,6 +184,11 @@ export class DatalasticProvider implements AisProvider {
             }
             const speed = num(d.speed);
             const draught = num(d.current_draught); // pro-only field; absent on basic
+            // pro carries the standardized port pair — prefer the unlocode;
+            // basic carries free-text `destination` only. Never invented.
+            const destText =
+              (typeof d.dest_port_unlocode === "string" && d.dest_port_unlocode.trim() ? d.dest_port_unlocode.trim() : null) ??
+              (typeof d.destination === "string" && d.destination.trim() ? d.destination.trim() : null);
             return {
               imo,
               lat,
@@ -188,6 +196,7 @@ export class DatalasticProvider implements AisProvider {
               speedKn: speed ?? undefined,
               courseDeg: num(d.course) ?? undefined,
               draughtM: draught ?? undefined,
+              destinationText: destText ?? undefined,
               status: (speed != null && speed < 1 ? "anchored" : "underway") as PositionFix["status"],
               observedAt,
               source: this.source,
@@ -228,8 +237,13 @@ export class DatalasticProvider implements AisProvider {
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
         if (!res.ok) return { vessels, errors: [...errors, `${anchor.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
-        const payload = (await res.json()) as { data?: { vessels?: Record<string, unknown>[]; total?: number }; meta?: { next?: string | null } };
-        const rows = payload.data?.vessels ?? [];
+        const payload = (await res.json()) as { data?: { vessels?: Record<string, unknown>[]; total?: number }; meta?: { next?: string | null; success?: boolean } };
+        // a success:false envelope with HTTP 200 is a vendor-side failure —
+        // and a missing vessels array is not a legitimately empty sea
+        if (payload.meta?.success === false || !Array.isArray(payload.data?.vessels)) {
+          return { vessels, errors: [...errors, `${anchor.key}: malformed or failed envelope (meta.success=${payload.meta?.success ?? "absent"}, vessels ${Array.isArray(payload.data?.vessels) ? "present" : "absent"})`] };
+        }
+        const rows = payload.data.vessels;
         for (const d of rows) {
           const lat = num(d.lat);
           const lon = num(d.lon);
@@ -268,11 +282,13 @@ export function defaultProvider(): AisProvider {
 
 /**
  * Basin → anchor tiles for vessel_inradius (the 50 NM radius cap means a
- * named basin is SWEPT, not called once): tiles at ~1.2° lat × ~1.8° lon
- * with 50 NM anchors, overlapping by design.
+ * named basin is SWEPT, not called once): tiles at ~1.1° lat × ~1.4° lon
+ * with 50 NM anchors, overlapping by design. The steps are sized so a cell
+ * CORNER stays inside the anchor's 50 NM even at the basin's lowest latitude
+ * (1.4° lon ≈ 84 NM × cos φ → 46 NM at φ=57°; corner diagonal then < 50 NM).
  */
 export function anchorTiles(area: SweepArea): SweepAnchor[] {
-  const LAT_STEP = 1.2, LON_STEP = 1.8, RADIUS = 50;
+  const LAT_STEP = 1.1, LON_STEP = 1.4, RADIUS = 50;
   const tiles: SweepAnchor[] = [];
   const latCount = Math.max(1, Math.ceil((area.latMax - area.latMin) / LAT_STEP));
   const lonCount = Math.max(1, Math.ceil((area.lonMax - area.lonMin) / LON_STEP));

@@ -254,14 +254,29 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
     });
 
   try {
+    // the X15 escalation target — compare the seat model against the ACTUAL
+    // target (MODEL_PLANNER, not the backbone default it usually shadows) or
+    // a pinned planner makes the guard lie about whether escalation can help
+    const ESCALATION_MODEL = process.env.MODEL_PLANNER ?? MODELS.backbone;
     let raw = await read(SEAT_MODEL);
     let parsed = SeatResult.parse(raw.data);
     let seat = toActingFor(parsed);
-    if ((!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) && SEAT_MODEL !== MODELS.backbone) {
-      // the X15 escalation: ambiguous → the planner model reads it once more
-      raw = await read(process.env.MODEL_PLANNER ?? MODELS.backbone);
-      parsed = SeatResult.parse(raw.data);
-      seat = toActingFor(parsed);
+    if ((!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) && SEAT_MODEL !== ESCALATION_MODEL) {
+      // the X15 escalation: ambiguous → the planner model reads it once more.
+      // Its own try/catch: a throwing escalation falls back to the first read,
+      // and the BETTER read wins across the two — the escalation's parse only
+      // replaces the first when it is at least as confident.
+      try {
+        const raw2 = await read(ESCALATION_MODEL);
+        const parsed2 = SeatResult.parse(raw2.data);
+        if (parsed2.confidence >= parsed.confidence) {
+          raw = raw2;
+          parsed = parsed2;
+          seat = toActingFor(parsed2);
+        }
+      } catch {
+        // escalation unavailable — the first read stands (may still be usable)
+      }
     }
 
     if (!seat || parsed.confidence < SEAT_MIN_CONFIDENCE) {

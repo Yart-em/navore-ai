@@ -121,9 +121,35 @@ const tonnage_search: Capability = {
     if (a.dwt_min) q = q.gte("dwt", a.dwt_min);
     const { data: own, error: ownErr } = await q;
     qErr("open_tonnage_current", ownErr);
+    // the current view exposes no position text — recover it from the latest
+    // open_tonnage evidence payload per imo (same pattern as matching/pool.ts)
+    // so own tonnage can earn a ring instead of always sorting cold.
+    const ownImos = [...new Set((own ?? []).map((r) => r.imo as number | null).filter((x): x is number => x != null))];
+    const ownPortByImo = new Map<number, string>();
+    if (ownImos.length) {
+      const { data: ownEv, error: ownEvErr } = await ctx.db.from("evidence")
+        .select("imo, payload, observed_at")
+        .eq("fact_type", "open_tonnage")
+        .eq("quarantined", false)
+        .in("imo", ownImos)
+        .order("observed_at", { ascending: false })
+        .limit(500);
+      qErr("evidence(open_tonnage payloads)", ownEvErr);
+      for (const row of ownEv ?? []) {
+        if (row.imo == null || ownPortByImo.has(row.imo as number)) continue;
+        const p = (row.payload ?? {}) as { load_port?: string | null };
+        if (p.load_port?.trim()) {
+          // a routing code when the matcher knows the text, raw text otherwise —
+          // the ring cascade matches codes exactly and resolves text to a basin
+          const t = p.load_port.trim();
+          ownPortByImo.set(row.imo as number, matchPortCode(t) ?? t);
+        }
+      }
+    }
     for (const r of own ?? []) {
       out.push({
         source: "own", imo: r.imo, vessel: r.vessel_name, class: r.vessel_class, dwt: r.dwt,
+        open_port: r.imo != null ? ownPortByImo.get(r.imo as number) ?? null : null,
         confidence: r.combined_confidence, n_evidence: r.n_evidence, last_seen_at: r.last_seen_at,
       });
       // subject_key is a LOGICAL key ('imo:123'), not an evidence row id — it is
@@ -235,11 +261,17 @@ const tonnage_search: Capability = {
     for (const v of out) {
       const imo = v.imo as number | null;
       v.mailbox_known = imo != null && mailboxByImo.has(imo);
+      // departed_ballast: open_port is her DESTINATION (open-on-arrival), not
+      // where she is — it feeds `destination`, never `currentPort`. Basin comes
+      // from the vessel's own port, NEVER from the search text (feeding a.area
+      // here fabricated Ring 2 willingness evidence for every candidate).
+      const isBallast = v.opening_state === "departed_ballast";
+      const port = (v.open_port as string | null) ?? null;
       const ringInput = {
-        currentPort: (v.open_port as string | null) ?? null,
-        currentBasin: a.area ?? null,
+        currentPort: isBallast ? null : port,
+        currentBasin: isBallast ? null : resolveRegion(port),
         state: (v.opening_state as "discharging" | "open" | "departed_ballast" | undefined) ?? "unknown" as const,
-        destination: null as string | null,
+        destination: isBallast ? port : null,
         ballastNm: null,
         lastRiskCallAt: imo != null ? lastRiskCallByImo.get(imo) ?? null : null,
         now: ctx.now,
@@ -1061,9 +1093,9 @@ const port_situation: Capability = {
   class: "read",
   freshnessHours: 3,
   description:
-    "the CURRENT situation at a port/area from WHITELISTED sources only — UKMTO, Paris MoU, EMSA, Reuters/Bloomberg as wired (X17.2). " +
+    "the CURRENT situation at a port/area from WHITELISTED sources only (the whitelist lives in lib/news/refresh.ts — today the lane is dark for risk notes until a reachable beachhead source is procured). " +
     "Every note names its source, URL and date; high-impact claims carry single_source until corroborated. " +
-    "A stale or missing cache is a named gap ('advice reflects ledger state as of <date>'), never silence or model recall.",
+    "A stale or missing cache is a named gap, never silence or model recall.",
   input: z.object({
     area: z.string(),
     kinds: z.array(z.string()).nullish(),
@@ -1071,9 +1103,12 @@ const port_situation: Capability = {
   }),
   handler: async (args, ctx) => {
     const a = port_situation.input.parse(args) as { area: string; kinds?: string[] | null; limit: number };
+    // same normalization the writer applies (lowercase, spaces→dashes) —
+    // "Black Sea" the query must find "black-sea" the row
+    const areaKey = a.area.trim().toLowerCase().replace(/\s+/g, "-");
     let q = ctx.db.from("risk_notes")
       .select("kind, summary, source_name, source_url, published_at, single_source")
-      .eq("area_key", a.area)
+      .eq("area_key", areaKey)
       .order("published_at", { ascending: false })
       .limit(a.limit);
     if (a.kinds?.length) q = q.in("kind", a.kinds);
@@ -1082,9 +1117,13 @@ const port_situation: Capability = {
     const gaps: string[] = [];
     const rows = notes ?? [];
     if (rows.length === 0) {
-      const { data: latest } = await ctx.db.from("risk_notes").select("published_at").order("published_at", { ascending: false }).limit(1);
-      const asOf = latest?.[0]?.published_at ? String(latest[0].published_at).slice(0, 10) : "never";
-      gaps.push(`no fresh situation data for ${a.area} — advice reflects ledger state as of ${asOf} (a named gap, not silence)`);
+      // staleness is PER-AREA: the newest note anywhere says nothing about
+      // whether THIS area was ever covered
+      const { data: latest } = await ctx.db.from("risk_notes").select("published_at").eq("area_key", areaKey).order("published_at", { ascending: false }).limit(1);
+      const asOf = latest?.[0]?.published_at ? String(latest[0].published_at).slice(0, 10) : null;
+      gaps.push(asOf
+        ? `no fresh situation data for ${a.area} — the newest note on record for this area is ${asOf} (a named gap, not silence)`
+        : `no situation data for ${a.area} on record — the news lane for this area is dark (whitelist in lib/news/refresh.ts); do not answer from model recall`);
     }
     for (const n of rows) {
       if (n.single_source && ["port_closed", "corridor_status", "attack", "closure"].includes(n.kind as string)) {
@@ -1504,10 +1543,15 @@ const propose_outreach: Capability = {
      *  wave 2 ring-2 recents; wave 3 the broad tail */
     ring: z.number().int().min(0).max(4).nullish(),
     mailbox_known: z.boolean().nullish(),
+    /** ring-2 UA-call recency tier from the cascade — wave 2 is ring-2
+     *  RECENTS only; a ring-2 with old/no UA history is the broad tail */
+    ua_call_recency: z.enum(["recent_30", "recent_60", "older", "never"]).nullish(),
   }),
   handler: async (args, ctx) => {
-    const a = propose_outreach.input.parse(args) as { counterparty_id: string; contact_id?: string | null; imo?: number | null; cargo_order_id?: string | null; text?: string | null; ring?: number | null; mailbox_known?: boolean | null };
-    const wave = a.mailbox_known === true || (a.ring != null && a.ring <= 1) ? 1 : a.ring === 2 ? 2 : 3;
+    const a = propose_outreach.input.parse(args) as { counterparty_id: string; contact_id?: string | null; imo?: number | null; cargo_order_id?: string | null; text?: string | null; ring?: number | null; mailbox_known?: boolean | null; ua_call_recency?: "recent_30" | "recent_60" | "older" | "never" | null };
+    const wave = a.mailbox_known === true || (a.ring != null && a.ring <= 1) ? 1
+      : a.ring === 2 && (a.ua_call_recency === "recent_30" || a.ua_call_recency === "recent_60") ? 2
+      : 3;
     const [companyR, contactR, vesselR, recentR, activeR] = await Promise.all([
       ctx.db.from("companies").select("sanctions_status").eq("id", a.counterparty_id).maybeSingle(),
       a.contact_id ? ctx.db.from("contacts").select("sanctions_status, confirmed_by_user").eq("id", a.contact_id).maybeSingle() : Promise.resolve({ data: null, error: null }),

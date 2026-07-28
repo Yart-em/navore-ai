@@ -48,10 +48,10 @@ export const REPLY_VERSION = "chat-reply-v1.0";
 export const REPLY_TIMEOUT_MS = 280_000;
 
 /**
- * The SOW routes copilot/negotiation/drafting to Claude Sonnet. The slug is left
- * to env rather than hardcoded: an unrecognised OpenRouter slug fails at call
- * time, and defaulting to this repo's known-good backbone degrades to a working
- * answer instead of a broken one. Set MODEL_COPILOT once the slug is confirmed.
+ * X15: the composer runs GLM 5.2 by default (verified live against OpenRouter
+ * 2026-07-28 — the slug serves structured outputs). The SOW's Claude-Sonnet
+ * routing was superseded by the X15 model plan; MODEL_COPILOT remains the
+ * override, and an unrecognised slug still fails at call time, loudly.
  */
 export const COPILOT_MODEL = process.env.MODEL_COPILOT ?? "z-ai/glm-5.2";
 

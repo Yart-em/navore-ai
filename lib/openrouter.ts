@@ -403,6 +403,16 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         }
 
         if (!res.ok) {
+          if (pinned) {
+            // a pinned call can land here when the retry after the temperature
+            // drop came back non-404 (e.g. 400) — the unpinned diagnosis below
+            // would claim drops that never happened and never names the pin
+            throw new Error(
+              `OpenRouter ${res.status} with a provider-pinned request (${JSON.stringify(opts.provider)}): ` +
+              `only the temperature hint was dropped before this — the pin stayed, the JSON mode stayed. ` +
+              `The pinned provider is rejecting the call itself: ${(await res.text()).slice(0, 200)}`,
+            );
+          }
           throw new Error(
             `OpenRouter ${res.status}: no provider serves "${opts.model}" with the request this ` +
             `call makes, even after dropping temperature, the capability filter and the JSON ` +

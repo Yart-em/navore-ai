@@ -23,24 +23,30 @@ export interface NewsSource {
   areas: string[];
 }
 
-// URL constants: VERIFY on first live run — the fetch+parse lane tolerates
-// markup drift by extracting facts through the model, never by scraping.
+// The whitelist is a CODE PATH, not a config: adding a source means adding
+// its fetch+parse lane here. Default list per X17.2: Reuters, Bloomberg,
+// UKMTO advisories, JWC circulars, EMSA/port-authority notices.
 export const NEWS_SOURCES: NewsSource[] = [
-  {
-    key: "ukmto-warnings",
-    name: "UKMTO",
-    url: "https://www.ukmto.org/indian-ocean/warnings",
-    kind: "risk_notes",
-    areas: ["black-sea", "east-med"],
-  },
+  // UKMTO was dropped (bounty round 1): ukmto.org/indian-ocean/warnings sits
+  // behind a bot wall (403 for any non-browser client) AND its mandate is
+  // Indian Ocean / Red Sea / Gulf — not the Black Sea / East Med beachhead.
+  // The risk_notes lane is therefore DARK until a reachable source for the
+  // beachhead (Reuters/Bloomberg-class, or a port-authority notice page that
+  // tolerates fetch) is procured and whitelisted here. port_situation says
+  // "no situation data on record" — an honest dark, never a stale cache.
   {
     key: "paris-mou-banned",
     name: "Paris MoU",
-    url: "https://www.parismou.org/inspections-risks/banned-ships",
+    // verified reachable 2026-07: the old /inspections-risks/banned-ships 404s
+    url: "https://parismou.org/refusal-access-banning",
     kind: "paris_ban_list",
     areas: [],
   },
 ];
+
+/** risk_notes area_key normalization — a model emitting "Black Sea" must not
+ *  insert a row no area-scoped query will ever find. */
+const normAreaKey = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, "-");
 
 const ParsedNotes = z.object({
   notes: z.array(z.object({
@@ -48,7 +54,9 @@ const ParsedNotes = z.object({
     kind: z.enum(["port_closed", "corridor_status", "attack", "closure", "strike", "congestion", "insurance", "advisory"]),
     summary: z.string().max(500),
     source_url: z.string(),
-    published_at: z.string(),
+    // Postgres would silently accept "yesterday" / "Aug 2" into timestamptz —
+    // an ISO datetime or the note is dropped with a named error instead
+    published_at: z.string().datetime({ offset: true }),
   })),
 });
 
@@ -99,12 +107,16 @@ export async function runNewsRefresh(): Promise<NewsRefreshStats> {
           trace: { feature: "news-refresh" },
         });
         const { imos } = ParsedImos.parse(raw.data);
-        await db.from("regulatory_bans").delete().neq("imo", 0); // the list is the CURRENT list, replaced per refresh
+        // upsert-then-prune, never delete-then-insert: a mid-loop failure
+        // leaves a superset of the current list, never a partial one
+        const runStart = new Date().toISOString();
         for (const imo of imos) {
-          const { error } = await db.from("regulatory_bans").upsert({ imo, source: "paris_mou", fetched_at: new Date().toISOString() });
+          const { error } = await db.from("regulatory_bans").upsert({ imo, source: "paris_mou", fetched_at: runStart });
           if (error) stats.errors.push(`ban upsert ${imo}: ${error.message}`);
           else stats.bans_written++;
         }
+        const { error: pruneErr } = await db.from("regulatory_bans").delete().lt("fetched_at", runStart);
+        if (pruneErr) stats.errors.push(`ban prune: ${pruneErr.message} — stale rows retained, named`);
       } catch (e) {
         stats.errors.push(`${src.key} parse: ${(e as Error).message}`);
       }
@@ -147,16 +159,26 @@ export async function runNewsRefresh(): Promise<NewsRefreshStats> {
           },
           trace: { feature: "news-refresh" },
         });
-        const { notes } = ParsedNotes.parse(raw.data);
-        for (const n of notes) {
+        const { notes: rawNotes } = z.object({ notes: z.array(z.unknown()) }).parse(raw.data);
+        for (const candidate of rawNotes) {
+          // per-note parse: one bad published_at must not sink the whole batch
+          const parsed = ParsedNotes.shape.notes.element.safeParse(candidate);
+          if (!parsed.success) {
+            stats.errors.push(`${src.key} ${area}: a note was dropped (invalid shape/timestamp — Postgres would have taken "yesterday" silently)`);
+            continue;
+          }
+          const n = parsed.data;
           const { error } = await db.from("risk_notes").insert({
-            area_key: n.area_key,
+            area_key: normAreaKey(n.area_key),
             kind: n.kind,
             summary: n.summary,
             source_name: src.name,
             source_url: n.source_url,
             published_at: n.published_at,
-            single_source: true, // cleared only when a second whitelisted source carries the same claim
+            // cleared only when a second whitelisted source carries the same
+            // claim — that two-source clearing path does not exist yet
+            // (single-source lane today), so the flag is honest, not stale
+            single_source: true,
           });
           if (error) stats.errors.push(`note insert ${n.area_key}: ${error.message}`);
           else stats.notes_written++;
