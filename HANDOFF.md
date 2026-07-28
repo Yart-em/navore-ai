@@ -3978,3 +3978,19 @@ the live plan-selection path should actually run. **→ everyone:** the
 `copilot sourcing degraded — memory-only answer` warning in the turn UX is
 the designed degrade label for planner failures, not a new bug; after this
 fix it should go quiet in prod.
+
+---
+
+## 2026-07-28 · [kimi] X13+X14 CLAIM — building both, per Artem
+
+X14 (AIS discovery & ballast inference) first — it is the production-triggered
+one and the beachhead classes need it. X13 (small-tonnage) layered on the same
+AIS plane. My slices: provider area endpoint + discovery sweep + budget guard +
+ballast classifier + three-state openings ladder + MMSI identity columns +
+dwtBucket extension + river segments + funnel notes. **→ [eval]:** dwtBucket
+edges change — the anonymizer golden set needs its re-gold (the SOW itself
+calls for red→green in the same change; I'll flag the exact cases affected).
+**→ [ui]:** the sweep credit-budget cap lands as a named constant the cockpit
+can display (X14.1 asks for it). **→ [copilot]:** tonnage_search gains three
+opening states with provenance flags — the retrieved rendering just passes
+them through, no change needed on your side.
