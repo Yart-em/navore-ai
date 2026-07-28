@@ -1,18 +1,41 @@
 /**
- * AIS provider interface + implementations (SOW F4 position layer, X5.2).
+ * AIS provider interface + implementations (SOW F4 position layer, X5.2, X14).
  * Fail-closed without a configured provider; a fixture provider keeps the
  * whole downstream path testable.
  *
- * Bug-bounty notes:
- * - The old `AisstreamProvider` POSTed to an aisstream REST "snapshot"
- *   endpoint that does not exist (aisstream is websocket-only) — a fallback
- *   that could only ever fail. It is DELETED, not patched: if a persistent
- *   collector is ever wanted it lives outside serverless (SOW X5.2), not in
- *   a pretend REST call.
- * - `latestPositions` returns per-vessel errors alongside fixes: one bad IMO
- *   (404/429/timeout) must never cost the whole fleet's tick.
- * - A payload without a timestamp yields NO fix (never fabricate
- *   observedAt=now and pass it off as fresh).
+ * ─────────────────────────────────────────────────────────────────────────
+ * DATALASTIC SURFACE — VERIFIED against docs.datalastic.com (2026-07-28)
+ * ─────────────────────────────────────────────────────────────────────────
+ * Base: `https://api.datalastic.com/api/v0/`. Envelope: `{data, meta:{duration, endpoint, success}}`.
+ * Rate: 600 req/min → 429. Only SUCCESSFUL requests deduct credits; 404s are free.
+ *
+ * The endpoints this file uses, exactly as documented:
+ *
+ *   GET /vessel            1 credit  — basic tracking. Params: api-key + uuid|mmsi|imo.
+ *                          Fields: uuid, name, mmsi, imo, eni, country_iso, type, type_specific,
+ *                          lat, lon, speed, course, navigation_status, heading, destination,
+ *                          last_position_epoch, last_position_UTC.
+ *                          NO draught, NO dwt, NO standardized port fields.
+ *   GET /vessel_pro        3 credits — basic + current_draught (m), dest_port(+_unlocode),
+ *                          dep_port(+_unlocode), atd/eta epoch+UTC.
+ *                          NO owner/manager/operator fields anywhere (X16.1's confirmation —
+ *                          ownership is the separate `maritime_reports/ownership` add-on).
+ *   GET /vessel_inradius   1 credit PER VESSEL FOUND (cap 500/request) — the ONLY area search.
+ *                          Params: api-key, lat+lon anchor (or port_uuid/port_unlocode/uuid/mmsi/imo),
+ *                          radius (NM, max 50), type?, type_specific?, exclude?, empty?, nav_status? (int),
+ *                          next (pagination token, ≤500/page). Response: data.vessels[] with the
+ *                          basic fields + eta_epoch/eta_UTC + distance. NO dwt, NO draught.
+ *   GET /stat              free — key_status + requests_remaining (the budget's own gauge).
+ *
+ * Earlier failure classes, closed by this mapping:
+ * - `vessel_inarea` with lat_min/lat_max/lon_min/lon_max was CODED-NEVER-EXISTING (round-1).
+ * - timestamp was read as `timestamp|last_position_time|updated_at` — the real field is
+ *   `last_position_UTC` (ISO Z) or `last_position_epoch` (int).
+ * - draught was hoped into the basic tier — it is pro-only (`current_draught`).
+ *
+ * Bug-bounty notes carried over:
+ * - A payload without a timestamp yields NO fix (never fabricate observedAt=now).
+ * - An unreadable vessel is an ERROR ENTRY, never an invented fix.
  */
 
 export interface PositionFix {
@@ -22,7 +45,7 @@ export interface PositionFix {
   speedKn?: number;
   courseDeg?: number;
   status?: "underway" | "anchored" | "moored";
-  /** AIS-reported draught at fix time, metres (X14.2; crew-set, sticky). */
+  /** AIS-reported draught at fix time, metres (vessel_pro only — undefined on the basic tier). */
   draughtM?: number;
   observedAt: string;
   source: string;
@@ -39,14 +62,24 @@ export interface DiscoveredVessel {
   imo: number | null;
   mmsi: number | null;
   name: string | null;
-  /** AIS ship_type text ("Bulk Carrier", "General Cargo") — a hint, not a class */
+  /** AIS `type` text ("Bulk Carrier", "General Cargo") — a hint, not a class */
   typeText: string | null;
+  /** null on the inradius surface (no dwt there) — never invented */
   dwt: number | null;
   lat: number;
   lon: number;
   draughtM: number | null;
   destinationText: string | null;
   observedAt: string;
+}
+
+export interface SweepAnchor {
+  /** anchor key: "<basin>#<tile>" */
+  key: string;
+  basin: string;
+  lat: number;
+  lon: number;
+  radiusNm: number;
 }
 
 export interface SweepArea {
@@ -62,11 +95,9 @@ export interface DiscoveryBatch {
 
 export interface AisProvider {
   readonly source: string;
-  latestPositions(imos: number[]): Promise<PositionBatch>;
-  /** X14.1: area/type discovery. Optional — a provider without an area
-   *  endpoint says so by OMISSION (the sweep skips it loudly, never fakes
-   *  discovery by polling the fleet list). */
-  areaSweep?(area: SweepArea, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch>;
+  latestPositions(imos: number[], opts?: { pro?: boolean }): Promise<PositionBatch>;
+  /** X14.1: area discovery from ONE anchor (radius ≤ 50 NM, pages followed). */
+  areaSweep?(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch>;
 }
 
 export class AisNotConfigured extends Error {
@@ -83,30 +114,47 @@ export class FixtureProvider implements AisProvider {
   async latestPositions(imos: number[]): Promise<PositionBatch> {
     return { fixes: this.fixes.filter((f) => imos.includes(f.imo)), errors: [] };
   }
-  async areaSweep(area: SweepArea): Promise<DiscoveryBatch> {
+  async areaSweep(anchor: SweepAnchor): Promise<DiscoveryBatch> {
     return {
-      vessels: this.discovered.filter((v) => v.lat >= area.latMin && v.lat <= area.latMax && v.lon >= area.lonMin && v.lon <= area.lonMax),
+      vessels: this.discovered.filter((v) => Math.abs(v.lat - anchor.lat) <= 1 && Math.abs(v.lon - anchor.lon) <= 1),
       errors: [],
     };
   }
 }
 
+/** Field readers shared by every Datalastic mapping (the documented names only). */
+const num = (x: unknown): number | null => {
+  if (x == null) return null;
+  if (typeof x === "string" && x.trim() === "") return null;
+  const n = Number(x);
+  return isFinite(n) ? n : null;
+};
+/** an identity number can never be zero (IMO ≥ 1M, MMSI is 9 digits) — a numeric zero is the vendor's null. */
+const idNum = (x: unknown): number | null => {
+  const n = num(x);
+  return n != null && n > 0 ? n : null;
+};
+/** the documented timestamp pair: last_position_UTC (ISO Z) else last_position_epoch (int). */
+function positionTime(d: Record<string, unknown>): string | null {
+  const utc = d.last_position_UTC;
+  if (typeof utc === "string" && utc.length >= 16) return utc;
+  const epoch = num(d.last_position_epoch);
+  return epoch != null ? new Date(epoch * 1000).toISOString() : null;
+}
+
 /**
- * Datalastic REST polling (Market-Execution-SOW X5.2): the no-new-runtime
- * collector — Vercel crons poll the WATCHED FLEET ONLY (active voyages +
- * funnel survivors + open-tonnage claimants), so credit usage stays flat.
- *
- * Response shape is read defensively (lat/lon/sog/cog with fallbacks) — an
- * unreadable vessel is an ERROR ENTRY, never an invented fix. Verify field
- * names against a live response when the key first lands.
+ * Datalastic REST polling (X5.2, X14): watched-fleet positions via /vessel
+ * (basic) or /vessel_pro (draught + last voyage, 3× credits — the worker
+ * chooses per subset; pro is where X14.2's ballast inference lives).
  */
 export class DatalasticProvider implements AisProvider {
   readonly source = "datalastic";
   private static CHUNK = 10; // bounded concurrency — their rate limit, our credits
 
-  async latestPositions(imos: number[]): Promise<PositionBatch> {
+  async latestPositions(imos: number[], opts?: { pro?: boolean }): Promise<PositionBatch> {
     const apiKey = process.env.DATALASTIC_API_KEY;
     if (!apiKey) throw new AisNotConfigured(this.source);
+    const endpoint = opts?.pro ? "vessel_pro" : "vessel";
     const fixes: PositionFix[] = [];
     const errors: string[] = [];
     for (let i = 0; i < imos.length; i += DatalasticProvider.CHUNK) {
@@ -114,40 +162,33 @@ export class DatalasticProvider implements AisProvider {
       const results = await Promise.all(
         chunk.map(async (imo): Promise<PositionFix | null> => {
           try {
-            const res = await fetch(`https://api.datalastic.com/api/v0/vessel?api-key=${apiKey}&imo=${imo}`, {
+            const res = await fetch(`https://api.datalastic.com/api/v0/${endpoint}?api-key=${apiKey}&imo=${imo}`, {
               signal: AbortSignal.timeout(20_000),
             });
             if (!res.ok) throw new Error(`datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`);
             const payload = (await res.json()) as { data?: Record<string, unknown> };
             const d = (payload.data ?? payload) as Record<string, unknown>;
-            const lat = Number(d.lat ?? d.latitude);
-            const lon = Number(d.lon ?? d.longitude);
-            if (!isFinite(lat) || !isFinite(lon)) {
+            const lat = num(d.lat);
+            const lon = num(d.lon);
+            if (lat == null || lon == null) {
               errors.push(`imo ${imo}: vessel unseen by the network (no position in response)`);
               return null;
             }
-            const ts = d.timestamp ?? d.last_position_time ?? d.updated_at;
-            if (!ts) {
-              errors.push(`imo ${imo}: position has no timestamp — dropped, never passed off as fresh`);
+            const observedAt = positionTime(d);
+            if (!observedAt) {
+              errors.push(`imo ${imo}: position has no last_position_UTC/epoch — dropped, never passed off as fresh`);
               return null;
             }
-            // Datalastic stamps UTC ("2026-07-26 09:00:00") WITHOUT an offset —
-            // passing it verbatim lets Postgres guess the session zone. Their
-            // format is declared UTC, so make the zone explicit, never a guess.
-            const tsStr = String(ts);
-            const observedAt = /([zZ]|[+-]\d{2}:?\d{2})\s*$/.test(tsStr)
-              ? tsStr
-              : `${tsStr.replace(" ", "T")}Z`;
-            const sog = d.sog != null ? Number(d.sog) : undefined;
-            const draught = d.draught ?? d.draft ?? d.draught_m;
+            const speed = num(d.speed);
+            const draught = num(d.current_draught); // pro-only field; absent on basic
             return {
               imo,
               lat,
               lon,
-              speedKn: sog,
-              courseDeg: d.cog != null ? Number(d.cog) : undefined,
-              draughtM: draught != null && isFinite(Number(draught)) ? Number(draught) : undefined,
-              status: (sog != null && sog < 1 ? "anchored" : "underway") as PositionFix["status"],
+              speedKn: speed ?? undefined,
+              courseDeg: num(d.course) ?? undefined,
+              draughtM: draught ?? undefined,
+              status: (speed != null && speed < 1 ? "anchored" : "underway") as PositionFix["status"],
               observedAt,
               source: this.source,
             };
@@ -163,66 +204,57 @@ export class DatalasticProvider implements AisProvider {
   }
 
   /**
-   * X14.1: area discovery via Datalastic's in-area endpoint. NOTE — the exact
-   * endpoint/field names are coded to Datalastic's documented `vessel_inarea`
-   * shape and read defensively; VERIFY against a live response on the first
-   * real sweep and adjust the mapping, never the contract (an unreadable
-   * field yields an error entry, never an invented vessel).
+   * X14.1: area discovery via the ONLY area endpoint, `vessel_inradius`
+   * (anchor + radius ≤ 50 NM + next-token pagination, ≤500 vessels/page,
+   * 1 credit per vessel FOUND). Inradius results carry no dwt and no
+   * draught — DiscoveredVessel.dwt is null by design here; sizing is the
+   * registry's job downstream, never invented from type text.
    */
-  async areaSweep(area: SweepArea, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch> {
+  async areaSweep(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch> {
     const apiKey = process.env.DATALASTIC_API_KEY;
     if (!apiKey) throw new AisNotConfigured(this.source);
-    const url =
-      `https://api.datalastic.com/api/v0/vessel_inarea?api-key=${apiKey}` +
-      `&lat_min=${area.latMin}&lat_max=${area.latMax}&lon_min=${area.lonMin}&lon_max=${area.lonMax}`;
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-      if (!res.ok) return { vessels: [], errors: [`area ${area.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
-      const payload = (await res.json()) as { data?: Record<string, unknown>[] };
-      const rows = Array.isArray(payload.data) ? payload.data : [];
-      const vessels: DiscoveredVessel[] = [];
-      const errors: string[] = [];
-      // Number("") is 0 — an empty-string field would pass isFinite and mint
-      // a synthetic identity key (IMO 0 / a 0,0° fix). Guard the trim first.
-      const num = (x: unknown): number | null => {
-        if (x == null) return null;
-        if (typeof x === "string" && x.trim() === "") return null;
-        const n = Number(x);
-        return isFinite(n) ? n : null;
-      };
-      // an identity number can never be zero (IMO ≥ 1M, MMSI is 9 digits) —
-      // a numeric zero is the vendor's null, not an identity (round-2 LOW)
-      const idNum = (x: unknown): number | null => {
-        const n = num(x);
-        return n != null && n > 0 ? n : null;
-      };
-      for (const d of rows) {
-        const lat = num(d.lat ?? d.latitude);
-        const lon = num(d.lon ?? d.longitude);
-        if (lat == null || lon == null) { errors.push(`area ${area.key}: a row without position was dropped`); continue; }
-        const ts = d.timestamp ?? d.last_position_time ?? d.updated_at;
-        if (!ts) { errors.push(`area ${area.key}: a row without a timestamp was dropped — freshness is never fabricated`); continue; }
-        const tsStr = String(ts);
-        const dwt = num(d.dwt) ?? num(d.deadweight);
-        // the small-tonnage filter is CLIENT-side: no verified vendor param
-        // exists for it, and an invented one is silently ignored (round-1)
-        if (opts?.smallTonnageOnly && dwt != null && dwt > 30_000) continue;
-        vessels.push({
-          imo: idNum(d.imo),
-          mmsi: idNum(d.mmsi),
-          name: (d.name as string) ?? (d.vessel_name as string) ?? null,
-          typeText: (d.type as string) ?? (d.ship_type as string) ?? null,
-          dwt,
-          lat, lon,
-          draughtM: num(d.draught ?? d.draft),
-          destinationText: (d.destination as string) ?? null,
-          observedAt: /([zZ]|[+-]\d{2}:?\d{2})\s*$/.test(tsStr) ? tsStr : `${tsStr.replace(" ", "T")}Z`,
-        });
+    const radius = Math.min(anchor.radiusNm, 50); // the documented hard cap
+    const vessels: DiscoveredVessel[] = [];
+    const errors: string[] = [];
+    let next: string | null = null;
+    let page = 0;
+    const MAX_PAGES = 10; // bounded by the same credit doctrine — a dense anchor is at most 5000 vessels
+    do {
+      page++;
+      const url =
+        `https://api.datalastic.com/api/v0/vessel_inradius?api-key=${apiKey}` +
+        `&lat=${anchor.lat}&lon=${anchor.lon}&radius=${radius}` +
+        (next ? `&next=${encodeURIComponent(next)}` : "");
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) return { vessels, errors: [...errors, `${anchor.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
+        const payload = (await res.json()) as { data?: { vessels?: Record<string, unknown>[]; total?: number }; meta?: { next?: string | null } };
+        const rows = payload.data?.vessels ?? [];
+        for (const d of rows) {
+          const lat = num(d.lat);
+          const lon = num(d.lon);
+          if (lat == null || lon == null) { errors.push(`${anchor.key}: a row without position was dropped`); continue; }
+          const observedAt = positionTime(d);
+          if (!observedAt) { errors.push(`${anchor.key}: a row without a timestamp was dropped — freshness is never fabricated`); continue; }
+          vessels.push({
+            imo: idNum(d.imo),
+            mmsi: idNum(d.mmsi),
+            name: (d.name as string) ?? null,
+            typeText: (d.type as string) ?? null,
+            dwt: null, // inradius does not carry dwt — the registry sizes, never this field
+            lat, lon,
+            draughtM: null, // nor draught (pro-only per vessel)
+            destinationText: (d.destination as string) ?? null,
+            observedAt,
+          });
+        }
+        next = (payload.meta?.next as string | null) ?? null;
+      } catch (e) {
+        return { vessels, errors: [...errors, `${anchor.key}: ${(e as Error).message}`] };
       }
-      return { vessels, errors };
-    } catch (e) {
-      return { vessels: [], errors: [`area ${area.key}: ${(e as Error).message}`] };
-    }
+    } while (next && page < MAX_PAGES);
+    if (next) errors.push(`${anchor.key}: pagination capped at ${MAX_PAGES} pages — tail truncated loudly, not silently`);
+    return { vessels, errors };
   }
 }
 
@@ -232,4 +264,28 @@ export function defaultProvider(): AisProvider {
   // aisstream-REST fallback (the endpoint was fictitious).
   if (process.env.DATALASTIC_API_KEY) return new DatalasticProvider();
   return new DatalasticProvider(); // throws AisNotConfigured inside — one honest path
+}
+
+/**
+ * Basin → anchor tiles for vessel_inradius (the 50 NM radius cap means a
+ * named basin is SWEPT, not called once): tiles at ~1.2° lat × ~1.8° lon
+ * with 50 NM anchors, overlapping by design.
+ */
+export function anchorTiles(area: SweepArea): SweepAnchor[] {
+  const LAT_STEP = 1.2, LON_STEP = 1.8, RADIUS = 50;
+  const tiles: SweepAnchor[] = [];
+  const latCount = Math.max(1, Math.ceil((area.latMax - area.latMin) / LAT_STEP));
+  const lonCount = Math.max(1, Math.ceil((area.lonMax - area.lonMin) / LON_STEP));
+  for (let i = 0; i < latCount; i++) {
+    for (let j = 0; j < lonCount; j++) {
+      tiles.push({
+        key: `${area.key}#${i * lonCount + j + 1}`,
+        basin: area.key,
+        lat: Math.round((area.latMin + (i + 0.5) * ((area.latMax - area.latMin) / latCount)) * 100) / 100,
+        lon: Math.round((area.lonMin + (j + 0.5) * ((area.lonMax - area.lonMin) / lonCount)) * 100) / 100,
+        radiusNm: RADIUS,
+      });
+    }
+  }
+  return tiles;
 }

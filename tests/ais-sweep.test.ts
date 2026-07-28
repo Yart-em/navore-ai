@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runAisDiscoverySweep, basinsForRun, WATCHED_BASINS, SWEEP_MAX_AREAS_PER_RUN } from "../lib/ais/sweep";
+import { runAisDiscoverySweep, anchorsForRun, allAnchors, WATCHED_BASINS, SWEEP_MAX_AREAS_PER_RUN } from "../lib/ais/sweep";
 import { FixtureProvider, type DiscoveredVessel } from "../lib/ais/provider";
 import { fakeSupabase } from "./fake-supabase";
 
@@ -11,11 +11,11 @@ import { fakeSupabase } from "./fake-supabase";
  */
 
 const NOW = new Date("2026-07-27T12:00:00Z");
-const blackSea = WATCHED_BASINS[0];
+const SWEPT = anchorsForRun(allAnchors(WATCHED_BASINS), SWEEP_MAX_AREAS_PER_RUN, NOW).sweep;
 
 const dv = (over: Partial<DiscoveredVessel>): DiscoveredVessel => ({
   imo: 9439566, mmsi: 271000001, name: "MV DISCOVERED", typeText: "Bulk Carrier",
-  dwt: 56000, lat: 44.0, lon: 29.0, draughtM: 5.2, destinationText: null,
+  dwt: 56000, lat: SWEPT[0].lat, lon: SWEPT[0].lon, draughtM: 5.2, destinationText: null,
   observedAt: "2026-07-27T09:00:00Z", ...over,
 });
 
@@ -48,16 +48,20 @@ test("an existing vessel is updated, never duplicated, and stronger confidence i
     "inbox_corroborated must never be downgraded to ais_discovered");
 });
 
-test("budget guard: at most SWEEP_MAX_AREAS_PER_RUN basins per run, every skip named, rotation cycles", () => {
-  const days = [0, 1, 2, 3, 4, 5].map((d) => new Date(d * 86_400_000 + 1000));
+test("budget guard: at most SWEEP_MAX_AREAS_PER_RUN anchors per run, every skip named, rotation cycles all tiles", () => {
+  const anchors = allAnchors(WATCHED_BASINS);
+  // the rotation walks one anchor start per day — a FULL cycle is anchors.length days
+  const days = Array.from({ length: anchors.length }, (_, d) => new Date(d * 86_400_000 + 1000));
   const swept = new Set<string>();
   for (const day of days) {
-    const { sweep, skipped } = basinsForRun(WATCHED_BASINS, SWEEP_MAX_AREAS_PER_RUN, day);
+    const { sweep, skipped } = anchorsForRun(anchors, SWEEP_MAX_AREAS_PER_RUN, day);
     assert.equal(sweep.length, SWEEP_MAX_AREAS_PER_RUN);
-    assert.equal(skipped.length, WATCHED_BASINS.length - SWEEP_MAX_AREAS_PER_RUN);
-    for (const b of sweep) swept.add(b.key);
+    assert.equal(skipped.length, anchors.length - SWEEP_MAX_AREAS_PER_RUN);
+    for (const a of sweep) swept.add(a.key);
   }
-  assert.deepEqual([...swept].sort(), WATCHED_BASINS.map((b) => b.key).sort(), "every basin cycles over days");
+  assert.deepEqual([...swept].sort(), anchors.map((a) => a.key).sort(), "every anchor tile cycles over days");
+  // every watched basin is represented in the tile set
+  for (const b of WATCHED_BASINS) assert.ok(anchors.some((a) => a.basin === b.key), b.key);
 });
 
 test("mmsi-only vessel: position skipped with a named entry, stub lands in vessel_mmsi_stubs (0055)", async () => {

@@ -1,17 +1,20 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { defaultProvider, AisNotConfigured, type AisProvider, type DiscoveredVessel, type SweepArea } from "@/lib/ais/provider";
+import { defaultProvider, AisNotConfigured, anchorTiles, type AisProvider, type DiscoveredVessel, type SweepAnchor, type SweepArea } from "@/lib/ais/provider";
 
 /**
  * X14.1 — the discovery sweep. The AIS layer was a VERIFIER (per-IMO polling
- * of inbox-introduced vessels); this is the DISCOVERER: area/type queries
- * over named watched basins, so a vessel nobody emailed about becomes
- * visible. A discovered vessel lands as an `ais_discovered` registry stub —
- * trackable from that moment like any other.
+ * of inbox-introduced vessels); this is the DISCOVERER: radius-50 anchor
+ * queries tiling the named watched basins (the Datalastic surface is
+ * vessel_inradius — verified 2026-07-28; there is no bounding-box endpoint,
+ * and the 50 NM radius cap means a basin is tiled, not called once).
+ * A discovered vessel lands as an `ais_discovered` registry stub — trackable
+ * from that moment like any other.
  *
  * Budget doctrine: sweeps are CAPPED per run and the cap is a named constant
- * (the cockpit displays it via worker_runs stats). Basins rotate by day, so
- * every basin cycles over days rather than one hot basin eating the whole
- * credit budget every run. Skipped basins are logged by name — no silent caps.
+ * (the cockpit displays it via worker_runs stats). Anchors rotate by day
+ * across the whole tile set, so every basin cycles over days rather than one
+ * hot basin eating the whole credit budget every run. Skipped anchors are
+ * logged by name — no silent caps.
  */
 
 export const WATCHED_BASINS: SweepArea[] = [
@@ -23,27 +26,20 @@ export const WATCHED_BASINS: SweepArea[] = [
   { key: "med-short-sea", latMin: 30.5, latMax: 41.5, lonMin: -6, lonMax: 37 },
 ];
 
-/** Credit budget guard (X14.1): basins per run, rotating by day. */
+/** Credit budget guard (X14.1): ANCHOR tiles per run, rotating by day. */
 export const SWEEP_MAX_AREAS_PER_RUN = 3;
 
-export interface SweepStats {
-  basins_swept: string[];
-  basins_skipped_budget: string[];
-  vessels_discovered: number;
-  stubs_inserted: number;
-  stubs_updated: number;
-  positions_upserted: number;
-  skipped_mmsi_only: number;
-  errors: string[];
-  budget_cap: number;
+/** Every anchor across the watched basins, basin order preserved. */
+export function allAnchors(basins: SweepArea[] = WATCHED_BASINS): SweepAnchor[] {
+  return basins.flatMap(anchorTiles);
 }
 
-/** Today's basin slice, rotating by day so every basin cycles. */
-export function basinsForRun(basins: SweepArea[], cap: number, now: Date): { sweep: SweepArea[]; skipped: string[] } {
+/** Today's anchor slice, rotating by day so every tile cycles. */
+export function anchorsForRun(anchors: SweepAnchor[], cap: number, now: Date): { sweep: SweepAnchor[]; skipped: string[] } {
   const dayNumber = Math.floor(now.getTime() / 86_400_000);
-  const start = dayNumber % basins.length;
-  const rotated = [...basins.slice(start), ...basins.slice(0, start)];
-  return { sweep: rotated.slice(0, cap), skipped: rotated.slice(cap).map((b) => b.key) };
+  const start = dayNumber % anchors.length;
+  const rotated = [...anchors.slice(start), ...anchors.slice(0, start)];
+  return { sweep: rotated.slice(0, cap), skipped: rotated.slice(cap).map((a) => a.key) };
 }
 
 /**
@@ -123,6 +119,18 @@ async function upsertDiscoveredStub(
   else stats.stubs_inserted++;
 }
 
+export interface SweepStats {
+  basins_swept: string[];
+  basins_skipped_budget: string[];
+  vessels_discovered: number;
+  stubs_inserted: number;
+  stubs_updated: number;
+  positions_upserted: number;
+  skipped_mmsi_only: number;
+  errors: string[];
+  budget_cap: number;
+}
+
 export async function runAisDiscoverySweep(
   provider: AisProvider = defaultProvider(),
   opts: { smallTonnageOnly?: boolean; now?: Date; db?: ReturnType<typeof supabaseAdmin> } = {},
@@ -138,21 +146,21 @@ export async function runAisDiscoverySweep(
     return stats;
   }
 
-  const { sweep, skipped } = basinsForRun(WATCHED_BASINS, SWEEP_MAX_AREAS_PER_RUN, now);
+  const { sweep, skipped } = anchorsForRun(allAnchors(), SWEEP_MAX_AREAS_PER_RUN, now);
   stats.basins_skipped_budget = skipped;
 
   const db = opts.db ?? supabaseAdmin();
-  for (const area of sweep) {
+  for (const anchor of sweep) {
     let batch;
     try {
-      batch = await provider.areaSweep(area, { smallTonnageOnly: opts.smallTonnageOnly });
+      batch = await provider.areaSweep(anchor, { smallTonnageOnly: opts.smallTonnageOnly });
     } catch (e) {
       if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return stats; }
-      stats.errors.push(`area ${area.key}: ${(e as Error).message}`);
+      stats.errors.push(`anchor ${anchor.key}: ${(e as Error).message}`);
       continue;
     }
     stats.errors.push(...batch.errors);
-    stats.basins_swept.push(area.key);
+    stats.basins_swept.push(anchor.key);
 
     for (const v of batch.vessels) {
       stats.vessels_discovered++;
