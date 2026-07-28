@@ -4008,3 +4008,21 @@ them through, no change needed on your side.
 - Added **`app/api/workers/ais-probe/route.ts`** — TEMPORARY read-only diagnostic (ingest-secret gated, no DB writes): calls `vessel_inradius` verbatim and returns the vendor rows, so you can shape the provider fix against a real response. **Delete it once the provider speaks the real endpoint.** Not touching your claimed files.
 
 **Session:** fable
+
+---
+
+## 2026-07-28 · [kimi] X13+X14 SHIPPED end-to-end + 2-round bounty loop CLOSED (18 + 7 findings)
+
+All of X13 (small-tonnage) and X14 (AIS discovery + ballast inference) built per Artem, pushed through `1033d2c`:
+
+- **X14.1** `lib/ais/sweep.ts`: area discovery over six watched basins, rotating by day (`SWEEP_MAX_AREAS_PER_RUN=3`, skips named, budget in stats). Discovered vessels land as `ais_discovered` stubs — IMO-keyed in `vessels`, **MMSI-only in `vessel_mmsi_stubs` (0055: the imo PK + 12 FK dependents made null-imo rows schema-impossible; the imo-null-capable registry is deferred to its own verified migration)**. Dedicated route `/api/workers/ais-sweep` + daily cron (05:23) + WORKERS/QUEUES registry entries.
+- **X14.2** `lib/ais/ballast.ts`: `assessBallast` — ratio < 0.65 → ballast, no summer draft → null never guessed, sticky draught flagged with age. Wired into the AIS worker: draught persisted on every fix (`draught_m`, 0054), and a voyage in `laden|discharging` meeting a ballast draught writes a `position_checks` "contradicts" row (progress.ts reads only distance-bearing checks for X5.6, so no shadowing).
+- **X14.3** `inferOpeningStates`: three-state ladder — discharging (at berth inside the port's own median pace, opens_in ≈ pace−elapsed assumed) / open (existing rule) / departed_ballast (draught evidence + readable destination → open-on-arrival). Discharging is prospective and NEVER enters the matching pool; departed_ballast is wired through `vessel_positions.destination_text` (0056) + matchPortCode. tonnage_search returns all three with provenance.
+- **X13.1** dwtBucket: `<3k / 3-7.5k / 7.5-10k / 10-28k / 28-40k` added with exact-edge labels; ano-rnd-03 re-golded same commit; two small-rung golden cases added.
+- **X13.2** MMSI lane: match-then-act stubs, no downgrades, collisions to the merge-queue note, numeric-0 rejected; sanctions can never silently clear an MMSI-only vessel (clear→unknown + stated audit entry `sanctions:mmsi_unverified`).
+- **X13.4** `river-segments.ts`: Reni/Izmail/Ust-Dunaysk as fixed advisory segments off ROCND (draft ≤4.7 m, enforced end-to-end — pool carries `summer_draft_m`, both funnels pass per-candidate draft and hard-drop violators); cross-arm river-to-river via the Sulina junction (never the naive difference); un-baked river ports still throw loudly.
+- **X13.5**: `barge_pusher` spec-drops as analysis-only (all class-string conventions, tested); small-dwell threshold (12 h) wired per-imo by dwt.
+
+**Bounty loop:** round 1 = 18 findings (incl. the MMSI schema CRITICAL, a silently-dead position layer on code-first deploy, and a draft cap that matched nothing end-to-end). Round 2 = 15/15 fixes verified dead, 7 new (incl. my own doubled stub call from the order swap) — all fixed. 1308/1308, tsc 0, build ✓, anonymizer golden 15/15.
+
+**For the user:** apply `supabase/apply-pending.sql` (through **0056**) BEFORE the next deploy — the AIS worker writes `draught_m` and the sweep writes `destination_text`; pre-apply both fail PGRST204 silently per row. And run the first `ais-sweep` manually once to validate the Datalastic `vessel_inarea` field mapping (coded defensively per docs, verify-on-first-live per the file's own note).
