@@ -90,7 +90,9 @@ export const PLAN_TEMPLATES: Record<AskType, PlanTemplate> = {
   },
   counterparty_history: {
     when: "what do we know about this counterparty — fixtures, levels, relationship",
-    capabilities: ["client_profile", "fixture_search", "nego_reads"],
+    // X16.0: the mailbox waterfall leads — a vessel the desk has seen comes
+    // with a channel attached, and that path is checked before anything else
+    capabilities: ["mailbox_xref", "client_profile", "fixture_search", "nego_reads"],
     engineRuns: 0,
     degradeNote: "no history with that counterparty on the ledgers checked",
   },

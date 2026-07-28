@@ -90,6 +90,10 @@ const tonnage_search: Capability = {
     vessel_class: z.string().nullish(),
     dwt_max: z.number().positive().nullish(),
     dwt_min: z.number().positive().nullish(),
+    /** X16.6a: a destination ISO class — when set, each candidate carries the
+     *  risky-destination willingness gate (named list only; never a general
+     *  familiarity filter) */
+    destination_class: z.string().nullish(),
     limit: z.number().int().min(1).max(50).default(15),
   }),
   handler: async (args, ctx) => {
@@ -201,6 +205,57 @@ const tonnage_search: Capability = {
         opening_state: o.state, opens_in_hours: o.opens_in_hours ?? null, idle_hours: o.idle_hours, basis: o.basis,
       });
     }
+
+    // X16 cascade: every candidate keeps its ring, its mailbox state, and —
+    // for a named risk destination — the willingness gate (X16.5/X16.6a).
+    // Batch reads: evidence for mailbox sightings + UA-call recency, both
+    // error-checked.
+    const resultImos = [...new Set(out.map((v) => v.imo as number | null).filter((x): x is number => x != null))];
+    const mailboxByImo = new Set<number>();
+    const lastRiskCallByImo = new Map<number, string>();
+    if (resultImos.length) {
+      const { data: ev, error: evErr } = await ctx.db.from("evidence")
+        .select("imo")
+        .in("imo", resultImos)
+        .limit(500);
+      qErr("evidence", evErr);
+      for (const r of ev ?? []) mailboxByImo.add(r.imo as number);
+      const { data: riskCalls, error: rcErr } = await ctx.db.from("port_calls")
+        .select("imo, port, last_seen_at")
+        .in("imo", resultImos)
+        .in("port", [...DANUBE_SYSTEM_PORTS])
+        .order("last_seen_at", { ascending: false })
+        .limit(1000);
+      qErr("port_calls", rcErr);
+      for (const c of riskCalls ?? []) {
+        if (!lastRiskCallByImo.has(c.imo as number)) lastRiskCallByImo.set(c.imo as number, c.last_seen_at as string);
+      }
+    }
+    const destClass = (a as { destination_class?: string }).destination_class;
+    for (const v of out) {
+      const imo = v.imo as number | null;
+      v.mailbox_known = imo != null && mailboxByImo.has(imo);
+      const ringInput = {
+        currentPort: (v.open_port as string | null) ?? null,
+        currentBasin: a.area ?? null,
+        state: (v.opening_state as "discharging" | "open" | "departed_ballast" | undefined) ?? "unknown" as const,
+        destination: null as string | null,
+        ballastNm: null,
+        lastRiskCallAt: imo != null ? lastRiskCallByImo.get(imo) ?? null : null,
+        now: ctx.now,
+      };
+      const ra = assignRing(ringInput);
+      v.ring = ra.ring;
+      v.ring_reason = ra.reason;
+      if (imo != null && lastRiskCallByImo.has(imo)) v.ua_call_recency = uaCallRecencyTier(lastRiskCallByImo.get(imo)!, ctx.now);
+      if (destClass) {
+        const gate = riskDestinationGate(destClass, imo != null ? lastRiskCallByImo.get(imo) ?? null : null, 90);
+        v.risk_gate = gate.verdict;
+        v.risk_gate_reason = gate.reason;
+      }
+    }
+    // the cascade's ordering: ring asc, mailbox-known before cold, then input order
+    out.sort((x, y) => ((x.ring as number) - (y.ring as number)) || (Number(y.mailbox_known) - Number(x.mailbox_known)));
 
     const trimmed = out.slice(0, a.limit);
     if (out.length === 0) gaps.push(`no tonnage found${a.area ? ` in "${a.area}"` : ""}${a.vessel_class ? ` for class ${a.vessel_class}` : ""} across own positions, the released market plane, and AIS-inferred openings`);
@@ -932,9 +987,39 @@ const updates_read: Capability = {
   },
 };
 
+import { mailboxXref } from "@/lib/discovery/mailbox-xref";
+import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
+
+const mailbox_xref: Capability = {
+  name: "mailbox_xref",
+  class: "read",
+  freshnessHours: 6,
+  description:
+    "has THIS DESK's ledger seen the vessel — FIRST in the contact waterfall (X16.0). " +
+    "A vessel the inbox has seen arrives with a channel attached: the broker who circulated her is a known, often-confirmed contact. " +
+    "Mailbox-known outranks cold at equal fit — a contact path is worth more than a marginally shorter ballast.",
+  input: z.object({
+    imo: z.number().int().positive().nullish(),
+    name: z.string().nullish(),
+    limit: z.number().int().min(1).max(20).default(5),
+  }),
+  handler: async (args, ctx) => {
+    const a = mailbox_xref.input.parse(args) as { imo?: number | null; name?: string | null; limit: number };
+    const r = await mailboxXref(ctx.db, { imo: a.imo ?? null, vesselName: a.name ?? null, limit: a.limit });
+    return {
+      summary: r.mailbox_known
+        ? `seen ${r.sightings.length} time(s) in the ledger${r.best_contact ? ` — strongest contact: ${r.best_contact.name ?? "unnamed"} (${r.best_contact.seen_at.slice(0, 10)})` : ""}`
+        : "cold — the desk's ledger has never seen this vessel",
+      payload: r as unknown as Record<string, unknown>,
+      evidence_refs: r.sightings.map((s) => s.evidence_id),
+      gaps: r.gaps,
+    };
+  },
+};
+
 export const READ_CAPABILITIES_PART2: Capability[] = [
   market_read, timing_verdict, fixture_search, nego_reads, voyage_status, insurance_read,
-  thread_search, inbox_read, client_profile, updates_read,
+  thread_search, inbox_read, client_profile, updates_read, mailbox_xref,
 ];
 
 /* ─────────────────────────── ENGINE class ─────────────────────────── */
