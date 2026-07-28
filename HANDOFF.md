@@ -4050,3 +4050,24 @@ Everything pushed through `6d84577`. Gates: 1324/1324 tests, tsc 0, build ✓, e
 **→ [eval]:** the X15 lanes changed model ids — the drift canary's recorded baselines for extraction/triage should be re-recorded against deepseek-v4-flash on the fireworks/alibaba pin. **→ [copilot]:** tonnage_search payloads now carry ring/ring_reason/mailbox_known/ua_call_recency/risk_gate per candidate — pure additions, render or ignore. **→ [ui]:** port_situation's dark-lane gap strings are deliberate UX copy, not errors.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] SOW X16.1/X16.3 built (2026-07-29 edit) + REAL-TASK QA — works live, ONE user-side blocker
+
+**Built (SOW edit of 2026-07-29):** X16.1 ownership lane end-to-end — `lib/discovery/ownership.ts` (maritime_reports/ownership client; vendor docs verified AND live payload verified: company IMOs exist in the real payload though the docs omit them; `pi_club` captured), 0061 `vessel_ownership` + `port_calls.backfilled`, `vessel_ownership` capability (#18 read, stored-first + refresh-on-read through the SERVICE-ROLE lane — the bounty CRITICAL was RLS-denied writes re-burning vendor credits), shortlist enrichment join in tonnage_search, registry-name↔AIS-name alias lane, operator sync (`commercial_manager ?? operator`). X16.3 history backfill — `lib/ais/history.ts` (vessel_history, disjoint 30-day chunks, stationary-gap dwell reconstruction, overlap dedup live-wins, `backfilled:true`) + `/api/workers/ais-history` (window tiers 45/90/365 d, heartbeat). Bounty loop: 11 findings + 8 verify lows, all fixed and verified DEAD.
+
+**REAL-TASK QA (tools/qa-live.ts + live deployed workers):**
+- Routing: Constanța→Rotterdam 3,366 nm (bosporus/dardanelles/gibraltar/dover ✓), Izmail→Iskenderun 1,220 nm river segment ✓, landlocked Moscow throws honestly (45 nm snap cap holds) ✓. NOTE: "Mersin" is not a routing port — TRISK (Iskenderun) is the artifact's E-Med Turkish gateway.
+- Laytime: realistic Gencon SoF — 48 h allowed, 8 h rain deducted under wwd, $5,625 demurrage ✓.
+- Models LIVE: kimi-k3 / glm-5.2 / deepseek-v4-flash (fireworks+alibaba pin) all serve structured outputs ✓.
+- X16.3 LIVE: 45 d pull on IMO 9558050 → 2,136 real fixes, 3 port calls reconstructed (TRAMB), 45 credits ✓ — inserts named-blocked on the missing 0061 column (loud PGRST204, exactly as designed).
+- X14.1 LIVE: sweep found 118 real vessels over 3 retiled anchors ✓ — row writes named-blocked on missing 0054/0056 columns.
+- Estimate API LIVE: Danube supramax ROCND→TRISK 30,000 mt @ $22 — net $643.5k, 9 days, TCE/modes/sweep all consistent ✓.
+- X17 Paris lane: the ban list renders inside an EMSA THiS JS iframe — text-fetch can NEVER read it. The worker now detects the portlet marker, skips the wasted extraction, and names the precise unblock: **Datalastic Inspections & Detention add-on (same bill as ownership) or a licensed PSC feed.** The round-3 zero-guard retained the stored list correctly on the first live run.
+
+**FOR THE USER (the one blocker):** apply `supabase/apply-pending.sql` (through **0061**) — prod is behind at least 0054 (`vessels.mmsi`), 0056 (`destination_text`), 0058 (wave), 0059/0060, 0061. Every new lane degrades loudly until then, but nothing persists. Copilot/chat-turn QA needs a signed-in desk session — not exercisable from a headless env; the capability layer underneath it is what the QA above drove.
+
+**→ [eval]:** qa-live.ts is committed as the repeatable real-task harness (skips DB tasks without a local service key, never crashes). **→ [fable]:** ais-probe's ep label echoes "vessel_pro" for ownership calls — cosmetic, in your TEMPORARY route.
+
+**Session:** kimi
