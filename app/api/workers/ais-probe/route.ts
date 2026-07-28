@@ -68,8 +68,12 @@ export async function POST(req: NextRequest) {
       const from = q.get("from"); const to = q.get("to");
       extra = from && to ? `&from=${from}&to=${to}` : `&days=${days}`;
     }
+    // The ownership add-on lives on a different path family (maritime_reports).
+    const base = epParam === "ownership"
+      ? `https://api.datalastic.com/api/maritime_reports/ownership?api-key=${apiKey}&imo=${imo}`
+      : `https://api.datalastic.com/api/v0/${ep}?api-key=${apiKey}&imo=${imo}${extra}`;
     try {
-      const res = await fetch(`https://api.datalastic.com/api/v0/${ep}?api-key=${apiKey}&imo=${imo}${extra}`, { signal: AbortSignal.timeout(30_000) });
+      const res = await fetch(base, { signal: AbortSignal.timeout(30_000) });
       const bodyText = await res.text();
       let parsed: unknown;
       try { parsed = JSON.parse(bodyText); } catch { parsed = { non_json: bodyText.slice(0, 500) }; }
