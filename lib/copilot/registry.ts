@@ -1901,6 +1901,7 @@ const propose_outreach: Capability = {
           imo: a.imo ?? null,
           cargo_order_id: a.cargo_order_id ?? null,
           status: "blocked",
+          cooldown_until: verdict.cooldown_until ?? null,
           meta: { reasons: verdict.reasons, flags: verdict.flags, origin: "copilot_propose_outreach" },
         });
       } catch (e) {

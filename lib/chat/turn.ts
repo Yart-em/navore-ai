@@ -521,6 +521,8 @@ export async function runTurn(
             .select("linked_refs").eq("id", input.thread_id).eq("tenant_id", input.tenant_id).maybeSingle();
           if (freshErr) {
             warnings.push(`auto-link re-read failed (${freshErr.message}) — linked_refs unchanged`);
+          } else if (fresh == null) {
+            warnings.push("auto-link re-read found no thread — linked_refs unchanged (never claimed)");
           } else {
             const freshRefs = ((fresh?.linked_refs ?? {}) as Record<string, unknown>);
             const stillEmpty = Object.fromEntries(Object.entries(fill).filter(([k]) => freshRefs[k] == null));

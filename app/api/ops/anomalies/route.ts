@@ -907,7 +907,9 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       const reached = [t.created_at as string, ...stamps.filter((s): s is string => s != null)];
       stallInputs.push({
         tenantId: id,
-        stagesReached: reached.length - 1 + (approveStamp.reached && !approveStamp.stamp ? 1 : 0),
+        // signup counts (stage 1 of 8): a complete funnel is 8/8 — an
+        // off-by-one here false-fires every fully-activated tenant forever
+        stagesReached: reached.length + (approveStamp.reached && !approveStamp.stamp ? 1 : 0),
         totalStages: 8,
         lastProgressAt: stamps.filter((s): s is string => s != null).sort().pop() ?? null,
         tenantCreatedAt: t.created_at as string,

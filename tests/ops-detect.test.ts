@@ -681,10 +681,11 @@ test("SABOTAGE flow_stall: no progress in N days → alarm; progressing tenant �
   assert.equal(detectFlowStall([stallRow({ lastProgressAt: new Date(NOW.getTime() - 12 * 86_400_000).toISOString() })], NOW)[0].severity, 3);
   // progressing yesterday
   assert.equal(detectFlowStall([stallRow({ lastProgressAt: new Date(NOW.getTime() - 86_400_000).toISOString() })], NOW).length, 0);
-  // complete funnel never alarms
-  assert.equal(detectFlowStall([stallRow({ stagesReached: 8 })], NOW).length, 0);
-  // nothing past signup: measured from creation
-  const vanished = detectFlowStall([stallRow({ stagesReached: 0, lastProgressAt: null })], NOW);
+  // complete funnel never alarms — 8/8 with the newest stamp frozen is DONE, not stalled (the off-by-one class)
+  assert.equal(detectFlowStall([stallRow({ stagesReached: 8, lastProgressAt: new Date(NOW.getTime() - 30 * 86_400_000).toISOString() })], NOW).length, 0);
+  // nothing past signup: measured from creation, staged as "stuck before stage 2"
+  const vanished = detectFlowStall([stallRow({ stagesReached: 1, lastProgressAt: null })], NOW);
   assert.equal(vanished.length, 1);
+  assert.match(vanished[0].title, /stalled at stage 2 of 8/);
   assert.match(vanished[0].note, /no activation stage has EVER completed/);
 });
