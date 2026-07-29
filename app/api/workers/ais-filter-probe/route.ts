@@ -50,15 +50,16 @@ export async function POST(req: NextRequest) {
     // proves anything about the vendor's filter behavior
     const unfiltered = await provider.areaSweep(anchor);
     const filtered = await provider.areaSweep(anchor, { vendorParams: { [param]: value } });
-    // STRUCTURAL failures (truncated pagination, malformed envelope) make any
-    // verdict a fiction — refuse. Per-row drops (a position-less row) are
-    // tolerated and reported: a dense circle is still judgeable.
-    const structural = [...unfiltered.errors, ...filtered.errors]
-      .filter((e) => /pagination capped|malformed or failed envelope|datalastic \d{3}|timeout|abort/i.test(e));
+    // Policy INVERTED after the bounty: only per-row drops are tolerated —
+    // EVERY other error entry (fetch failures, truncations, vendor errors)
+    // makes the verdict a fiction, so it refuses. Enumerating structural
+    // shapes instead let a `fetch failed` reach a false PASS, invisible.
+    const allErrors = [...unfiltered.errors, ...filtered.errors];
+    const rowDrops = allErrors.filter((e) => /a row without/.test(e)).length;
+    const structural = allErrors.filter((e) => !/a row without/.test(e));
     if (structural.length) {
-      return NextResponse.json({ status: "error", errors: structural }, { status: 502 });
+      return NextResponse.json({ status: "error", errors: structural, row_drops_tolerated: rowDrops }, { status: 502 });
     }
-    const rowDrops = [...unfiltered.errors, ...filtered.errors].filter((e) => /a row without/.test(e)).length;
     const verdict = judgeProbe(anchor.key, param, value, unfiltered.vessels, filtered.vessels);
     return NextResponse.json({ status: "ok", credits_note: "two pulls of the circle, billed per vessel found", row_drops_tolerated: rowDrops, ...verdict });
   } catch (e) {

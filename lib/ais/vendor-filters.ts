@@ -163,6 +163,11 @@ export function judgeProbe(
   unfiltered: DiscoveredVessel[],
   vendorFiltered: DiscoveredVessel[],
 ): FilterProbeResult {
+  // [imo, mmsi, name] tuple — string concat collided ({12,3}≡{1,23}) and a
+  // bare "m" collapsed every identity-less row into one set entry (false
+  // passes). KNOWN RESIDUAL: two identity-less vessels with the SAME name
+  // still key identically — genuinely indistinguishable data, documented
+  // rather than solved.
   const key = (v: DiscoveredVessel) => JSON.stringify([v.imo ?? null, v.mmsi ?? null, v.name ?? null]);
   const boundaryKept = unfiltered.filter(keepsForDryCargo);
   const keptKeys = new Set(boundaryKept.map(key));
