@@ -178,7 +178,11 @@ export interface SieveStats {
   model_id: string | null;
   /** the reporting line the screening answer must show */
   report_line: string;
-  nominations: { imo: number | null; vessel_name: string | null; reason: string; enrichment: string }[];
+  nominations: { imo: number | null; vessel_name: string | null; row_hash: string; reason: string; enrichment: string }[];
+  /** vessel keys (imo, else name) re-judged THIS run with ANY verdict — the
+   *  replay subtracts them: a vessel re-judged today is reported by today's
+   *  verdict, never also as a stale prior fit (N2) */
+  rejudged_vessel_keys: string[];
   cannot_tell_rows: { imo: number | null; vessel_name: string | null; missing_fields: string[]; cures: { field: string; capability: string; price: string }[] }[];
 }
 
@@ -238,6 +242,7 @@ export async function runSieve(
     already_judged: split.to_sieve.length - delta.length,
     judged_this_run: 0, fits: 0, fails: 0, cannot_tell: 0, free_cures_run: 0,
     errors: [], model_id: null, report_line: "", nominations: [], cannot_tell_rows: [],
+    rejudged_vessel_keys: [],
   };
 
   const verdictRows: { row: SieveRow; v: SieveVerdict; modelId: string }[] = [];
@@ -300,7 +305,10 @@ export async function runSieve(
 
   // persist verdicts (idempotent on the hash pair) + collect nominations
   const freeCureImos = new Set<number>();
+  const modelIds = new Set<string>();
   for (const { row, v, modelId } of verdictRows) {
+    modelIds.add(modelId);
+    stats.rejudged_vessel_keys.push(String(row.imo ?? row.vessel_name ?? ""));
     const { error } = await db.from("sieve_verdicts").upsert({
       row_hash: rowHash(row),
       criteria_hash: cHash,
@@ -320,7 +328,7 @@ export async function runSieve(
     if (v.verdict === "fits") {
       stats.fits++;
       stats.nominations.push({
-        imo: row.imo, vessel_name: row.vessel_name, reason: v.reason,
+        imo: row.imo, vessel_name: row.vessel_name, row_hash: rowHash(row), reason: v.reason,
         enrichment: "vessel_pro — NOMINATION ONLY: real data confirms or kills her before any shortlist (the sieve never promotes)",
       });
     } else if (v.verdict === "fails") {
@@ -343,6 +351,8 @@ export async function runSieve(
     }
   }
 
+  if (modelIds.size) stats.model_id = [...modelIds].join(",");
+
   stats.report_line =
     `deterministic: ${stats.deterministic_fits} fit · sieve recovered: +${stats.fits} (nominated, pending enrichment) · ` +
     `cannot_tell: ${stats.cannot_tell} on missing data${stats.free_cures_run ? ` · free cures run: ${stats.free_cures_run}` : ""}`;
@@ -362,12 +372,14 @@ export async function judgedHashesFor(db: SupabaseClient, cHash: string): Promis
  *  recoveries it already made (the report line is a contract, not a snapshot
  *  of today). Read through the CALLER'S client — RLS is the tenant boundary
  *  for own-ledger verdict rows. */
-export async function storedFitsFor(db: SupabaseClient, cHash: string): Promise<{ imo: number | null; vessel_name: string | null; reason: string | null }[]> {
+export async function storedFitsFor(db: SupabaseClient, cHash: string): Promise<{ row_hash: string; imo: number | null; vessel_name: string | null; reason: string | null }[]> {
+  // 5000 stored fits per criteria is the replay ceiling — beyond it the
+  // replay truncates and recovered_total understates (named at the call site)
   const { data, error } = await db.from("sieve_verdicts")
-    .select("imo, vessel_name, reason")
+    .select("row_hash, imo, vessel_name, reason")
     .eq("criteria_hash", cHash)
     .eq("verdict", "fits")
-    .limit(1000);
+    .limit(5000);
   if (error) throw new Error(`sieve_verdicts fits read: ${error.message}`);
-  return (data ?? []).map((r) => ({ imo: r.imo as number | null, vessel_name: r.vessel_name as string | null, reason: r.reason as string | null }));
+  return (data ?? []).map((r) => ({ row_hash: r.row_hash as string, imo: r.imo as number | null, vessel_name: r.vessel_name as string | null, reason: r.reason as string | null }));
 }

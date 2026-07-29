@@ -21,7 +21,7 @@ create table if not exists sieve_verdicts (
 -- Rows derived from the SHARED market plane carry tenant_id null (readable
 -- by all); rows derived from a desk's OWN open-tonnage ledger carry that
 -- tenant's id — a desk's private positions never leak through the sieve.
-alter table sieve_verdicts add column tenant_id uuid references tenants(id);
+alter table sieve_verdicts add column if not exists tenant_id uuid references tenants(id);
 
 alter table sieve_verdicts enable row level security;
 drop policy if exists read_all on sieve_verdicts;

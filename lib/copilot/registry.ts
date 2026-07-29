@@ -206,7 +206,8 @@ const tonnage_search: Capability = {
     for (const c of calls ?? []) {
       if (!lastCallAt.has(c.imo as number)) lastCallAt.set(c.imo as number, c.last_seen_at as string);
     }
-    const inferred = inferOpeningStates(      (calls ?? []).map((c) => ({ imo: c.imo as number, port: c.port as string, first_seen_at: c.first_seen_at as string, last_seen_at: c.last_seen_at as string, departed_at: c.departed_at as string | null })),
+    const inferred = inferOpeningStates(
+      (calls ?? []).map((c) => ({ imo: c.imo as number, port: c.port as string, first_seen_at: c.first_seen_at as string, last_seen_at: c.last_seen_at as string, departed_at: c.departed_at as string | null })),
       {
         smallTonnageByImo: (imo) => {
           const d = (draftRows ?? []).find((v) => (v.imo as number) === imo)?.dwt as number | null | undefined;
@@ -1341,13 +1342,18 @@ const sieve_recheck: Capability = {
     // the report line counts the union. Enrichment of nominations is not
     // queued anywhere yet — stated, not implied.
     const priorFits = await storedFitsFor(ctx.db, cHash);
-    const newKeys = new Set(stats.nominations.map((n) => `${n.imo ?? ""}|${n.vessel_name ?? ""}`));
-    const replayed = priorFits.filter((f) => !newKeys.has(`${f.imo ?? ""}|${f.vessel_name ?? ""}`));
+    // N2/N3: dedupe by row_hash against today's nominations, and subtract
+    // every vessel re-judged THIS run — a stale fit must not survive a
+    // fresher fails/cannot_tell on the same vessel
+    const newHashes = new Set(stats.nominations.map((n) => n.row_hash));
+    const rejudgedVessels = new Set(stats.rejudged_vessel_keys);
+    const replayed = priorFits.filter((f) =>
+      !newHashes.has(f.row_hash) && !rejudgedVessels.has(String(f.imo ?? f.vessel_name ?? "")));
     const recoveredTotal = stats.fits + replayed.length;
     if (replayed.length) {
       stats.report_line = stats.report_line.replace(
         `sieve recovered: +${stats.fits}`,
-        `sieve recovered: +${recoveredTotal} (${stats.fits} today, ${replayed.length} prior)`,
+        `sieve recovered: +${recoveredTotal} total (${stats.fits} today, ${replayed.length} prior),`,
       );
     }
 

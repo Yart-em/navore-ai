@@ -343,6 +343,10 @@ test("post-0006 migrations are idempotent (the apply-file era)", () => {
     if (num < 7) continue;
     const ddl = code.match(/(create\s+(table|index|unique\s+index)\s+(?!if\s+not\s+exists))/gi) ?? [];
     for (const d of ddl) problems.push(`${file}: non-idempotent DDL: ${d}`);
+    // alter … add column has if not exists since PG 9.6 — an unguarded one
+    // aborts a re-applied apply file (0062 shipped the only one in 62 files)
+    const adds = code.match(/(alter\s+table\s+\S+\s+add\s+column\s+(?!if\s+not\s+exists))/gi) ?? [];
+    for (const d of adds) problems.push(`${file}: non-idempotent DDL: ${d}`);
   }
   assert.deepEqual(problems, []);
 });
