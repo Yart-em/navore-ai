@@ -17,7 +17,10 @@ export async function recordAuthRejection(
   hint: string | null,
 ): Promise<void> {
   try {
-    await appendAuditLog(db, "auth:rejected", { action: "auth:rejected", route, hint });
+    // the route rides the ACTOR column (the flows route's own convention —
+    // audit_log has no action column), so the cockpit reads metadata columns
+    // only and never touches tool_call (X11.1's content rule)
+    await appendAuditLog(db, `auth:rejected:${route}`, { action: "auth:rejected", hint });
   } catch (e) {
     console.error(`[auth:rejected] audit append failed for ${route}`, e);
   }

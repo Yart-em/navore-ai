@@ -782,15 +782,17 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
   // written by the secret-gated routes themselves — see lib/ops/auth-events) ──
   try {
     const { data: rejects, error: rjErr } = await db.from("audit_log")
-      .select("created_at, tool_call")
-      .eq("action", "auth:rejected")
+      .select("created_at, actor")
+      .like("actor", "auth:rejected:%")
       .gte("created_at", new Date(now.getTime() - 8 * 86_400_000).toISOString())
       .limit(5000);
     if (rjErr) throw new Error(`audit_log auth:rejected: ${rjErr.message}`);
+    // the route rides the actor column (audit_log has no action column) —
+    // metadata only, tool_call never selected (X11.1)
     const rows = (rejects ?? []).map((r) => ({
-      route: String((r.tool_call as Record<string, unknown>)?.route ?? "unknown"),
+      route: String(r.actor).slice("auth:rejected:".length),
       at: r.created_at as string,
-      hint: ((r.tool_call as Record<string, unknown>)?.hint as string | null) ?? null,
+      hint: null,
     }));
     events.push(...detectAuthAnomaly(rows, now));
     determined.add("auth_anomaly");
@@ -872,7 +874,7 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
         earliest("matching_runs", "created_at", id),
         earliest("estimates", "created_at", id),
         // outreach has no approval timestamp — the ledger's outreach:approve entry is the date (flows route's own rule)
-        db.from("audit_log").select("created_at").eq("tenant_id", id).eq("action", "outreach:approve").order("created_at", { ascending: true }).limit(1)
+        db.from("audit_log").select("created_at").eq("tenant_id", id).eq("actor", "outreach:approve").order("created_at", { ascending: true }).limit(1)
           .then((r) => { if (r.error) throw new Error(`audit_log outreach:approve: ${r.error.message}`); return (r.data?.[0]?.created_at as string) ?? null; }),
         earliest("fixtures", "heard_at", id, (q: never) => (q as { eq: (c: string, v: unknown) => unknown }).eq("private", false) as never),
       ]);
