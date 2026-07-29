@@ -41,7 +41,8 @@ import { AisNotConfigured } from "./provider";
  *
  * Status codes (docs.shipfinder.com/8401497m0): 6 expired, 7 locked,
  * 9 key missing, 12 volume exceeded, 14 unbound domain, 21 NO DATASET GRANT,
- * 28 track window exceeded, 100 parameter error.
+ * 23 query frequency exceeds limit, 28 track window exceeded,
+ * 29 RATE LIMITED ("Request frequently" — retryable), 100 parameter error.
  */
 
 const BASE = "https://api.elaneglobal.com";
@@ -141,8 +142,12 @@ async function sfGet<T>(path: string, params: Record<string, string>): Promise<T
 export class ShipFinderProvider implements AisProvider {
   readonly source = "shipfinder";
 
+  /** ShipFinder's single position call already returns draught — there is no
+   *  separate pro tier to buy a second pass for (the worker checks this). */
+  readonly proIncluded = true;
+
   /** docs/428990613e0 — one position per MMSI (imo resolved via VesselSearch first). */
-  async latestPositions(imos: number[]): Promise<PositionBatch> {
+  async latestPositions(imos: number[], opts?: { pro?: boolean }): Promise<PositionBatch> {
     const fixes: PositionFix[] = [];
     const errors: string[] = [];
     for (const imo of imos) {
@@ -168,8 +173,9 @@ export class ShipFinderProvider implements AisProvider {
           source: this.source,
         });
       } catch (e) {
-        if (e instanceof ShipFinderAuthError) {
-          // a dead key fails every remaining call identically — report once, stop
+        if (e instanceof ShipFinderAuthError || e instanceof ShipFinderThrottled) {
+          // a dead key or the rate limit fails every remaining call identically
+          // — report once, stop (a 29 inside the window is guaranteed for all of them)
           errors.push((e as Error).message);
           break;
         }
@@ -188,7 +194,14 @@ export class ShipFinderProvider implements AisProvider {
     const rows = await sfGet<Record<string, unknown>[]>("/v1/AIS/VesselSearch", { keywords: String(imo), max: "10" });
     const matches = (rows ?? []).filter((r) => num(r.imo) === imo && num(r.mmsi) != null);
     if (matches.length === 0) return null;
-    matches.sort((a, b) => (num(b.last_time) ?? 0) - (num(a.last_time) ?? 0));
+    // sort by PARSED time, not num(): an ISO-string last_time parses to NaN
+    // and would silently sort as 0 — stale MMSI first (the exact failure this
+    // sort exists to prevent)
+    const ts = (r: Record<string, unknown>) => {
+      const t = positionTime(r.last_time);
+      return t ? Date.parse(t) : 0;
+    };
+    matches.sort((a, b) => ts(b) - ts(a));
     return num(matches[0].mmsi);
   }
 

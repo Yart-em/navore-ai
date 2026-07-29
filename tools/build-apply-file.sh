@@ -131,6 +131,23 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'sieve_verdicts' and column_name = 'tenant_id'
   ) then raise warning 'MISSING sieve_verdicts.tenant_id (re-run 0062) — own-ledger verdicts would be cross-tenant readable'; end if;
+
+  -- 0063-0065: the turn marker, outreach timestamps, the ledger kind.
+  if to_regclass('public.chat_threads') is not null and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'chat_threads' and column_name = 'turn_marker'
+  ) then raise warning 'MISSING chat_threads.turn_marker (re-run 0063) — reload-orphan UX dead'; end if;
+  for rec_col in select 'created_at' as col union select 'approved_at'
+  loop
+    if to_regclass('public.outreach_log') is not null and not exists (
+      select 1 from information_schema.columns
+      where table_schema = 'public' and table_name = 'outreach_log' and column_name = rec_col.col
+    ) then raise warning 'MISSING outreach_log.% (re-run 0064)', rec_col.col; end if;
+  end loop;
+  if not exists (
+    select 1 from pg_constraint where conname = 'stage_outcomes_kind_ck'
+      and pg_get_constraintdef(oid) like '%turn_usage%'
+  ) then raise warning 'stage_outcomes_kind_ck does not admit turn_usage (re-run 0065) — the X21.7 budget ledger dies on every write'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;

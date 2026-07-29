@@ -267,7 +267,7 @@ export async function runTurn(
   // themselves by construction — every rework would have spent from this.
   const spendBefore = await turnUsageSpendTotal(db, input.tenant_id, input.thread_id);
   const budgetExhausted = spendBefore >= TASK_TOKEN_BUDGET;
-  if (budgetExhausted) {
+  if (budgetExhausted && input.skip_reply !== true) {
     warnings.push(
       `TASK THINKING BUDGET EXHAUSTED: ${spendBefore.toLocaleString()} of ${TASK_TOKEN_BUDGET.toLocaleString()} vendor-billed tokens spent on this thread (planner + composer seats; capability-internal model calls are outside this meter, so the true figure is higher) — ` +
       `answering from memory with the exhaustion named, never silently. The desk may extend the budget with the price shown.`,

@@ -144,7 +144,10 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200): Prom
     // — never fleet-wide (credit doctrine; the batch already says where it
     // spends). Pro fixes merge into the basic ones by imo.
     const voyageImos = [...voyageByImo.keys()].filter((i) => tracked.includes(i));
-    if (voyageImos.length) {
+    // proIncluded providers (ShipFinder): the single call already carries
+    // draught — a second pass buys nothing but rate-limit hits (X22a)
+    const proIncluded = (provider as { proIncluded?: boolean }).proIncluded === true;
+    if (voyageImos.length && !proIncluded) {
       const pro = await provider.latestPositions(voyageImos, { pro: true });
       stats.errors.push(...pro.errors);
       const byImo = new Map(fixes.map((f) => [f.imo, f]));
