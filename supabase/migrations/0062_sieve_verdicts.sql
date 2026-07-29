@@ -18,9 +18,16 @@ create table if not exists sieve_verdicts (
   primary key (row_hash, criteria_hash)
 );
 
+-- Rows derived from the SHARED market plane carry tenant_id null (readable
+-- by all); rows derived from a desk's OWN open-tonnage ledger carry that
+-- tenant's id — a desk's private positions never leak through the sieve.
+alter table sieve_verdicts add column tenant_id uuid references tenants(id);
+
 alter table sieve_verdicts enable row level security;
 drop policy if exists read_all on sieve_verdicts;
-create policy read_all on sieve_verdicts for select using (auth.role() = 'authenticated');
+drop policy if exists tenant_or_shared on sieve_verdicts;
+create policy tenant_or_shared on sieve_verdicts for select
+  using (tenant_id is null or tenant_id = current_tenant_id());
 
 comment on table sieve_verdicts is 'X18.2a: criteria-recheck verdicts over rows the deterministic filters dropped. fits = NOMINATION into enrichment, never promotion; cannot_tell carries missing_fields, each mapped to the capability that cures it (the cannot_tell lifecycle is a queue with a cure plan, not a terminal verdict).';
 

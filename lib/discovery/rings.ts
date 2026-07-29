@@ -42,6 +42,9 @@ export interface RingInput {
   currentBasin: string | null;
   /** ladder state from X14.3, plus X14.2b's self-declared open signal */
   state: "discharging" | "open" | "departed_ballast" | "underway" | "unknown" | "open_signal";
+  /** the X14.2b marker label when the vessel broadcasts one on ANY state —
+   *  a dwelt-open or discharging broadcaster never ranks cold either */
+  open_marker?: string | null;
   /** AIS destination (resolved code or text), when known */
   destination: string | null;
   /** ballast distance to the target load area, nm, when computed */
@@ -54,6 +57,9 @@ export interface RingInput {
 export interface RingAssignment {
   ring: Ring;
   reason: string;
+  /** X14.2b: the ring came from the self-declared-open lift, not the basin
+   *  cascade — the shortlist and the wave logic read the distinction */
+  via_open_marker?: boolean;
 }
 
 const daysSince = (iso: string, now: Date): number => (now.getTime() - Date.parse(iso)) / 86_400_000;
@@ -110,9 +116,15 @@ export function assignRing(v: RingInput): RingAssignment {
   // open-now beats corridor-proven-but-employed for immediate stems. A
   // stronger ring (0/1) has already claimed her above if she earned one; the
   // basin, when known, rides the reason — the shortlist shows both facts.
-  if (v.state === "open_signal") {
+  // The lift reads the marker on ANY state: a dwelt-open or discharging
+  // broadcaster never ranks cold either (more evidence must never rank colder).
+  if (v.state === "open_signal" || v.open_marker != null) {
     const where = inBlackSea ? " in the Black Sea / Marmara basin" : v.currentBasin ? ` in ${v.currentBasin}` : "";
-    return { ring: 2, reason: `self-declared open${where} — broadcasting a "TO ORDER"-class marker (X14.2b); willingness unknown, availability explicit; the shortlist shows both facts separately` };
+    return {
+      ring: 2,
+      via_open_marker: true,
+      reason: `self-declared open${where} — broadcasting "${v.open_marker ?? "TO ORDER"}" (X14.2b); willingness unknown, availability explicit; the shortlist shows both facts separately`,
+    };
   }
   if (inBlackSea && (v.state === "open" || v.state === "departed_ballast" || v.state === "discharging" || v.state === "unknown")) {
     const recency = v.lastRiskCallAt ? `last UA call ${Math.round(daysSince(v.lastRiskCallAt, v.now))} d ago` : "no UA call on record";

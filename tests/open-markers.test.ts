@@ -81,3 +81,19 @@ test("the rings: open_signal never lands cold — lifted to willingness-unknown-
   const inbound = assignRing(v({ destination: "UAIZM", state: "open_signal" as const }));
   assert.equal(inbound.ring, 1);
 });
+
+test("dictionary singulars and the dwelt-open ring lift (more evidence must never rank colder)", () => {
+  assert.equal(matchOpenMarker("FOR ORDER"), "FOR ORDERS");
+  assert.equal(matchOpenMarker("AWAIT ORDER"), "AWAITING ORDERS");
+  // dwelt-open at a non-cascade port broadcasting a marker: the lift reads
+  // the marker on ANY state — before the fix she ranked Ring 4 "cold",
+  // contradicting her own basis
+  const dwelt = assignRing({ currentPort: "USGPT", currentBasin: null, state: "open", open_marker: "TO ORDER", destination: null, ballastNm: null, lastRiskCallAt: null, now: NOW });
+  assert.equal(dwelt.ring, 2);
+  assert.equal(dwelt.via_open_marker, true);
+  const disch = assignRing({ currentPort: "USGPT", currentBasin: null, state: "discharging", open_marker: "FOR ORDERS", destination: null, ballastNm: null, lastRiskCallAt: null, now: NOW });
+  assert.equal(disch.ring, 2);
+  // without the marker, the same state is honestly cold
+  const cold = assignRing({ currentPort: "USGPT", currentBasin: null, state: "open", open_marker: null, destination: null, ballastNm: null, lastRiskCallAt: null, now: NOW });
+  assert.equal(cold.ring, 4);
+});

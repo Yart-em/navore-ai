@@ -32,12 +32,12 @@ export const OPEN_MARKERS: OpenMarker[] = [
     learnedFrom: "PHRYGIA, live Danube screening 2026-07-29 — the X14.2b origin case: ballast + destination 'TOORDER', invisible to every corridor rule",
   },
   {
-    pattern: /\bfor[\s_-]?orders\b/i,
+    pattern: /\bfor[\s_-]?orders?\b/i,
     label: "FOR ORDERS",
     learnedFrom: "dictionary seed 2026-07-29 (standard AIS broadcast phrasing); pre-existing as a no-destination guard since the X14.3 ladder",
   },
   {
-    pattern: /\bawait(?:ing)?[\s_-]?orders\b/i,
+    pattern: /\bawait(?:ing)?[\s_-]?orders?\b/i,
     label: "AWAITING ORDERS",
     learnedFrom: "dictionary seed 2026-07-29",
   },

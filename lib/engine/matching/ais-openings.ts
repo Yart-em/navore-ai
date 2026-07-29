@@ -135,6 +135,9 @@ export function inferOpeningStates(
         openings.push({
           imo: c.imo, open_port: c.port, open_date: c.last_seen_at.slice(0, 10), idle_hours: Math.round(dwellH),
           state: "open",
+          // the marker rides EVERY branch as a field, not just the basis text —
+          // the rings read it (a dwelt-open broadcaster never ranks cold either)
+          ...(marker ? { open_marker: marker } : {}),
           basis: `ais_inferred: stationary/idle at ${c.port} for ${Math.round(dwellH)}h as of ${c.last_seen_at.slice(0, 10)}${marker ? ` — ALSO broadcasting "${marker}" (self-declared open, X14.2b)` : ""} — never a heard position`,
         });
         continue;
@@ -147,7 +150,8 @@ export function inferOpeningStates(
           imo: c.imo, open_port: c.port, open_date: c.last_seen_at.slice(0, 10), idle_hours: Math.round(dwellH),
           state: "discharging",
           opens_in_hours: opensIn,
-          basis: `ais_inferred: at berth at ${c.port} for ${Math.round(dwellH)}h (median discharge pace here ${Math.round(portPaceH)}h) — prospective open in ≈${opensIn}h (assumed), never a heard position`,
+          ...(marker ? { open_marker: marker } : {}),
+          basis: `ais_inferred: at berth at ${c.port} for ${Math.round(dwellH)}h (median discharge pace here ${Math.round(portPaceH)}h) — prospective open in ≈${opensIn}h (assumed)${marker ? ` — ALSO broadcasting "${marker}" (X14.2b)` : ""}, never a heard position`,
         });
       } else if (marker) {
         // below every dwell/pace threshold — the ladder alone would emit

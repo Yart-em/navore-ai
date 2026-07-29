@@ -96,3 +96,38 @@ test("a chat failure is a named error; the deterministic count still reports", a
   assert.match(stats.errors[0], /429/);
   assert.match(stats.report_line, /deterministic: 0 fit/);
 });
+
+test("a partial batch is counted, not padded; duplicate indices collapse; fields normalize", async () => {
+  const { db, writes } = fakeSupabase({});
+  const rows = [row({ imo: 1, vessel_class: null }), row({ imo: 2, vessel_class: null }), row({ imo: 3, vessel_class: null })];
+  const stats = await runSieve(db, { vessel_class: "supramax" }, rows, {
+    chat: chatReturning([
+      { i: 0, verdict: "cannot_tell", missing_fields: ["Owner", " draft "] },
+      { i: 0, verdict: "fits", reason: "duplicate — must not count" },
+    ]),
+    model: "m",
+  });
+  assert.equal(stats.judged_this_run, 1, "2 of 3 unjudged — named in errors");
+  assert.ok(stats.errors.some((e) => /1\/3 rows/.test(e)));
+  assert.ok(stats.errors.some((e) => /twice/.test(e)));
+  assert.equal(stats.fits, 0, "the duplicate index never double-counts");
+  const cures = stats.cannot_tell_rows[0].cures.map((c) => c.field);
+  assert.deepEqual(cures.sort(), ["draught_max", "operator"], "free-text fields normalize to the cure vocabulary");
+  const stored = writes.find((w) => w.table === "sieve_verdicts")!.row as Record<string, unknown>;
+  assert.deepEqual(stored.missing_fields, ["operator", "draught_max"]);
+});
+
+test("own-ledger verdicts carry the tenant id (RLS); market rows stay shared", async () => {
+  const { db, writes } = fakeSupabase({});
+  await runSieve(db, { vessel_class: "supramax" }, [
+    row({ source: "own", vessel_class: null }),
+    row({ source: "market", imo: 2, vessel_class: null }),
+  ], {
+    chat: chatReturning([{ i: 0, verdict: "fails" }, { i: 1, verdict: "fails" }]),
+    model: "m",
+    tenantId: "tenant-1",
+  });
+  const rows = writes.filter((w) => w.table === "sieve_verdicts").map((w) => w.row as Record<string, unknown>);
+  assert.equal(rows[0].tenant_id, "tenant-1");
+  assert.equal(rows[1].tenant_id, null);
+});

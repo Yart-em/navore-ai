@@ -5,6 +5,7 @@ import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
 import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
+import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
 
 /**
@@ -175,9 +176,12 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     },
     destinationByImo: (imo) => {
       const t = latestFix.get(imo)?.destination_text;
-      if (!t || !t.trim() || /for orders/i.test(t)) return null;
+      // X14.2b: an open marker is not a port — "TO ORDER" as open_port was
+      // the phantom-position defect. The dictionary decides, not a regex.
+      if (!t || !t.trim() || matchOpenMarker(t)) return null;
       return matchPortCode(t) ?? t.trim().toUpperCase();
     },
+    openMarkerByImo: (imo) => matchOpenMarker(latestFix.get(imo)?.destination_text),
   })) {
     // the matching pool takes ships usable NOW: open, or departed in ballast
     // (ETA computable). "discharging" is the prospective lane — tonnage_search

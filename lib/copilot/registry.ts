@@ -206,8 +206,7 @@ const tonnage_search: Capability = {
     for (const c of calls ?? []) {
       if (!lastCallAt.has(c.imo as number)) lastCallAt.set(c.imo as number, c.last_seen_at as string);
     }
-    const inferred = inferOpeningStates(
-      (calls ?? []).map((c) => ({ imo: c.imo as number, port: c.port as string, first_seen_at: c.first_seen_at as string, last_seen_at: c.last_seen_at as string, departed_at: c.departed_at as string | null })),
+    const inferred = inferOpeningStates(      (calls ?? []).map((c) => ({ imo: c.imo as number, port: c.port as string, first_seen_at: c.first_seen_at as string, last_seen_at: c.last_seen_at as string, departed_at: c.departed_at as string | null })),
       {
         smallTonnageByImo: (imo) => {
           const d = (draftRows ?? []).find((v) => (v.imo as number) === imo)?.dwt as number | null | undefined;
@@ -230,13 +229,23 @@ const tonnage_search: Capability = {
         openMarkerByImo: (imo) => matchOpenMarker(latestFix.get(imo)?.destination_text),
       },
     );
+    let portlessOpenSignals = 0;
     for (const o of inferred) {
-      if (rangePorts && !(o.open_port && rangePorts.includes(String(o.open_port).toUpperCase()))) continue;
+      if (rangePorts && !(o.open_port && rangePorts.includes(String(o.open_port).toUpperCase()))) {
+        // X14.2b: a self-declared open vessel with NO readable position is
+        // dropped from the area-scoped list — named, never silent (she
+        // exists; her area simply cannot be verified)
+        if (o.state === "open_signal" && o.open_port == null) portlessOpenSignals++;
+        continue;
+      }
       out.push({
         source: "ais_inferred", imo: o.imo, open_port: o.open_port, open_date: o.open_date,
         opening_state: o.state, opens_in_hours: o.opens_in_hours ?? null, idle_hours: o.idle_hours, basis: o.basis,
         ...(o.open_marker ? { open_signal: o.open_marker } : {}),
       });
+    }
+    if (portlessOpenSignals > 0) {
+      gaps.push(`${portlessOpenSignals} vessel(s) broadcasting "TO ORDER"-class self-declared open (X14.2b) are NOT in the area-scoped list — no readable position; their area cannot be verified`);
     }
 
     // X16 cascade: every candidate keeps its ring, its mailbox state, and —
@@ -278,6 +287,7 @@ const tonnage_search: Capability = {
         currentPort: isBallast ? null : port,
         currentBasin: isBallast ? null : resolveRegion(port),
         state: (v.opening_state as "discharging" | "open" | "departed_ballast" | "open_signal" | undefined) ?? "unknown" as const,
+        open_marker: (v.open_signal as string | null) ?? null,
         destination: isBallast ? port : null,
         ballastNm: null,
         lastRiskCallAt: imo != null ? lastRiskCallByImo.get(imo) ?? null : null,
@@ -286,6 +296,7 @@ const tonnage_search: Capability = {
       const ra = assignRing(ringInput);
       v.ring = ra.ring;
       v.ring_reason = ra.reason;
+      if (ra.via_open_marker) v.via_open_marker = true;
       if (imo != null && lastRiskCallByImo.has(imo)) v.ua_call_recency = uaCallRecencyTier(lastRiskCallByImo.get(imo)!, ctx.now);
       if (destClass) {
         const gate = riskDestinationGate(destClass, imo != null ? lastRiskCallByImo.get(imo) ?? null : null, 90);
@@ -1048,7 +1059,7 @@ const updates_read: Capability = {
 
 import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
-import { runSieve, judgedHashesFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
+import { runSieve, judgedHashesFor, storedFitsFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
@@ -1278,8 +1289,31 @@ const sieve_recheck: Capability = {
       .select("imo, vessel_name, vessel_class, dwt")
       .limit(200);
     qErr("open_tonnage_current", ownErr);
+    // same recovery as tonnage_search: the current view exposes no position
+    // text — the latest open_tonnage evidence payload carries it, and
+    // without it EVERY own row floods the sieve on any area-scoped ask
+    const ownImos = [...new Set((own ?? []).map((r) => r.imo as number | null).filter((x): x is number => x != null))];
+    const ownPortByImo = new Map<number, string>();
+    if (ownImos.length) {
+      const { data: ownEv, error: ownEvErr } = await ctx.db.from("evidence")
+        .select("imo, payload, observed_at")
+        .eq("fact_type", "open_tonnage")
+        .eq("quarantined", false)
+        .in("imo", ownImos)
+        .order("observed_at", { ascending: false })
+        .limit(500);
+      qErr("evidence(open_tonnage payloads)", ownEvErr);
+      for (const row of ownEv ?? []) {
+        if (row.imo == null || ownPortByImo.has(row.imo as number)) continue;
+        const p = (row.payload ?? {}) as { load_port?: string | null };
+        if (p.load_port?.trim()) {
+          const t = p.load_port.trim();
+          ownPortByImo.set(row.imo as number, matchPortCode(t) ?? t);
+        }
+      }
+    }
     for (const r of own ?? []) {
-      rows.push({ source: "own", imo: r.imo as number | null, vessel_name: r.vessel_name as string | null, vessel_class: r.vessel_class as string | null, dwt: r.dwt as number | null, open_port: null, open_date: null });
+      rows.push({ source: "own", imo: r.imo as number | null, vessel_name: r.vessel_name as string | null, vessel_class: r.vessel_class as string | null, dwt: r.dwt as number | null, open_port: r.imo != null ? ownPortByImo.get(r.imo as number) ?? null : null, open_date: null });
     }
     const { data: mkt, error: mktErr } = await ctx.db.from("market_tonnage")
       .select("imo, vessel_name, vessel_class, dwt, open_port, open_date, last_cargo")
@@ -1299,14 +1333,33 @@ const sieve_recheck: Capability = {
       judgedHashes: judged,
       now: ctx.now,
       freeCure: async (imos) => (await syncOwnershipLive(imos)).stored,
+      tenantId: ctx.tenantId,
     });
+
+    // the REPLAY (X18.2a reporting contract): a re-run must not forget the
+    // recoveries it already made — stored fits merge with this run's, and
+    // the report line counts the union. Enrichment of nominations is not
+    // queued anywhere yet — stated, not implied.
+    const priorFits = await storedFitsFor(ctx.db, cHash);
+    const newKeys = new Set(stats.nominations.map((n) => `${n.imo ?? ""}|${n.vessel_name ?? ""}`));
+    const replayed = priorFits.filter((f) => !newKeys.has(`${f.imo ?? ""}|${f.vessel_name ?? ""}`));
+    const recoveredTotal = stats.fits + replayed.length;
+    if (replayed.length) {
+      stats.report_line = stats.report_line.replace(
+        `sieve recovered: +${stats.fits}`,
+        `sieve recovered: +${recoveredTotal} (${stats.fits} today, ${replayed.length} prior)`,
+      );
+    }
 
     const gaps = [...stats.errors];
     if (stats.rows_dropped_deterministic === 0) gaps.push("nothing was dropped deterministically — the sieve had no input (a clean screening, not a broken one)");
     gaps.push("the AIS-inferred ladder is not re-sieved — its rows are inference already; the sieve covers the typed ledgers (own ∪ released market)");
+    if (stats.nominations.length || replayed.length) {
+      gaps.push("nominations are NOT yet enqueued for enrichment — each needs its vessel_pro pull to confirm or kill; the enrichment queue is the next build step, named not implied");
+    }
     return {
       summary: stats.report_line + (stats.nominations.length ? ` — nominations: ${stats.nominations.slice(0, 5).map((n) => n.vessel_name ?? `IMO ${n.imo}`).join(", ")}` : ""),
-      payload: stats as unknown as Record<string, unknown>,
+      payload: { ...stats as unknown as Record<string, unknown>, recovered_total: recoveredTotal, replayed_fits: replayed },
       evidence_refs: [],
       gaps,
     };
