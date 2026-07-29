@@ -291,14 +291,32 @@ export async function runTurn(
     }
   }
 
-  const message = await appendMessage(db, {
-    tenant_id: input.tenant_id,
-    thread_id: input.thread_id,
-    role: "user",
-    content: input.user_message,
-  });
-
-  const tail = [...tailBefore, message].slice(-VERBATIM_TAIL);
+  // Idempotency (2026-07-29, the detached-turn era): the proxy/worker split
+  // makes client RETRIES routine — a 202 "accepted", a slow answer, a tab
+  // reopened and resent. An identical user turn re-submitted inside the
+  // window reuses the existing row instead of double-persisting: the
+  // transcript never shows the same ask twice, compaction never folds it
+  // twice. Exact content + the thread's own newest user turn + 120 s.
+  const DEDUPE_WINDOW_MS = 120_000;
+  const lastUserTurn = tailBefore.length > 0 && tailBefore[tailBefore.length - 1].role === "user"
+    ? tailBefore[tailBefore.length - 1]
+    : null;
+  const message = lastUserTurn != null &&
+    lastUserTurn.content === input.user_message &&
+    Date.now() - Date.parse(lastUserTurn.created_at) < DEDUPE_WINDOW_MS
+    ? lastUserTurn
+    : await appendMessage(db, {
+        tenant_id: input.tenant_id,
+        thread_id: input.thread_id,
+        role: "user",
+        content: input.user_message,
+      });
+  if (message === lastUserTurn) {
+    warnings.push("identical turn inside 120 s — reused, not double-persisted (a retry is not a new ask)");
+  }
+  // a deduped message is already the tail's last entry — appending it again
+  // would show the same turn twice in the window
+  const tail = message === lastUserTurn ? tailBefore : [...tailBefore, message].slice(-VERBATIM_TAIL);
 
   if (foldable.length > 0) {
     try {

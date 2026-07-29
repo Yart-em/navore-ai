@@ -219,11 +219,14 @@ export function runMatchingFunnel(
         if (ballastDraft > SULINA_BAR_DRAFT_M) {
           dropped.push({
             candidate: c,
-            stage: "spec",
+            stage: "laycan",
             reason: `ballast draft ≈${ballastDraft.toFixed(1)} m exceeds the Sulina bar ${SULINA_BAR_DRAFT_M} m — cannot reach the river load port even empty (X19)`,
           });
           continue;
         }
+      }
+      if (loadRiver && !seaRiverClass && c.draft_m == null) {
+        flags.push(`draft unverified — the Sulina bar transit check did NOT run (X19); a hull too deep for the bar would be kept wrongly`);
       }
       for (const code of positionCodes) {
         try {
@@ -240,7 +243,7 @@ export function runMatchingFunnel(
         }
       }
       if (draftCapError && !best) {
-        dropped.push({ candidate: c, stage: "spec", reason: draftCapError });
+        dropped.push({ candidate: c, stage: "laycan", reason: draftCapError });
         continue;
       }
       if (!best) {
@@ -332,6 +335,10 @@ export function runMatchingFunnel(
       const pricedQty = Math.min(req.qty_mt, lift.liftable_mt);
       const assumed: string[] = [...lift.assumed];
       const st = buildMiniEstimateInput(s, { ...req, qty_mt: pricedQty, max_draft_m: restriction?.draft_m ?? req.max_draft_m }, s.ballast_from_port, { ballast: s.ballast_nm, laden: ladenNm }, assumed);
+      // the priced intake rests on the SAME design draft as the verdict —
+      // candidate's own when known, not the preset's (bounty: two different
+      // draftDes values priced one candidate)
+      if (s.draft_m != null) st.v.draftDes = s.draft_m;
       // brackish DWA only when the draft mark actually binds HER (see intake.ts)
       if (restriction?.river && restriction.draft_m < (s.draft_m ?? Infinity)) st.v.waterDensity = RIVER_WATER_DENSITY;
       const me = miniEstimate(st, assumed);
@@ -340,12 +347,21 @@ export function runMatchingFunnel(
         s.intake_constraint = lift.constraint;
         s.flags.push(
           `${lift.constraint} — part-fit is a VERDICT, not a rejection (X19.2). ` +
-          `Options: part cargo (${pricedQty.toLocaleString()} mt), or two-port loading — river max + topping off at a deep port ` +
-          `(standard Danube practice; priced as one two-port itinerary by the estimate)` +
+          `Options: part cargo (${pricedQty.toLocaleString()} mt)` +
+          (restriction?.river
+            ? `, or two-port loading — river max + topping off at a deep port (standard Danube practice; priced as one two-port itinerary by the estimate)`
+            : "") +
           (lift.stale_note ? `. ${lift.stale_note}` : ""),
         );
-      } else if (me.intake.max < req.qty_mt * 1.05) {
-        s.flags.push(`marginal intake: max ${Math.round(me.intake.max)} mt vs stem ${req.qty_mt} (X2.4)`);
+      } else {
+        if (restriction?.source === "port_register" && restriction.draft_m < (s.draft_m ?? Infinity)) {
+          // a FULL fit priced on a static register draft — the freshness note
+          // rides even when there is no part-fit line to carry it (X19.4)
+          s.flags.push(`priced at ${restriction.label} — ${restriction.stale_note}`);
+        }
+        if (me.intake.max < req.qty_mt * 1.05) {
+          s.flags.push(`marginal intake: max ${Math.round(me.intake.max)} mt vs stem ${req.qty_mt} (X2.4)`);
+        }
       }
       s.be_freight_usd_mt = me.be_freight_usd_mt;
       s.voyage_days = me.voyage_days;

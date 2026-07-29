@@ -397,7 +397,15 @@ export function ThreadView({
                 ) : t.result ? (
                   <>
                     {t.result.reply ? <ReplyTurn reply={t.result.reply} onFlag={onFlag} /> : null}
-                    <AssemblyCard result={t.result} onFlag={onFlag} />
+                    {/* the 202 "accepted" shape has no context card — the turn
+                        is still running detached; say so, never dereference it */}
+                    {t.result.status === "accepted" || !t.result.context ? (
+                      <div className="turn-ai" style={{ color: "var(--ink-meta)" }}>
+                        {(t.result as { note?: string }).note ?? "the turn is processing detached — the reply lands here when ready. Nothing needs to be resent."}
+                      </div>
+                    ) : (
+                      <AssemblyCard result={t.result} onFlag={onFlag} />
+                    )}
                   </>
                 ) : (
                   <div className="turn-ai" style={{ color: "var(--ink-meta)" }}>assembling context…</div>

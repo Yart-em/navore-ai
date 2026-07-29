@@ -136,6 +136,12 @@ export function liftableIntake(
   if (!CLASS_PRESET[cls]) assumed.push(`no preset for class "${cls}" — supramax particulars (assumed)`);
   const dwt = vessel.dwt ?? preset.v.dwt;
   if (vessel.dwt == null) assumed.push(`dwt unverified — class-typical ${preset.v.dwt} (assumed)`);
+  else if (Math.abs(dwt - preset.v.dwt) / preset.v.dwt > 0.15) {
+    // the preset's TPC/constants belong to a DIFFERENT-sized ship — the
+    // deduction error is a few % either way, and it says so (bounty: a false
+    // part-fit is a real screening lie)
+    assumed.push(`particulars from the ${cls} preset (${preset.v.dwt.toLocaleString()} dwt basis) applied to a ${dwt.toLocaleString()} dwt candidate — TPC-derived figures approximate (X19)`);
+  }
 
   const draftAllow = restriction?.draft_m ?? preset.v.draftDes;
   const draftDes = vessel.draft_m ?? preset.v.draftDes;

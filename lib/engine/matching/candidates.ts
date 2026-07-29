@@ -10,6 +10,7 @@
  */
 
 import { knownPorts } from "@/lib/engine/routing";
+import { RIVER_SEGMENTS } from "@/lib/engine/routing/river-segments";
 import { resolvePositionText } from "./ranges";
 import type { TonnageCandidate } from "./funnel";
 
@@ -41,6 +42,19 @@ const poisonedNames = new Set<string>(); // 3+ ports share a name — it must ne
 function nameIndex(): Map<string, string> {
   if (!portByName) {
     portByName = new Map();
+    // River segments are FIXED TARIFFED SEGMENTS (X13.4), not gridded ports —
+    // but their NAMES must resolve to codes everywhere a port text is matched,
+    // or the whole river chain (X19 draft binding included) silently
+    // bypasses on the beachhead's own ports (bounty HIGH: "Izmail" matched
+    // nothing and the Sulina bar never bound).
+    for (const s of RIVER_SEGMENTS) {
+      portByName.set(norm(s.name), s.code);
+      // "Ust-Dunaysk/Kiliia" carries a slash — both halves resolve too
+      for (const part of s.name.split("/")) {
+        const key = norm(part);
+        if (key && !portByName.has(key)) portByName.set(key, s.code);
+      }
+    }
     for (const p of knownPorts()) {
       const key = norm(p.name);
       if (poisonedNames.has(key)) continue;

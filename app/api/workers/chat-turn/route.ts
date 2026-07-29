@@ -35,6 +35,23 @@ export async function POST(req: NextRequest) {
   if (!tenantId || !threadId || !message) {
     return NextResponse.json({ error: "tenant_id, thread_id and user_message are required" }, { status: 400 });
   }
+  // the proxy validates its own — but this route is reachable directly with
+  // the secret, so the same guards run here (a malformed id is a 400, never
+  // a Postgres cast error quoted back at a caller)
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!UUID_RE.test(tenantId) || !UUID_RE.test(threadId)) {
+    return NextResponse.json({ error: "tenant_id and thread_id must be uuids" }, { status: 400 });
+  }
+  if (typeof body?.budget_tokens === "number" && (!Number.isFinite(body.budget_tokens) || body.budget_tokens < 256)) {
+    return NextResponse.json({ error: "budget_tokens must be at least 256" }, { status: 400 });
+  }
+  // the proxy's retrieval caps, mirrored: 50 units, 200k chars each, numeric
+  // weight — never an [object Object] in the prompt
+  const retrieved = (Array.isArray(body?.retrieved) ? (body.retrieved as Record<string, unknown>[]) : [])
+    .slice(0, 50)
+    .filter((r): r is Record<string, unknown> & { id: string; kind: string; text: string } =>
+      !!r && typeof r.id === "string" && typeof r.kind === "string" && typeof r.text === "string" && r.text.length <= 200_000)
+    .map((r) => ({ id: r.id, kind: r.kind, text: r.text, weight: typeof r.weight === "number" && Number.isFinite(r.weight) ? r.weight : undefined }));
   const skipReply = body?.skip_reply === true;
 
   try {
@@ -42,8 +59,8 @@ export async function POST(req: NextRequest) {
       tenant_id: tenantId,
       thread_id: threadId,
       user_message: message,
-      retrieved: Array.isArray(body?.retrieved) ? body.retrieved as never : [],
-      budget_tokens: typeof body?.budget_tokens === "number" ? body.budget_tokens : undefined,
+      retrieved,
+      budget_tokens: typeof body?.budget_tokens === "number" && Number.isFinite(body.budget_tokens) && body.budget_tokens >= 256 ? Math.floor(body.budget_tokens) : undefined,
       skip_reply: skipReply,
     }), (r) => ({
       processed: 1,

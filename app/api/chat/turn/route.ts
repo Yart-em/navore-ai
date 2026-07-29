@@ -168,7 +168,21 @@ export async function POST(req: NextRequest) {
         // worker timeout reaches the desk as a worker answer, not a platform 504
         signal: AbortSignal.timeout(295_000),
       });
-      const json = (await res.json()) as Record<string, unknown>;
+      // A RESPONSE EXISTS — forward it, whatever it says. Only a failed AWAIT
+      // (below) may claim "accepted": a 202 is a promise the work is in
+      // flight, and a promise needs a dispatched request, not a hope.
+      let json: Record<string, unknown>;
+      try {
+        json = (await res.json()) as Record<string, unknown>;
+      } catch {
+        // platform-level worker failure (cold-start crash, deploy 504 HTML):
+        // the turn NEVER RAN — saying "accepted" would lose it while claiming
+        // otherwise, the exact closed-tab class this split exists to kill
+        return NextResponse.json({
+          status: "error",
+          note: "the turn processor did not answer validly (platform error) — the turn did not run; resubmitting is safe, nothing is in flight",
+        }, { status: 502 });
+      }
       if (oversizedRetrieval.length > 0 && res.ok) {
         json.warnings = [
           ...((json.warnings as string[] | undefined) ?? []),
@@ -178,13 +192,22 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json(json, { status: res.status });
     } catch (e) {
-      // The proxy could not reach/await the worker — but the work may still be
-      // running detached. NEVER say "failed": say "accepted", which is true.
+      // No response at all. A timeout/abort means the worker is very likely
+      // RUNNING — that is the only honest "accepted". Anything else (DNS,
+      // refused, platform) is "did not run": say so, never 202.
+      const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+      if (timeout) {
+        return NextResponse.json({
+          status: "accepted",
+          note: "the turn is processing detached — the reply lands in the thread when ready. Reopen the thread in a moment; nothing needs to be resent.",
+          detail: (e as Error).message,
+        }, { status: 202 });
+      }
       return NextResponse.json({
-        status: "accepted",
-        note: "the turn is processing detached — the reply lands in the thread when ready. Reopen the thread in a moment; nothing needs to be resent.",
+        status: "error",
+        note: "the turn processor is unreachable — the turn did not run; resubmitting is safe, nothing is in flight",
         detail: (e as Error).message,
-      }, { status: 202 });
+      }, { status: 502 });
     }
   }
 
