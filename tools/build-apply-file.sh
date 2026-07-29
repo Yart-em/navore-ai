@@ -148,6 +148,12 @@ begin
     select 1 from pg_constraint where conname = 'stage_outcomes_kind_ck'
       and pg_get_constraintdef(oid) like '%turn_usage%'
   ) then raise warning 'stage_outcomes_kind_ck does not admit turn_usage (re-run 0065) — the X21.7 budget ledger dies on every write'; end if;
+
+  -- 0066: the JWT claim hook — without it registered, every signed-in read 403s
+  if not exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'custom_access_token_hook'
+  ) then raise warning 'MISSING function custom_access_token_hook (re-run 0066) — every token lacks tenant_id until this exists AND is enabled in the dashboard (Authentication → Hooks)'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;
