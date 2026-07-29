@@ -53,6 +53,33 @@ export async function POST(req: NextRequest) {
 
   const q = req.nextUrl.searchParams;
 
+  // ShipFinder probe lane (X22.2 — the codified pattern, one per vendor):
+  // verbatim passthrough for the Elane new platform. ?sf=position|search|flag|history&mmsi=NNN
+  // — History is expected to answer status 21 until the grant lands; that
+  // answer IS the probe result, not an error to hide.
+  const sf = q.get("sf");
+  if (sf != null) {
+    const sfKey = process.env.SHIPFINDER_API_KEY;
+    if (!sfKey) return NextResponse.json({ error: "SHIPFINDER_API_KEY not configured" }, { status: 500 });
+    const mmsi = q.get("mmsi") ?? "";
+    const path =
+      sf === "position" ? `/v1/AIS/VesselPositionSingle?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}` :
+      sf === "search" ? `/v1/AIS/VesselSearch?key=${sfKey}&keywords=${encodeURIComponent(q.get("keywords") ?? mmsi)}&max=10` :
+      sf === "flag" ? `/v1/AIS/VesselFlagInfo?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}` :
+      sf === "history" ? `/v1/History/VesselHistoryTrack?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}&start_time=${Math.floor((Date.now() - 7 * 86_400_000) / 1000)}&end_time=${Math.floor(Date.now() / 1000)}&simplift_level=3` :
+      null;
+    if (!path) return NextResponse.json({ error: "sf must be position | search | flag | history" }, { status: 400 });
+    try {
+      const res = await fetch(`https://api.elaneglobal.com${path}`, { signal: AbortSignal.timeout(30_000) });
+      const bodyText = await res.text();
+      let parsed: unknown;
+      try { parsed = JSON.parse(bodyText); } catch { parsed = { non_json: bodyText.slice(0, 500) }; }
+      return NextResponse.json({ status: res.ok ? "ok" : "vendor_error", http: res.status, endpoint: `shipfinder:${sf}`, vendor_payload: parsed });
+    } catch (e) {
+      return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    }
+  }
+
   // Per-vessel raw passthrough (?imo=NNN[&ep=vessel_pro|vessel]) — returns the
   // vendor payload verbatim so field coverage (draught, dwt, any owner/manager
   // data) is established from a real response, not from docs or guesses.
@@ -92,9 +119,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "lat and lon are required (radius optional, ≤50 nm)" }, { status: 400 });
   }
 
+  // X14.1 filtered-by-default: optional vendor-side type filter, passed through
+  // verbatim so the same-circle dual-call verification can compare honored vs
+  // ignored (the dwt_max lesson: unverified params fail silently).
+  const typeFilter = str(q.get("type"));
   const url =
     `https://api.datalastic.com/api/v0/vessel_inradius?api-key=${apiKey}` +
-    `&lat=${lat}&lon=${lon}&radius=${radius}`;
+    `&lat=${lat}&lon=${lon}&radius=${radius}` +
+    (typeFilter ? `&type=${encodeURIComponent(typeFilter)}` : "");
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     const bodyText = await res.text();
