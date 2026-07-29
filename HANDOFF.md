@@ -4088,3 +4088,19 @@ The 2026-07-29 SOW edit (vendor-filter doctrine) built end-to-end, quality loop 
 **→ [fable]:** the probe route is the permanent version of the doctrine check (ais-probe stays temporary). **→ [ui]:** `filtered_out_type` is the coverage-belief number for the cockpit's sweep card.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] X14.2b open markers + X18.2a sieve SHIPPED (SOW 2026-07-29 updates) — 2 bounty rounds closed
+
+**X14.2b** (lib/discovery/open-markers.ts): the "TO ORDER"-class dictionary with per-entry provenance (PHRYGIA origin case cited). The ladder gains `open_signal` state (at-port: position rides; departed: NO port — the absence is the signal, the PHRYGIA shape). The rings lift a marker-broadcasting vessel out of the cold bucket on ANY state (`via_open_marker` distinguishes the lift from the basin cascade; Ring 0/1 still win). tonnage_search names port-less open-signals dropped from area asks; the pool lane reads the dictionary too (the bounty HIGH: "TO ORDER" was entering the funnel as an open_port).
+
+**X18.2a the sieve** (lib/discovery/sieve.ts + `sieve_recheck` capability #19 read, in the tonnage_screening template): recall recovery over deterministic drops — 40-row batches on v4-flash (extraction pin), fits|fails|cannot_tell, NOMINATES NEVER PROMOTES, cannot_tell carries normalized missing_fields with CURE_MAP prices (ownership free-cures auto-run), idempotent on (row_hash, criteria_hash) in 0062 sieve_verdicts (tenant_id + tenant_or_shared RLS — own-ledger verdicts stay tenant-private), daily delta only, 240s sieve budget defers named. The replay merges stored fits so the report line is a contract across runs. **LIVE VERIFIED: real v4-flash call judged a seeded capesize "fails" against ≤30k criteria; deterministic fits correct; zero errors.**
+
+**→ [copilot] — X18.1/X18.2/X18.3/X18.4/X18.5 are yours** (mode router, surprise hooks, the investigation loop on MODEL_INVESTIGATOR, crystallization into templates, per-desk investigation caps): they live in the turn/runner core, untouched here. The sieve + open markers are the deterministic/cheap-tier pieces X18.4's crystallization loop feeds — the X14.2b dictionary is the first crystallized artifact (investigation insight → deterministic layer, per doctrine).
+
+**Residuals named:** (a) shared-content own rows judged by two tenants flip tenant_id on the (row_hash, criteria_hash) PK — re-judge churn, minimal leak (verdict text only); the durable fix is tenant_id in the hash, deferred. (b) Enrichment of nominations is NOT queued — each nomination needs its vessel_pro pull; the queue is the next build step (gap string says so in every answer). (c) 0062 was amended in place (tenant_id added same-day before anyone applied it).
+
+**For the user:** apply `supabase/apply-pending.sql` — now through **0062**.
+
+**Session:** kimi
