@@ -66,6 +66,8 @@ export interface DiscoveredVessel {
   name: string | null;
   /** AIS `type` text ("Bulk Carrier", "General Cargo") — a hint, not a class */
   typeText: string | null;
+  /** AIS `type_specific` — the client-side dry-cargo boundary reads this (X14.1) */
+  typeSpecific?: string | null;
   /** null on the inradius surface (no dwt there) — never invented */
   dwt: number | null;
   lat: number;
@@ -98,8 +100,10 @@ export interface DiscoveryBatch {
 export interface AisProvider {
   readonly source: string;
   latestPositions(imos: number[], opts?: { pro?: boolean }): Promise<PositionBatch>;
-  /** X14.1: area discovery from ONE anchor (radius ≤ 50 NM, pages followed). */
-  areaSweep?(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch>;
+  /** X14.1: area discovery from ONE anchor (radius ≤ 50 NM, pages followed).
+   *  vendorParams: ONLY probe-verified ones (X14.1 doctrine) — anything else
+   *  is silently ignored by the vendor and corrupts coverage belief. */
+  areaSweep?(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> }): Promise<DiscoveryBatch>;
 }
 
 export class AisNotConfigured extends Error {
@@ -219,10 +223,17 @@ export class DatalasticProvider implements AisProvider {
    * draught — DiscoveredVessel.dwt is null by design here; sizing is the
    * registry's job downstream, never invented from type text.
    */
-  async areaSweep(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean }): Promise<DiscoveryBatch> {
+  async areaSweep(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> }): Promise<DiscoveryBatch> {
     const apiKey = process.env.DATALASTIC_API_KEY;
     if (!apiKey) throw new AisNotConfigured(this.source);
     const radius = Math.min(anchor.radiusNm, 50); // the documented hard cap
+    // X14.1 doctrine: ONLY probe-verified params are ever appended (the caller
+    // filters through VERIFIED_VENDOR_PARAMS) — an unverified vendor param is
+    // silently ignored by the vendor and corrupts coverage belief
+    const vendorQs = Object.entries(opts?.vendorParams ?? {})
+      .filter(([k]) => ["type", "type_specific", "exclude", "nav_status"].includes(k))
+      .map(([k, v]) => `&${k}=${encodeURIComponent(v)}`)
+      .join("");
     const vessels: DiscoveredVessel[] = [];
     const errors: string[] = [];
     let next: string | null = null;
@@ -232,7 +243,7 @@ export class DatalasticProvider implements AisProvider {
       page++;
       const url =
         `https://api.datalastic.com/api/v0/vessel_inradius?api-key=${apiKey}` +
-        `&lat=${anchor.lat}&lon=${anchor.lon}&radius=${radius}` +
+        `&lat=${anchor.lat}&lon=${anchor.lon}&radius=${radius}` + vendorQs +
         (next ? `&next=${encodeURIComponent(next)}` : "");
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
@@ -255,6 +266,7 @@ export class DatalasticProvider implements AisProvider {
             mmsi: idNum(d.mmsi),
             name: (d.name as string) ?? null,
             typeText: (d.type as string) ?? null,
+            typeSpecific: (d.type_specific as string) ?? null,
             dwt: null, // inradius does not carry dwt — the registry sizes, never this field
             lat, lon,
             draughtM: null, // nor draught (pro-only per vessel)

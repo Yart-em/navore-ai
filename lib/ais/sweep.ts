@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { defaultProvider, AisNotConfigured, anchorTiles, type AisProvider, type DiscoveredVessel, type SweepAnchor, type SweepArea } from "@/lib/ais/provider";
+import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
 
 /**
  * X14.1 — the discovery sweep. The AIS layer was a VERIFIER (per-IMO polling
@@ -127,6 +128,11 @@ export interface SweepStats {
   stubs_updated: number;
   positions_upserted: number;
   skipped_mmsi_only: number;
+  /** dropped by the client-side dry-cargo boundary (smallTonnageOnly runs) —
+   *  the count IS the coverage belief, so it is always named */
+  filtered_out_type: number;
+  /** vendor params actually sent (probe-verified only) or the honest "none" */
+  vendor_filters: string[];
   errors: string[];
   budget_cap: number;
 }
@@ -139,12 +145,24 @@ export async function runAisDiscoverySweep(
   const stats: SweepStats = {
     basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,
     stubs_inserted: 0, stubs_updated: 0, positions_upserted: 0, skipped_mmsi_only: 0,
-    errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
+    filtered_out_type: 0, vendor_filters: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
   };
   if (!provider.areaSweep) {
     stats.errors.push(`provider ${provider.source} has no area endpoint — discovery is off, the per-IMO verifier path is unaffected (named, never faked)`);
     return stats;
   }
+
+  // X14.1 vendor-filter doctrine: probe-verified params are sent as a cost
+  // optimization; the client-side boundary runs regardless. With an empty
+  // verified registry the pull is unfiltered and the filter is client-side
+  // ONLY — said out loud, because an empty registry must not read as a
+  // vendor-side filtered pull.
+  const vendorParams = opts.smallTonnageOnly ? verifiedSweepParams() : {};
+  stats.vendor_filters = Object.keys(vendorParams).length
+    ? Object.entries(vendorParams).map(([k, v]) => `${k}=${v}`)
+    : opts.smallTonnageOnly
+      ? [`none — client-side boundary only (${VERIFIED_VENDOR_PARAMS.length} probe-verified params adopted)`]
+      : [];
 
   const { sweep, skipped } = anchorsForRun(allAnchors(), SWEEP_MAX_AREAS_PER_RUN, now);
   stats.basins_skipped_budget = skipped;
@@ -153,7 +171,7 @@ export async function runAisDiscoverySweep(
   for (const anchor of sweep) {
     let batch;
     try {
-      batch = await provider.areaSweep(anchor, { smallTonnageOnly: opts.smallTonnageOnly });
+      batch = await provider.areaSweep(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams });
     } catch (e) {
       if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return stats; }
       stats.errors.push(`anchor ${anchor.key}: ${(e as Error).message}`);
@@ -163,6 +181,13 @@ export async function runAisDiscoverySweep(
     stats.basins_swept.push(anchor.key);
 
     for (const v of batch.vessels) {
+      // the client-side dry-cargo boundary — the correctness boundary,
+      // ALWAYS applied, even over a vendor-filtered pull (belt and braces:
+      // a vendor filter that drifts can only waste credits, never coverage)
+      if (opts.smallTonnageOnly && !keepsForDryCargo(v)) {
+        stats.filtered_out_type++;
+        continue;
+      }
       stats.vessels_discovered++;
       // stub FIRST, position second: vessel_positions.imo references
       // vessels(imo), so a first-discovery position before its stub is a
