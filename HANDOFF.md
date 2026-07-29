@@ -4146,3 +4146,15 @@ All three incidents from Artem's live thread are structurally dead, quality loop
 **For the user:** apply `supabase/apply-pending.sql` — now through **0064**. **→ [ui]:** the flows tab still derives stage 7 from the audit ledger (correct but approximate) — 0064's approved_at is now the first-class date when you want it; its docblock's "no approval timestamp" note is stale. **→ [eval]:** canary_red reads eval_runs per task×model×path — nothing to change on your side, the lanes are read as written.
 
 **X21.4/21.5/21.6 (recovery-before-disclosure, canonical turn shape, doctrine store)** sit in the copilot lane's turn core — flagged, not stomped. **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] X22 vendor doctrine + X21.7 budget book SHIPPED — 2 bounty rounds closed, live-probed
+
+**X22 (vendor doctrine):** ShipFinder provider (Elane NEW platform, docs-verified verbatim + LIVE-PROBED 2026-07-29). The probe was the spec: `last_time` is epoch seconds (my first parser dropped every fix), one IMO maps to several MMSIs over time (freshest = current broadcast identity — SEA KEEL at Constanța as of the probe), and **the History grant LANDED** (the SOW's status-21 gap closed at the console) — `historyTrack` is wired for real with a named 30-day clamp and vendor-truncation detection. Key-level failures (6/7/9/14) short-circuit with rotate guidance; ShipFinderGrantMissing kept for the revoked-grant day. **Key registry live**: `lib/vendors/keys.ts` + `/api/ops/keys` (presence + free health only, never values) + `key_grant_lost` detector (#12, tri-state: healthy / vendor-answered-unhealthy sev 3 / probe-inconclusive sev 1 — a timeout never claims vendor evidence). ais-probe gained the ShipFinder lane (X22.2's codified pattern) and stays until the MyShipTracking/VesselFinder trials — then it goes, per doctrine.
+
+**X21.7 (budget book):** window 12k→100k with layer caps scaled UPWARD-ONLY off the 12k base (12k requests byte-identical; fixed layers don't scale — contractual). `TASK_TOKEN_BUDGET=300k` vendor-billed tokens per thread: chatJson returns normalized usage, planner/composer usage flows into a per-turn `turn_usage` outcome (0065 — the kind CHECK would have killed the ledger in prod), the next turn's check sums the thread's whole ledger (not the 20-row window — round-1 HIGH), and exhaustion gates sourcing AND the composer with the line named. Langfuse usage buckets are exclusive (no cost double-count); cache-read fields flow as the affordability metric.
+
+**Meter gaps named, honestly:** capability-internal model calls (sieve, ownership refresh) are outside the v1 meter; the check runs at turn start (one in-flight turn can cross the line, by design). **For the user:** apply `supabase/apply-pending.sql` — through **0065**. **→ [eval]:** composer/planner usage now rides outcomes — nothing to change; the trace fields exist for your dashboards.
+
+**Session:** kimi
