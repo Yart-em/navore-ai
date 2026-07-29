@@ -99,6 +99,8 @@ export interface RetrievedUnit {
 }
 
 export interface SourcingLoopResult {
+  /** vendor-billed tokens for the plan(s) — planner + any replan (X21.7) */
+  plannerUsage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cache_read_tokens: number } | null;
   /** the retrieval_plan outcome id (always persisted, even on degrade) */
   planOutcomeId: string | null;
   plan: RetrievalPlanT | null;
@@ -222,6 +224,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   let plan: RetrievalPlanT;
   let planModelId: string | null = input.planModelId ?? null;
   let reusedFrom: string | null = null;
+  let plannerUsage: SourcingLoopResult["plannerUsage"] = null;
   // X20.2: a retry ask in a planned thread NEVER pays the planner again —
   // the persisted plan is the plan (the production incident: planner timeout
   // on a retry, in a thread already holding the answer's plan)
@@ -247,6 +250,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       });
       plan = planned.plan;
       planModelId = planned.modelId;
+      plannerUsage = planned.usage ?? null;
     } catch (e) {
       const reason = e instanceof PlannerError ? e.message : `planner call failed: ${(e as Error).message}`;
       const planOutcome = await recordOutcome(input.db, {
@@ -533,6 +537,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     clarify: null,
     degraded: null,
     replanned,
+    plannerUsage,
     warnings,
   };
 }

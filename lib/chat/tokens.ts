@@ -69,4 +69,15 @@ export function estimateUnitTokens(text: string): number {
  * are. Sum of the per-layer caps is ~8.1k; the remainder is deliberate slack so
  * layer 2's fresh retrieval can breathe on a heavy turn.
  */
-export const DEFAULT_BUDGET_TOKENS = 12_000;
+/**
+ * Default context window (X21.7, 2026-07-29): raised 12k → 100k. Per-layer
+ * caps scale PROPORTIONALLY off the 12k base, so a 12k request assembles
+ * byte-identically to the pre-raise behavior and only the default moved.
+ * The elision machinery is unchanged — long threads still compact, and
+ * prompt caching on the stable prefix (layer 1) is what makes 100k × many
+ * rework loops affordable against TASK_TOKEN_BUDGET.
+ */
+export const DEFAULT_BUDGET_TOKENS = 100_000;
+
+/** The base the layer caps were tuned against — scaling keeps them proportional. */
+export const LAYER_CAP_SCALE_BASE = 12_000;

@@ -120,6 +120,7 @@ export const OPS_DETECTORS = [
   "canary_red",                 // implemented — eval task regressed vs its previous run (D1)
   "flow_stall",                 // implemented — no funnel progress in N days
   "copilot_degraded",           // implemented — chat-turn memory-only fallback rate spike (X12.6)
+  "key_grant_lost",             // implemented — a depended-on key is unset or fails its free health probe (X22.3)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -1229,6 +1230,59 @@ export function detectFlowStall(rows: FlowStallInput[], now: Date): OpsEvent[] {
       },
       sourceRefs: { tenant_id: r.tenantId, source: "flows derivation" },
     }));
+  }
+  return out;
+}
+
+// ═══════════════════════════ key_grant_lost (X22.3) ═════════════════════
+
+export interface KeyHealthInput {
+  env: string;
+  configured: boolean;
+  /** a dataset the system DEPENDS ON marked verified */
+  hasVerifiedDependencies: boolean;
+  /** the free health probe's result, when the vendor offers one */
+  health: { ok: boolean; detail: string } | null;
+}
+
+/**
+ * X22.3: a key silently losing its grant is an incident, not a mystery. Fires
+ * when a key the system depends on is (a) configured but its free health
+ * probe fails (grant lost, key expired, scope revoked), or (b) NOT configured
+ * at all while carrying verified dependencies the product is already using.
+ * Presence-without-health is honest: keys without a free probe are never
+ * incident-fodder on absence of evidence.
+ */
+export function detectKeyGrantLost(rows: KeyHealthInput[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  for (const k of rows) {
+    if (!k.configured && k.hasVerifiedDependencies) {
+      out.push(opsEvent({
+        detector: "key_grant_lost",
+        subject: k.env,
+        kind: "operational",
+        severity: 2,
+        title: `${k.env} is NOT SET but the product depends on its verified scope`,
+        note: `The key registry marks scope on this vendor as probe-verified and in use, but the env var is absent — the lane it feeds is silently dead (sweeps, ownership, the ballast ladder). Set it, or downgrade the dependency.`,
+        observedAt: now.toISOString(),
+        facts: { env: k.env, configured: 0 },
+        sourceRefs: { registry: "lib/vendors/keys.ts" },
+      }));
+      continue;
+    }
+    if (k.configured && k.health && !k.health.ok) {
+      out.push(opsEvent({
+        detector: "key_grant_lost",
+        subject: k.env,
+        kind: "operational",
+        severity: 3,
+        title: `${k.env} health probe FAILS: ${k.health.detail}`,
+        note: `The vendor's own free stat endpoint says this key is not healthy (${k.health.detail}). A grant lost silently looks exactly like "no data" downstream — sweeps return empty, ownership refreshes 401, and nothing upstream explains why. Rotate the key or re-grant the scope at the vendor console, then watch this clear.`,
+        observedAt: now.toISOString(),
+        facts: { env: k.env, health: k.health.detail },
+        sourceRefs: { registry: "lib/vendors/keys.ts", probe: "free vendor stat endpoint" },
+      }));
+    }
   }
   return out;
 }

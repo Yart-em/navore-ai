@@ -20,7 +20,7 @@
 
 import { randomBytes } from "crypto";
 import { z } from "zod";
-import { chatJson, MODELS, COMPOSER_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS, COMPOSER_PROVIDER, type ModelUsage } from "@/lib/openrouter";
 import { SYSTEM_LAYER } from "./prompt";
 
 export const REPLY_VERSION = "chat-reply-v1.0";
@@ -249,6 +249,8 @@ export interface ReplyOutcome {
   /** Why there is no reply, when there is none. */
   reason: string | null;
   warnings: string[];
+  /** vendor-billed tokens for the composition (X21.7's task ledger) */
+  usage?: ModelUsage | null;
 }
 
 /**
@@ -899,6 +901,7 @@ export async function generateReply(
       },
       reason: null,
       warnings,
+      usage: raw.usage ?? null,
     };
   } catch (e) {
     return {

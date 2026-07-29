@@ -25,7 +25,7 @@
 
 import { DEGRADE_LADDER, type AssembledContext, type DegradeForm, type Elision, type LayerPlan, type Unit } from "./types";
 import { elisionMarker } from "./degrade";
-import { DEFAULT_BUDGET_TOKENS, estimateTokens, estimateUnitTokens } from "./tokens";
+import { DEFAULT_BUDGET_TOKENS, LAYER_CAP_SCALE_BASE, estimateTokens, estimateUnitTokens } from "./tokens";
 
 export const ASSEMBLER_VERSION = "assembler-v1.0";
 
@@ -427,10 +427,17 @@ function fixedLayer(layer: LayerSpec, text: string): LayerPlan {
 
 export function assembleContext(input: AssemblyInput): AssembledContext {
   const budget = input.budgetTokens ?? DEFAULT_BUDGET_TOKENS;
+  // X21.7: per-layer caps scale proportionally off the 12k tuning base —
+  // UPWARD ONLY. A 12k-or-smaller request assembles byte-identically to the
+  // pre-raise behavior (deliberate small budgets are a real instrument —
+  // inspection, pressure tests); the default 100k window keeps every
+  // layer's share of the room. Elision machinery itself is unchanged.
+  const capScale = Math.max(1, budget / LAYER_CAP_SCALE_BASE);
+  const layerSpec = (l: LayerSpec): LayerSpec => ({ ...l, cap: Math.round(l.cap * capScale) });
 
   const plans = new Map<string, LayerPlan>();
-  plans.set("system", fixedLayer(LAYERS.system, input.system));
-  plans.set("profile", fixedLayer(LAYERS.profile, input.profile));
+  plans.set("system", fixedLayer(layerSpec(LAYERS.system), input.system));
+  plans.set("profile", fixedLayer(layerSpec(LAYERS.profile), input.profile));
 
   let spent = plans.get("system")!.used_tokens + plans.get("profile")!.used_tokens;
 
@@ -451,11 +458,11 @@ export function assembleContext(input: AssemblyInput): AssembledContext {
   }
 
   const variable: { spec: LayerSpec; units: Unit[] }[] = [
-    { spec: LAYERS.current, units: input.current },
-    { spec: LAYERS.state, units: input.state },
-    { spec: LAYERS.outcomes, units: input.outcomes },
-    { spec: LAYERS.turns, units: input.turns },
-    { spec: LAYERS.siblings, units: input.siblings ?? [] },
+    { spec: layerSpec(LAYERS.current), units: input.current },
+    { spec: layerSpec(LAYERS.state), units: input.state },
+    { spec: layerSpec(LAYERS.outcomes), units: input.outcomes },
+    { spec: layerSpec(LAYERS.turns), units: input.turns },
+    { spec: layerSpec(LAYERS.siblings), units: input.siblings ?? [] },
   ].sort((a, b) => a.spec.priority - b.spec.priority);
 
   // Hold back one marker's worth for every variable layer still to come, so a

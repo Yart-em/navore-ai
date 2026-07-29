@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chatJson, MODELS } from "@/lib/openrouter";
+import { chatJson, type ModelUsage, MODELS } from "@/lib/openrouter";
 import { ASK_TYPES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } from "@/lib/copilot/plans";
 import { P_PLAN, COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 
@@ -99,7 +99,7 @@ export interface PlanInput {
  * that to the memory-only degrade (labeled, never silent). One re-plan max
  * is enforced by the RUNNER calling this at most MAX_REPLANS+1 times.
  */
-export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string }> {
+export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string; usage: ModelUsage | null }> {
   const system =
     P_PLAN +
     "\n\nAsk types and their capability templates:\n" + input.catalogText +
@@ -136,7 +136,7 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
       plan.calls = [];
       plan.stretch = `${plan.stretch ?? ""} [model violated clarify-XOR: calls dropped — the question wins]`.trim();
     }
-    return { plan, modelId: raw.modelId };
+    return { plan, modelId: raw.modelId, usage: raw.usage ?? null };
   } catch (e) {
     if (e instanceof PlannerError) throw e;
     throw new PlannerError((e as Error).message);

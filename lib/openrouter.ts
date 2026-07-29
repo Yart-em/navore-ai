@@ -284,7 +284,29 @@ export function extractJson(content: string): unknown {
   throw firstError;
 }
 
-export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
+export interface ModelUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  /** vendor-billed cache reads (deepseek prompt_cache_hit_tokens /
+   *  OpenAI cache_read_input_tokens) — the X21.7 affordability metric */
+  cache_read_tokens: number;
+}
+
+/** Usage shapes differ per provider; the ledger wants four numbers, never the blob. */
+export function normalizeUsage(u: unknown): ModelUsage | null {
+  if (!u || typeof u !== "object") return null;
+  const o = u as Record<string, unknown>;
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+  return {
+    prompt_tokens: n(o.prompt_tokens),
+    completion_tokens: n(o.completion_tokens),
+    total_tokens: n(o.total_tokens) || n(o.prompt_tokens) + n(o.completion_tokens),
+    cache_read_tokens: n(o.cache_read_input_tokens) + n(o.prompt_cache_hit_tokens) + n(o.cached_tokens),
+  };
+}
+
+export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string; usage: ModelUsage | null }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
@@ -541,7 +563,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         usage: payload.usage, tenantId: opts.trace.tenantId,
       });
     }
-    return { data, modelId };
+    return { data, modelId, usage: normalizeUsage(payload.usage) };
   } catch (e) {
     if (opts.trace) {
       void traceLlmGeneration({

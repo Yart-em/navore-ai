@@ -309,3 +309,9 @@ export const CANARY_RED_SEV3_TASKS = 2;
 export const FLOW_STALL_DAYS = 5;
 /** Severity 3: twice the stall window with zero progress. */
 export const FLOW_STALL_SEVERE_DAYS = 10;
+
+// ──────────────────────────── key_grant_lost (X22.3) ──────────────────────────
+
+/** A pending grant ages into an incident after this long — "pending" is a
+ *  procurement state, and a week-old one is a stalled decision, not a plan. */
+export const KEY_PENDING_STALE_DAYS = 7;

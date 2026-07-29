@@ -17,6 +17,7 @@ import {
   detectOutreachAnomaly,
   detectCanaryRed,
   detectFlowStall,
+  detectKeyGrantLost,
   foldIncidents,
   OPS_DETECTORS,
   type OpsDetector,
@@ -33,6 +34,7 @@ import {
   type FlowStallInput,
 } from "@/lib/ops/detect";
 import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS } from "@/lib/ops/thresholds";
+import { keyHealthSnapshot } from "@/lib/vendors/keys";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -188,6 +190,7 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   "quarantine_spike", "ingest_silence", "release_lag",
   // X12.6: reads the chat-turn heartbeats written since the wrap landed.
   "copilot_degraded",
+  "key_grant_lost",
   // the 2026-07-29 round: all four wired (auth:rejected counter, outreach
   // block rates, eval_runs regression, lean flow derivation)
   "auth_anomaly", "outreach_anomaly", "canary_red", "flow_stall",
@@ -919,6 +922,20 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     determined.add("flow_stall");
   } catch (e) {
     miss("flow_stall", `${(e as Error).message} — not determined, existing incidents left open`);
+  }
+
+  // ── key_grant_lost (X22.3): depended-on keys unset or unhealthy ──────────
+  try {
+    const snapshot = await keyHealthSnapshot();
+    events.push(...detectKeyGrantLost(snapshot.map((k) => ({
+      env: k.env,
+      configured: k.configured,
+      hasVerifiedDependencies: k.datasets.some((d) => d.status === "verified"),
+      health: k.health,
+    })), now));
+    determined.add("key_grant_lost");
+  } catch (e) {
+    miss("key_grant_lost", `${(e as Error).message} — not determined, existing incidents left open`);
   }
 
   return { events, determined, undetermined, caveats, queueDepths };

@@ -7,7 +7,8 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { assembleContext, ASSEMBLER_VERSION, minimumBudgetTokens } from "./assembler";
+import {
+assembleContext, ASSEMBLER_VERSION, minimumBudgetTokens } from "./assembler";
 import {
   closeSeatQuestion, compactThread, raiseSeatQuestion, releasePins,
   type ConservationReport,
@@ -20,12 +21,15 @@ import {
 } from "./prompt";
 import { loadSiblingSignals } from "./siblings";
 import { runSourcingLoop, type SourcingLoopInput, type SourcingLoopResult } from "@/lib/copilot/runner";
+import { threadTokenSpend, TASK_TOKEN_BUDGET } from "./budget";
+import type { ModelUsage } from "@/lib/openrouter";
 import type { CapabilityResult } from "@/lib/copilot/registry";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 import { generateReply, type AssistantReply } from "./reply";
 import {
   appendMessage, getThread, loadBacklogSince, loadOutcomes, loadRecentTurns,
   loadState, loadTurnsByIds, recordAssembly, saveState, type TurnCursor,
+  recordOutcome,
 } from "./store";
 import type { AssembledContext, ChatMessage, ClientProfileDigest, ThreadState } from "./types";
 
@@ -256,6 +260,20 @@ export async function runTurn(
   const tailBefore = await loadRecentTurns(db, input.tenant_id, input.thread_id, VERBATIM_TAIL);
   const outcomes = await loadOutcomes(db, input.tenant_id, input.thread_id);
 
+  // X21.7: the ONE thinking budget. The ledger is the thread's own outcome
+  // history — every prior turn's recorded vendor tokens. At or past the
+  // budget the sourcing loop does not run: the desk gets the memory answer
+  // and the exhaustion NAMED, never a silently smaller search. Loops bound
+  // themselves by construction — every rework would have spent from this.
+  const spendBefore = threadTokenSpend(outcomes);
+  const budgetExhausted = spendBefore >= TASK_TOKEN_BUDGET;
+  if (budgetExhausted) {
+    warnings.push(
+      `TASK THINKING BUDGET EXHAUSTED: ${spendBefore.toLocaleString()} of ${TASK_TOKEN_BUDGET.toLocaleString()} vendor-billed tokens spent on this thread (planner + composer seats; capability-internal model calls are outside this meter, so the true figure is higher) — ` +
+      `answering from memory with the exhaustion named, never silently. The desk may extend the budget with the price shown.`,
+    );
+  }
+
   // The tail AS IT WILL BE. This message takes the newest verbatim slot, so the
   // oldest current occupant falls out of the tail and becomes foldable — which
   // is why the tail is modelled with one slot reserved rather than read again
@@ -466,6 +484,7 @@ export async function runTurn(
   // assembly only; skip_sourcing inspects memory without the planner.
   let sourcing: SourcingLoopResult | null = null;
   const sourcingOff =
+    budgetExhausted || // X21.7 — the budget spent, sourcing stays off; the exhaustion is named above
     input.sourcing === false ||
     input.skip_reply === true ||
     !process.env.OPENROUTER_API_KEY ||
@@ -618,6 +637,7 @@ export async function runTurn(
   // Generation runs LAST, on the finished window, and its failure cannot cost
   // the caller the memory work above.
   let reply: AssistantReply | null = null;
+  let replyUsage: ModelUsage | null = null;
   let assistant_message_id: string | null = null;
   const outcomeIds = new Set([...outcomes.map((o) => o.id), ...sourcingOutcomeIds]);
 
@@ -709,6 +729,7 @@ export async function runTurn(
     }
 
     const outcome = await generateReply(context.prompt, { selfAuthored });
+    replyUsage = outcome.usage ?? null;
     warnings.push(...outcome.warnings);
     if (outcome.reply) {
       reply = outcome.reply;
@@ -760,6 +781,35 @@ export async function runTurn(
       }
     } else if (outcome.reason) {
       warnings.push(outcome.reason);
+    }
+  }
+
+  // X21.7: the turn's vendor-billed tokens land on the thread's ledger — a
+  // `turn_usage` outcome, so the budget check at the NEXT turn reads real
+  // spend. Planner + composer seats; capability-internal model calls are
+  // outside this meter (named in lib/chat/budget.ts).
+  const turnUsage = {
+    prompt_tokens: (sourcing?.plannerUsage?.prompt_tokens ?? 0) + (replyUsage?.prompt_tokens ?? 0),
+    completion_tokens: (sourcing?.plannerUsage?.completion_tokens ?? 0) + (replyUsage?.completion_tokens ?? 0),
+    total_tokens: (sourcing?.plannerUsage?.total_tokens ?? 0) + (replyUsage?.total_tokens ?? 0),
+    cache_read_tokens: (sourcing?.plannerUsage?.cache_read_tokens ?? 0) + (replyUsage?.cache_read_tokens ?? 0),
+  };
+  if (turnUsage.total_tokens > 0) {
+    try {
+      await recordOutcome(db, {
+        tenant_id: input.tenant_id,
+        thread_id: input.thread_id,
+        kind: "turn_usage",
+        payload: {
+          billed_tokens: turnUsage,
+          thread_total_before: spendBefore,
+          thread_total_after: spendBefore + turnUsage.total_tokens,
+          budget: TASK_TOKEN_BUDGET,
+          meter: "planner+composer (capability-internal model calls unmetered, named)",
+        },
+      });
+    } catch (e) {
+      warnings.push(`turn_usage ledger write failed (${(e as Error).message}) — the budget ledger understates this turn`);
     }
   }
 

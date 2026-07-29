@@ -112,7 +112,7 @@ export interface LlmTrace {
   model: string;          // the ACTUAL model id returned, never the requested one
   startedAt: Date;
   latencyMs: number;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cache_read_input_tokens?: number; prompt_cache_hit_tokens?: number; cached_tokens?: number };
   tenantId?: string;      // uuid only — this is the COGS-per-desk join key
   error?: string;         // truncated; presence marks the trace LEVEL=ERROR
 }
@@ -155,6 +155,11 @@ export function buildLangfuseBatch(t: LlmTrace): { url: string; headers: Record<
               output: t.usage.completion_tokens ?? null,
               total: t.usage.total_tokens ?? null,
               unit: "TOKENS",
+            },
+            // X21.7: the affordability metric — cache-hit rate per call is an
+            // ops metric (what makes 100k × rework loops fit the 300k budget)
+            usageDetails: {
+              input_cache_read: (t.usage.cache_read_input_tokens ?? 0) + (t.usage.prompt_cache_hit_tokens ?? 0) + (t.usage.cached_tokens ?? 0),
             },
           } : {}),
           metadata: {
