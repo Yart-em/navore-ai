@@ -262,3 +262,46 @@ export const COPILOT_DEGRADED_SEV3_RATE = 0.8;
 /** Windows: 24h trailing against the 7 days before it. */
 export const COPILOT_DEGRADED_WINDOW_HOURS = 24;
 export const COPILOT_DEGRADED_BASELINE_DAYS = 7;
+
+// ──────────────────────────── auth_anomaly (X11.4) ─────────────────────────────
+
+/** Fewer rejections than this in the window is background noise (fat fingers,
+ *  expired browser sessions) — credential probing is a COUNT, not a rate,
+ *  because the denominator (total requests) is not a ledger we keep. */
+export const AUTH_ANOMALY_MIN_HITS = 10;
+/** The window/baseline split: 24h trailing against the 7 days before it. */
+export const AUTH_ANOMALY_WINDOW_HOURS = 24;
+export const AUTH_ANOMALY_BASELINE_DAYS = 7;
+/** Window per-hour rate must clear the baseline's by this factor… */
+export const AUTH_ANOMALY_MIN_RATIO = 3;
+/** …or, with no usable baseline, this absolute per-hour rate — a first
+ *  hammering has a zero baseline by construction. */
+export const AUTH_ANOMALY_NO_BASELINE_PER_HOUR = 2;
+/** Severity 3 when the condition is unambiguous. */
+export const AUTH_ANOMALY_SEVERE_PER_HOUR = 20;
+
+// ──────────────────────────── outreach_anomaly (X11.4) ─────────────────────────
+
+export const OUTREACH_ANOMALY_MIN_SAMPLE = 10;
+export const OUTREACH_ANOMALY_MIN_BASELINE_SAMPLE = 20;
+export const OUTREACH_ANOMALY_MIN_RATIO = 2.5;
+export const OUTREACH_ANOMALY_MIN_ABSOLUTE_DELTA = 0.15;
+export const OUTREACH_ANOMALY_NO_BASELINE_RATE = 0.5;
+export const OUTREACH_ANOMALY_NO_BASELINE_HITS = 5;
+export const OUTREACH_ANOMALY_SEVERE_RATE = 0.8;
+
+// ──────────────────────────── canary_red (X11.4) ───────────────────────────────
+
+/** A canary task whose LATEST run failed while its predecessor passed. A first
+ *  failure is severity 2 — severity 3 when several tasks regress together
+ *  (that is a platform event — a provider reroute or a shared-prompt break —
+ *  not one task's flake). */
+export const CANARY_RED_SEV3_TASKS = 2;
+
+// ──────────────────────────── flow_stall (X11.4) ───────────────────────────────
+
+/** Days without funnel progress before a stall is an incident — short enough
+ *  to act while churn is still reversible, long enough to survive a quiet week. */
+export const FLOW_STALL_DAYS = 5;
+/** Severity 3: twice the stall window with zero progress. */
+export const FLOW_STALL_SEVERE_DAYS = 10;

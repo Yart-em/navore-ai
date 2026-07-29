@@ -13,6 +13,10 @@ import {
   detectIngestSilence,
   detectReleaseLag,
   detectCopilotDegraded,
+  detectAuthAnomaly,
+  detectOutreachAnomaly,
+  detectCanaryRed,
+  detectFlowStall,
   foldIncidents,
   OPS_DETECTORS,
   type OpsDetector,
@@ -26,6 +30,7 @@ import {
   type WorkerDryInput,
   type UnreleasedContributionRow,
   type CopilotDegradedInput,
+  type FlowStallInput,
 } from "@/lib/ops/detect";
 import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS } from "@/lib/ops/thresholds";
 
@@ -771,6 +776,119 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     const reason = `${(e as Error).message} — no rate determined, existing incidents left open`;
     miss("extraction_failure_spike", reason);
     miss("quarantine_spike", reason);
+  }
+
+  // ── auth_anomaly: auth:rejected entries per route (X11.4; the counter is
+  // written by the secret-gated routes themselves — see lib/ops/auth-events) ──
+  try {
+    const { data: rejects, error: rjErr } = await db.from("audit_log")
+      .select("created_at, tool_call")
+      .eq("action", "auth:rejected")
+      .gte("created_at", new Date(now.getTime() - 8 * 86_400_000).toISOString())
+      .limit(5000);
+    if (rjErr) throw new Error(`audit_log auth:rejected: ${rjErr.message}`);
+    const rows = (rejects ?? []).map((r) => ({
+      route: String((r.tool_call as Record<string, unknown>)?.route ?? "unknown"),
+      at: r.created_at as string,
+      hint: ((r.tool_call as Record<string, unknown>)?.hint as string | null) ?? null,
+    }));
+    events.push(...detectAuthAnomaly(rows, now));
+    determined.add("auth_anomaly");
+    if (rows.length === 0) {
+      caveat("auth_anomaly",
+        "zero auth:rejected rows in 8 d — honest quiet IF the rejection counter is wired; it currently lands on the newest " +
+        "worker routes only (chat-turn, ais-history, ais-filter-probe). The other ~40 secret-gated routes do not record yet — named, not assumed covered");
+    }
+  } catch (e) {
+    miss("auth_anomaly", `${(e as Error).message} — not determined, existing incidents left open`);
+  }
+
+  // ── outreach_anomaly: guardrail block-rate spike per desk ─────────────────
+  try {
+    const windowStart = new Date(now.getTime() - SPIKE_WINDOW_HOURS * HOUR_MS);
+    const baselineStart = new Date(windowStart.getTime() - SPIKE_BASELINE_HOURS * HOUR_MS);
+    const { data: oRows, error: oErr } = await db.from("outreach_log")
+      .select("tenant_id, status, created_at")
+      .gte("created_at", iso(baselineStart))
+      .limit(5000);
+    if (oErr) throw new Error(`outreach_log: ${oErr.message}`);
+    const oWindows = new Map<string, RateWindow>();
+    const oBlank = (tenantId: string): RateWindow => ({
+      tenantId, windowHits: 0, windowTotal: 0, baselineHits: 0, baselineTotal: 0,
+      windowHours: SPIKE_WINDOW_HOURS, baselineHours: SPIKE_BASELINE_HOURS,
+    });
+    for (const r of oRows ?? []) {
+      if (!["proposed", "approved", "sent", "blocked"].includes(r.status as string)) continue;
+      const w = oWindows.get(r.tenant_id as string) ?? oBlank(r.tenant_id as string);
+      const blocked = r.status === "blocked";
+      if (new Date(r.created_at as string).getTime() >= windowStart.getTime()) {
+        w.windowTotal++;
+        if (blocked) w.windowHits++;
+      } else {
+        w.baselineTotal++;
+        if (blocked) w.baselineHits++;
+      }
+      oWindows.set(r.tenant_id as string, w);
+    }
+    events.push(...detectOutreachAnomaly([...oWindows.values()], now));
+    determined.add("outreach_anomaly");
+  } catch (e) {
+    miss("outreach_anomaly", `${(e as Error).message} — not determined, existing incidents left open`);
+  }
+
+  // ── canary_red: an eval task failing after passing (D1, escalated) ───────
+  try {
+    const { data: evalRows, error: evErr } = await db.from("eval_runs")
+      .select("task, passed, ran_at, model_id")
+      .order("ran_at", { ascending: false })
+      .limit(300);
+    if (evErr) throw new Error(`eval_runs: ${evErr.message}`);
+    events.push(...detectCanaryRed((evalRows ?? []) as { task: string; passed: boolean | null; ran_at: string; model_id: string | null }[], now));
+    determined.add("canary_red");
+  } catch (e) {
+    miss("canary_red", `${(e as Error).message} — not determined, existing incidents left open`);
+  }
+
+  // ── flow_stall: no funnel progress in N days (lean derivation — the flows
+  // tab owns the full one; same tables, same timestamps, P&C excluded) ──────
+  try {
+    const { data: tenants, error: tErr } = await db.from("tenants").select("id, created_at").limit(200);
+    if (tErr) throw new Error(`tenants: ${tErr.message}`);
+    const earliest = async (table: string, col: string, tenantId: string, extra?: (q: never) => unknown) => {
+      let q = db.from(table as never).select(col).eq("tenant_id", tenantId).order(col, { ascending: true }).limit(1) as never;
+      if (extra) q = extra(q) as never;
+      const res = await (q as unknown as Promise<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>);
+      if (res.error) throw new Error(`${table}: ${res.error.message}`);
+      const v = res.data?.[0]?.[col];
+      return typeof v === "string" ? v : null;
+    };
+    const stallInputs: FlowStallInput[] = [];
+    for (const t of tenants ?? []) {
+      const id = t.id as string;
+      const stamps = await Promise.all([
+        earliest("channel_accounts", "connected_at", id),
+        earliest("messages", "received_at", id),
+        earliest("evidence", "observed_at", id),
+        earliest("matching_runs", "created_at", id),
+        earliest("estimates", "created_at", id),
+        // outreach has no approval timestamp — the ledger's outreach:approve entry is the date (flows route's own rule)
+        db.from("audit_log").select("created_at").eq("tenant_id", id).eq("action", "outreach:approve").order("created_at", { ascending: true }).limit(1)
+          .then((r) => { if (r.error) throw new Error(`audit_log outreach:approve: ${r.error.message}`); return (r.data?.[0]?.created_at as string) ?? null; }),
+        earliest("fixtures", "heard_at", id, (q: never) => (q as { eq: (c: string, v: unknown) => unknown }).eq("private", false) as never),
+      ]);
+      const reached = [t.created_at as string, ...stamps.filter((s): s is string => s != null)];
+      stallInputs.push({
+        tenantId: id,
+        stagesReached: reached.length - 1, // stage 1 (signup) is the floor, not progress
+        totalStages: 8,
+        lastProgressAt: stamps.filter((s): s is string => s != null).sort().pop() ?? null,
+        tenantCreatedAt: t.created_at as string,
+      });
+    }
+    events.push(...detectFlowStall(stallInputs, now));
+    determined.add("flow_stall");
+  } catch (e) {
+    miss("flow_stall", `${(e as Error).message} — not determined, existing incidents left open`);
   }
 
   return { events, determined, undetermined, caveats, queueDepths };

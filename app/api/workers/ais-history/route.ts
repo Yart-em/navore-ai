@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
+import { recordAuthRejection } from "@/lib/ops/auth-events";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { runHistoryBackfill, HISTORY_WINDOW_TIERS, type HistoryBackfillStats, type HistoryWindowTier } from "@/lib/ais/history";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
@@ -24,6 +25,7 @@ export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
   if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
+    await recordAuthRejection(supabaseAdmin(), "/api/workers/ais-history", "bad x-ingest-secret");
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   let body: { imo?: unknown; tier?: unknown };

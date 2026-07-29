@@ -20,6 +20,7 @@ import {
 } from "./prompt";
 import { loadSiblingSignals } from "./siblings";
 import { runSourcingLoop, type SourcingLoopInput, type SourcingLoopResult } from "@/lib/copilot/runner";
+import type { CapabilityResult } from "@/lib/copilot/registry";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 import { generateReply, type AssistantReply } from "./reply";
 import {
@@ -497,6 +498,27 @@ export async function runTurn(
       });
       if (sourcing.degraded) warnings.push(`copilot sourcing degraded — memory-only answer (${sourcing.degraded.reason})`);
       for (const w of sourcing.warnings) warnings.push(`sourcing: ${w}`);
+      // X21.3(b): auto-linking — every capability result carrying an entity
+      // id fills the thread's EMPTY linked_refs slots, so deal-linkage builds
+      // itself. Existing links are never overwritten; a failed write is a
+      // warning, never a lost turn.
+      try {
+        const detected = detectLinkedRefs(sourcing.results);
+        const cur = (thread.linked_refs ?? {}) as Record<string, unknown>;
+        const fill: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(detected)) {
+          if (v != null && (cur[k] == null)) fill[k] = v;
+        }
+        if (Object.keys(fill).length > 0) {
+          const { error: linkErr } = await db.from("chat_threads")
+            .update({ linked_refs: { ...cur, ...fill } })
+            .eq("id", input.thread_id)
+            .eq("tenant_id", input.tenant_id);
+          if (linkErr) warnings.push(`auto-link write failed (${linkErr.message}) — linked_refs unchanged`);
+        }
+      } catch (e) {
+        warnings.push(`auto-link failed (${(e as Error).message}) — the turn is unaffected`);
+      }
     } catch (e) {
       warnings.push(`sourcing loop failed and was skipped (the memory path is intact): ${(e as Error).message}`);
       sourcing = null;
@@ -754,4 +776,37 @@ export async function persistClarifyingReply(
     warnings.push(`clarifying reply NOT shown: persist failed (${(e as Error).message}) — an unpersisted question would diverge the transcripts (X20.1d); the plan asks again next turn`);
     return null;
   }
+}
+
+/**
+ * X21.3(b): entity ids carried by capability results → linked_refs slots.
+ * Reads the payload shapes the capabilities actually return (vessels[].imo,
+ * imo, negotiation/cargo/fixture/estimate ids) — first hit per slot wins.
+ */
+export function detectLinkedRefs(results: { capability: string; result?: CapabilityResult | null }[]): Record<string, number | string | null> {
+  const out: Record<string, number | string | null> = { vessel_imo: null, negotiation_id: null, cargo_order_id: null, fixture_id: null, estimate_id: null };
+  const ENTITY_PARENTS: Record<string, string> = {
+    estimate: "estimate_id", fixture: "fixture_id", negotiation: "negotiation_id", cargo_order: "cargo_order_id",
+  };
+  const scan = (x: unknown, parentKey?: string): void => {
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { for (const v of x) scan(v, parentKey); return; }
+    const o = x as Record<string, unknown>;
+    if (out.vessel_imo == null && typeof o.imo === "number" && o.imo > 0) out.vessel_imo = o.imo;
+    // {estimate: {id: "…"}} — the parent's name says which slot the id fills
+    if (parentKey && ENTITY_PARENTS[parentKey] && out[ENTITY_PARENTS[parentKey]] == null && typeof o.id === "string" && o.id.length >= 8) {
+      out[ENTITY_PARENTS[parentKey]] = o.id;
+    }
+    for (const [slot, keys] of [["negotiation_id", ["negotiation_id", "nego_id"]], ["cargo_order_id", ["cargo_order_id"]], ["fixture_id", ["fixture_id"]], ["estimate_id", ["estimate_id"]]] as const) {
+      if (out[slot] == null) {
+        for (const k of keys) {
+          const v = o[k];
+          if (typeof v === "string" && v.length >= 8) { out[slot] = v; break; }
+        }
+      }
+    }
+    for (const [k, v] of Object.entries(o)) scan(v, k);
+  };
+  for (const r of results) scan(r.result?.payload);
+  return out;
 }

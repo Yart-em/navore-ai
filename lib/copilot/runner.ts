@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { recordOutcome } from "@/lib/chat/store";
 import type { StageOutcome } from "@/lib/chat/types";
-import { getCapability, catalogText, type CapabilityContext, type CapabilityResult } from "@/lib/copilot/registry";
+import { getCapability, catalogText, shadowScore, type CapabilityContext, type CapabilityResult } from "@/lib/copilot/registry";
 import { PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } from "@/lib/copilot/plans";
 import { planRetrieval, PlannerError, type RetrievalPlanT } from "@/lib/copilot/planner";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
@@ -392,7 +392,12 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
           tenant_id: input.tenantId,
           thread_id: input.threadId,
           kind,
-          payload: { capability: p.capability, args_hash: hash, args: p.args, why: p.why, result, model: planModelId },
+          payload: {
+            capability: p.capability, args_hash: hash, args: p.args, why: p.why, result, model: planModelId,
+            // X21.2 Phase 1: the shadow score, LOGGED ONLY — the allocator is
+            // watching, not deciding (cure ladders and doctrines unchanged)
+            shadow: shadowScore(cap.voi),
+          },
         });
         outcomeId = outcome.id;
       }
@@ -417,6 +422,8 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     evidence_refs: r.result?.evidence_refs ?? [],
     outcome_id: r.outcomeId ?? null,
     sourced: r.status === "reused" ? "reused" : r.status === "ok" ? "sourced" : "absent",
+    // X21.2 Phase 1: the shadow score per call, logged for the future allocator
+    shadow: shadowScore(getCapability(r.capability)?.voi),
   }));
   const allGaps = fields.flatMap((f) => f.gaps.map((g) => `${f.capability}: ${g}`));
   let contextPackOutcomeId: string | null = null;

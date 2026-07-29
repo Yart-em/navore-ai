@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
+import { recordAuthRejection } from "@/lib/ops/auth-events";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { runTurn } from "@/lib/chat/turn";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
   if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
+    await recordAuthRejection(supabaseAdmin(), "/api/workers/chat-turn", "bad x-ingest-secret");
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 

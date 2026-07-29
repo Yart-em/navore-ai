@@ -186,3 +186,62 @@ test("incident folding survives none of its realistic defects", async () => {
   ];
   await assertAllCaught(defects, opsSuite);
 });
+
+test("auth_anomaly survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/thresholds.ts",
+      find: "export const AUTH_ANOMALY_NO_BASELINE_PER_HOUR = 2;",
+      replace: "export const AUTH_ANOMALY_NO_BASELINE_PER_HOUR = 200;",
+      label: "the no-baseline floor rises to 200/h — a first hammering at 2.5/h with a zero baseline never fires, and the token concern goes back to invisible",
+      expect: "SABOTAGE auth_anomaly: hammer a secret-gated route" },
+    { file: "lib/ops/detect.ts",
+      find: "if (inWindow.length < AUTH_ANOMALY_MIN_HITS) continue;",
+      replace: "if (inWindow.length < 500) continue;",
+      label: "the minimum-hits floor rises to 500 — probing below that rate never reaches an operator",
+      expect: "SABOTAGE auth_anomaly: hammer a secret-gated route" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("outreach_anomaly survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/detect.ts",
+      find: "export function detectOutreachAnomaly(windows: RateWindow[], now: Date): OpsEvent[] {\n  const out: OpsEvent[] = [];\n  for (const w of windows) {\n    const v = spikeVerdict(w, OUTREACH_ANOMALY_PARAMS);\n    if (!v.fire) continue;",
+      replace: "export function detectOutreachAnomaly(windows: RateWindow[], now: Date): OpsEvent[] {\n  const out: OpsEvent[] = [];\n  for (const w of windows) {\n    const v = spikeVerdict(w, OUTREACH_ANOMALY_PARAMS);\n    if (v.fire) continue;",
+      label: "the fire check inverts — a desk pushing against the guardrails goes quiet and every quiet desk alarms",
+      expect: "SABOTAGE outreach_anomaly: a desk's block rate spikes" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("canary_red survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/detect.ts",
+      find: "if (latest.passed === false && previous.passed === true) {",
+      replace: "if (latest.passed === false && previous.passed === false) {",
+      label: "the regression requires TWO failures — the first red after green, the exact divergence D1 exists to catch, never fires",
+      expect: "SABOTAGE canary_red: a canary task regresses" },
+    { file: "lib/ops/thresholds.ts",
+      find: "export const CANARY_RED_SEV3_TASKS = 2;",
+      replace: "export const CANARY_RED_SEV3_TASKS = 99;",
+      label: "the platform-event threshold rises to 99 — several tasks regressing together reads as one task's flake and nobody pages",
+      expect: "SABOTAGE canary_red: a canary task regresses" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});
+
+test("flow_stall survives none of its realistic defects", async () => {
+  const defects: Sabotage[] = [
+    { file: "lib/ops/thresholds.ts",
+      find: "export const FLOW_STALL_DAYS = 5;",
+      replace: "export const FLOW_STALL_DAYS = 365;",
+      label: "the stall window widens to a year — churn-risk stalls are only ever reported after the desk is already lost",
+      expect: "SABOTAGE flow_stall: no progress in N days" },
+    { file: "lib/ops/detect.ts",
+      find: "    if (r.stagesReached >= r.totalStages) continue; // complete — the point of the funnel\n    const since = ts(r.lastProgressAt) ?? ts(r.tenantCreatedAt);",
+      replace: "    if (r.stagesReached >= r.totalStages) continue; // complete — the point of the funnel\n    const since = ts(r.lastProgressAt) ?? ts(r.lastProgressAt);",
+      label: "the signup fallback drops — a signed-up-and-vanished tenant has no progress timestamp, and the stall that costs the pilot is never measured",
+      expect: "SABOTAGE flow_stall: no progress in N days" },
+  ];
+  await assertAllCaught(defects, opsSuite);
+});

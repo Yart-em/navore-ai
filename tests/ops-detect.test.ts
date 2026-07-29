@@ -588,3 +588,103 @@ test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded, so an 
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });
+
+/* ═══════════════════════ auth_anomaly ═══════════════════════ */
+
+import {
+  detectAuthAnomaly,
+  detectOutreachAnomaly,
+  detectCanaryRed,
+  detectFlowStall,
+  type FlowStallInput,
+} from "../lib/ops/detect";
+
+const rejection = (route: string, hAgo: number): { route: string; at: string; hint: string | null } =>
+  ({ route, at: agoH(hAgo), hint: "bad x-ingest-secret" });
+
+test("SABOTAGE auth_anomaly: hammer a secret-gated route → SECURITY incident names the route; background rejections → silence", () => {
+  // 60 rejections in 24h = 2.5/h against a zero baseline (a first hammering)
+  const hammered = Array.from({ length: 60 }, (_, i) => rejection("/api/ingest/unipile", i * 0.4));
+  const fired = detectAuthAnomaly(hammered, NOW);
+  assert.equal(fired.length, 1);
+  assert.equal(fired[0].detector, "auth_anomaly");
+  assert.equal(fired[0].kind, "security");
+  assert.equal(fired[0].subject, "/api/ingest/unipile");
+  assert.equal(fired[0].severity, 2);
+  // a real hammer: ≥20/h over the window is unambiguous (500 in 24h)
+  const flood = Array.from({ length: 500 }, (_, i) => rejection("/api/ingest/unipile", i * 0.04));
+  assert.equal(detectAuthAnomaly(flood, NOW)[0].severity, 3);
+  // background: a few fat-finger rejections over days
+  const quiet = [rejection("/api/ingest/unipile", 2), rejection("/api/ingest/unipile", 50), rejection("/api/ingest/unipile", 100)];
+  assert.equal(detectAuthAnomaly(quiet, NOW).length, 0);
+  // zero rows: healthy, nothing fires
+  assert.equal(detectAuthAnomaly([], NOW).length, 0);
+});
+
+/* ═══════════════════════ outreach_anomaly ═══════════════════════ */
+
+test("SABOTAGE outreach_anomaly: a desk's block rate spikes → named per desk; other desks unaffected", () => {
+  const mk = (tenantId: string, windowHits: number, windowTotal: number, baselineHits: number, baselineTotal: number): RateWindow => ({
+    tenantId, windowHits, windowTotal, baselineHits, baselineTotal, windowHours: 24, baselineHours: 24 * 7,
+  });
+  const fired = detectOutreachAnomaly([
+    mk("desk-bad", 12, 20, 2, 40),   // 60% vs 5% — pushing against the guardrails
+    mk("desk-good", 1, 20, 2, 40),   // 5% vs 5% — unchanged
+  ], NOW);
+  assert.equal(fired.length, 1);
+  assert.equal(fired[0].subject, "desk-bad");
+  assert.equal(fired[0].kind, "security");
+  assert.match(fired[0].note, /guardrails HELD/);
+});
+
+/* ═══════════════════════ canary_red ═══════════════════════ */
+
+test("SABOTAGE canary_red: a canary task regresses → alarm pages; pass-after-pass → silence; N regressions together → sev 3", () => {
+  const runs = (task: string, results: [boolean, boolean]) => results.map((passed, i) => ({
+    task, passed, ran_at: new Date(NOW.getTime() - (i + 1) * 3600_000).toISOString(), model_id: "m",
+  })).reverse(); // newest first
+  const fired = detectCanaryRed([
+    ...runs("extraction", [false, true]),  // latest false after true — REGRESSED
+    ...runs("triage", [true, true]),       // stable
+  ], NOW);
+  assert.equal(fired.length, 1);
+  assert.equal(fired[0].detector, "canary_red");
+  assert.equal(fired[0].severity, 2);
+  assert.equal(fired[0].pages, true, "canary_red is in the paging set at sev ≥ 2");
+  assert.match(fired[0].title, /extraction/);
+  // several tasks regressing together is a platform event
+  const wide = detectCanaryRed([
+    ...runs("a", [false, true]), ...runs("b", [false, true]),
+  ], NOW);
+  assert.equal(wide[0].severity, 3);
+  // a task with ONE run has no regression story
+  assert.equal(detectCanaryRed([{ task: "new", passed: false, ran_at: NOW.toISOString(), model_id: "m" }], NOW).length, 0);
+});
+
+/* ═══════════════════════ flow_stall ═══════════════════════ */
+
+const stallRow = (over: Partial<FlowStallInput> = {}): FlowStallInput => ({
+  tenantId: "t1",
+  stagesReached: 2,
+  totalStages: 8,
+  lastProgressAt: new Date(NOW.getTime() - 9 * 86_400_000).toISOString(),
+  tenantCreatedAt: new Date(NOW.getTime() - 20 * 86_400_000).toISOString(),
+  ...over,
+});
+
+test("SABOTAGE flow_stall: no progress in N days → alarm; progressing tenant → silence; complete funnel → silence; signed-up-and-vanished measured from creation", () => {
+  const fired = detectFlowStall([stallRow()], NOW);
+  assert.equal(fired.length, 1);
+  assert.match(fired[0].title, /stalled at stage 3 of 8/);
+  assert.equal(fired[0].severity, 2);
+  // severe: 10+ days
+  assert.equal(detectFlowStall([stallRow({ lastProgressAt: new Date(NOW.getTime() - 12 * 86_400_000).toISOString() })], NOW)[0].severity, 3);
+  // progressing yesterday
+  assert.equal(detectFlowStall([stallRow({ lastProgressAt: new Date(NOW.getTime() - 86_400_000).toISOString() })], NOW).length, 0);
+  // complete funnel never alarms
+  assert.equal(detectFlowStall([stallRow({ stagesReached: 8 })], NOW).length, 0);
+  // nothing past signup: measured from creation
+  const vanished = detectFlowStall([stallRow({ stagesReached: 0, lastProgressAt: null })], NOW);
+  assert.equal(vanished.length, 1);
+  assert.match(vanished[0].note, /no activation stage has EVER completed/);
+});

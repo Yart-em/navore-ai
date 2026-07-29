@@ -53,6 +53,28 @@ export interface Capability {
   handler: (args: Record<string, unknown>, ctx: CapabilityContext) => Promise<CapabilityResult>;
   /** a reused outcome older than this is re-run, not trusted (X12.8.3) */
   freshnessHours: number;
+  /** X21.2 Phase 1 — value-of-information metadata: the future allocator's
+   *  inputs. cost is an order-of-magnitude hint, produces the fields this
+   *  fills, impact the heuristic decision weight. SHADOW LOGGING ONLY in
+   *  Phase 1 — nothing allocates yet; cure ladders and doctrines unchanged. */
+  voi?: CapabilityVoi;
+}
+
+export interface CapabilityVoi {
+  cost: "free" | "cheap" | "priced";
+  produces: string[];
+  impact: "high" | "medium" | "low";
+}
+
+const IMPACT_RANK = { high: 3, medium: 2, low: 1 } as const;
+const COST_RANK = { free: 1, cheap: 2, priced: 3 } as const;
+
+/** The Phase-1 shadow score: impact-per-cost as a plain number, logged on
+ *  every call (the runner attaches it to the stage outcome). Heuristic, not
+ *  calibrated — Phase 4 tunes these from the flywheel. */
+export function shadowScore(voi: CapabilityVoi | undefined): { cost: string; impact: string; score: number } | null {
+  if (!voi) return null;
+  return { cost: voi.cost, impact: voi.impact, score: Math.round((IMPACT_RANK[voi.impact] / COST_RANK[voi.cost]) * 100) / 100 };
 }
 
 export class CapabilityError extends Error {}
@@ -1372,10 +1394,55 @@ const sieve_recheck: Capability = {
   },
 };
 
+const outcome_search: Capability = {
+  name: "outcome_search",
+  class: "read",
+  freshnessHours: 1,
+  description:
+    "find PRIOR WORK on this tenant — stage outcomes (plans, packs, engine runs, candidate sets, sieve verdicts) " +
+    "by entity: vessel imo, port/route text, kind, date range (X21.3: a related ask in a NEW thread has a path " +
+    "back to the source work — retrieve its outcomes, refresh only what TTLs say is stale, continue).",
+  input: z.object({
+    imo: z.number().int().positive().nullish(),
+    query: z.string().nullish(),
+    kind: z.string().nullish(),
+    since: z.string().nullish(),
+    limit: z.number().int().min(1).max(50).default(20),
+  }),
+  handler: async (args, ctx) => {
+    const a = outcome_search.input.parse(args) as { imo?: number | null; query?: string | null; kind?: string | null; since?: string | null; limit: number };
+    if (!a.imo && !a.query && !a.kind) throw new CapabilityError("outcome_search needs an imo, a query, or a kind — an unscoped scan is not a search");
+    let q = ctx.db.from("stage_outcomes")
+      .select("id, kind, thread_id, created_at, payload")
+      .order("created_at", { ascending: false })
+      .limit(a.limit * 3);
+    if (a.kind) q = q.eq("kind", a.kind);
+    if (a.since) q = q.gte("created_at", a.since);
+    if (a.imo) q = q.ilike("payload::text", `%${a.imo}%`);
+    if (a.query) q = q.ilike("payload::text", `%${a.query.replace(/%/g, "")}%`);
+    const { data, error } = await q;
+    qErr("stage_outcomes", error);
+    const rows = (data ?? []).slice(0, a.limit);
+    const gaps: string[] = [];
+    if (a.imo) gaps.push("imo matching is text-level over the payload — a 7-digit number appearing in an unrelated field can match; kind/since narrow it, and every hit carries its thread for verification");
+    return {
+      summary: rows.length
+        ? `${rows.length} prior outcome(s)${a.imo ? ` for IMO ${a.imo}` : ""}${a.kind ? ` of kind ${a.kind}` : ""}: ` +
+          rows.slice(0, 5).map((r) => `${r.kind} ${r.id.slice(0, 8)} (${String(r.created_at).slice(0, 10)})`).join("; ")
+        : "no prior outcomes match — this entity has no recorded work on the tenant",
+      payload: {
+        outcomes: rows.map((r) => ({ id: r.id, kind: r.kind, thread_id: r.thread_id, created_at: r.created_at, payload: r.payload })),
+      } as unknown as Record<string, unknown>,
+      evidence_refs: rows.map((r) => r.id as string),
+      gaps,
+    };
+  },
+};
+
 export const READ_CAPABILITIES_PART2: Capability[] = [
   market_read, timing_verdict, fixture_search, nego_reads, voyage_status, insurance_read,
   thread_search, inbox_read, client_profile, updates_read, mailbox_xref, regulatory_reachability, port_situation,
-  vessel_ownership, sieve_recheck,
+  vessel_ownership, sieve_recheck, outcome_search,
 ];
 
 /* ─────────────────────────── ENGINE class ─────────────────────────── */
@@ -1889,12 +1956,47 @@ const draft_cp_clause: Capability = {
 
 /* ─────────────────────────── the registry itself ─────────────────────────── */
 
+/** X21.2 Phase 1: the metadata map — every capability's cost class, the
+ *  fields it fills, and the heuristic decision weight. Attached at assembly
+ *  so the capability definitions stay about behavior, and this list is the
+ *  one place the allocator's priors live (Phase 4 calibrates from outcomes). */
+const VOI: Record<string, CapabilityVoi> = {
+  tonnage_search: { cost: "free", produces: ["open_vessels", "open_port", "open_date", "ring", "mailbox_known", "operator"], impact: "high" },
+  outcome_search: { cost: "free", produces: ["prior_outcomes", "prior_work"], impact: "high" },
+  cargo_search: { cost: "free", produces: ["stems", "commodity", "load_port", "disch_port", "laycan"], impact: "high" },
+  port_call_history: { cost: "free", produces: ["port_calls", "last_call_at", "trade_history"], impact: "medium" },
+  vessel_lookup: { cost: "free", produces: ["registry", "sanctions_status", "position_checks"], impact: "medium" },
+  market_read: { cost: "free", produces: ["cell_coverage", "fixtures", "rates"], impact: "medium" },
+  timing_verdict: { cost: "free", produces: ["verdict", "momentum"], impact: "high" },
+  fixture_search: { cost: "free", produces: ["fixtures"], impact: "medium" },
+  nego_reads: { cost: "free", produces: ["levels", "negotiation_state"], impact: "medium" },
+  voyage_status: { cost: "free", produces: ["voyage", "progress", "position_checks"], impact: "medium" },
+  insurance_read: { cost: "free", produces: ["war_risk", "ap", "insurance_cost"], impact: "medium" },
+  thread_search: { cost: "free", produces: ["threads"], impact: "low" },
+  inbox_read: { cost: "free", produces: ["messages"], impact: "medium" },
+  client_profile: { cost: "free", produces: ["profile", "lanes", "vocabulary"], impact: "low" },
+  updates_read: { cost: "free", produces: ["updates"], impact: "low" },
+  mailbox_xref: { cost: "free", produces: ["sightings", "best_contact", "mailbox_known"], impact: "high" },
+  regulatory_reachability: { cost: "free", produces: ["bans", "reachability"], impact: "high" },
+  port_situation: { cost: "free", produces: ["risk_notes", "situation"], impact: "high" },
+  vessel_ownership: { cost: "cheap", produces: ["operator", "commercial_manager", "beneficial_owner", "flag", "class_society", "pi_club"], impact: "high" },
+  sieve_recheck: { cost: "cheap", produces: ["nominations", "cannot_tell", "cure_queue"], impact: "high" },
+  run_estimate: { cost: "free", produces: ["estimate", "tce", "breakeven"], impact: "high" },
+  run_matching: { cost: "free", produces: ["candidates", "be_freight", "part_fit"], impact: "high" },
+  run_cargo_matching: { cost: "free", produces: ["stems", "tce"], impact: "high" },
+  run_laytime: { cost: "free", produces: ["laytime", "demurrage", "despatch"], impact: "medium" },
+  route_distance: { cost: "free", produces: ["distance_nm", "via"], impact: "medium" },
+  signals_impact: { cost: "free", produces: ["impact", "decomposition"], impact: "medium" },
+  propose_outreach: { cost: "free", produces: ["proposal", "wave", "guardrail_verdict"], impact: "high" },
+  draft_cp_clause: { cost: "free", produces: ["clause"], impact: "low" },
+};
+
 export const CAPABILITY_REGISTRY: Capability[] = [
   ...READ_CAPABILITIES_PART1,
   ...READ_CAPABILITIES_PART2,
   run_estimate, run_matching, run_cargo_matching, run_laytime, route_distance, signals_impact,
   propose_outreach, draft_cp_clause,
-];
+].map((c) => ({ ...c, voi: VOI[c.name] }));
 
 const byName = new Map(CAPABILITY_REGISTRY.map((c) => [c.name, c]));
 

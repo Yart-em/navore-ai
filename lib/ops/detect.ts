@@ -115,10 +115,10 @@ export const OPS_DETECTORS = [
   "quarantine_spike",           // implemented — injection-screen rate jump (SECURITY)
   "ingest_silence",             // implemented — connected account, 0 messages in N h
   "release_lag",                // implemented — unreleased rows past embargo + grace
-  "auth_anomaly",               // NOT YET — needs a 401/403 counter per token/route
-  "outreach_anomaly",           // NOT YET — needs cooldown/sanctions block counters per desk
-  "canary_red",                 // NOT YET — needs live-canary eval_runs vs recorded baseline
-  "flow_stall",                 // NOT YET — needs the X11.3 activation-stage derivation
+  "auth_anomaly",               // implemented — auth:rejected spike per route (SECURITY)
+  "outreach_anomaly",           // implemented — guardrail block-rate spike per desk (SECURITY)
+  "canary_red",                 // implemented — eval task regressed vs its previous run (D1)
+  "flow_stall",                 // implemented — no funnel progress in N days
   "copilot_degraded",           // implemented — chat-turn memory-only fallback rate spike (X12.6)
 ] as const;
 
@@ -957,3 +957,271 @@ export function detectCopilotDegraded(rows: CopilotTurnRow_[], now: Date): OpsEv
 type CopilotTurnRow_ = CopilotDegradedInput;
 const HOUR_MS_ = 3600_000;
 const DAY_MS_ = 86_400_000;
+
+// ═══════════════════════════ auth_anomaly (SECURITY) ════════════════════
+
+import {
+  AUTH_ANOMALY_MIN_HITS,
+  AUTH_ANOMALY_WINDOW_HOURS,
+  AUTH_ANOMALY_BASELINE_DAYS,
+  AUTH_ANOMALY_MIN_RATIO,
+  AUTH_ANOMALY_NO_BASELINE_PER_HOUR,
+  AUTH_ANOMALY_SEVERE_PER_HOUR,
+  OUTREACH_ANOMALY_MIN_SAMPLE,
+  OUTREACH_ANOMALY_MIN_BASELINE_SAMPLE,
+  OUTREACH_ANOMALY_MIN_RATIO,
+  OUTREACH_ANOMALY_MIN_ABSOLUTE_DELTA,
+  OUTREACH_ANOMALY_NO_BASELINE_RATE,
+  OUTREACH_ANOMALY_NO_BASELINE_HITS,
+  OUTREACH_ANOMALY_SEVERE_RATE,
+  CANARY_RED_SEV3_TASKS,
+  FLOW_STALL_DAYS,
+  FLOW_STALL_SEVERE_DAYS,
+} from "./thresholds";
+
+export interface AuthRejectionRow {
+  /** the route that rejected (worker path, ingest path) — the probe's target */
+  route: string;
+  at: string;
+  /** what was wrong (bad secret, missing header) — never the secret itself */
+  hint: string | null;
+}
+
+/**
+ * Credential probing made observable (X11.4: the INGEST_QUERY_TOKEN concern,
+ * made a detector). Count-based, not rate-based: the denominator (total
+ * requests per route) is not a ledger we keep, so the spike arithmetic is
+ * window-vs-baseline per-hour COUNTS. Zero rows is healthy — nothing fires,
+ * and the caller says why rather than inferring safety from silence.
+ */
+export function detectAuthAnomaly(rows: AuthRejectionRow[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  const nowMs = now.getTime();
+  const windowMs = AUTH_ANOMALY_WINDOW_HOURS * HOUR_MS;
+  const baselineMs = AUTH_ANOMALY_BASELINE_DAYS * 86_400_000;
+
+  const byRoute = new Map<string, AuthRejectionRow[]>();
+  for (const r of rows) {
+    const t = ts(r.at);
+    if (t === null) continue;
+    const arr = byRoute.get(r.route) ?? [];
+    arr.push(r);
+    byRoute.set(r.route, arr);
+  }
+
+  for (const [route, rs] of byRoute) {
+    const inWindow = rs.filter((r) => nowMs - Date.parse(r.at) <= windowMs);
+    const inBaseline = rs.filter((r) => {
+      const age = nowMs - Date.parse(r.at);
+      return age > windowMs && age <= windowMs + baselineMs;
+    });
+    if (inWindow.length < AUTH_ANOMALY_MIN_HITS) continue;
+
+    const windowPerHour = inWindow.length / AUTH_ANOMALY_WINDOW_HOURS;
+    const baselinePerHour = inBaseline.length / (AUTH_ANOMALY_BASELINE_DAYS * 24);
+    const usableBaseline = inBaseline.length >= AUTH_ANOMALY_MIN_HITS;
+    const fired = usableBaseline
+      ? windowPerHour >= baselinePerHour * AUTH_ANOMALY_MIN_RATIO
+      : windowPerHour >= AUTH_ANOMALY_NO_BASELINE_PER_HOUR;
+    if (!fired) continue;
+
+    const severity: 1 | 2 | 3 = windowPerHour >= AUTH_ANOMALY_SEVERE_PER_HOUR ? 3 : 2;
+    out.push(opsEvent({
+      detector: "auth_anomaly",
+      subject: route,
+      kind: "security",
+      severity,
+      title: `SECURITY: ${inWindow.length} auth rejections on ${route} in ${AUTH_ANOMALY_WINDOW_HOURS}h`,
+      note:
+        `Security event, not noise. ${inWindow.length} rejections in ${AUTH_ANOMALY_WINDOW_HOURS}h (${Math.round(windowPerHour * 10) / 10}/h)` +
+        (usableBaseline
+          ? ` against ${Math.round(baselinePerHour * 100) / 100}/h over ${AUTH_ANOMALY_BASELINE_DAYS}d — ${Math.round((windowPerHour / Math.max(baselinePerHour, 0.01)) * 10) / 10}× the baseline.`
+          : ` with no usable baseline — fired on the absolute floor (≥${AUTH_ANOMALY_NO_BASELINE_PER_HOUR}/h). A first hammering has a zero baseline by construction.`) +
+        ` Most likely credential probing against a secret-gated route; the gate HELD (every rejection was a rejection), but the attempt is now visible instead of buried in function logs.` +
+        (rs.some((r) => r.hint) ? ` Hints recorded: ${[...new Set(rs.map((r) => r.hint).filter(Boolean))].slice(0, 3).join("; ")}.` : ""),
+      observedAt: now.toISOString(),
+      facts: {
+        route,
+        rejections_24h: inWindow.length,
+        window_per_hour: Math.round(windowPerHour * 100) / 100,
+        baseline_per_hour: Math.round(baselinePerHour * 100) / 100,
+        baseline_rejections: inBaseline.length,
+      },
+      sourceRefs: { route, source: "audit_log auth:rejected" },
+    }));
+  }
+  return out;
+}
+
+// ═══════════════════════ outreach_anomaly (per desk) ════════════════════
+
+const OUTREACH_ANOMALY_PARAMS: SpikeParams = {
+  minSample: OUTREACH_ANOMALY_MIN_SAMPLE,
+  minBaselineSample: OUTREACH_ANOMALY_MIN_BASELINE_SAMPLE,
+  minRatio: OUTREACH_ANOMALY_MIN_RATIO,
+  minAbsoluteDelta: OUTREACH_ANOMALY_MIN_ABSOLUTE_DELTA,
+  noBaselineRate: OUTREACH_ANOMALY_NO_BASELINE_RATE,
+  noBaselineHits: OUTREACH_ANOMALY_NO_BASELINE_HITS,
+};
+
+/**
+ * A desk (or a compromised account on one) pushing against the guardrails:
+ * the share of outreach proposals the F5 guardrails BLOCK (sanctions,
+ * cooldown, duplicate, active-negotiation) spiking per desk. The blocks are
+ * the system working — the spike is the desk's behavior changing.
+ */
+export function detectOutreachAnomaly(windows: RateWindow[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  for (const w of windows) {
+    const v = spikeVerdict(w, OUTREACH_ANOMALY_PARAMS);
+    if (!v.fire) continue;
+
+    const solid = w.windowTotal >= OUTREACH_ANOMALY_MIN_SAMPLE * 2;
+    const severity: 1 | 2 | 3 = !solid ? 1 : v.rate >= OUTREACH_ANOMALY_SEVERE_RATE ? 3 : 2;
+    out.push(opsEvent({
+      detector: "outreach_anomaly",
+      subject: w.tenantId,
+      kind: "security",
+      severity,
+      title: `SECURITY: outreach blocks spiking for desk ${w.tenantId}: ${w.windowHits}/${w.windowTotal} (${Math.round(v.rate * 100)}%)`,
+      note:
+        `Security event, not noise. ${v.basis}, over the last ${w.windowHours}h against a ${w.baselineHours}h baseline. ` +
+        `The guardrails HELD — every one of these was blocked before a send — but a desk's block rate stepping up means someone is pushing against sanctions, cooldown or duplicate rules: ` +
+        `an untrained broker, a bad import, or a compromised account probing what it can get out. ` +
+        (solid ? "" : `Sample is thin (${w.windowTotal}), so this lands at severity 1 — real, not yet a page. `) +
+        `The block reasons are on the outreach_log rows; read those before calling the desk.`,
+      observedAt: now.toISOString(),
+      facts: {
+        tenant_id: w.tenantId,
+        blocked: w.windowHits,
+        proposals: w.windowTotal,
+        rate: v.rate,
+        baseline_rate: v.baselineRate,
+        ratio: v.ratio,
+      },
+      sourceRefs: { tenant_id: w.tenantId, source: "outreach_log blocked" },
+    }));
+  }
+  return out;
+}
+
+// ═══════════════════════════ canary_red (SECURITY) ══════════════════════
+
+export interface EvalRunRow {
+  task: string;
+  passed: boolean | null;
+  ran_at: string;
+  model_id: string | null;
+}
+
+/**
+ * Silent model drift escalated to the cockpit (SOW D1): a canary task whose
+ * LATEST eval run FAILED while its predecessor PASSED. One regressing task is
+ * severity 2; several regressing together is severity 3 — that shape is a
+ * platform event (a provider reroute, a shared-prompt break), not one task's
+ * flake. Pages (X11.4's paging set).
+ */
+export function detectCanaryRed(rows: EvalRunRow[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  // latest two runs per task, newest first
+  const byTask = new Map<string, EvalRunRow[]>();
+  for (const r of [...rows].sort((a, b) => b.ran_at.localeCompare(a.ran_at))) {
+    const arr = byTask.get(r.task) ?? [];
+    if (arr.length < 2) arr.push(r);
+    byTask.set(r.task, arr);
+  }
+
+  const regressing: { task: string; latest: EvalRunRow; previous: EvalRunRow }[] = [];
+  for (const [task, rs] of byTask) {
+    if (rs.length < 2) continue; // a task with one run has no regression story yet
+    const [latest, previous] = rs;
+    if (latest.passed === false && previous.passed === true) {
+      regressing.push({ task, latest, previous });
+    }
+  }
+  if (regressing.length === 0) return out;
+
+  const severity: 1 | 2 | 3 = regressing.length >= CANARY_RED_SEV3_TASKS ? 3 : 2;
+  const tasks = regressing.map((r) => r.task).sort();
+  out.push(opsEvent({
+    detector: "canary_red",
+    subject: tasks.join(","),
+    kind: "security",
+    severity,
+    title: `CANARY RED: ${tasks.length} eval task(s) regressed — ${tasks.join(", ")}`,
+    note:
+      `The live canary caught a divergence: ${tasks.map((t) => `"${t}" failed at ${regressing.find((r) => r.task === t)!.latest.ran_at.slice(0, 16)} after passing the run before`).join("; ")}. ` +
+      `That is silent model drift or an upstream reroute until proven otherwise (SOW D1) — the models did not change their weights, so the routing did, or the prompts did, or the world did. ` +
+      (regressing.length >= CANARY_RED_SEV3_TASKS
+        ? `${regressing.length} tasks regressed TOGETHER — treat as a platform event (provider reroute or shared-prompt break), not per-task flakes. `
+        : "") +
+      `Check the run's model_id (${[...new Set(regressing.map((r) => r.latest.model_id).filter(Boolean))].join(", ") || "unrecorded"}) against the recorded baseline before touching a golden file — a canary re-golded to hide a regression is the one outcome worse than no canary.`,
+    observedAt: now.toISOString(),
+    facts: {
+      tasks: tasks.join(", "),
+      regressed_count: regressing.length,
+      latest_ran_at: regressing[0].latest.ran_at,
+    },
+    sourceRefs: { table: "eval_runs", tasks },
+  }));
+  return out;
+}
+
+// ════════════════════════════ flow_stall ══════════════════════════════
+
+export interface FlowStallInput {
+  tenantId: string;
+  /** stages reached so far, of STAGE_ORDER's eight (X11.3.3) */
+  stagesReached: number;
+  totalStages: number;
+  /** newest progress timestamp across stages, or null when nothing past signup */
+  lastProgressAt: string | null;
+  tenantCreatedAt: string;
+}
+
+/**
+ * A tenant whose funnel stopped progressing — the churn-risk detector (X11.4).
+ * Fires when the funnel is INCOMPLETE and no stage has advanced in
+ * FLOW_STALL_DAYS, measured from the last progress (or signup when nothing
+ * moved at all). A completed funnel never alarms; a tenant who never started
+ * alarms from their creation date, because "signed up and vanished" is the
+ * stall that costs the pilot.
+ */
+export function detectFlowStall(rows: FlowStallInput[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  const nowMs = now.getTime();
+
+  for (const r of rows) {
+    if (r.stagesReached >= r.totalStages) continue; // complete — the point of the funnel
+    const since = ts(r.lastProgressAt) ?? ts(r.tenantCreatedAt);
+    if (since === null) continue; // nothing defensible to measure from
+    const daysStuck = (nowMs - since) / 86_400_000;
+    if (daysStuck < FLOW_STALL_DAYS) continue;
+
+    const severity: 1 | 2 | 3 = daysStuck >= FLOW_STALL_SEVERE_DAYS ? 3 : 2;
+    const progressed = r.lastProgressAt != null;
+    out.push(opsEvent({
+      detector: "flow_stall",
+      subject: r.tenantId,
+      kind: "operational",
+      severity,
+      title: `Tenant ${r.tenantId} stalled at stage ${r.stagesReached + 1} of ${r.totalStages} for ${Math.floor(daysStuck)} d`,
+      note:
+        (progressed
+          ? `${r.stagesReached} of ${r.totalStages} activation stages reached, none advanced since ${r.lastProgressAt!.slice(0, 10)} — ${Math.floor(daysStuck)} days without progress.`
+          : `Signed up ${r.tenantCreatedAt.slice(0, 10)} and no activation stage has EVER completed — ${Math.floor(daysStuck)} days. The first-run experience is failing this desk.`) +
+        ` This is the churn-risk window while it is still reversible: a call now beats a win-back campaign later. ` +
+        `The flows tab shows which stage they are stuck on and its evidence.`,
+      observedAt: now.toISOString(),
+      facts: {
+        tenant_id: r.tenantId,
+        stages_reached: r.stagesReached,
+        total_stages: r.totalStages,
+        days_stuck: Math.floor(daysStuck),
+        last_progress_at: r.lastProgressAt,
+      },
+      sourceRefs: { tenant_id: r.tenantId, source: "flows derivation" },
+    }));
+  }
+  return out;
+}
