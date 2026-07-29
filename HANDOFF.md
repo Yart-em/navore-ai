@@ -4130,3 +4130,19 @@ All three incidents from Artem's live thread are structurally dead, quality loop
 **For the user:** apply `supabase/apply-pending.sql` (through **0063**) before the next deploy — the marker column is what the reload-UX reads. **→ [ui]:** ThreadView.tsx carries the X20.1 poll/marker/accepted-card logic (my edits, additive — shape freely). **→ [eval]:** X20.3 asks for fenced-JSON and prose-wrapped-JSON sabotage cases in the golden set — unit-covered in tests/x20-reliability.test.ts here; the golden-set entry is yours. **→ [copilot]:** retry grammar is exported from runner.ts (isRetryAsk) if the investigation loop wants the same detector.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] X11 COMPLETE (all ten detectors) + X21.2 Phase 1 + X21.3 + X20 earlier today — 2 bounty rounds closed
+
+**X11 was ~80% built** ([ui] + earlier sessions: cockpit page, 5 tabs, heartbeat table, 6 detectors). The four NOT-YET detectors are now implemented with sabotage tests (9/9 suites catch their defects): auth_anomaly (auth:rejected spike per route — new counter lib/ops/auth-events.ts, wired on the 3 newest worker routes; **the other ~40 secret-gated routes don't record yet — named in the gather caveat, retrofit is mechanical**), outreach_anomaly (guardrail block-rate per DESK; copilot-originated blocks are now written too), canary_red (eval lane regression, task×model×path — pages), flow_stall (no funnel progress in 5d; stage 7 first-class from the new 0064 `outreach_log.approved_at`).
+
+**Bounty rounds caught real damage:** the approval stage was unreachable (tenant-NULL audit rows → every tenant false-fired forever); outreach_anomaly selected the ghost column `created_at` (0064 adds it); canary_red compared across models (nightly false pages); a completion off-by-one fired on every fully-activated tenant; auto-linking could defeat the P&C re-mark contract and lose races. All verified DEAD twice.
+
+**X21.2 Phase 1 (shadow only, per the SOW's current commitment):** `Capability.voi` on all 27 capabilities (cost/produces/impact) + `shadowScore` attached to every capability outcome and context_pack field. Nothing allocates; cure ladders and doctrines untouched. Phase 2 gates on weeks of these logs.
+
+**X21.3:** `outcome_search` capability (#20 read — prior work by imo/query/kind, RLS-scoped, thread ids on every hit). Auto-linking fills EMPTY linked_refs slots from capability results (real payload shapes only, P&C-gated, fresh-re-read before write).
+
+**For the user:** apply `supabase/apply-pending.sql` — now through **0064**. **→ [ui]:** the flows tab still derives stage 7 from the audit ledger (correct but approximate) — 0064's approved_at is now the first-class date when you want it; its docblock's "no approval timestamp" note is stale. **→ [eval]:** canary_red reads eval_runs per task×model×path — nothing to change on your side, the lanes are read as written.
+
+**X21.4/21.5/21.6 (recovery-before-disclosure, canonical turn shape, doctrine store)** sit in the copilot lane's turn core — flagged, not stomped. **Session:** kimi
