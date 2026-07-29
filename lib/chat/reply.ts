@@ -47,6 +47,13 @@ export const REPLY_VERSION = "chat-reply-v1.0";
  */
 export const REPLY_TIMEOUT_MS = 280_000;
 
+/** The model client's own budget, nested below the wrapper: chatJson aborts
+ *  at 270s, the wrapper at 280s, the platform at 300s — innermost fires
+ *  first, the desk gets the specific reason. The RETRY spends what's left:
+ *  `REPLY_CALL_TIMEOUT_MS - elapsed`, so the pair never doubles past the
+ *  wrapper. */
+export const REPLY_CALL_TIMEOUT_MS = 270_000;
+
 /**
  * X15: the composer runs GLM 5.2 by default (verified live against OpenRouter
  * 2026-07-28 — the slug serves structured outputs). The SOW's Claude-Sonnet
@@ -742,7 +749,7 @@ export async function generateReply(
   const { trusted, untrusted } = splitTrusted(contextPrompt);
 
   try {
-    const call = (rawJsonOnly: boolean) => withTimeout(
+    const call = (rawJsonOnly: boolean) =>
       chatJson<unknown>({
         model: COPILOT_MODEL,
         // INSTRUCTIONS ONLY in the system role. The assembled window contains
@@ -764,23 +771,24 @@ export async function generateReply(
         // structured_outputs — the fenced-JSON incident class is structural
         // there, not bad luck)
         provider: COMPOSER_PROVIDER,
-        // This route has 300s, unlike the 30-60s workers the default is sized
-        // for. A desk waiting on an answer would rather wait than be cut off.
-        timeoutMs: 270_000,
-      }),
-      REPLY_TIMEOUT_MS,
-    );
+        // the call budget is what the turn has LEFT — two fresh 270 s budgets
+        // would double generation past the platform ceiling and recreate the
+        // zombie-marker 504 class this hardening kills (X20.3 bounty)
+        timeoutMs: Math.max(15_000, REPLY_CALL_TIMEOUT_MS - (Date.now() - startedAt)),
+      });
     // X20.3: extraction is already fence/prose-tolerant (openrouter.ts); when
     // even that fails, ONE corrective retry with the raw-JSON instruction
-    // before the turn is allowed to degrade.
+    // before the turn is allowed to degrade — ONE wrapper across both calls.
     let raw;
     try {
-      raw = await call(false);
+      raw = await withTimeout(call(false), REPLY_TIMEOUT_MS);
     } catch (e) {
-      const msg = (e as Error).message;
-      if (e instanceof SyntaxError || /Unexpected token|no parseable JSON|JSON/.test(msg)) {
-        warnings.push(`composer's first answer was unparseable even fence-tolerantly (${msg.slice(0, 80)}) — one corrective raw-JSON retry (X20.3)`);
-        raw = await call(true);
+      // SyntaxError is the ONLY retry trigger: extractJson rethrows the
+      // original parse error, so anything else — a pinned 404, a 401, a
+      // platform failure — is deterministic and a retry just doubles the bill
+      if (e instanceof SyntaxError) {
+        warnings.push(`composer's first answer was unparseable even fence-tolerantly (${e.message.slice(0, 80)}) — one corrective raw-JSON retry (X20.3)`);
+        raw = await withTimeout(call(true), Math.max(15_000, REPLY_TIMEOUT_MS - (Date.now() - startedAt)));
       } else {
         throw e;
       }

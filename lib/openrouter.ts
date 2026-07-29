@@ -246,8 +246,11 @@ export function extractJson(content: string): unknown {
   if (fenced) {
     try { return JSON.parse(fenced[1]); } catch { /* next rung */ }
   }
-  // prose-wrapped JSON: the outermost balanced object, string-aware
+  // prose-wrapped JSON: balanced objects, string-aware, tried LAST-FIRST —
+  // a model's preamble can carry junk brace pairs (a schema example, "{}"),
+  // and the payload is what trails it (bounty: first-parseable won)
   let start = -1, depth = 0, inStr = false, esc = false;
+  const candidates: string[] = [];
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (inStr) {
@@ -259,11 +262,16 @@ export function extractJson(content: string): unknown {
     if (c === '"') { inStr = true; continue; }
     if (c === "{") { if (depth === 0) start = i; depth++; }
     else if (c === "}") {
-      depth--;
-      if (depth === 0 && start >= 0) {
-        try { return JSON.parse(s.slice(start, i + 1)); } catch { start = -1; }
+      // a stray closer at depth 0 is PROSE ("smile :) } then …"), not
+      // structure — ignoring it keeps the real object extractable
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) candidates.push(s.slice(start, i + 1));
       }
     }
+  }
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    try { return JSON.parse(candidates[i]); } catch { /* try the previous one */ }
   }
   // the ORIGINAL parse error, not a new shape: consumers (and tests) pin its
   // message — tolerance must not become a new failure mode of its own

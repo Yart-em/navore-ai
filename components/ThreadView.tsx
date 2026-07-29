@@ -233,6 +233,9 @@ export function ThreadView({
    *  progress" is a property of the THREAD, never of a tab. A reload reads
    *  it here and keeps watching until the reply lands. */
   const [marker, setMarker] = useState<{ status?: string; started_at?: string; finished_at?: string } | null>(null);
+  /** the history pull, reachable from send() — a 202 "accepted" starts
+   *  watching immediately, not only on the next mount (X20.1/5a) */
+  const pullRef = useRef<(() => Promise<void>) | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   /** Alive only while THIS mount is on screen — see the guard in send(). */
   const mounted = useRef(true);
@@ -268,8 +271,16 @@ export function ThreadView({
         setMarker(m);
         // X20.1b: poll-until-arrival — while the worker's marker says running,
         // re-read the thread every ~4 s; the reply appears when it lands,
-        // no resend, no orphaned "assembling" ghost
-        if (m?.status === "running") timer = setTimeout(pull, 4000);
+        // no resend, no orphaned "assembling" ghost. A stale marker (>300 s)
+        // STOPS the poll — the honesty line renders, the fetching ends.
+        if (m?.status === "running" && m.started_at && Date.now() - Date.parse(m.started_at) <= 300_000) {
+          timer = setTimeout(pull, 4000);
+        } else if (m != null) {
+          // the worker resolved: the accepted cards are superseded by the
+          // persisted rows now in history (5b — the 202's promise fulfilled,
+          // not duplicated)
+          onTurns(threadId, (t) => t.filter((x) => (x.result as { status?: string } | undefined)?.status !== "accepted"));
+        }
       } catch (e) {
         if (!live) return;
         setHistory([]);
@@ -277,7 +288,8 @@ export function ThreadView({
       }
     };
     void pull();
-    return () => { live = false; if (timer) clearTimeout(timer); };
+    pullRef.current = pull;
+    return () => { live = false; pullRef.current = null; if (timer) clearTimeout(timer); };
   }, [threadId]);
 
   async function send() {
@@ -301,6 +313,9 @@ export function ThreadView({
       // Always record the result against the thread it belongs to, even if the
       // user has moved on — the page owns it, so it survives this unmount.
       onTurns(sentFor, (t) => t.map((x) => (x.id === localId ? { ...x, result } : x)));
+      // X20.1/5a: an accepted (202) turn starts watching HERE, now — the
+      // reply lands into this mount, not only into the next reload
+      if ((result as { status?: string }).status === "accepted") void pullRef.current?.();
     } catch (e) {
       const msg = e instanceof ApiError ? `${e.status} — ${e.message}` : String(e);
       onTurns(sentFor, (t) => t.map((x) => (x.id === localId ? { ...x, error: msg } : x)));

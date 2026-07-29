@@ -39,6 +39,8 @@ export interface ThreadRow {
   linked_refs: Record<string, unknown>;
   created_at: string;
   archived_at: string | null;
+  /** X20.1: the pending-turn marker (0063) — {status: running|done|failed, started_at, finished_at?} */
+  turn_marker?: { status?: string; started_at?: string; finished_at?: string } | null;
 }
 
 export async function createThread(

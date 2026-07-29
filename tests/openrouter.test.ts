@@ -408,6 +408,26 @@ test("every model default really supports what we ask of it (live)", async (t) =
     );
   }
 
+  // THE PINS THEMSELVES (X20.3/X15): a pin is only as good as its members —
+  // if every pinned provider drops the model, the "some endpoint serves it"
+  // check above stays green while every pinned call 404s. Assert at least
+  // one member of each pin serves the pinned model with structured outputs.
+  const { COMPOSER_PROVIDER_ORDER, EXTRACTION_PROVIDER_ORDER } = await import("../lib/openrouter");
+  const epsForComposer = await endpointsOf(COPILOT_MODEL);
+  assert.ok(
+    epsForComposer.some((e) =>
+      COMPOSER_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase() === p.toLowerCase()) &&
+      (e.supported_parameters ?? []).includes("structured_outputs")),
+    `COMPOSER_PROVIDER pin (${COMPOSER_PROVIDER_ORDER}) serves no structured-outputs endpoint for ${COPILOT_MODEL} — the pin is wrong, not the model`,
+  );
+  const epsForBulk = await endpointsOf(MODELS.extractionBulk);
+  assert.ok(
+    epsForBulk.some((e) =>
+      EXTRACTION_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase() === p.toLowerCase()) &&
+      (e.supported_parameters ?? []).includes("structured_outputs")),
+    `EXTRACTION_PROVIDER pin (${EXTRACTION_PROVIDER_ORDER}) serves no structured-outputs endpoint for ${MODELS.extractionBulk}`,
+  );
+
   // The SoF readers additionally have to SEE. A text-only model here fails at
   // runtime on the first scanned statement of facts, which is the worst place
   // to find out — laytime money is computed off what they read.
@@ -460,7 +480,7 @@ test("the call timeout is not larger than the route that has to survive it", () 
   // for the 30-60s worker routes. Read what the CHAT route actually sends, not
   // the default it does not use.
   const reply = readFileSync(join(ROOT, "lib/chat/reply.ts"), "utf8");
-  const timeoutMs = Number(/timeoutMs: ([\d_]+)/.exec(reply)?.[1].replace(/_/g, ""));
+  const timeoutMs = Number(/REPLY_CALL_TIMEOUT_MS = ([\d_]+)/.exec(reply)?.[1].replace(/_/g, ""));
   const wrapperMs = Number(/REPLY_TIMEOUT_MS = ([\d_]+)/.exec(reply)?.[1].replace(/_/g, ""));
   const maxDurationS = Number(/export const maxDuration = (\d+)/.exec(turn)?.[1]);
 
