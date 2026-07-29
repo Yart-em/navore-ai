@@ -80,7 +80,10 @@ const RETRIEVAL_PLAN_JSON_SCHEMA = {
   },
 };
 
-export class PlannerError extends Error {}
+export class PlannerError extends Error {
+  /** tokens the failed call burned — the task ledger counts them anyway (X21.7) */
+  usage?: import("@/lib/openrouter").ModelUsage | null;
+}
 
 export interface PlanInput {
   /** the desk's ask, verbatim */
@@ -139,7 +142,9 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
     return { plan, modelId: raw.modelId, usage: raw.usage ?? null };
   } catch (e) {
     if (e instanceof PlannerError) throw e;
-    throw new PlannerError((e as Error).message);
+    const wrapped = new PlannerError((e as Error).message);
+    wrapped.usage = (e as Error & { usage?: import("@/lib/openrouter").ModelUsage | null }).usage ?? null;
+    throw wrapped;
   }
 }
 

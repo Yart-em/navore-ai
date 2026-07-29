@@ -198,8 +198,11 @@ export class ShipFinderProvider implements AisProvider {
   async historyTrack(mmsi: number, from: Date, to: Date): Promise<{ fixes: { lat: number; lon: number; speedKn: number | null; courseDeg: number | null; observedAt: string }[]; clampedDays: number | null }> {
     const MAX_DAYS = 30; // the vendor's documented default scope — earlier requires support
     const spanDays = (to.getTime() - from.getTime()) / 86_400_000;
-    const clampedDays = spanDays > MAX_DAYS ? Math.floor(spanDays - MAX_DAYS) : null;
-    const effFrom = clampedDays ? new Date(to.getTime() - MAX_DAYS * 86_400_000) : from;
+    const over = spanDays > MAX_DAYS;
+    // gate on the SPAN, not a floored count: a 30.5-day window must clamp too
+    // (Math.floor(0.5) = 0 is falsy and used to let it through to status 28)
+    const clampedDays = over ? Math.round((spanDays - MAX_DAYS) * 10) / 10 : null;
+    const effFrom = over ? new Date(to.getTime() - MAX_DAYS * 86_400_000) : from;
     const payload = await sfGetEnvelope<Record<string, unknown>[]>("/v1/History/VesselHistoryTrack", {
       mmsi: String(mmsi),
       start_time: String(Math.floor(effFrom.getTime() / 1000)),

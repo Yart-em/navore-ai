@@ -750,6 +750,7 @@ export async function generateReply(
   // the system role must not move trusted content out with it.
   const { trusted, untrusted } = splitTrusted(contextPrompt);
 
+  let failedUsage: ModelUsage | null = null;
   try {
     const call = (rawJsonOnly: boolean) =>
       chatJson<unknown>({
@@ -782,7 +783,6 @@ export async function generateReply(
     // even that fails, ONE corrective retry with the raw-JSON instruction
     // before the turn is allowed to degrade — ONE wrapper across both calls.
     let raw;
-    let failedUsage: ModelUsage | null = null;
     try {
       raw = await withTimeout(call(false), REPLY_TIMEOUT_MS);
     } catch (e) {
@@ -913,11 +913,22 @@ export async function generateReply(
         : null,
     };
   } catch (e) {
+    // every burned call counts, even on the degrade path (X21.7 — the
+    // ledger's whole point is that failures cost too)
+    const finalUsage = (e as Error & { usage?: ModelUsage | null }).usage ?? null;
+    const sum = (a: ModelUsage | null, b: ModelUsage | null): ModelUsage | null =>
+      !a && !b ? null : {
+        prompt_tokens: (a?.prompt_tokens ?? 0) + (b?.prompt_tokens ?? 0),
+        completion_tokens: (a?.completion_tokens ?? 0) + (b?.completion_tokens ?? 0),
+        total_tokens: (a?.total_tokens ?? 0) + (b?.total_tokens ?? 0),
+        cache_read_tokens: (a?.cache_read_tokens ?? 0) + (b?.cache_read_tokens ?? 0),
+      };
     return {
       reply: null,
       reason: `assistant reply unavailable (${(e as Error).message}) — the assembled context ` +
         `and memory state below are unaffected`,
       warnings,
+      usage: sum(failedUsage, finalUsage),
     };
   }
 }

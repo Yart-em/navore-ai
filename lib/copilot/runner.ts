@@ -252,6 +252,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       planModelId = planned.modelId;
       plannerUsage = planned.usage ?? null;
     } catch (e) {
+      plannerUsage = (e as PlannerError).usage ?? null; // burned tokens count even on the degrade path
       const reason = e instanceof PlannerError ? e.message : `planner call failed: ${(e as Error).message}`;
       const planOutcome = await recordOutcome(input.db, {
         tenant_id: input.tenantId,
@@ -270,6 +271,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         clarify: null,
         degraded: { reason: `planner unavailable — answering from memory only (${reason})` },
         replanned: false,
+        plannerUsage, // the failed call's burned tokens still count
         warnings: [`planner degraded: ${reason}`],
       };
     }
@@ -314,6 +316,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       clarify: plan.clarify,
       degraded: null,
       replanned: false,
+      plannerUsage, // X21.7: a clarifying plan's tokens are billed too
       warnings,
     };
   }
@@ -528,7 +531,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         return {
           planOutcomeId: revisionOutcome.id, plan, planModelId, results, contextPackOutcomeId, retrieved,
           outcomeIds: [...outcomeIds, revisionOutcome.id],
-          clarify: revision.plan.clarify, degraded: null, replanned, warnings,
+          clarify: revision.plan.clarify, degraded: null, replanned, plannerUsage, warnings,
         };
       }
     } catch (e) {
