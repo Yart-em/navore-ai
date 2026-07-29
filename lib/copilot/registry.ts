@@ -77,6 +77,7 @@ const PRIVATE_REFUSAL: CapabilityResult = {
 import { matchRange, rangeMemberPorts, resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
+import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
 import { resolveRegion } from "@/lib/market-cells";
 
@@ -220,18 +221,21 @@ const tonnage_search: Capability = {
         destinationByImo: (imo) => {
           // AIS destination text as broadcast (0056) — free text, resolved to
           // a code when the registry matcher knows it, passed through raw
-          // otherwise (never a guess; "FOR ORDERS" is not a port)
+          // otherwise (never a guess; an open marker is not a port — it is
+          // the X14.2b signal, read by openMarkerByImo below)
           const t = latestFix.get(imo)?.destination_text;
-          if (!t || !t.trim() || /for orders/i.test(t)) return null;
+          if (!t || !t.trim() || matchOpenMarker(t)) return null;
           return matchPortCode(t) ?? t.trim().toUpperCase();
         },
+        openMarkerByImo: (imo) => matchOpenMarker(latestFix.get(imo)?.destination_text),
       },
     );
     for (const o of inferred) {
-      if (rangePorts && !rangePorts.includes(String(o.open_port).toUpperCase())) continue;
+      if (rangePorts && !(o.open_port && rangePorts.includes(String(o.open_port).toUpperCase()))) continue;
       out.push({
         source: "ais_inferred", imo: o.imo, open_port: o.open_port, open_date: o.open_date,
         opening_state: o.state, opens_in_hours: o.opens_in_hours ?? null, idle_hours: o.idle_hours, basis: o.basis,
+        ...(o.open_marker ? { open_signal: o.open_marker } : {}),
       });
     }
 
@@ -273,7 +277,7 @@ const tonnage_search: Capability = {
       const ringInput = {
         currentPort: isBallast ? null : port,
         currentBasin: isBallast ? null : resolveRegion(port),
-        state: (v.opening_state as "discharging" | "open" | "departed_ballast" | undefined) ?? "unknown" as const,
+        state: (v.opening_state as "discharging" | "open" | "departed_ballast" | "open_signal" | undefined) ?? "unknown" as const,
         destination: isBallast ? port : null,
         ballastNm: null,
         lastRiskCallAt: imo != null ? lastRiskCallByImo.get(imo) ?? null : null,
@@ -1044,6 +1048,8 @@ const updates_read: Capability = {
 
 import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
+import { runSieve, judgedHashesFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
+import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
 
@@ -1243,10 +1249,74 @@ const vessel_ownership: Capability = {
   },
 };
 
+const sieve_recheck: Capability = {
+  name: "sieve_recheck",
+  class: "read",
+  freshnessHours: 12,
+  description:
+    "the X18.2a sieve — RECALL RECOVERY over rows the deterministic filters dropped: the typed criteria are the rubric, " +
+    "dropped rows are judged by the easy-tier model in ~40-row batches (fits | fails | cannot_tell — missing data is not a NO). " +
+    "THE SIEVE NOMINATES, NEVER PROMOTES: a fits verdict is an enrichment nomination (vessel_pro confirms or kills), not a " +
+    "shortlist slot. cannot_tell rows carry missing_fields with per-field cure plans; free cures (ownership) run automatically. " +
+    "The answer always carries the report line: deterministic N fit · sieve recovered +M · cannot_tell K.",
+  input: z.object({
+    vessel_class: z.string().nullish(),
+    dwt_min: z.number().positive().nullish(),
+    dwt_max: z.number().positive().nullish(),
+    load_area: z.string().nullish(),
+    laycan_from: z.string().nullish(),
+    laycan_to: z.string().nullish(),
+    cargo_fit: z.string().nullish(),
+  }),
+  handler: async (args, ctx) => {
+    const criteria = sieve_recheck.input.parse(args) as SieveCriteria;
+    // the typed deterministic universe: own positions ∪ the released market
+    // plane (same two ledgers tonnage_search reads — the AIS ladder is
+    // inference already and not re-sieved, stated)
+    const rows: SieveRow[] = [];
+    const { data: own, error: ownErr } = await ctx.db.from("open_tonnage_current")
+      .select("imo, vessel_name, vessel_class, dwt")
+      .limit(200);
+    qErr("open_tonnage_current", ownErr);
+    for (const r of own ?? []) {
+      rows.push({ source: "own", imo: r.imo as number | null, vessel_name: r.vessel_name as string | null, vessel_class: r.vessel_class as string | null, dwt: r.dwt as number | null, open_port: null, open_date: null });
+    }
+    const { data: mkt, error: mktErr } = await ctx.db.from("market_tonnage")
+      .select("imo, vessel_name, vessel_class, dwt, open_port, open_date, last_cargo")
+      .eq("is_released", true)
+      .limit(500);
+    qErr("market_tonnage", mktErr);
+    for (const r of mkt ?? []) {
+      rows.push({ source: "market", imo: r.imo as number | null, vessel_name: r.vessel_name as string | null, vessel_class: r.vessel_class as string | null, dwt: r.dwt as number | null, open_port: r.open_port as string | null, open_date: r.open_date as string | null, last_cargo: r.last_cargo as string | null });
+    }
+
+    const cHash = criteriaHash(criteria);
+    const judged = await judgedHashesFor(ctx.db, cHash);
+    const store = await sieveStoreLive();
+    const stats = await runSieve(store, criteria, rows, {
+      chat: (o) => chatJson({ ...o, provider: EXTRACTION_PROVIDER }),
+      model: MODELS.extractionBulk,
+      judgedHashes: judged,
+      now: ctx.now,
+      freeCure: async (imos) => (await syncOwnershipLive(imos)).stored,
+    });
+
+    const gaps = [...stats.errors];
+    if (stats.rows_dropped_deterministic === 0) gaps.push("nothing was dropped deterministically — the sieve had no input (a clean screening, not a broken one)");
+    gaps.push("the AIS-inferred ladder is not re-sieved — its rows are inference already; the sieve covers the typed ledgers (own ∪ released market)");
+    return {
+      summary: stats.report_line + (stats.nominations.length ? ` — nominations: ${stats.nominations.slice(0, 5).map((n) => n.vessel_name ?? `IMO ${n.imo}`).join(", ")}` : ""),
+      payload: stats as unknown as Record<string, unknown>,
+      evidence_refs: [],
+      gaps,
+    };
+  },
+};
+
 export const READ_CAPABILITIES_PART2: Capability[] = [
   market_read, timing_verdict, fixture_search, nego_reads, voyage_status, insurance_read,
   thread_search, inbox_read, client_profile, updates_read, mailbox_xref, regulatory_reachability, port_situation,
-  vessel_ownership,
+  vessel_ownership, sieve_recheck,
 ];
 
 /* ─────────────────────────── ENGINE class ─────────────────────────── */

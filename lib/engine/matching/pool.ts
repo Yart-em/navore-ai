@@ -183,6 +183,9 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     // (ETA computable). "discharging" is the prospective lane — tonnage_search
     // shows it, the funnel never matches a not-yet-open ship as if open.
     if (o.state === "discharging") continue;
+    // X14.2b: an open_signal with no readable port has no position to score —
+    // tonnage_search carries her; the funnel does not rank blind
+    if (o.open_port == null) continue;
     const reg = registry.get(o.imo);
     const candidate: TonnageCandidate = {
       imo: o.imo,

@@ -40,8 +40,8 @@ export interface RingInput {
   /** where she is now (port code if at anchor, else basin text) */
   currentPort: string | null;
   currentBasin: string | null;
-  /** ladder state from X14.3 */
-  state: "discharging" | "open" | "departed_ballast" | "underway" | "unknown";
+  /** ladder state from X14.3, plus X14.2b's self-declared open signal */
+  state: "discharging" | "open" | "departed_ballast" | "underway" | "unknown" | "open_signal";
   /** AIS destination (resolved code or text), when known */
   destination: string | null;
   /** ballast distance to the target load area, nm, when computed */
@@ -105,6 +105,15 @@ export function assignRing(v: RingInput): RingAssignment {
   const basin = (v.currentBasin ?? "").toLowerCase();
   const inBlackSea = basin.includes("black") || basin.includes("marmara") || basin.includes("azov") ||
     (cur != null && BLACK_SEA_MARMARA_PORTS.has(cur));
+  // X14.2b FIRST among the basin tiers: a self-declared open vessel is lifted
+  // out of the cold bucket into willingness-unknown-but-OPEN ranking —
+  // open-now beats corridor-proven-but-employed for immediate stems. A
+  // stronger ring (0/1) has already claimed her above if she earned one; the
+  // basin, when known, rides the reason — the shortlist shows both facts.
+  if (v.state === "open_signal") {
+    const where = inBlackSea ? " in the Black Sea / Marmara basin" : v.currentBasin ? ` in ${v.currentBasin}` : "";
+    return { ring: 2, reason: `self-declared open${where} — broadcasting a "TO ORDER"-class marker (X14.2b); willingness unknown, availability explicit; the shortlist shows both facts separately` };
+  }
   if (inBlackSea && (v.state === "open" || v.state === "departed_ballast" || v.state === "discharging" || v.state === "unknown")) {
     const recency = v.lastRiskCallAt ? `last UA call ${Math.round(daysSince(v.lastRiskCallAt, v.now))} d ago` : "no UA call on record";
     return { ring: 2, reason: `${v.currentBasin ?? v.currentPort}, ${v.state} — 1–3 day ballast; ${recency}` };
