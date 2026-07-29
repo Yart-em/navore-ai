@@ -13,11 +13,16 @@ import { AisNotConfigured } from "./provider";
  * new-platform keys. Never fall back to it.
  *
  * Per-endpoint KEY SCOPE (X22.1 rule 4 — key validity ≠ dataset scope):
- *   /v1/AIS/*           VERIFIED LIVE (SOW X22.3: VesselFlagInfo probe-passed).
- *   /v1/History/*       status 21 "No service usage permission" — paid grant
- *                       PENDING. historyTrack() throws WITHOUT calling: a
- *                       status-21 answer is an incident to surface, never a
- *                       fallback cue and never a silent skip.
+ *   /v1/AIS/*           VERIFIED LIVE (probe 2026-07-29: position/flag/search).
+ *   /v1/History/*       VERIFIED LIVE 2026-07-29 — the SOW's status-21 scope
+ *                       gap was closed at the vendor console (historyTrack
+ *                       returns real fixes). A REVOKED grant maps back to the
+ *                       named grant error (status 21 branch in sfGet) — scope
+ *                       is verified per call, never assumed from key validity.
+ *
+ *   last_time is EPOCH SECONDS (probe: 1785333221), not the doc's prose
+ *   format — positionTime handles both; destcode arrives EMPTY when the
+ *   broadcast is free text ("MD GIU", padded) — trim, never trust width.
  *
  * Documented shapes used below (doc page ids in each method's comment):
  *   VesselPositionSingle  docs.shipfinder.com/428990613e0 — data: mmsi, imo,
@@ -73,6 +78,15 @@ const num = (x: unknown): number | null => {
 const txt = (x: unknown): string | null =>
   typeof x === "string" && x.trim() ? x.trim() : null;
 
+/** last_time arrives as EPOCH SECONDS (probe-verified 2026-07-29: 1785333221),
+ *  with an ISO string tolerated for fixture/doc drift. An epoch before 2000
+ *  is the vendor's zero, not a 1970 fix. */
+function positionTime(x: unknown): string | null {
+  if (typeof x === "string" && x.length >= 16 && isFinite(Date.parse(x))) return new Date(Date.parse(x)).toISOString();
+  const epoch = num(x);
+  return epoch != null && epoch > 946_684_800 ? new Date(epoch * 1000).toISOString() : null;
+}
+
 async function sfGet<T>(path: string, params: Record<string, string>): Promise<T> {
   const key = process.env.SHIPFINDER_API_KEY;
   if (!key) throw new ShipFinderNotConfigured();
@@ -102,7 +116,7 @@ export class ShipFinderProvider implements AisProvider {
         const lat = num(d.lat);
         const lon = num(d.lng);
         if (lat == null || lon == null) { errors.push(`imo ${imo}: no position in response`); continue; }
-        const observedAt = txt(d.last_time);
+        const observedAt = positionTime(d.last_time);
         if (!observedAt) { errors.push(`imo ${imo}: no last_time — freshness is never fabricated`); continue; }
         const speed = num(d.sog);
         fixes.push({
@@ -123,11 +137,17 @@ export class ShipFinderProvider implements AisProvider {
     return { fixes, errors };
   }
 
-  /** docs/428749512e0 — imo → mmsi (match_type 5). Unlimited per the docs. */
+  /** docs/428749512e0 — imo → mmsi (match_type 5). Unlimited per the docs.
+   *  One IMO maps to SEVERAL MMSIs over time (probe-verified: IMO 9558050 →
+   *  three rows, the freshest being the CURRENT broadcast identity — MMSI
+   *  reassignment is a real thing, so the newest last_time wins, never the
+   *  array's first row). */
   async resolveMmsi(imo: number): Promise<number | null> {
     const rows = await sfGet<Record<string, unknown>[]>("/v1/AIS/VesselSearch", { keywords: String(imo), max: "10" });
-    const hit = (rows ?? []).find((r) => num(r.imo) === imo);
-    return hit ? num(hit.mmsi) : null;
+    const matches = (rows ?? []).filter((r) => num(r.imo) === imo && num(r.mmsi) != null);
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => (num(b.last_time) ?? 0) - (num(a.last_time) ?? 0));
+    return num(matches[0].mmsi);
   }
 
   /** docs/429919472e0 — the flag-state registry name (VERIFIED LIVE per SOW X22.3). */
@@ -137,14 +157,30 @@ export class ShipFinderProvider implements AisProvider {
   }
 
   /**
-   * docs/430346103e0 — NOT WIRED. The key's History-dataset grant is pending
-   * (vendor status 21, live-verified per SOW X22.3). X22.1 rule 4: a key
-   * that authenticates on one dataset may be unauthorized on another, so
-   * this throws WITHOUT calling — the grant gap is surfaced, never probed
-   * around. Wire it the day the grant lands, against the doc's own shape
-   * (params incl. the required-but-typo'd `simplift_level`).
+   * docs/430346103e0 — vessel history track. LIVE-VERIFIED 2026-07-29 (the
+   * key's History grant LANDED — an earlier status-21 scope gap, closed at
+   * the vendor console; the probe returns real fixes). Per the doc: params
+   * mmsi, start_time, end_time (Unix seconds), output=1 (JSON), and the
+   * required-but-typo'd `simplift_level`. A revoked grant still maps to the
+   * named grant error via the status-21 branch in sfGet.
    */
-  async historyTrack(): Promise<never> {
-    throw new ShipFinderGrantMissing("History");
+  async historyTrack(mmsi: number, from: Date, to: Date): Promise<{ lat: number; lon: number; speedKn: number | null; courseDeg: number | null; observedAt: string }[]> {
+    const rows = await sfGet<Record<string, unknown>[]>("/v1/History/VesselHistoryTrack", {
+      mmsi: String(mmsi),
+      start_time: String(Math.floor(from.getTime() / 1000)),
+      end_time: String(Math.floor(to.getTime() / 1000)),
+      output: "1",
+      simplift_level: "3", // verbatim required (the spec's own typo)
+    });
+    const out: { lat: number; lon: number; speedKn: number | null; courseDeg: number | null; observedAt: string }[] = [];
+    for (const d of rows ?? []) {
+      const lat = num(d.lat);
+      const lon = num(d.lng);
+      const at = positionTime(d.utc);
+      if (lat == null || lon == null || !at) continue; // an unreadable fix is dropped, never invented
+      out.push({ lat, lon, speedKn: num(d.sog), courseDeg: num(d.cog), observedAt: at });
+    }
+    out.sort((a, b) => a.observedAt.localeCompare(b.observedAt)); // vendor order never assumed
+    return out;
   }
 }

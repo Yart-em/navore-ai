@@ -54,11 +54,19 @@ test("a missing last_time is an error entry, never a fabricated fresh fix", asyn
   assert.match(out.errors[0], /no last_time/);
 });
 
-test("History throws WITHOUT calling — status 21 is a grant gap to surface, never a probe-around", async () => {
-  let called = false;
-  globalThis.fetch = (async () => { called = true; return new Response("{}", { status: 200 }); }) as typeof fetch;
-  await assert.rejects(() => new ShipFinderProvider().historyTrack(), ShipFinderGrantMissing);
-  assert.equal(called, false, "X22.1 rule 4: an ungranted dataset is not called");
+test("historyTrack maps the documented shape (epoch utc), and a revoked grant names itself", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify(sfOk([
+    { data_source: 0, utc: 1784728633, lng: 28.932027, lat: 40.977783, sog: 0.1, cog: 344 },
+    { data_source: 0, utc: 1784728503, lng: 28.932, lat: 40.977722, sog: 0, cog: 14 },
+  ])), { status: 200 })) as typeof fetch;
+  const p = new ShipFinderProvider();
+  const track = await p.historyTrack(255806518, new Date("2026-07-22T00:00:00Z"), new Date("2026-07-29T00:00:00Z"));
+  assert.equal(track.length, 2);
+  assert.equal(track[0].observedAt < track[1].observedAt, true, "sorted ascending — vendor order never assumed");
+  assert.equal(track[1].courseDeg, 344);
+
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: 21, msg: "No service usage permission" }), { status: 200 })) as typeof fetch;
+  await assert.rejects(() => p.historyTrack(1, new Date(0), new Date(1)), ShipFinderGrantMissing);
 });
 
 test("vendor status 21 mid-call maps to the grant error, naming the dataset", async () => {

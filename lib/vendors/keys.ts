@@ -66,7 +66,7 @@ export const KEY_REGISTRY: VendorKey[] = [
     vendor: "Elane ShipFinder — new platform (api.elaneglobal.com)",
     datasets: [
       { name: "AIS (VesselPositionSingle / VesselSearch / VesselFlagInfo)", status: "verified" },
-      { name: "History (VesselHistoryTrack)", status: "pending", note: "vendor status 21 'No service usage permission' — paid grant pending; legacy host api.shipxy.com rejects this key (separate generation)" },
+      { name: "History (VesselHistoryTrack)", status: "verified", note: "grant landed — probe-verified 2026-07-29 (was the SOW's status-21 gap); legacy host api.shipxy.com rejects this key (separate generation)" },
     ],
   },
   {
