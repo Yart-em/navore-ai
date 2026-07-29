@@ -653,16 +653,13 @@ test("channel_accounts is not writable by a tenant JWT, and the fix is in the ap
   }
   assert.match(verify, /\('0029','table','connect_nonces'\)/, "0029's table must be in `expected`");
 
-  assert.match(builder, /channel_accounts still tenant-writable/);
   /*
    * The PROPERTY, not the implementation: whatever the script's default resolves
-   * to must include the migrations its verification block asserts. A stale
-   * default writes a file that VERIFIES migrations it does not CONTAIN, and
-   * HANDOFF tells Artem to paste that file.
-   *
-   * An earlier version of this test matched a hardcoded `0028 0029` in the
-   * default string, and went red when another session replaced the list with a
-   * derivation that covers strictly more. That was the test pinning a spelling.
+   * to must be exactly the era its verification block asserts. The era moved to
+   * 0046+ (2026-07-29): the consolidated file assumed the 0001-era baseline and
+   * rolled the whole paste back where that assumption was wrong — the
+   * "migrates each time" defect. So: the default's minimum is 0046, and the
+   * verification block asserts nothing from the trimmed era.
    */
   const defaultLine = /^MIGRATIONS=\$\{@:-(.*)\}$/m.exec(builder);
   assert.ok(defaultLine, "build-apply-file.sh has no MIGRATIONS default");
@@ -670,11 +667,14 @@ test("channel_accounts is not writable by a tenant JWT, and the fix is in the ap
     cwd: fileURLToPath(new URL("..", import.meta.url)),
     encoding: "utf8",
   });
-  for (const m of ["0028", "0029"]) {
-    assert.match(resolved, new RegExp(`\\b${m}\\b`),
-      `the default migration set resolves to "${resolved.trim()}", which omits ${m} — ` +
-      "the verification block asserts it unconditionally");
-  }
+  const nums = resolved.trim().split(/\s+/).filter(Boolean);
+  assert.ok(nums.length > 0, "the default migration set is empty");
+  assert.ok(nums.every((n) => Number(n) >= 46),
+    `the default set resolves to "${resolved.trim()}" — the applied baseline is 0045, ` +
+    "and pre-0046 migrations re-paste the market_cells-era assumptions that abort the whole transaction");
+  const verifySection = builder.slice(builder.indexOf("============ verification"));
+  assert.ok(!/market_cells/.test(verifySection),
+    "the verification block must not assert the trimmed era (the pre-flight NAMED notice excepted — it warns, never aborts)");
 });
 
 test("connect_nonces is service-role only", () => {
