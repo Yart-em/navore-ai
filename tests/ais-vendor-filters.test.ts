@@ -21,6 +21,12 @@ test("the boundary: dry-cargo specifics keep, tankers/passenger drop, UNKNOWN IS
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "bulk carrier" })), true);
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Oil or Chemical Tanker" })), false);
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Passenger Ship" })), false);
+  // widened from the live probe (2026-07-29): dry-cargo carriers the first
+  // list missed, and the sea-river/coaster population the beachhead trades
+  assert.equal(keepsForDryCargo(dv({ typeSpecific: "Self Discharging Bulk Carrier" })), true);
+  assert.equal(keepsForDryCargo(dv({ typeSpecific: "Ro-Ro or Container Carrier" })), true);
+  assert.equal(keepsForDryCargo(dv({ typeSpecific: "Wood Chips Carrier" })), true);
+  assert.equal(keepsForDryCargo(dv({ typeSpecific: "Inland, Unknown" })), true, "SORMOVSKIY-class sea-river coasters are the beachhead's core");
   assert.equal(keepsForDryCargo(dv({ typeText: "Tanker", typeSpecific: null })), false);
   assert.equal(keepsForDryCargo(dv({ typeText: "Cargo", typeSpecific: null })), true);
   assert.equal(keepsForDryCargo(dv({ typeText: null, typeSpecific: null })), true, "null-type vessels are a real population — never invisible");

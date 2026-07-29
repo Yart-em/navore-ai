@@ -19,10 +19,18 @@ import type { DiscoveredVessel, SweepAnchor } from "./provider";
  */
 
 /** Vendor type_specific vocabulary (docs.datalastic.com vessel-types page,
- *  2026-07-29) that carries dry cargo. Case-insensitive. */
+ *  2026-07-29) that carries dry cargo. Case-insensitive. Widened from the
+ *  LIVE probe (2026-07-29, probe@41,29r50): "Ro-Ro or Container Carrier",
+ *  "Self Discharging Bulk Carrier", "Wood Chips Carrier", "Inland Ro-Ro
+ *  Cargo Ship" are dry-cargo carriers the first list missed; "Inland,
+ *  Unknown" is the sea-river/coaster population (SORMOVSKIY class — the
+ *  beachhead's core segment) and errs toward coverage per the doctrine. */
 export const DRY_CARGO_TYPE_SPECIFIC = new Set([
-  "general cargo", "bulk carrier", "bulker", "cargo", "cargo or containership",
-  "container ship", "container", "ro-ro cargo", "reefer", "cement carrier",
+  "general cargo", "bulk carrier", "bulker", "self discharging bulk carrier",
+  "cargo", "cargo or containership", "container ship", "container",
+  "ro-ro cargo", "ro-ro or container carrier", "wood chips carrier",
+  "inland ro-ro cargo ship", "inland, unknown",
+  "reefer", "cement carrier",
   "ore carrier", "obo carrier", "deck cargo ship", "deck cargo pontoon",
   "vehicles carrier", "livestock carrier", "heavy lift vessel",
   "heavy load carrier", "cabu carrier", "cargo barge",
@@ -60,6 +68,23 @@ export interface VerifiedVendorParam {
  *  the vendor applies this param the way our boundary does. Nothing enters
  *  without runFilterProbe PASS evidence. */
 export const VERIFIED_VENDOR_PARAMS: VerifiedVendorParam[] = [];
+
+/** THE REJECTED LIST — probes that FAILED, with the evidence, so the same
+ *  param is never re-probed (two pulls of a circle is real money) and the
+ *  "not adopted" decision is auditable. */
+export const REJECTED_VENDOR_PARAMS: { param: string; value: string; rejectedAt: string; evidence: string }[] = [
+  {
+    param: "type",
+    value: "Cargo",
+    rejectedAt: "2026-07-29",
+    evidence:
+      "probe@41,29r50 (Istanbul approaches): unfiltered 1523 → boundary-kept 405 vs vendor-kept 355; " +
+      "60 false drops incl. type_specific 'General Cargo' (VOLGA 4007, DEK A, EFES, EYMEN E, ENIF), 'Container Ship' " +
+      "(MSC RHIANNON II), 'Bulk Carrier', and every null-type vessel; 10 false keeps incl. tankers labeled type=Cargo. " +
+      "The vendor's top-level `type` is NOT a rollup of type_specific — unfaithful in both directions on this lane. " +
+      "exclude= would share the same classification layer — not probed (same evidence class).",
+  },
+];
 
 /** The vendor params the sweep may send today (empty = client-side only). */
 export function verifiedSweepParams(): Record<string, string> {
