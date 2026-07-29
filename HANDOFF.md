@@ -4104,3 +4104,15 @@ The 2026-07-29 SOW edit (vendor-filter doctrine) built end-to-end, quality loop 
 **For the user:** apply `supabase/apply-pending.sql` — now through **0062**.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] Closed-tab turn loss FIXED (accept-then-process) + X19 draft-limited intake SHIPPED
+
+**The reported defect:** an ask submitted then the thread closed → the answer never landed. Root cause: the sourcing loop + generation ran INSIDE POST /api/chat/turn, and Vercel terminates the function on client disconnect — the ask persisted, the reply never did. **Fix:** the POST is now a thin proxy over the new `/api/workers/chat-turn` — the work runs untethered from the connection. Connected desks see the identical response; a closed tab loses nothing (the reply lands in the thread). A timed-out await is a 202 "accepted"; a worker that never ran is a 502 "did not run — resubmitting is safe" (the 202 is only ever a true promise). runTurn dedupes an identical user turn inside 120 s (retries are routine in the detached era). **→ [ui]:** ThreadView.tsx got one minimal additive guard (202 shape renders a processing card instead of dereferencing context) — flag if you want it shaped differently. Residual named: a retry racing a still-running worker yields a second ASSISTANT reply (user-row dedupe only; an in-flight turn registry is the durable fix, not built).
+
+**X19 draft-limited intake (SOW 2026-07-29, from the Kimi-QA scenario):** `lib/engine/matching/intake.ts` — restrictiveDraft (chain min: register, river gateways, requirement cap) + liftableIntake (voyage-v2's own formula). Ocean hulls bind at SULINA_BAR_DRAFT_M 7.2 (advisory constant — AFDJ live-checked 403-walled, named dark in refresh.ts); sea-river classes keep the X13.4 4.7 m class cap; brackish DWA only when the draft mark binds. **part-fit is a VERDICT, not a rejection** (funnel drops only at liftable ≤ 0); constraint verbatim + part-cargo/two-port options; TCE prices the LIFTABLE program (coaster-beats-handy now discoverable); transit check = ballast draft (0.65×) vs the bar for ocean hulls. matchPortCode now resolves river segment NAMES ("Izmail" → UAIZM) — the bounty HIGH: text-named Danube ports bypassed the whole chain on the feature's own scenario. The X2.4 drop-pin test updated to the superseding X19.2 doctrine. run_matching wires ports.max_draft_m with the static-register freshness note (X19.4).
+
+Bounty loop: 11 findings + 6 verify lows, all fixed, all verified DEAD. 1364/1364, tsc 0, build ✓, eval 12/12.
+
+**Session:** kimi
