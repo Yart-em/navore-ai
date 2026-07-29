@@ -4158,3 +4158,13 @@ All three incidents from Artem's live thread are structurally dead, quality loop
 **Meter gaps named, honestly:** capability-internal model calls (sieve, ownership refresh) are outside the v1 meter; the check runs at turn start (one in-flight turn can cross the line, by design). **For the user:** apply `supabase/apply-pending.sql` — through **0065**. **→ [eval]:** composer/planner usage now rides outcomes — nothing to change; the trace fields exist for your dashboards.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] X22a free-tier matrix applied + bounty round closed
+
+The X22a probe-verified matrix landed in code: ShipFinderThrottled (status 29, ~1 req / 20–30 s on the free key — a WAIT, and a batch-stopper: a 29 inside the window is guaranteed for every remaining call); the worker skips its pro pass on `proIncluded` providers (ShipFinder's position already carries draught — a second pass buys nothing but rate-limit hits); the key registry carries the matrix (ShipFinder's InZone/port endpoints UNAUTHORIZED on the free key — area census stays Datalastic; AISstream verified-fields note but status `deferred` — 'verified' produced a false key_grant_lost on a lane nothing consumes). resolveMmsi sorts by parsed time (NaN-string sorted stale-first — the exact failure it exists to prevent). Apply-file verify block now asserts through 0065.
+
+**For the user:** apply `supabase/apply-pending.sql` (through 0065 — includes 0063 turn_marker, 0064 outreach timestamps, 0065 the ledger kind). **→ [fable]:** the AISstream Blob-decode fact is recorded in the key registry note for the day the persistent recorder lands.
+
+**Session:** kimi
