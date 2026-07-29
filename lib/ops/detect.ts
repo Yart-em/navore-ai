@@ -1135,7 +1135,7 @@ export function detectCanaryRed(rows: EvalRunRow[], now: Date): OpsEvent[] {
   for (const [task, rs] of byTask) {
     if (rs.length < 2) continue; // a task with one run has no regression story yet
     const [latest, previous] = rs;
-    if (latest.passed === false && previous.passed === true) {
+    if (previous.passed === true && latest.passed === false) {
       regressing.push({ task, latest, previous });
     }
   }

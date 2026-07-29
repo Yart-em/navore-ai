@@ -217,9 +217,9 @@ test("outreach_anomaly survives none of its realistic defects", async () => {
 test("canary_red survives none of its realistic defects", async () => {
   const defects: Sabotage[] = [
     { file: "lib/ops/detect.ts",
-      find: "if (latest.passed === false && previous.passed === true) {",
-      replace: "if (latest.passed === false && previous.passed === false) {",
-      label: "the regression requires TWO failures — the first red after green, the exact divergence D1 exists to catch, never fires",
+      find: "if (previous.passed === true && latest.passed === false) {",
+      replace: "if (previous.passed === true && latest.passed === true) {",
+      label: "the regression condition requires BOTH runs green — a fail-after-pass never fires, and silent drift stays invisible",
       expect: "SABOTAGE canary_red: a canary task regresses" },
     { file: "lib/ops/thresholds.ts",
       find: "export const CANARY_RED_SEV3_TASKS = 2;",

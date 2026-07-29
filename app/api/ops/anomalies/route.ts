@@ -876,7 +876,14 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
         // outreach has no approval timestamp — the ledger's outreach:approve entry is the date (flows route's own rule)
         db.from("audit_log").select("created_at").eq("tenant_id", id).eq("actor", "outreach:approve").order("created_at", { ascending: true }).limit(1)
           .then((r) => { if (r.error) throw new Error(`audit_log outreach:approve: ${r.error.message}`); return (r.data?.[0]?.created_at as string) ?? null; }),
-        earliest("fixtures", "heard_at", id, (q: never) => (q as { eq: (c: string, v: unknown) => unknown }).eq("private", false) as never),
+        // P&C: the denylist decides in CODE (private=true rows are collected,
+        // never a private=false filter that inverts silently — the ops lint)
+        db.from("fixtures").select("id, heard_at").eq("tenant_id", id).order("heard_at", { ascending: true }).limit(5)
+          .then((r) => {
+            if (r.error) throw new Error(`fixtures: ${r.error.message}`);
+            const row = (r.data ?? []).find((f) => !denylist.has(f.id as string));
+            return (row?.heard_at as string) ?? null;
+          }),
       ]);
       const reached = [t.created_at as string, ...stamps.filter((s): s is string => s != null)];
       stallInputs.push({
