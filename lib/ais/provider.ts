@@ -286,11 +286,19 @@ export class DatalasticProvider implements AisProvider {
   }
 }
 
-export function defaultProvider(): AisProvider {
+export async function defaultProvider(): Promise<AisProvider> {
   // X5.2: Datalastic REST when the key exists (watched-fleet polling, no new
   // runtime). With no key the provider fails closed loudly — there is no
   // aisstream-REST fallback (the endpoint was fictitious).
   if (process.env.DATALASTIC_API_KEY) return new DatalasticProvider();
+  // X22: ShipFinder is the second verified vendor — its key present, it
+  // serves (positions/search/flag live-probed 2026-07-29; area discovery is
+  // NOT wired — vessel_inradius has no ShipFinder equivalent in the verified
+  // scope, so sweeps stay Datalastic-only and say so).
+  if (process.env.SHIPFINDER_API_KEY) {
+    const { ShipFinderProvider } = await import("./shipfinder");
+    return new ShipFinderProvider();
+  }
   return new DatalasticProvider(); // throws AisNotConfigured inside — one honest path
 }
 

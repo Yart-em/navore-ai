@@ -138,9 +138,10 @@ export interface SweepStats {
 }
 
 export async function runAisDiscoverySweep(
-  provider: AisProvider = defaultProvider(),
+  provider?: AisProvider,
   opts: { smallTonnageOnly?: boolean; now?: Date; db?: ReturnType<typeof supabaseAdmin> } = {},
 ): Promise<SweepStats> {
+  provider = provider ?? (await defaultProvider());
   const now = opts.now ?? new Date();
   const stats: SweepStats = {
     basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,

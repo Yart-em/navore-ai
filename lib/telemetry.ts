@@ -151,7 +151,10 @@ export function buildLangfuseBatch(t: LlmTrace): { url: string; headers: Record<
           // never leaves the process; metadata and cost signals only
           ...(t.usage ? {
             usage: {
-              input: t.usage.prompt_tokens ?? null,
+              // EXCLUSIVE buckets (Langfuse's contract): cache reads are a
+              // SUBSET of prompt_tokens, so inclusive input + cache bucket
+              // double-counts cost — input is the uncached remainder
+              input: Math.max(0, (t.usage.prompt_tokens ?? 0) - cacheRead(t.usage)),
               output: t.usage.completion_tokens ?? null,
               total: t.usage.total_tokens ?? null,
               unit: "TOKENS",
@@ -159,7 +162,7 @@ export function buildLangfuseBatch(t: LlmTrace): { url: string; headers: Record<
             // X21.7: the affordability metric — cache-hit rate per call is an
             // ops metric (what makes 100k × rework loops fit the 300k budget)
             usageDetails: {
-              input_cache_read: (t.usage.cache_read_input_tokens ?? 0) + (t.usage.prompt_cache_hit_tokens ?? 0) + (t.usage.cached_tokens ?? 0),
+              input_cache_read: cacheRead(t.usage),
             },
           } : {}),
           metadata: {
@@ -176,6 +179,15 @@ export function buildLangfuseBatch(t: LlmTrace): { url: string; headers: Record<
 
 /** Fire-and-forget LLM generation trace (X11.5: model, latency, token cost
  *  per tenant — the COGS-per-desk view the pricing model needs). */
+/** All cache-read shapes (deepseek prompt_cache_hit_tokens, OpenAI
+ *  cache_read_input_tokens, Anthropic cached_tokens + the nested
+ *  prompt_tokens_details variant) folded to one number. */
+function cacheRead(u: LlmTrace["usage"]): number {
+  if (!u) return 0;
+  const nested = (u as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details?.cached_tokens ?? 0;
+  return (u.cache_read_input_tokens ?? 0) + (u.prompt_cache_hit_tokens ?? 0) + (u.cached_tokens ?? 0) + nested;
+}
+
 export async function traceLlmGeneration(t: LlmTrace): Promise<void> {
   try {
     const built = buildLangfuseBatch(t);

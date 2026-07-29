@@ -55,8 +55,8 @@ export async function POST(req: NextRequest) {
 
   // ShipFinder probe lane (X22.2 — the codified pattern, one per vendor):
   // verbatim passthrough for the Elane new platform. ?sf=position|search|flag|history&mmsi=NNN
-  // — History is expected to answer status 21 until the grant lands; that
-  // answer IS the probe result, not an error to hide.
+  // — the History grant LANDED (probe-verified 2026-07-29); a status 21 here
+  // would be a REVOKED grant surfacing, named, never hidden.
   const sf = q.get("sf");
   if (sf != null) {
     const sfKey = process.env.SHIPFINDER_API_KEY;
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       sf === "position" ? `/v1/AIS/VesselPositionSingle?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}` :
       sf === "search" ? `/v1/AIS/VesselSearch?key=${sfKey}&keywords=${encodeURIComponent(q.get("keywords") ?? mmsi)}&max=10` :
       sf === "flag" ? `/v1/AIS/VesselFlagInfo?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}` :
-      sf === "history" ? `/v1/History/VesselHistoryTrack?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}&start_time=${Math.floor((Date.now() - 7 * 86_400_000) / 1000)}&end_time=${Math.floor(Date.now() / 1000)}&simplift_level=3` :
+      sf === "history" ? `/v1/History/VesselHistoryTrack?key=${sfKey}&mmsi=${encodeURIComponent(mmsi)}&start_time=${Math.floor((Date.now() - 7 * 86_400_000) / 1000)}&end_time=${Math.floor(Date.now() / 1000)}&simplift_level=3&output=1` :
       null;
     if (!path) return NextResponse.json({ error: "sf must be position | search | flag | history" }, { status: 400 });
     try {

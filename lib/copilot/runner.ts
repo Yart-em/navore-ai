@@ -493,6 +493,16 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         tenantId: input.tenantId,
       });
       replanned = true;
+      // X21.7: the replan's tokens are billed too — merge them into the
+      // ledger, never leave the first plan carrying the whole turn's cost
+      if (revision.usage) {
+        plannerUsage = {
+          prompt_tokens: (plannerUsage?.prompt_tokens ?? 0) + revision.usage.prompt_tokens,
+          completion_tokens: (plannerUsage?.completion_tokens ?? 0) + revision.usage.completion_tokens,
+          total_tokens: (plannerUsage?.total_tokens ?? 0) + revision.usage.total_tokens,
+          cache_read_tokens: (plannerUsage?.cache_read_tokens ?? 0) + revision.usage.cache_read_tokens,
+        };
+      }
       if (revision.plan.calls.length > 0 && !revision.plan.clarify) {
         // the revision executes wholesale (input.plan set → the planner is not
         // called again, so the replan budget cannot recurse); identical engine

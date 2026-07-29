@@ -21,7 +21,7 @@ import {
 } from "./prompt";
 import { loadSiblingSignals } from "./siblings";
 import { runSourcingLoop, type SourcingLoopInput, type SourcingLoopResult } from "@/lib/copilot/runner";
-import { threadTokenSpend, TASK_TOKEN_BUDGET } from "./budget";
+import { turnUsageSpendTotal, TASK_TOKEN_BUDGET } from "./budget";
 import type { ModelUsage } from "@/lib/openrouter";
 import type { CapabilityResult } from "@/lib/copilot/registry";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
@@ -265,7 +265,7 @@ export async function runTurn(
   // budget the sourcing loop does not run: the desk gets the memory answer
   // and the exhaustion NAMED, never a silently smaller search. Loops bound
   // themselves by construction — every rework would have spent from this.
-  const spendBefore = threadTokenSpend(outcomes);
+  const spendBefore = await turnUsageSpendTotal(db, input.tenant_id, input.thread_id);
   const budgetExhausted = spendBefore >= TASK_TOKEN_BUDGET;
   if (budgetExhausted) {
     warnings.push(
@@ -664,6 +664,18 @@ export async function runTurn(
     if (persistedId == null) reply = null;
     else assistant_message_id = persistedId;
   } else if (!input.skip_reply) {
+    // X21.7: the budget gates the COMPOSER too, not just sourcing — after
+    // exhaustion, composing over a 100k window is the dearest answer on the
+    // menu. The desk gets the memory state and the exhaustion line instead.
+    if (budgetExhausted) {
+      reply = null;
+      warnings.push(
+        `composition skipped — the ${TASK_TOKEN_BUDGET.toLocaleString()}-token task budget is spent ` +
+        `(${spendBefore.toLocaleString()} before this turn). The memory state above is unaffected; ` +
+        `the desk may extend the budget with the price shown. (The check runs at turn start — ` +
+        `one in-flight turn can cross the line, by design and named.)`,
+      );
+    } else {
     // Verified against the window MINUS the assistant's own prior prose.
     //
     // A flagged figure was still shown and still persisted, so on the next turn
@@ -781,6 +793,7 @@ export async function runTurn(
       }
     } else if (outcome.reason) {
       warnings.push(outcome.reason);
+    }
     }
   }
 

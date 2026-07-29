@@ -62,7 +62,8 @@ export interface AisStats {
   not_configured: boolean;
 }
 
-export async function runAisBatch(provider: AisProvider = defaultProvider(), limitImos = 200): Promise<AisStats> {
+export async function runAisBatch(provider?: AisProvider, limitImos = 200): Promise<AisStats> {
+  provider = provider ?? (await defaultProvider());
   const db = supabaseAdmin();
   const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, port_calls: 0, ballast_assessments: 0, ballast_contradictions: 0, errors: [], not_configured: false };
 

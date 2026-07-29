@@ -782,6 +782,7 @@ export async function generateReply(
     // even that fails, ONE corrective retry with the raw-JSON instruction
     // before the turn is allowed to degrade — ONE wrapper across both calls.
     let raw;
+    let failedUsage: ModelUsage | null = null;
     try {
       raw = await withTimeout(call(false), REPLY_TIMEOUT_MS);
     } catch (e) {
@@ -789,6 +790,7 @@ export async function generateReply(
       // original parse error, so anything else — a pinned 404, a 401, a
       // platform failure — is deterministic and a retry just doubles the bill
       if (e instanceof SyntaxError) {
+        failedUsage = (e as Error & { usage?: ModelUsage | null }).usage ?? null;
         warnings.push(`composer's first answer was unparseable even fence-tolerantly (${e.message.slice(0, 80)}) — one corrective raw-JSON retry (X20.3)`);
         raw = await withTimeout(call(true), Math.max(15_000, REPLY_TIMEOUT_MS - (Date.now() - startedAt)));
       } else {
@@ -901,7 +903,14 @@ export async function generateReply(
       },
       reason: null,
       warnings,
-      usage: raw.usage ?? null,
+      usage: failedUsage || raw.usage
+        ? {
+            prompt_tokens: (failedUsage?.prompt_tokens ?? 0) + (raw.usage?.prompt_tokens ?? 0),
+            completion_tokens: (failedUsage?.completion_tokens ?? 0) + (raw.usage?.completion_tokens ?? 0),
+            total_tokens: (failedUsage?.total_tokens ?? 0) + (raw.usage?.total_tokens ?? 0),
+            cache_read_tokens: (failedUsage?.cache_read_tokens ?? 0) + (raw.usage?.cache_read_tokens ?? 0),
+          }
+        : null,
     };
   } catch (e) {
     return {

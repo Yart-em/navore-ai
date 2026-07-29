@@ -1241,8 +1241,9 @@ export interface KeyHealthInput {
   configured: boolean;
   /** a dataset the system DEPENDS ON marked verified */
   hasVerifiedDependencies: boolean;
-  /** the free health probe's result, when the vendor offers one */
-  health: { ok: boolean; detail: string } | null;
+  /** the free health probe's result, when the vendor offers one.
+   *  ok: true | false (vendor answered) | null (inconclusive — not evidence) */
+  health: { ok: boolean | null; detail: string } | null;
 }
 
 /**
@@ -1270,7 +1271,7 @@ export function detectKeyGrantLost(rows: KeyHealthInput[], now: Date): OpsEvent[
       }));
       continue;
     }
-    if (k.configured && k.health && !k.health.ok) {
+    if (k.configured && k.health && k.health.ok === false) {
       out.push(opsEvent({
         detector: "key_grant_lost",
         subject: k.env,
@@ -1281,6 +1282,21 @@ export function detectKeyGrantLost(rows: KeyHealthInput[], now: Date): OpsEvent[
         observedAt: now.toISOString(),
         facts: { env: k.env, health: k.health.detail },
         sourceRefs: { registry: "lib/vendors/keys.ts", probe: "free vendor stat endpoint" },
+      }));
+    } else if (k.configured && k.health && k.health.ok === null) {
+      // inconclusive is sev 1 and NEVER claims vendor evidence: a timeout is
+      // the vendor saying NOTHING — paging sev 3 on an egress blip is how a
+      // pager gets silenced
+      out.push(opsEvent({
+        detector: "key_grant_lost",
+        subject: k.env,
+        kind: "operational",
+        severity: 1,
+        title: `${k.env} health probe inconclusive: ${k.health.detail}`,
+        note: `The free health probe could not complete (${k.health.detail}) — a network failure is not evidence about the key, so this does not page and claims nothing about the grant. If it persists, check the vendor's status page before the key.`,
+        observedAt: now.toISOString(),
+        facts: { env: k.env, health: k.health.detail },
+        sourceRefs: { registry: "lib/vendors/keys.ts" },
       }));
     }
   }

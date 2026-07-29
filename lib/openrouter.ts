@@ -302,7 +302,9 @@ export function normalizeUsage(u: unknown): ModelUsage | null {
     prompt_tokens: n(o.prompt_tokens),
     completion_tokens: n(o.completion_tokens),
     total_tokens: n(o.total_tokens) || n(o.prompt_tokens) + n(o.completion_tokens),
-    cache_read_tokens: n(o.cache_read_input_tokens) + n(o.prompt_cache_hit_tokens) + n(o.cached_tokens),
+    cache_read_tokens:
+      n(o.cache_read_input_tokens) + n(o.prompt_cache_hit_tokens) + n(o.cached_tokens) +
+      n((o.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens),
   };
 }
 
@@ -572,6 +574,9 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         usage: actualUsage, error: (e as Error).message,
       });
     }
+    // the tokens a failed call BURNED ride the error — the task ledger
+    // understates by exactly this much when it only counts survivors (X21.7)
+    (e as Error & { usage?: ModelUsage | null }).usage = normalizeUsage(actualUsage);
     throw e;
   }
 }

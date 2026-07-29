@@ -436,8 +436,11 @@ export function assembleContext(input: AssemblyInput): AssembledContext {
   const layerSpec = (l: LayerSpec): LayerSpec => ({ ...l, cap: Math.round(l.cap * capScale) });
 
   const plans = new Map<string, LayerPlan>();
-  plans.set("system", fixedLayer(layerSpec(LAYERS.system), input.system));
-  plans.set("profile", fixedLayer(layerSpec(LAYERS.profile), input.profile));
+  // the FIXED layers' caps are contractual fixed sizes — they do NOT scale
+  // with the window (that is what "fixed" means; only the variable layers'
+  // shares scale per X21.7)
+  plans.set("system", fixedLayer(LAYERS.system, input.system));
+  plans.set("profile", fixedLayer(LAYERS.profile, input.profile));
 
   let spent = plans.get("system")!.used_tokens + plans.get("profile")!.used_tokens;
 

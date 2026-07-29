@@ -23,19 +23,28 @@ export interface VendorKey {
   env: string;
   vendor: string;
   datasets: KeyDataset[];
-  /** free live health probe, where the vendor documents one — else undefined */
-  healthCheck?: () => Promise<{ ok: boolean; detail: string }>;
+  /** free live health probe, where the vendor documents one — else undefined.
+   *  ok: true healthy · false VENDOR-ANSWERED unhealthy · null INCONCLUSIVE
+   *  (a network failure is not evidence about the key) */
+  healthCheck?: () => Promise<{ ok: boolean | null; detail: string }>;
 }
 
-async function datalasticStat(): Promise<{ ok: boolean; detail: string }> {
+async function datalasticStat(): Promise<{ ok: boolean | null; detail: string }> {
   const key = process.env.DATALASTIC_API_KEY;
   if (!key) return { ok: false, detail: "env not set" };
   // docs.datalastic.com credit-system page: /stat is free, returns
   // key_status + requests_remaining
-  const res = await fetch(`https://api.datalastic.com/api/v0/stat?api-key=${key}`, { signal: AbortSignal.timeout(15_000) });
+  let res: Response;
+  try {
+    res = await fetch(`https://api.datalastic.com/api/v0/stat?api-key=${key}`, { signal: AbortSignal.timeout(15_000) });
+  } catch (e) {
+    // a network failure is INCONCLUSIVE, never "the vendor said unhealthy" —
+    // that claim pages sev 3 on a Vercel egress blip
+    return { ok: null, detail: `probe incomplete: ${(e as Error).message}` };
+  }
   if (!res.ok) return { ok: false, detail: `HTTP ${res.status}` };
-  const body = (await res.json()) as { data?: { key_status?: string; requests_remaining?: number }; meta?: { success?: boolean } };
-  if (body.meta?.success === false) return { ok: false, detail: "meta.success=false" };
+  const body = (await res.json()) as { data?: { key_status?: string; requests_remaining?: number }; meta?: { success?: boolean }; error?: { message?: string } };
+  if (body.meta?.success === false) return { ok: false, detail: body.error?.message ?? "meta.success=false" };
   const status = body.data?.key_status ?? "unknown";
   return {
     ok: status === "active",
@@ -96,7 +105,7 @@ export interface KeyHealthRow {
   vendor: string;
   configured: boolean;
   datasets: KeyDataset[];
-  health: { ok: boolean; detail: string } | null;
+  health: { ok: boolean | null; detail: string } | null;
 }
 
 /** The live table: presence (never values) + a free health probe where one
@@ -109,7 +118,7 @@ export async function keyHealthSnapshot(): Promise<KeyHealthRow[]> {
       try {
         health = await k.healthCheck();
       } catch (e) {
-        health = { ok: false, detail: (e as Error).message };
+        health = { ok: null, detail: `probe incomplete: ${(e as Error).message}` };
       }
     }
     return { env: k.env, vendor: k.vendor, configured, datasets: k.datasets, health };

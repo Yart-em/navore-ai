@@ -63,6 +63,20 @@ export class ShipFinderGrantMissing extends Error {
   }
 }
 
+/** Key-level failure (6 expired, 7 locked, 9 missing, 14 unbound domain):
+ *  rotate at the console — every per-vessel call would fail identically. */
+export class ShipFinderAuthError extends Error {
+  constructor(status: number, msg: string) {
+    super(
+      `ShipFinder key is dead (vendor status ${status}: ${msg}) — rotate at open.shipfinder.com; ` +
+      `every call on this key fails identically, so this is reported once, not per vessel`,
+    );
+    this.name = "ShipFinderAuthError";
+  }
+}
+
+const AUTH_STATUSES = new Set([6, 7, 9, 14]);
+
 interface SfEnvelope<T> {
   status: number;
   msg?: string;
@@ -87,7 +101,7 @@ function positionTime(x: unknown): string | null {
   return epoch != null && epoch > 946_684_800 ? new Date(epoch * 1000).toISOString() : null;
 }
 
-async function sfGet<T>(path: string, params: Record<string, string>): Promise<T> {
+async function sfGetEnvelope<T>(path: string, params: Record<string, string>): Promise<SfEnvelope<T>> {
   const key = process.env.SHIPFINDER_API_KEY;
   if (!key) throw new ShipFinderNotConfigured();
   const qs = new URLSearchParams({ key, ...params }).toString();
@@ -95,10 +109,18 @@ async function sfGet<T>(path: string, params: Record<string, string>): Promise<T
   if (!res.ok) throw new Error(`shipfinder ${res.status}: ${(await res.text()).slice(0, 120)}`);
   const env = (await res.json()) as SfEnvelope<T>;
   if (env.status === 21) throw new ShipFinderGrantMissing(path.split("/")[2] ?? path);
+  if (env.status != null && AUTH_STATUSES.has(env.status)) throw new ShipFinderAuthError(env.status, env.msg ?? "no message");
+  if (env.status === 28) {
+    throw new Error(`shipfinder status 28: the history window exceeds the vendor's limit (latest-month default scope) — narrow the window; the 30-day clamp in historyTrack should have caught this`);
+  }
   if (env.status !== 0) {
     throw new Error(`shipfinder status ${env.status}: ${env.msg ?? "no message"}`);
   }
-  return env.data;
+  return env;
+}
+
+async function sfGet<T>(path: string, params: Record<string, string>): Promise<T> {
+  return (await sfGetEnvelope<T>(path, params)).data;
 }
 
 export class ShipFinderProvider implements AisProvider {
@@ -131,6 +153,11 @@ export class ShipFinderProvider implements AisProvider {
           source: this.source,
         });
       } catch (e) {
+        if (e instanceof ShipFinderAuthError) {
+          // a dead key fails every remaining call identically — report once, stop
+          errors.push((e as Error).message);
+          break;
+        }
         errors.push(`imo ${imo}: ${(e as Error).message}`);
       }
     }
@@ -161,19 +188,27 @@ export class ShipFinderProvider implements AisProvider {
    * key's History grant LANDED — an earlier status-21 scope gap, closed at
    * the vendor console; the probe returns real fixes). Per the doc: params
    * mmsi, start_time, end_time (Unix seconds), output=1 (JSON), and the
-   * required-but-typo'd `simplift_level`. A revoked grant still maps to the
-   * named grant error via the status-21 branch in sfGet.
+   * required-but-typo'd `simplift_level`. The vendor's default scope is the
+   * LATEST MONTH — the window CLAMPS to 30 days (earlier requires support,
+   * and status 28 "track query time exceeds limit" maps to an actionable
+   * error, never a blind retry). A clamp is named in the result, never
+   * silent. A revoked grant still maps to the named grant error via the
+   * status-21 branch in sfGet.
    */
-  async historyTrack(mmsi: number, from: Date, to: Date): Promise<{ lat: number; lon: number; speedKn: number | null; courseDeg: number | null; observedAt: string }[]> {
-    const rows = await sfGet<Record<string, unknown>[]>("/v1/History/VesselHistoryTrack", {
+  async historyTrack(mmsi: number, from: Date, to: Date): Promise<{ fixes: { lat: number; lon: number; speedKn: number | null; courseDeg: number | null; observedAt: string }[]; clampedDays: number | null }> {
+    const MAX_DAYS = 30; // the vendor's documented default scope — earlier requires support
+    const spanDays = (to.getTime() - from.getTime()) / 86_400_000;
+    const clampedDays = spanDays > MAX_DAYS ? Math.floor(spanDays - MAX_DAYS) : null;
+    const effFrom = clampedDays ? new Date(to.getTime() - MAX_DAYS * 86_400_000) : from;
+    const payload = await sfGetEnvelope<Record<string, unknown>[]>("/v1/History/VesselHistoryTrack", {
       mmsi: String(mmsi),
-      start_time: String(Math.floor(from.getTime() / 1000)),
+      start_time: String(Math.floor(effFrom.getTime() / 1000)),
       end_time: String(Math.floor(to.getTime() / 1000)),
       output: "1",
       simplift_level: "3", // verbatim required (the spec's own typo)
     });
     const out: { lat: number; lon: number; speedKn: number | null; courseDeg: number | null; observedAt: string }[] = [];
-    for (const d of rows ?? []) {
+    for (const d of payload.data ?? []) {
       const lat = num(d.lat);
       const lon = num(d.lng);
       const at = positionTime(d.utc);
@@ -181,6 +216,9 @@ export class ShipFinderProvider implements AisProvider {
       out.push({ lat, lon, speedKn: num(d.sog), courseDeg: num(d.cog), observedAt: at });
     }
     out.sort((a, b) => a.observedAt.localeCompare(b.observedAt)); // vendor order never assumed
-    return out;
+    if (payload.total != null && payload.total > out.length) {
+      throw new Error(`shipfinder history truncated: vendor reports total ${payload.total} but returned ${out.length} fix(es) — a per-call record cap the caller must not mistake for the whole track`);
+    }
+    return { fixes: out, clampedDays };
   }
 }
