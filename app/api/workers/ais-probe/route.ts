@@ -122,11 +122,17 @@ export async function POST(req: NextRequest) {
   // X14.1 filtered-by-default: optional vendor-side type filter, passed through
   // verbatim so the same-circle dual-call verification can compare honored vs
   // ignored (the dwt_max lesson: unverified params fail silently).
-  const typeFilter = str(q.get("type"));
+  // Candidate vendor filters, passed through verbatim for the X22.1 verification
+  // probe. An UNVERIFIED param is silently ignored by this vendor (the dwt_max
+  // incident) — identical filtered/unfiltered counts are the tell.
+  const PASSTHRU = ["type", "type_specific", "nav_status", "exclude",
+                    "dwt_min", "dwt_max", "deadweight_min", "deadweight_max", "gt_min", "gt_max"];
+  const extra = PASSTHRU
+    .map((k) => { const v = str(q.get(k)); return v ? `&${k}=${encodeURIComponent(v)}` : ""; })
+    .join("");
   const url =
     `https://api.datalastic.com/api/v0/vessel_inradius?api-key=${apiKey}` +
-    `&lat=${lat}&lon=${lon}&radius=${radius}` +
-    (typeFilter ? `&type=${encodeURIComponent(typeFilter)}` : "");
+    `&lat=${lat}&lon=${lon}&radius=${radius}` + extra;
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     const bodyText = await res.text();
