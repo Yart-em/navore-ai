@@ -962,6 +962,7 @@ const DAY_MS_ = 86_400_000;
 
 import {
   AUTH_ANOMALY_MIN_HITS,
+  AUTH_ANOMALY_MIN_BASELINE,
   AUTH_ANOMALY_WINDOW_HOURS,
   AUTH_ANOMALY_BASELINE_DAYS,
   AUTH_ANOMALY_MIN_RATIO,
@@ -1019,7 +1020,7 @@ export function detectAuthAnomaly(rows: AuthRejectionRow[], now: Date): OpsEvent
 
     const windowPerHour = inWindow.length / AUTH_ANOMALY_WINDOW_HOURS;
     const baselinePerHour = inBaseline.length / (AUTH_ANOMALY_BASELINE_DAYS * 24);
-    const usableBaseline = inBaseline.length >= AUTH_ANOMALY_MIN_HITS;
+    const usableBaseline = inBaseline.length >= AUTH_ANOMALY_MIN_BASELINE;
     const fired = usableBaseline
       ? windowPerHour >= baselinePerHour * AUTH_ANOMALY_MIN_RATIO
       : windowPerHour >= AUTH_ANOMALY_NO_BASELINE_PER_HOUR;
@@ -1112,57 +1113,63 @@ export interface EvalRunRow {
   passed: boolean | null;
   ran_at: string;
   model_id: string | null;
+  /** primary | fallback — the harness writes one row per task×model×path */
+  path?: string | null;
 }
 
 /**
- * Silent model drift escalated to the cockpit (SOW D1): a canary task whose
- * LATEST eval run FAILED while its predecessor PASSED. One regressing task is
- * severity 2; several regressing together is severity 3 — that shape is a
- * platform event (a provider reroute, a shared-prompt break), not one task's
- * flake. Pages (X11.4's paging set).
+ * Silent model drift escalated to the cockpit (SOW D1): a canary lane whose
+ * LATEST eval run FAILED while its predecessor PASSED — LIKE-FOR-LIKE per
+ * task × model × path, because the harness runs several models through the
+ * same task and an interleaved comparison fires every night on nothing (and
+ * a real regression vanishes under another model's pass). One regressing
+ * lane is severity 2; several together is severity 3 — a platform event.
+ * Pages (X11.4's paging set).
  */
 export function detectCanaryRed(rows: EvalRunRow[], now: Date): OpsEvent[] {
   const out: OpsEvent[] = [];
-  // latest two runs per task, newest first
-  const byTask = new Map<string, EvalRunRow[]>();
+  // latest two runs per LANE (task × model × path), newest first
+  const laneOf = (r: EvalRunRow) => `${r.task} @ ${r.model_id ?? "unknown-model"}${r.path ? ` (${r.path})` : ""}`;
+  const byLane = new Map<string, { task: string; lane: string; rows: EvalRunRow[] }>();
   for (const r of [...rows].sort((a, b) => b.ran_at.localeCompare(a.ran_at))) {
-    const arr = byTask.get(r.task) ?? [];
-    if (arr.length < 2) arr.push(r);
-    byTask.set(r.task, arr);
+    const lane = laneOf(r);
+    const cur = byLane.get(lane) ?? { task: r.task, lane, rows: [] };
+    if (cur.rows.length < 2) cur.rows.push(r);
+    byLane.set(lane, cur);
   }
 
-  const regressing: { task: string; latest: EvalRunRow; previous: EvalRunRow }[] = [];
-  for (const [task, rs] of byTask) {
-    if (rs.length < 2) continue; // a task with one run has no regression story yet
+  const regressing: { task: string; lane: string; latest: EvalRunRow; previous: EvalRunRow }[] = [];
+  for (const { task, lane, rows: rs } of byLane.values()) {
+    if (rs.length < 2) continue; // a lane with one run has no regression story yet
     const [latest, previous] = rs;
     if (previous.passed === true && latest.passed === false) {
-      regressing.push({ task, latest, previous });
+      regressing.push({ task, lane, latest, previous });
     }
   }
   if (regressing.length === 0) return out;
 
   const severity: 1 | 2 | 3 = regressing.length >= CANARY_RED_SEV3_TASKS ? 3 : 2;
-  const tasks = regressing.map((r) => r.task).sort();
+  const lanes = [...new Set(regressing.map((r) => r.lane))].sort();
   out.push(opsEvent({
     detector: "canary_red",
-    subject: tasks.join(","),
+    subject: lanes.join(","),
     kind: "security",
     severity,
-    title: `CANARY RED: ${tasks.length} eval task(s) regressed — ${tasks.join(", ")}`,
+    title: `CANARY RED: ${lanes.length} eval lane(s) regressed — ${lanes.join(", ")}`,
     note:
-      `The live canary caught a divergence: ${tasks.map((t) => `"${t}" failed at ${regressing.find((r) => r.task === t)!.latest.ran_at.slice(0, 16)} after passing the run before`).join("; ")}. ` +
+      `The live canary caught a divergence (like-for-like per task × model × path): ${lanes.map((l) => `"${l}" failed at ${regressing.find((r) => r.lane === l)!.latest.ran_at.slice(0, 16)} after passing the run before`).join("; ")}. ` +
       `That is silent model drift or an upstream reroute until proven otherwise (SOW D1) — the models did not change their weights, so the routing did, or the prompts did, or the world did. ` +
       (regressing.length >= CANARY_RED_SEV3_TASKS
-        ? `${regressing.length} tasks regressed TOGETHER — treat as a platform event (provider reroute or shared-prompt break), not per-task flakes. `
+        ? `${regressing.length} lanes regressed TOGETHER — treat as a platform event (provider reroute or shared-prompt break), not per-task flakes. `
         : "") +
-      `Check the run's model_id (${[...new Set(regressing.map((r) => r.latest.model_id).filter(Boolean))].join(", ") || "unrecorded"}) against the recorded baseline before touching a golden file — a canary re-golded to hide a regression is the one outcome worse than no canary.`,
+      `Check the failing lanes' model ids against the recorded baseline before touching a golden file — a canary re-golded to hide a regression is the one outcome worse than no canary.`,
     observedAt: now.toISOString(),
     facts: {
-      tasks: tasks.join(", "),
+      lanes: lanes.join(", "),
       regressed_count: regressing.length,
       latest_ran_at: regressing[0].latest.ran_at,
     },
-    sourceRefs: { table: "eval_runs", tasks },
+    sourceRefs: { table: "eval_runs", lanes },
   }));
   return out;
 }

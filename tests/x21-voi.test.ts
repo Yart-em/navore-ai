@@ -29,15 +29,16 @@ test("the shadow score is impact-per-cost as a number; metadata-less capabilitie
   assert.equal(getCapability("run_matching")!.voi!.impact, "high");
 });
 
-test("detectLinkedRefs: first entity per slot wins; nested payloads read; ids never fabricated", () => {
+test("detectLinkedRefs: first entity per slot wins; real payload shapes read; ids never fabricated", () => {
   const refs = detectLinkedRefs([
     { capability: "tonnage_search", result: { summary: "", payload: { vessels: [{ imo: 9633447, name: "PHRYGIA" }, { imo: 7740491 }] }, evidence_refs: [], gaps: [] } },
-    { capability: "run_estimate", result: { summary: "", payload: { estimate: { id: "est-12345678" }, negotiation_id: "neg-87654321" }, evidence_refs: [], gaps: [] } },
+    { capability: "fixture_search", result: { summary: "", payload: { fixtures: [{ id: "fix-12345678", heard_at: "2026-07-01", rate_value: 22 }] }, evidence_refs: [], gaps: [] } },
+    { capability: "nego_reads", result: { summary: "", payload: { negotiation_id: "neg-87654321", levels: [] }, evidence_refs: [], gaps: [] } },
   ]);
   assert.equal(refs.vessel_imo, 9633447, "first vessel, never a merged one");
-  assert.equal(refs.estimate_id, "est-12345678");
+  assert.equal(refs.fixture_id, "fix-12345678");
   assert.equal(refs.negotiation_id, "neg-87654321");
-  assert.equal(refs.fixture_id, null);
+  assert.equal(refs.estimate_id, null, "no estimate id anywhere — the slot stays empty, never fabricated");
   const empty = detectLinkedRefs([{ capability: "updates_read", result: { summary: "", payload: { updates: [] }, evidence_refs: [], gaps: [] } }]);
   assert.deepEqual(Object.values(empty).filter(Boolean), []);
 });

@@ -269,6 +269,10 @@ export const COPILOT_DEGRADED_BASELINE_DAYS = 7;
  *  expired browser sessions) — credential probing is a COUNT, not a rate,
  *  because the denominator (total requests) is not a ledger we keep. */
 export const AUTH_ANOMALY_MIN_HITS = 10;
+/** Fewer baseline rejections than this and the baseline is unusable — the
+ *  absolute floor decides instead. 10 was the first guess and made a slow
+ *  probe against a thin-but-real baseline structurally invisible. */
+export const AUTH_ANOMALY_MIN_BASELINE = 5;
 /** The window/baseline split: 24h trailing against the 7 days before it. */
 export const AUTH_ANOMALY_WINDOW_HOURS = 24;
 export const AUTH_ANOMALY_BASELINE_DAYS = 7;

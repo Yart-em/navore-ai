@@ -164,9 +164,11 @@ test("every column either route selects exists in the migrations", async () => {
 
 test("the column check is not vacuous", async () => {
   const { db } = fakeSupabase({});
-  const { error } = await db.from("outreach_log").select("id, approved_at");
-  // `approved_at` is the column this funnel WISHES existed. It does not, which
-  // is why `first_outreach_approved` is dated from the ledger — see the route.
+  const { error } = await db.from("outreach_log").select("id, approved_timestamp");
+  // `approved_timestamp` (sic) is a column that has never existed — 0064 added
+  // the real `approved_at`, which is why this proof moved off it. A harness
+  // that cannot reject a fabricated name would miss exactly the 42703 class
+  // it exists to catch.
   assert.equal(error?.code, "42703", "the harness would not have caught a fabricated column");
 });
 

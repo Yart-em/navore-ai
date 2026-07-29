@@ -188,6 +188,9 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   "quarantine_spike", "ingest_silence", "release_lag",
   // X12.6: reads the chat-turn heartbeats written since the wrap landed.
   "copilot_degraded",
+  // the 2026-07-29 round: all four wired (auth:rejected counter, outreach
+  // block rates, eval_runs regression, lean flow derivation)
+  "auth_anomaly", "outreach_anomaly", "canary_red", "flow_stall",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -785,6 +788,7 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       .select("created_at, actor")
       .like("actor", "auth:rejected:%")
       .gte("created_at", new Date(now.getTime() - 8 * 86_400_000).toISOString())
+      .order("created_at", { ascending: false })
       .limit(5000);
     if (rjErr) throw new Error(`audit_log auth:rejected: ${rjErr.message}`);
     // the route rides the actor column (audit_log has no action column) —
@@ -805,23 +809,28 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     miss("auth_anomaly", `${(e as Error).message} — not determined, existing incidents left open`);
   }
 
-  // ── outreach_anomaly: guardrail block-rate spike per desk ─────────────────
+  // ── outreach_anomaly: guardrail block-rate spike per DESK ─────────────────
   try {
     const windowStart = new Date(now.getTime() - SPIKE_WINDOW_HOURS * HOUR_MS);
     const baselineStart = new Date(windowStart.getTime() - SPIKE_BASELINE_HOURS * HOUR_MS);
+    // 0064: created_at exists from the migration forward; pre-migration rows
+    // carry the apply time (a bound — the rate window treats them honestly)
     const { data: oRows, error: oErr } = await db.from("outreach_log")
-      .select("tenant_id, status, created_at")
+      .select("tenant_id, desk_id, status, created_at")
       .gte("created_at", iso(baselineStart))
       .limit(5000);
     if (oErr) throw new Error(`outreach_log: ${oErr.message}`);
+    // X11.4 says per-DESK: group by desk_id when the row carries one (0032),
+    // tenant otherwise — a two-desk tenant's rates must not merge
     const oWindows = new Map<string, RateWindow>();
-    const oBlank = (tenantId: string): RateWindow => ({
-      tenantId, windowHits: 0, windowTotal: 0, baselineHits: 0, baselineTotal: 0,
+    const oBlank = (subject: string): RateWindow => ({
+      tenantId: subject, windowHits: 0, windowTotal: 0, baselineHits: 0, baselineTotal: 0,
       windowHours: SPIKE_WINDOW_HOURS, baselineHours: SPIKE_BASELINE_HOURS,
     });
     for (const r of oRows ?? []) {
       if (!["proposed", "approved", "sent", "blocked"].includes(r.status as string)) continue;
-      const w = oWindows.get(r.tenant_id as string) ?? oBlank(r.tenant_id as string);
+      const subject = (r.desk_id as string | null) ?? (r.tenant_id as string);
+      const w = oWindows.get(subject) ?? oBlank(subject);
       const blocked = r.status === "blocked";
       if (new Date(r.created_at as string).getTime() >= windowStart.getTime()) {
         w.windowTotal++;
@@ -830,7 +839,7 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
         w.baselineTotal++;
         if (blocked) w.baselineHits++;
       }
-      oWindows.set(r.tenant_id as string, w);
+      oWindows.set(subject, w);
     }
     events.push(...detectOutreachAnomaly([...oWindows.values()], now));
     determined.add("outreach_anomaly");
@@ -841,11 +850,11 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
   // ── canary_red: an eval task failing after passing (D1, escalated) ───────
   try {
     const { data: evalRows, error: evErr } = await db.from("eval_runs")
-      .select("task, passed, ran_at, model_id")
+      .select("task, passed, ran_at, model_id, path")
       .order("ran_at", { ascending: false })
       .limit(300);
     if (evErr) throw new Error(`eval_runs: ${evErr.message}`);
-    events.push(...detectCanaryRed((evalRows ?? []) as { task: string; passed: boolean | null; ran_at: string; model_id: string | null }[], now));
+    events.push(...detectCanaryRed((evalRows ?? []) as { task: string; passed: boolean | null; ran_at: string; model_id: string | null; path: string | null }[], now));
     determined.add("canary_red");
   } catch (e) {
     miss("canary_red", `${(e as Error).message} — not determined, existing incidents left open`);
@@ -867,28 +876,38 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     const stallInputs: FlowStallInput[] = [];
     for (const t of tenants ?? []) {
       const id = t.id as string;
-      const stamps = await Promise.all([
+      const [inboxStamp, messageStamp, evidenceStamp, runStamp, estimateStamp, approveStamp, fixtureStamp] = await Promise.all([
         earliest("channel_accounts", "connected_at", id),
         earliest("messages", "received_at", id),
         earliest("evidence", "observed_at", id),
         earliest("matching_runs", "created_at", id),
         earliest("estimates", "created_at", id),
-        // outreach has no approval timestamp — the ledger's outreach:approve entry is the date (flows route's own rule)
-        db.from("audit_log").select("created_at").eq("tenant_id", id).eq("actor", "outreach:approve").order("created_at", { ascending: true }).limit(1)
-          .then((r) => { if (r.error) throw new Error(`audit_log outreach:approve: ${r.error.message}`); return (r.data?.[0]?.created_at as string) ?? null; }),
+        // stage 7: first-class from the row (0064 approved_at) — pre-migration
+        // approvals have it NULL; approved_by presence is reached-but-undated,
+        // which the flows route says too
+        db.from("outreach_log").select("approved_at, approved_by").eq("tenant_id", id).not("approved_by", "is", null)
+          .order("approved_at", { ascending: true, nullsFirst: false }).limit(1)
+          .then((r) => {
+            if (r.error) throw new Error(`outreach approvals: ${r.error.message}`);
+            const row = r.data?.[0];
+            // reached-but-undated for pre-0064 approvals (approved_by set,
+            // approved_at null) — the stage counts, no fake date is invented
+            return { stamp: (row?.approved_at as string) ?? null, reached: row != null };
+          }),
         // P&C: the denylist decides in CODE (private=true rows are collected,
         // never a private=false filter that inverts silently — the ops lint)
-        db.from("fixtures").select("id, heard_at").eq("tenant_id", id).order("heard_at", { ascending: true }).limit(5)
+        db.from("fixtures").select("id, heard_at").eq("tenant_id", id).order("heard_at", { ascending: true }).limit(10)
           .then((r) => {
             if (r.error) throw new Error(`fixtures: ${r.error.message}`);
             const row = (r.data ?? []).find((f) => !denylist.has(f.id as string));
             return (row?.heard_at as string) ?? null;
           }),
       ]);
+      const stamps = [inboxStamp, messageStamp, evidenceStamp, runStamp, estimateStamp, approveStamp.stamp, fixtureStamp];
       const reached = [t.created_at as string, ...stamps.filter((s): s is string => s != null)];
       stallInputs.push({
         tenantId: id,
-        stagesReached: reached.length - 1, // stage 1 (signup) is the floor, not progress
+        stagesReached: reached.length - 1 + (approveStamp.reached && !approveStamp.stamp ? 1 : 0),
         totalStages: 8,
         lastProgressAt: stamps.filter((s): s is string => s != null).sort().pop() ?? null,
         tenantCreatedAt: t.created_at as string,

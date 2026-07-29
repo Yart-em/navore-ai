@@ -501,20 +501,38 @@ export async function runTurn(
       // X21.3(b): auto-linking — every capability result carrying an entity
       // id fills the thread's EMPTY linked_refs slots, so deal-linkage builds
       // itself. Existing links are never overwritten; a failed write is a
-      // warning, never a lost turn.
+      // warning, never a lost turn. A P&C-flagged thread is NEVER auto-linked
+      // (the cascade only re-runs on an explicit re-mark — a silent link
+      // would defeat it, X11/round: fixture linked after the flag stays
+      // private=false and releases).
       try {
-        const detected = detectLinkedRefs(sourcing.results);
+        const isPrivate = (thread as { private?: boolean }).private ?? false;
+        const detected = isPrivate ? {} : detectLinkedRefs(sourcing.results);
         const cur = (thread.linked_refs ?? {}) as Record<string, unknown>;
         const fill: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(detected)) {
           if (v != null && (cur[k] == null)) fill[k] = v;
         }
         if (Object.keys(fill).length > 0) {
-          const { error: linkErr } = await db.from("chat_threads")
-            .update({ linked_refs: { ...cur, ...fill } })
-            .eq("id", input.thread_id)
-            .eq("tenant_id", input.tenant_id);
-          if (linkErr) warnings.push(`auto-link write failed (${linkErr.message}) — linked_refs unchanged`);
+          // re-read before writing: the thread row was loaded BEFORE the
+          // sourcing loop ran (seconds of race window) — merging into the
+          // FRESH refs keeps another turn's or a desk PATCH's links intact
+          const { data: fresh, error: freshErr } = await db.from("chat_threads")
+            .select("linked_refs").eq("id", input.thread_id).eq("tenant_id", input.tenant_id).maybeSingle();
+          if (freshErr) {
+            warnings.push(`auto-link re-read failed (${freshErr.message}) — linked_refs unchanged`);
+          } else {
+            const freshRefs = ((fresh?.linked_refs ?? {}) as Record<string, unknown>);
+            const stillEmpty = Object.fromEntries(Object.entries(fill).filter(([k]) => freshRefs[k] == null));
+            if (Object.keys(stillEmpty).length > 0) {
+              const { error: linkErr } = await db.from("chat_threads")
+                .update({ linked_refs: { ...freshRefs, ...stillEmpty } })
+                .eq("id", input.thread_id)
+                .eq("tenant_id", input.tenant_id);
+              if (linkErr) warnings.push(`auto-link write failed (${linkErr.message}) — linked_refs unchanged`);
+              else warnings.push(`auto-linked this thread to ${Object.keys(stillEmpty).join(", ")} (from the results — empty slots only, nothing overwritten)`);
+            }
+          }
         }
       } catch (e) {
         warnings.push(`auto-link failed (${(e as Error).message}) — the turn is unaffected`);
@@ -780,24 +798,29 @@ export async function persistClarifyingReply(
 
 /**
  * X21.3(b): entity ids carried by capability results → linked_refs slots.
- * Reads the payload shapes the capabilities actually return (vessels[].imo,
- * imo, negotiation/cargo/fixture/estimate ids) — first hit per slot wins.
+ * Reads the payload shapes the capabilities ACTUALLY return: `imo` and
+ * `vessel_imo` on any object, fixtures under `fixtures[].id` and the
+ * voyages row, negotiation/cargo ids by their key names. estimate_id and
+ * cargo_order_id fill only when a payload genuinely carries them — the
+ * slots stay honestly empty otherwise (never fabricated from lookalikes).
  */
 export function detectLinkedRefs(results: { capability: string; result?: CapabilityResult | null }[]): Record<string, number | string | null> {
   const out: Record<string, number | string | null> = { vessel_imo: null, negotiation_id: null, cargo_order_id: null, fixture_id: null, estimate_id: null };
-  const ENTITY_PARENTS: Record<string, string> = {
-    estimate: "estimate_id", fixture: "fixture_id", negotiation: "negotiation_id", cargo_order: "cargo_order_id",
-  };
-  const scan = (x: unknown, parentKey?: string): void => {
+  const scan = (x: unknown): void => {
     if (!x || typeof x !== "object") return;
-    if (Array.isArray(x)) { for (const v of x) scan(v, parentKey); return; }
+    if (Array.isArray(x)) { for (const v of x) scan(v); return; }
     const o = x as Record<string, unknown>;
-    if (out.vessel_imo == null && typeof o.imo === "number" && o.imo > 0) out.vessel_imo = o.imo;
-    // {estimate: {id: "…"}} — the parent's name says which slot the id fills
-    if (parentKey && ENTITY_PARENTS[parentKey] && out[ENTITY_PARENTS[parentKey]] == null && typeof o.id === "string" && o.id.length >= 8) {
-      out[ENTITY_PARENTS[parentKey]] = o.id;
+    if (out.vessel_imo == null) {
+      const imo = typeof o.imo === "number" && o.imo > 0 ? o.imo
+        : typeof o.vessel_imo === "number" && o.vessel_imo > 0 ? o.vessel_imo : null;
+      if (imo != null) out.vessel_imo = imo;
     }
-    for (const [slot, keys] of [["negotiation_id", ["negotiation_id", "nego_id"]], ["cargo_order_id", ["cargo_order_id"]], ["fixture_id", ["fixture_id"]], ["estimate_id", ["estimate_id"]]] as const) {
+    for (const [slot, keys] of [
+      ["negotiation_id", ["negotiation_id", "nego_id"]],
+      ["cargo_order_id", ["cargo_order_id"]],
+      ["fixture_id", ["fixture_id"]],
+      ["estimate_id", ["estimate_id"]],
+    ] as const) {
       if (out[slot] == null) {
         for (const k of keys) {
           const v = o[k];
@@ -805,7 +828,11 @@ export function detectLinkedRefs(results: { capability: string; result?: Capabil
         }
       }
     }
-    for (const [k, v] of Object.entries(o)) scan(v, k);
+    // fixtures[] rows carry the fixture's OWN id — plural parents included
+    if (out.fixture_id == null && typeof o.id === "string" && o.id.length >= 8 && ("heard_at" in o || "fixed_on" in o || "rate_value" in o)) {
+      out.fixture_id = o.id;
+    }
+    for (const v of Object.values(o)) scan(v);
   };
   for (const r of results) scan(r.result?.payload);
   return out;

@@ -33,7 +33,9 @@ export async function POST(req: NextRequest) {
   const db = supabaseAdmin();
   const { data, error } = await db
     .from("outreach_log")
-    .update({ status: "approved", approved_by: parsed.data.user_id })
+    // 0064: approved_at is what the flows funnel dates stage 7 from — the
+    // audit row's tenant_id is NULL by design and useless for that
+    .update({ status: "approved", approved_by: parsed.data.user_id, approved_at: new Date().toISOString() })
     .eq("id", parsed.data.outreach_id)
     .eq("status", "proposed")
     .select("id, status, approved_by");

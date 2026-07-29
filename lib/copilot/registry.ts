@@ -1889,8 +1889,31 @@ const propose_outreach: Capability = {
       },
     );
     if (verdict.verdict === "block") {
+      // X11.4: a copilot-originated BLOCK is written too — a compromised
+      // session probing guardrails at scale must move the desk's block rate,
+      // not look like success. Same sanctioned write path as the proposal.
+      try {
+        const { supabaseAdmin } = await import("@/lib/supabase-admin");
+        await supabaseAdmin().from("outreach_log").insert({
+          tenant_id: ctx.tenantId,
+          desk_id: ctx.deskId,
+          counterparty_id: a.counterparty_id,
+          imo: a.imo ?? null,
+          cargo_order_id: a.cargo_order_id ?? null,
+          status: "blocked",
+          meta: { reasons: verdict.reasons, flags: verdict.flags, origin: "copilot_propose_outreach" },
+        });
+      } catch (e) {
+        // a failed block record never changes the answer — the block stands
+        return {
+          summary: `outreach BLOCKED by guardrails: ${verdict.reasons.join("; ")} — no proposal written (block record also failed to persist: ${(e as Error).message})`,
+          payload: { verdict: "block", reasons: verdict.reasons, flags: verdict.flags },
+          evidence_refs: [],
+          gaps: [`blocked: ${verdict.reasons.join("; ")}`, "the block itself failed to persist to outreach_log — outreach_anomaly cannot see this one"],
+        };
+      }
       return {
-        summary: `outreach BLOCKED by guardrails: ${verdict.reasons.join("; ")} — no proposal written`,
+        summary: `outreach BLOCKED by guardrails: ${verdict.reasons.join("; ")} — recorded as blocked, no proposal written`,
         payload: { verdict: "block", reasons: verdict.reasons, flags: verdict.flags },
         evidence_refs: [],
         gaps: [`blocked: ${verdict.reasons.join("; ")}`],

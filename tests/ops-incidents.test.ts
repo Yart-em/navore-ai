@@ -414,8 +414,8 @@ test("silence is reported as silence: unwired and undetermined detectors are fir
   const wired = /const WIRED_DETECTORS[\s\S]*?\];/.exec(src)?.[0] ?? "";
   const unwired = OPS_DETECTORS.filter((d) => !wired.includes(`"${d}"`));
   assert.deepEqual(
-    unwired.sort(), ["auth_anomaly", "canary_red", "flow_stall", "outreach_anomaly"],
-    "the wired-detector list has drifted from what lib/ops/detect.ts actually implements",
+    unwired.sort(), [],
+    "every X11.4 detector is wired as of 2026-07-29 — the list must not silently shrink back (the cockpit doctrine: a detector nobody wired looks exactly like one that found nothing)",
   );
 });
 
