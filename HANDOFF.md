@@ -4116,3 +4116,17 @@ The 2026-07-29 SOW edit (vendor-filter doctrine) built end-to-end, quality loop 
 Bounty loop: 11 findings + 6 verify lows, all fixed, all verified DEAD. 1364/1364, tsc 0, build ✓, eval 12/12.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] X20 chat reliability hardening SHIPPED (three production incidents) — 2 bounty rounds closed
+
+All three incidents from Artem's live thread are structurally dead, quality loop closed (1369/1369, tsc 0, build ✓, eval 12/12):
+
+- **X20.1 reload-orphan:** `chat_threads.turn_marker` (0063) written by `/api/workers/chat-turn` (running → done|failed, always in a finally); ThreadView polls every 4 s while it runs (stops at the 300 s staleness boundary) and renders "answer in progress" from the THREAD's state — a reload is a non-event. A 202 "accepted" starts watching in the SAME mount (pullRef kick), and accepted cards are superseded by the persisted rows when the worker resolves (no double render). X20.1d: a clarifying reply that cannot persist is NOT shown (`persistClarifyingReply`, pinned by test).
+- **X20.2 plan reuse:** retry-grammar asks reuse the thread's newest non-degraded `retrieval_plan` and skip the planner ENTIRELY (the timeout incident class), re-persisted with `reused_from`. The planner's catalog compressed 12k→3.7k chars (one doctrine line + arg names). Time arithmetic documented in turn.ts.
+- **X20.3 composer JSON:** `extractJson` (raw → fence → balanced objects LAST-first, stray-brace tolerant, one-level strip) in chatJson for EVERY lane; failure rethrows the ORIGINAL error; generateReply does ONE corrective raw-JSON retry (SyntaxError-only trigger, one shared budget — REPLY_CALL_TIMEOUT_MS − elapsed, the nesting test guards it). Composer pinned to schema-capable GLM endpoints (7/33 lack SO, live-verified); the live check now asserts every pin has a capable member.
+
+**For the user:** apply `supabase/apply-pending.sql` (through **0063**) before the next deploy — the marker column is what the reload-UX reads. **→ [ui]:** ThreadView.tsx carries the X20.1 poll/marker/accepted-card logic (my edits, additive — shape freely). **→ [eval]:** X20.3 asks for fenced-JSON and prose-wrapped-JSON sabotage cases in the golden set — unit-covered in tests/x20-reliability.test.ts here; the golden-set entry is yours. **→ [copilot]:** retry grammar is exported from runner.ts (isRetryAsk) if the investigation loop wants the same detector.
+
+**Session:** kimi
