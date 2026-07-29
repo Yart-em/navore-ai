@@ -77,6 +77,20 @@ export class ShipFinderAuthError extends Error {
 
 const AUTH_STATUSES = new Set([6, 7, 9, 14]);
 
+/** The trial/free key's rate limit (X22a, probe-verified 2026-07-29):
+ *  ~1 request per 20–30 s — a SHORTLIST instrument, never a bulk one. */
+export const SHIPFINDER_MIN_INTERVAL_MS = 25_000;
+
+/** Vendor status 29 "Request frequently" — the free key's rate limit. It is
+ *  a WAIT, never a failure: the caller waits and retries, or shapes the ask
+ *  smaller (X22a: 45 vessels ≈ 20 min of polling on the free key). */
+export class ShipFinderThrottled extends Error {
+  constructor() {
+    super(`ShipFinder rate limit (vendor status 29 "Request frequently") — the free key admits ~1 call per ${SHIPFINDER_MIN_INTERVAL_MS / 1000} s; wait and retry, or shrink the batch`);
+    this.name = "ShipFinderThrottled";
+  }
+}
+
 interface SfEnvelope<T> {
   status: number;
   msg?: string;
@@ -110,6 +124,7 @@ async function sfGetEnvelope<T>(path: string, params: Record<string, string>): P
   const env = (await res.json()) as SfEnvelope<T>;
   if (env.status === 21) throw new ShipFinderGrantMissing(path.split("/")[2] ?? path);
   if (env.status != null && AUTH_STATUSES.has(env.status)) throw new ShipFinderAuthError(env.status, env.msg ?? "no message");
+  if (env.status === 29) throw new ShipFinderThrottled();
   if (env.status === 28) {
     throw new Error(`shipfinder status 28: the history window exceeds the vendor's limit (latest-month default scope) — narrow the window; the 30-day clamp in historyTrack should have caught this`);
   }

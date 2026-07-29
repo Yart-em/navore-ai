@@ -68,14 +68,20 @@ export const KEY_REGISTRY: VendorKey[] = [
   {
     env: "AISSTREAM_API_KEY",
     vendor: "aisstream.io — live firehose",
-    datasets: [{ name: "websocket firehose", status: "deferred", note: "recorder deferred by Artem; a persistent socket cannot run on serverless" }],
+    datasets: [
+      {
+        name: "websocket firehose", status: "verified",
+        note: "X22a probe 2026-07-29: 567 unique vessels in 45 s over Black Sea + Med; ShipStaticData carries IMO, destination, MaximumStaticDraught, LOA, ETA, call sign — the vessel_pro-equivalent fields, FREE; FiltersShipMMSI works (named-fleet watch). Constraint is cadence: statics every ~6 min (a short listen catches ~6%; an always-on recorder catches everything). Websockets cannot run on Vercel — the recorder needs the X5.2 persistent worker (deferred by Artem). Integration fact for that day: Node's global WebSocket delivers frames as Blob — decode or read a silent zero, which looks exactly like a bad key.",
+      },
+    ],
   },
   {
     env: "SHIPFINDER_API_KEY",
     vendor: "Elane ShipFinder — new platform (api.elaneglobal.com)",
     datasets: [
-      { name: "AIS (VesselPositionSingle / VesselSearch / VesselFlagInfo)", status: "verified" },
-      { name: "History (VesselHistoryTrack)", status: "verified", note: "grant landed — probe-verified 2026-07-29 (was the SOW's status-21 gap); legacy host api.shipxy.com rejects this key (separate generation)" },
+      { name: "AIS (VesselPositionSingle / VesselSearch / VesselsNearby / VesselFlagInfo)", status: "verified", note: "free key rate-limited ~1 req / 20–30 s (vendor status 29) — shortlist instrument, never bulk" },
+      { name: "History (VesselHistoryTrack)", status: "verified", note: "grant landed — probe-verified 2026-07-29: 24,623 points over a 7-day window; dwell-clustering converts raw history to port calls (the paid per-vessel endpoint is a convenience)" },
+      { name: "VesselsInZone / PortBerthed / PortAnchored / PortCallRecordsByVessel", status: "pending", note: "UNAUTHORIZED on the free key (X22a probe) — the area census + port-call convenience lanes stay Datalastic until a paid grant" },
     ],
   },
   {

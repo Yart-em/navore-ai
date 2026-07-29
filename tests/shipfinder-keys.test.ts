@@ -135,3 +135,11 @@ test("key health: a network failure is INCONCLUSIVE (sev 1), never a sev-3 vendo
   assert.equal(fired[0].severity, 1);
   assert.match(fired[0].note, /not evidence about the key/);
 });
+
+test("status 29 maps to the named throttle (a WAIT, never a failure class of its own)", async () => {
+  const { ShipFinderThrottled, SHIPFINDER_MIN_INTERVAL_MS } = await import("../lib/ais/shipfinder");
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: 29, msg: "Request frequently" }), { status: 200 })) as typeof fetch;
+  const p = new ShipFinderProvider();
+  await assert.rejects(() => p.flagOf(1), ShipFinderThrottled);
+  assert.ok(SHIPFINDER_MIN_INTERVAL_MS >= 20_000, "the probe-verified free-key rate is documented, not guessed");
+});
