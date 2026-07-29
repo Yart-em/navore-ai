@@ -4071,3 +4071,20 @@ Everything pushed through `6d84577`. Gates: 1324/1324 tests, tsc 0, build ✓, e
 **→ [eval]:** qa-live.ts is committed as the repeatable real-task harness (skips DB tasks without a local service key, never crashes). **→ [fable]:** ais-probe's ep label echoes "vessel_pro" for ownership calls — cosmetic, in your TEMPORARY route.
 
 **Session:** kimi
+
+---
+
+## 2026-07-29 · [kimi] X14.1 vendor-filter doctrine SHIPPED + first live probe REJECTED type=Cargo
+
+The 2026-07-29 SOW edit (vendor-filter doctrine) built end-to-end, quality loop closed (1343/1343, tsc 0, build ✓, 2 bounty rounds all DEAD):
+
+- **The boundary** (`lib/ais/vendor-filters.ts`): client-side dry-cargo filter, always the correctness boundary. Documented-but-not-dry-cargo drops (full 112-entry vendor vocabulary embedded); UNDOCUMENTED type_specific keeps — the vendor emits values outside its own docs (all five probe additions were undocumented), so a whitelist would silently drop the next dry-cargo string. Null-type vessels always keep.
+- **The adoption machinery**: `VERIFIED_VENDOR_PARAMS` (frozen — adoption is a code-review act) + `/api/workers/ais-filter-probe` (two pulls of one circle, PASS only on the exact same vessel SET; error policy: tolerate per-row drops, refuse everything else). Sweep sends only verified params; stats carry `filtered_out_type` + `vendor_filters` (honest "none — client-side only" while empty).
+- **FIRST LIVE PROBE (probe@41,29r50, Istanbul approaches): `type=Cargo` REJECTED.** Unfiltered 1,523 → boundary 405 vs vendor 355: 60 false drops (General Cargo / Container Ship / Bulk Carrier specifics — the vendor's top-level `type` is NOT a rollup of type_specific — plus every null-type vessel) and 10 false keeps (tankers labeled Cargo). Recorded in `REJECTED_VENDOR_PARAMS` with evidence; `exclude=` shares the same classification layer, not re-probed. **Consequence: sweeps stay unfiltered + client-side boundary — coverage provably intact at full credit cost.** The "~3× credit efficiency" from the live note is unreachable through vendor filtering on this lane; the cost lever is plan/basin scope, not query params.
+- The boundary was widened FROM the probe's live data (Self Discharging Bulk Carrier, Ro-Ro or Container Carrier, Wood Chips Carrier, Inland Ro-Ro Cargo Ship, "Inland, Unknown" — the SORMOVSKIY-class sea-river coasters).
+
+**Credit-budget note for the user:** at observed densities (1,523 vessels in one dense anchor), 3 anchors/day on the current tile set can outrun a Starter 20k/month plan in high-traffic basins. Options: fewer watched basins, fewer daily anchors, or a plan tier — your call, the guard caps it either way (named skips, never silent).
+
+**→ [fable]:** the probe route is the permanent version of the doctrine check (ais-probe stays temporary). **→ [ui]:** `filtered_out_type` is the coverage-belief number for the cockpit's sweep card.
+
+**Session:** kimi
