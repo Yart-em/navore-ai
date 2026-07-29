@@ -55,7 +55,7 @@ export function isRetryAsk(message: string): boolean {
   const t = message.trim().toLowerCase().replace(/\s+/g, " ");
   // a pure-punctuation poke ("?", "?!", "…") IS a retry nudge
   if (/^[?!.\s…]+$/.test(t)) return true;
-  const core = t.replace(/[.!?…,\s]+$/g, "");
+  const core = t.replace(/[.,!?…\s]+$/g, "").replace(/,/g, "");
   if (core.length > 40) return false;
   return /^(please )?(try again|try once more|again|retry|re-try|once more|one more time|one more|repeat|go again|re-ask|same ask|same question|still waiting|any answer|any luck|any news|what happened|ok go on|go on|continue|and|well)$/.test(core);
 }

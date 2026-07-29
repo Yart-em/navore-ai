@@ -416,14 +416,14 @@ test("every model default really supports what we ask of it (live)", async (t) =
   const epsForComposer = await endpointsOf(COPILOT_MODEL);
   assert.ok(
     epsForComposer.some((e) =>
-      COMPOSER_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase() === p.toLowerCase()) &&
+      COMPOSER_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase().replace(/\s+/g, "-") === p.toLowerCase()) &&
       (e.supported_parameters ?? []).includes("structured_outputs")),
     `COMPOSER_PROVIDER pin (${COMPOSER_PROVIDER_ORDER}) serves no structured-outputs endpoint for ${COPILOT_MODEL} — the pin is wrong, not the model`,
   );
   const epsForBulk = await endpointsOf(MODELS.extractionBulk);
   assert.ok(
     epsForBulk.some((e) =>
-      EXTRACTION_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase() === p.toLowerCase()) &&
+      EXTRACTION_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase().replace(/\s+/g, "-") === p.toLowerCase()) &&
       (e.supported_parameters ?? []).includes("structured_outputs")),
     `EXTRACTION_PROVIDER pin (${EXTRACTION_PROVIDER_ORDER}) serves no structured-outputs endpoint for ${MODELS.extractionBulk}`,
   );

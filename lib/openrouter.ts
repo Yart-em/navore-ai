@@ -273,6 +273,12 @@ export function extractJson(content: string): unknown {
   for (let i = candidates.length - 1; i >= 0; i--) {
     try { return JSON.parse(candidates[i]); } catch { /* try the previous one */ }
   }
+  // a stray OPENER can swallow the payload into one dead outer candidate
+  // ("unbalanced { then {…}"): strip one brace level and try once more
+  if (candidates.length > 0) {
+    const inner = candidates[candidates.length - 1].slice(1, -1);
+    try { return extractJson(inner); } catch { /* the original error stands */ }
+  }
   // the ORIGINAL parse error, not a new shape: consumers (and tests) pin its
   // message — tolerance must not become a new failure mode of its own
   throw firstError;
@@ -436,7 +442,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
               `OpenRouter ${res.status} with a provider-pinned request (${JSON.stringify(opts.provider)}): ` +
               `the pin is wrong, the endpoint is gone, or the provider cannot serve this call even without ` +
               `temperature and with the weaker JSON mode. Refusing to unpin and misroute silently — fix the ` +
-              `pin (COPILOT_PROVIDER_ORDER) or unset it: ${(await res.text()).slice(0, 200)}`,
+              `pin (EXTRACTION_PROVIDER_ORDER / COMPOSER_PROVIDER_ORDER / COPILOT_PROVIDER_ORDER, whichever this lane reads) or unset it: ${(await res.text()).slice(0, 200)}`,
             );
           }
         } else if (res.status === 404) {
