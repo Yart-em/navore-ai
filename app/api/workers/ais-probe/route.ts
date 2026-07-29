@@ -110,6 +110,27 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // vessel_find — the DATABASE search (not geographic): the only endpoint that
+  // accepts size filters (deadweight/gt/length/breadth/year_built min+max).
+  // Priced 1 credit per vessel FOUND, 500 per page — narrow before running.
+  if (q.get("find") != null) {
+    const FIND = ["type", "type_specific", "country_iso", "name", "fuzzy", "_empty_", "next",
+                  "deadweight_min", "deadweight_max", "gross_tonnage_min", "gross_tonnage_max",
+                  "length_min", "length_max", "breadth_min", "breadth_max",
+                  "year_built_min", "year_built_max"];
+    const qs = FIND.map((k) => { const v = str(q.get(k)); return v ? `&${k}=${encodeURIComponent(v)}` : ""; }).join("");
+    try {
+      const res = await fetch(`https://api.datalastic.com/api/v0/vessel_find?api-key=${apiKey}${qs}`,
+                              { signal: AbortSignal.timeout(30_000) });
+      const bodyText = await res.text();
+      let parsed: unknown;
+      try { parsed = JSON.parse(bodyText); } catch { parsed = { non_json: bodyText.slice(0, 400) }; }
+      return NextResponse.json({ status: res.ok ? "ok" : "vendor_error", http: res.status, endpoint: "vessel_find", vendor_payload: parsed });
+    } catch (e) {
+      return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+    }
+  }
+
   const lat = num(q.get("lat"));
   const lon = num(q.get("lon"));
   // clamped to the vendor's documented ceiling; never a silent adjustment
