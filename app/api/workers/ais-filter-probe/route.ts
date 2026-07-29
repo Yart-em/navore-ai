@@ -39,6 +39,9 @@ export async function POST(req: NextRequest) {
   if (!["type", "type_specific", "exclude", "nav_status"].includes(param) || !value) {
     return NextResponse.json({ error: "param must be type | type_specific | exclude | nav_status, with a value" }, { status: 400 });
   }
+  if (param === "nav_status" && !/^\d+$/.test(value)) {
+    return NextResponse.json({ error: "nav_status is an INTEGER per the vendor docs — anything else 400s at their end" }, { status: 400 });
+  }
 
   const provider = new DatalasticProvider();
   const anchor = { key: `probe@${lat},${lon}r${radius}`, basin: "probe", lat, lon, radiusNm: radius };
@@ -47,12 +50,17 @@ export async function POST(req: NextRequest) {
     // proves anything about the vendor's filter behavior
     const unfiltered = await provider.areaSweep(anchor);
     const filtered = await provider.areaSweep(anchor, { vendorParams: { [param]: value } });
-    const errors = [...unfiltered.errors, ...filtered.errors];
-    if (errors.length) {
-      return NextResponse.json({ status: "error", errors }, { status: 502 });
+    // STRUCTURAL failures (truncated pagination, malformed envelope) make any
+    // verdict a fiction — refuse. Per-row drops (a position-less row) are
+    // tolerated and reported: a dense circle is still judgeable.
+    const structural = [...unfiltered.errors, ...filtered.errors]
+      .filter((e) => /pagination capped|malformed or failed envelope|datalastic \d{3}|timeout|abort/i.test(e));
+    if (structural.length) {
+      return NextResponse.json({ status: "error", errors: structural }, { status: 502 });
     }
+    const rowDrops = [...unfiltered.errors, ...filtered.errors].filter((e) => /a row without/.test(e)).length;
     const verdict = judgeProbe(anchor.key, param, value, unfiltered.vessels, filtered.vessels);
-    return NextResponse.json({ status: "ok", credits_note: "two pulls of the circle, billed per vessel found", ...verdict });
+    return NextResponse.json({ status: "ok", credits_note: "two pulls of the circle, billed per vessel found", row_drops_tolerated: rowDrops, ...verdict });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

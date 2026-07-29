@@ -19,6 +19,7 @@ const dv = (over: Partial<DiscoveredVessel>): DiscoveredVessel => ({
 test("the boundary: dry-cargo specifics keep, tankers/passenger drop, UNKNOWN IS KEPT (coverage belief)", () => {
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "General Cargo" })), true);
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "bulk carrier" })), true);
+  assert.equal(keepsForDryCargo(dv({ typeSpecific: "Aggregates Carrier" })), true, "documented dry-bulk, short-sea routine");
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Oil or Chemical Tanker" })), false);
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Passenger Ship" })), false);
   // widened from the live probe (2026-07-29): dry-cargo carriers the first
@@ -27,10 +28,21 @@ test("the boundary: dry-cargo specifics keep, tankers/passenger drop, UNKNOWN IS
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Ro-Ro or Container Carrier" })), true);
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Wood Chips Carrier" })), true);
   assert.equal(keepsForDryCargo(dv({ typeSpecific: "Inland, Unknown" })), true, "SORMOVSKIY-class sea-river coasters are the beachhead's core");
+  assert.equal(keepsForDryCargo(dv({ typeSpecific: "Palletized Cargo Ship" })), true, "UNDOCUMENTED type_specific keeps — the vendor emits values outside its own docs; an open vocabulary cannot be whitelisted");
   assert.equal(keepsForDryCargo(dv({ typeText: "Tanker", typeSpecific: null })), false);
   assert.equal(keepsForDryCargo(dv({ typeText: "Cargo", typeSpecific: null })), true);
   assert.equal(keepsForDryCargo(dv({ typeText: null, typeSpecific: null })), true, "null-type vessels are a real population — never invisible");
   assert.equal(keepsForDryCargo(dv({ typeText: "Unspecified Coaster", typeSpecific: null })), true, "an unrecognized type errs toward coverage");
+});
+
+test("judgeProbe: identity-less rows can never collide into a false pass", () => {
+  const a = dv({ imo: null, mmsi: null, name: "VESSEL A", typeSpecific: "General Cargo" });
+  const b = dv({ imo: null, mmsi: null, name: "VESSEL B", typeSpecific: "General Cargo" });
+  // vendor kept only one of the two identity-less vessels — that is a FAIL,
+  // not a collapsed-set pass
+  const r = judgeProbe("k", "type", "Cargo", [a, b], [a]);
+  assert.equal(r.verdict, "fail");
+  assert.equal(r.false_drops.length, 1);
 });
 
 test("judgeProbe: identical sets pass; a count match with different members FAILS both ways named", () => {

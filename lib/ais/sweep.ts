@@ -188,6 +188,8 @@ export async function runAisDiscoverySweep(
         stats.filtered_out_type++;
         continue;
       }
+      // "discovered" = kept by the boundary, NOT necessarily registered —
+      // a failed stub upsert is named in errors, never double-counted
       stats.vessels_discovered++;
       // stub FIRST, position second: vessel_positions.imo references
       // vessels(imo), so a first-discovery position before its stub is a
