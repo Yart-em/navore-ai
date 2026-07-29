@@ -1489,6 +1489,16 @@ const run_matching: Capability = {
     };
     const load = matchPortCode(a.load_port) ?? a.load_port.toUpperCase();
     const disch = a.disch_port ? (matchPortCode(a.disch_port) ?? a.disch_port.toUpperCase()) : undefined;
+    // X19.1: the register's draft values for the chain (load ∪ discharge) —
+    // river caps and the requirement cap bind without them; register values
+    // carry the static-datum freshness note (X19.4 lane pending)
+    const draftByPort = new Map<string, number>();
+    const chainCodes = [load, disch].filter((x): x is string => !!x);
+    if (chainCodes.length) {
+      const { data: portRows, error: portErr } = await ctx.db.from("ports").select("unlocode, max_draft_m").in("unlocode", chainCodes);
+      qErr("ports", portErr);
+      for (const p of portRows ?? []) if (p.max_draft_m != null) draftByPort.set(p.unlocode as string, Number(p.max_draft_m));
+    }
     // the shared market-wide pool — the SAME builder the matching route uses
     // (own ∪ released ∪ AIS-inferred, registry-enriched, positions resolved)
     const { pool, counts } = await buildTonnagePool(ctx.db, ctx.tenantId);
@@ -1499,13 +1509,17 @@ const run_matching: Capability = {
         max_age_y: a.max_age_y ?? undefined, needs_geared: a.needs_geared ?? undefined,
       },
       pool,
-      {},
+      { portDraft: (code) => draftByPort.get(code) ?? null },
     );
     const gaps: string[] = [];
     if (pool.length === 0) gaps.push("the tonnage pool is empty — nothing to rank (own positions ∪ market ∪ AIS all empty)");
+    const partFits = funnel.survivors.filter((s) => s.part_fit_mt != null);
+    if (partFits.length) {
+      gaps.push(`${partFits.length} candidate(s) are part-fit on draft (X19.2) — they lift less than the stem, priced on the liftable program, options named per candidate`);
+    }
     return {
       summary: `${funnel.survivors.length} candidate(s) for ${a.qty_mt}mt ${load}${disch ? `→${disch}` : ""}: ` +
-        (funnel.survivors.slice(0, 5).map((s) => `${s.name} (score ${Math.round((s.score ?? 0) * 100) / 100})`).join("; ") || "none") +
+        (funnel.survivors.slice(0, 5).map((s) => `${s.name}${s.part_fit_mt != null ? ` part-fit ${s.part_fit_mt}mt` : ""} (score ${Math.round((s.score ?? 0) * 100) / 100})`).join("; ") || "none") +
         (funnel.dropped.length ? ` — ${funnel.dropped.length} dropped, each with stage+reason` : ""),
       payload: {
         candidate_set: funnel.survivors.slice(0, 10) as unknown as Record<string, unknown>[],

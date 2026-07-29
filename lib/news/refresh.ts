@@ -34,6 +34,14 @@ export const NEWS_SOURCES: NewsSource[] = [
   // beachhead (Reuters/Bloomberg-class, or a port-authority notice page that
   // tolerates fetch) is procured and whitelisted here. port_situation says
   // "no situation data on record" — an honest dark, never a stale cache.
+  //
+  // X19.4 wants the river administrations (AFDJ Sulina/Bystre notices) as
+  // authority sources for the LIVING Danube draft datum. Live-checked
+  // 2026-07-29: afdj.ro 403s every non-browser client — same wall class as
+  // UKMTO. Until a readable path exists, the Sulina bar draft is an
+  // advisory CONSTANT (SULINA_BAR_DRAFT_M, lib/engine/matching/intake.ts)
+  // and every intake computed from it says so — named dark, never a stale
+  // number dressed as fresh.
   {
     key: "paris-mou-banned",
     name: "Paris MoU",

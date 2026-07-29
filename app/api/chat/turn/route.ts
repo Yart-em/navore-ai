@@ -70,13 +70,16 @@ function parseRetrieved(
 }
 
 /**
- * POST /api/chat/turn — persist a user turn and return the ASSEMBLED CONTEXT.
+ * POST /api/chat/turn — accept a user turn and return the assistant's.
  *
- * This route deliberately stops short of calling a model. Context assembly is
- * the deterministic, auditable half of F14 and it is worth being able to
- * inspect on its own: given this thread and this message, exactly what would
- * the model have seen, what was degraded, and what was dropped. Wiring the
- * generation step on top is additive and does not change anything here.
+ * ARCHITECTURE (2026-07-29, the closed-tab defect): this route is a THIN
+ * PROXY over /api/workers/chat-turn, where the real work runs in an
+ * invocation untethered from the asker's connection. Closing the tab mid-turn
+ * used to kill the function — the ask was persisted, the reply never was.
+ * Now: the worker finishes regardless, and the reply lands in the thread.
+ * A connected desk sees the same response shape as before; a disconnected
+ * one loses nothing. Without INGEST_WEBHOOK_SECRET (dev) it processes inline
+ * with the disconnect risk named in warnings.
  *
  * The response carries the conservation report and the elision list because
  * both are the product, not debug output — "nothing important was silently
@@ -84,9 +87,7 @@ function parseRetrieved(
  *
  * AUTH: verified Supabase JWT → RLS-scoped client (lib/read-auth.ts). The
  * earlier x-tenant-id header would have been a cross-tenant read of private
- * conversation memory behind a secret that is also shared with Unipile; and
- * because this route returns the whole assembled prompt, that is the entire
- * thread's state, artifacts and transcript in one response.
+ * conversation memory behind a secret that is also shared with Unipile.
  */
 export async function POST(req: NextRequest) {
   const auth = await authenticateRead(req.headers.get("authorization"));
@@ -123,40 +124,82 @@ export async function POST(req: NextRequest) {
 
   // Nothing is silently dropped: an oversized unit is named in the response.
   const oversizedRetrieval: string[] = [];
+  const retrieved = parseRetrieved(body?.retrieved, oversizedRetrieval);
+  const skipReply = body?.skip_reply === true;
+
+  /*
+   * THE WORK RUNS DETACHED (2026-07-29, the closed-tab defect).
+   *
+   * Before this split the sourcing loop and generation ran INSIDE this
+   * request — and Vercel terminates the function when the client disconnects,
+   * so a desk that closed the thread mid-turn got the ask persisted and the
+   * reply never. Now the real work runs in /api/workers/chat-turn, an
+   * invocation untethered from this connection: close the tab, the reply
+   * still lands in the thread. This route is a thin proxy: it awaits the
+   * worker (same response shape as before, so a connected desk sees no
+   * change), and if the proxy itself dies the worker finishes regardless.
+   *
+   * Without the shared secret (a dev convenience) it falls back to inline
+   * processing with the disconnect risk named — never silently.
+   */
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  const inline = !secret;
+  const workerPayload = {
+    tenant_id: auth.tenantId,
+    thread_id: threadId,
+    user_message: message,
+    retrieved,
+    budget_tokens:
+      typeof body?.budget_tokens === "number" && Number.isFinite(body.budget_tokens) &&
+      body.budget_tokens >= MIN_BUDGET_TOKENS
+        ? Math.floor(body.budget_tokens)
+        : undefined,
+    skip_reply: skipReply,
+  };
+
+  if (!inline) {
+    try {
+      const workerUrl = new URL("/api/workers/chat-turn", req.nextUrl.origin);
+      const res = await fetch(workerUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret! },
+        body: JSON.stringify(workerPayload),
+        // the worker's own ceiling is 300s; the proxy waits a touch less so a
+        // worker timeout reaches the desk as a worker answer, not a platform 504
+        signal: AbortSignal.timeout(295_000),
+      });
+      const json = (await res.json()) as Record<string, unknown>;
+      if (oversizedRetrieval.length > 0 && res.ok) {
+        json.warnings = [
+          ...((json.warnings as string[] | undefined) ?? []),
+          `retrieval not admitted: ${oversizedRetrieval.join("; ")} — ` +
+            `split oversized units at a semantic boundary and send the rest in another turn`,
+        ];
+      }
+      return NextResponse.json(json, { status: res.status });
+    } catch (e) {
+      // The proxy could not reach/await the worker — but the work may still be
+      // running detached. NEVER say "failed": say "accepted", which is true.
+      return NextResponse.json({
+        status: "accepted",
+        note: "the turn is processing detached — the reply lands in the thread when ready. Reopen the thread in a moment; nothing needs to be resent.",
+        detail: (e as Error).message,
+      }, { status: 202 });
+    }
+  }
 
   try {
-    // X12.6: every turn heartbeats (worker_runs "chat-turn") — the
-    // copilot_degraded detector reads the memory-only fallback rate from
-    // rows_failed. skip_reply inspection turns are excluded from that count:
-    // they produce no reply BY REQUEST, not by ladder failure.
-    const skipReply = body?.skip_reply === true;
+    // INLINE FALLBACK (no INGEST_WEBHOOK_SECRET in this environment): today's
+    // pre-split behavior, with the disconnect risk named in the warnings.
     const result = await withHeartbeat("chat-turn", () => runTurn(auth.db, {
       tenant_id: auth.tenantId,
       thread_id: threadId,
       user_message: message,
-      // Validate rather than cast. An unchecked cast let a non-string `text`
-      // render as "[object Object]" and a non-numeric `weight` become NaN,
-      // which makes the admission sort — and therefore the whole prompt —
-      // non-deterministic.
-      retrieved: parseRetrieved(body?.retrieved, oversizedRetrieval),
-      // Floored at MIN_BUDGET_TOKENS. Any positive number was accepted, and the
-      // assembler refuses (correctly) to build a window too small for the fixed
-      // layers plus its elision markers — which surfaced as a 500 for what is
-      // plainly a bad request.
-      budget_tokens:
-        typeof body?.budget_tokens === "number" && Number.isFinite(body.budget_tokens) &&
-        body.budget_tokens >= MIN_BUDGET_TOKENS
-          ? Math.floor(body.budget_tokens)
-          : undefined,
-      // Inspect-only mode: returns the window the model WOULD have been given,
-      // without spending a generation on it.
+      retrieved,
+      budget_tokens: workerPayload.budget_tokens,
       skip_reply: skipReply,
     }), (r) => ({
       processed: 1,
-      // X12.6: the degrade count is the memory-only FALLBACK — sourcing
-      // degraded OR no reply at all. skip_reply writes null (excluded from
-      // the detector's denominator entirely — an inspection run must not
-      // read as healthy traffic).
       failed: skipReply ? null : (r.sourcing_degraded || !r.reply ? 1 : 0),
       errors: r.warnings.slice(0, 10),
     }));
@@ -164,8 +207,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       status: "ok",
       message_id: result.message.id,
-      // THE assistant turn. Null when generation was unavailable — render the
-      // assembled state in that case; everything else here is unaffected.
       reply: result.reply
         ? {
             text: result.reply.text,
@@ -173,19 +214,8 @@ export async function POST(req: NextRequest) {
             asked: result.reply.asked,
             model_id: result.reply.model_id,
             latency_ms: result.reply.latency_ms,
-            // Figures the model stated that were NOT in its context. Non-empty
-            // means it invented them; show them as unsourced, never quote onward.
             unverified_numbers: result.reply.unverified_numbers,
-            // Figures whose digits ARE in the context but as a different kind of
-            // number — a distance quoted as a day rate. Computed and stored, it
-            // previously reached the desk only as prose inside `warnings`.
             unit_mismatched_numbers: result.reply.unit_mismatched_numbers,
-            // Always true, and it has to REACH the desk to be worth anything.
-            // There is no transport in this process, so whatever the prose says,
-            // nothing has gone out; every outbound passes the human approval
-            // gate in the send path. This replaced a prose detector that was
-            // shieldable, noisy and leaky — and a replacement the caller never
-            // receives is not a replacement.
             nothing_sent: result.reply.nothing_sent,
           }
         : null,
@@ -212,14 +242,12 @@ export async function POST(req: NextRequest) {
         compactor_version: result.conservation.compactor_version,
         folded: result.conservation.folded_message_ids.length,
         kept_verbatim: result.conservation.kept_verbatim_message_ids.length,
-        // Counted over the DESK's turns only. The assistant's own prose is
-        // deliberately not an obligation, so it is neither folded nor pinned —
-        // these numbers are per-turn-examined for user turns, not for the batch.
         scope: "user turns",
         unaccounted_tokens: result.conservation.verdicts.flatMap((v) => v.unaccounted).length,
       },
       warnings: [
         ...result.warnings,
+        "inline processing (no INGEST_WEBHOOK_SECRET configured): this turn runs INSIDE the request — closing the thread before the answer loses it",
         ...(oversizedRetrieval.length > 0
           ? [`retrieval not admitted: ${oversizedRetrieval.join("; ")} — ` +
              `split oversized units at a semantic boundary and send the rest in another turn`]

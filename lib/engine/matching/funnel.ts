@@ -10,6 +10,7 @@
 
 import { routeBetween, riverSegment, RoutingError } from "@/lib/engine/routing";
 import { buildMiniEstimateInput, miniEstimate } from "./tce";
+import { restrictiveDraft, liftableIntake, RIVER_WATER_DENSITY, SULINA_BAR_DRAFT_M, SEA_RIVER_CLASSES, BALLAST_DRAFT_RATIO } from "./intake";
 
 export interface CargoRequirement {
   qty_mt: number;
@@ -68,6 +69,10 @@ export interface ScoredCandidate extends TonnageCandidate {
   voyage_days?: number;
   /** X2.5: the "why" — every assumed input behind be_freight_usd_mt. */
   tce_basis?: string[];
+  /** X19.2: set when draft binds below the stem — "part-fit at N mt" is a
+   *  verdict, not a rejection; the binding constraint rides intake_constraint */
+  part_fit_mt?: number;
+  intake_constraint?: string;
   flags: string[];
 }
 
@@ -98,6 +103,10 @@ export interface MatchOptions {
   now?: Date;
   /** §2.6b seat for the verdict line (X2.8). */
   acting_for?: "charterer" | "owner" | "broker";
+  /** X19.1: register draft lookup per port code (DB ports.max_draft_m at the
+   *  capability layer; absent in tests — river caps and the requirement cap
+   *  still bind without it) */
+  portDraft?: (code: string) => number | null;
 }
 
 const DAYS = 86400_000;
@@ -120,8 +129,9 @@ function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string
   // never spec-dropped as "dwt 0 below minimum".
   if (req.min_dwt != null && c.dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
   if (req.max_dwt != null && c.dwt != null && c.dwt > req.max_dwt) return `dwt ${c.dwt} above maximum ${req.max_dwt}`;
-  if (req.max_draft_m != null && c.draft_m != null && c.draft_m > req.max_draft_m)
-    return `draft ${c.draft_m} m exceeds ${req.max_draft_m} m`;  if (req.max_age_y != null && c.built_year != null && now.getUTCFullYear() - c.built_year > req.max_age_y)
+  // X19.2: draft is NOT a spec rejection — it binds INTAKE, and "part-fit at
+  // N mt" is a verdict, not a refusal. The intake stage prices it.
+  if (req.max_age_y != null && c.built_year != null && now.getUTCFullYear() - c.built_year > req.max_age_y)
     return `built ${c.built_year} exceeds max age ${req.max_age_y} y`;
   if (req.needs_geared && c.geared === false) return "not geared";
   if (req.needs_grain && c.grain_fitted === false) return "not grain-fitted";
@@ -197,12 +207,31 @@ export function runMatchingFunnel(
       let best: { nm: number; port: string } | null = null;
       let routingFailures = 0;
       let draftCapError: string | null = null;
+      // X19 meets X13.4: the river class cap (4.7 m) binds SEA-RIVER designs
+      // only; an ocean hull reaches the river load port in BALLAST, and it is
+      // her ballast draft (X14.2 ratio ≈0.65 of summer marks) against the
+      // Sulina bar (7.2 m) that decides transit — never her summer draft
+      // against the class cap (the pre-X19 hard drop).
+      const loadRiver = riverSegment(req.load_port);
+      const seaRiverClass = c.vessel_class != null && SEA_RIVER_CLASSES.has(c.vessel_class.toLowerCase());
+      if (loadRiver && !seaRiverClass && c.draft_m != null) {
+        const ballastDraft = c.draft_m * BALLAST_DRAFT_RATIO;
+        if (ballastDraft > SULINA_BAR_DRAFT_M) {
+          dropped.push({
+            candidate: c,
+            stage: "spec",
+            reason: `ballast draft ≈${ballastDraft.toFixed(1)} m exceeds the Sulina bar ${SULINA_BAR_DRAFT_M} m — cannot reach the river load port even empty (X19)`,
+          });
+          continue;
+        }
+      }
       for (const code of positionCodes) {
         try {
-          // X13.4: a river load port enforces its draft cap per CANDIDATE —
-          // a deep-draft vessel never transits, and that is a hard drop, not
-          // a "feasibility unverifiable" flag (round-1 HIGH)
-          const r = routeBetween(code, req.load_port, c.draft_m != null ? { max_draft_m: c.draft_m } : undefined);
+          // X13.4: a river load port enforces its class cap per CANDIDATE —
+          // for sea-river designs; ocean hulls were bar-checked above and
+          // must NOT trip the class-cap throw on the shared lane
+          const enforceClassCap = c.draft_m != null && !(loadRiver && !seaRiverClass);
+          const r = routeBetween(code, req.load_port, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
           if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: code };
         } catch (e) {
           if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
@@ -256,13 +285,12 @@ export function runMatchingFunnel(
     layOut.push({ ...c, score, eta_date: etaDate, ballast_nm: ballastNm, ballast_from_port: ballastFromPort, idle_days: idleDays, flags });
   }
 
-  // ---- stage 3 (X2.4/X2.5): intake binding + required-freight ranking.
+  // ---- stage 3 (X2.4/X2.5/X19): intake binding + required-freight ranking.
   // Runs only when the stem has a discharge — without one a voyage estimate
   // is not a voyage, and survivors stay score-ranked with the reason on them.
   let intakeStage: { in: number; out: number } | undefined;
   if (req.disch_port) {
     intakeStage = { in: layOut.length, out: 0 };
-    const dischRiver = riverSegment(req.disch_port);
     let ladenNm: number | null = null;
     try {
       ladenNm = routeBetween(req.load_port, req.disch_port).distance_nm;
@@ -277,40 +305,51 @@ export function runMatchingFunnel(
         stillIn.push(s); // unverifiable-position candidates stay kept-and-flagged
         continue;
       }
-      // X13.4: a river discharge enforces its draft cap per CANDIDATE — the
-      // shared lane distance is correct only for candidates that fit
-      let ladenForCandidate = ladenNm;
-      if (dischRiver && s.draft_m == null) {
-        s.flags.push(`draft unverified — the ${dischRiver.name} river cap (${dischRiver.draft_cap_m} m) is not enforceable on this candidate (X13.4)`);
+      if (riverSegment(req.disch_port) && s.draft_m == null) {
+        s.flags.push(`draft unverified — the river-gateway restriction is not enforceable on this candidate (X13.4/X19)`);
       }
-      if (dischRiver && s.draft_m != null) {
-        try {
-          ladenForCandidate = routeBetween(req.load_port, req.disch_port, { max_draft_m: s.draft_m }).distance_nm;
-        } catch (e) {
-          if (e instanceof RoutingError && /river cap/i.test(e.message)) {
-            dropped.push({ candidate: s, stage: "spec", reason: e.message });
-            continue;
-          }
-          if (!(e instanceof RoutingError)) throw e;
-        }
-      }
-      const assumed: string[] = [];
-      const st = buildMiniEstimateInput(s, req, s.ballast_from_port, { ballast: s.ballast_nm, laden: ladenForCandidate }, assumed);
-      const me = miniEstimate(st, assumed);
-      if (me.intake.over_intake) {
+      // X19.1: the most restrictive draft over the CHAIN (load port, discharge
+      // port, river/canal legs, the requirement's own cap) — never the
+      // vessel's design draft alone. X19.2: "part-fit at N mt" is a VERDICT,
+      // not a rejection; X19.3: the TCE prices the LIFTABLE program, never dwt.
+      const restriction = restrictiveDraft(
+        [{ code: req.load_port, leg: "load" }, { code: req.disch_port, leg: "disch" }],
+        { portDraft: opts.portDraft, vesselClass: s.vessel_class ?? null, requirementCap: req.max_draft_m ?? null },
+      );
+      const lift = liftableIntake(
+        { dwt: s.dwt, draft_m: s.draft_m ?? null, vessel_class: s.vessel_class ?? null },
+        restriction,
+        req.stowage_factor ?? null,
+      );
+      if (lift.liftable_mt <= 0) {
         dropped.push({
           candidate: s,
           stage: "intake",
-          reason: `cannot lift ${req.qty_mt} mt — ${me.intake.binding} (max ${Math.round(me.intake.max)} mt, X2.4)`,
+          reason: `cannot lift anything on this itinerary — ${lift.constraint} (X19: the only true refusal)`,
         });
         continue;
       }
-      if (me.intake.max < req.qty_mt * 1.05) {
+      const pricedQty = Math.min(req.qty_mt, lift.liftable_mt);
+      const assumed: string[] = [...lift.assumed];
+      const st = buildMiniEstimateInput(s, { ...req, qty_mt: pricedQty, max_draft_m: restriction?.draft_m ?? req.max_draft_m }, s.ballast_from_port, { ballast: s.ballast_nm, laden: ladenNm }, assumed);
+      // brackish DWA only when the draft mark actually binds HER (see intake.ts)
+      if (restriction?.river && restriction.draft_m < (s.draft_m ?? Infinity)) st.v.waterDensity = RIVER_WATER_DENSITY;
+      const me = miniEstimate(st, assumed);
+      if (pricedQty < req.qty_mt) {
+        s.part_fit_mt = pricedQty;
+        s.intake_constraint = lift.constraint;
+        s.flags.push(
+          `${lift.constraint} — part-fit is a VERDICT, not a rejection (X19.2). ` +
+          `Options: part cargo (${pricedQty.toLocaleString()} mt), or two-port loading — river max + topping off at a deep port ` +
+          `(standard Danube practice; priced as one two-port itinerary by the estimate)` +
+          (lift.stale_note ? `. ${lift.stale_note}` : ""),
+        );
+      } else if (me.intake.max < req.qty_mt * 1.05) {
         s.flags.push(`marginal intake: max ${Math.round(me.intake.max)} mt vs stem ${req.qty_mt} (X2.4)`);
       }
       s.be_freight_usd_mt = me.be_freight_usd_mt;
       s.voyage_days = me.voyage_days;
-      s.tce_basis = me.assumed;
+      s.tce_basis = [...me.assumed, ...(pricedQty < req.qty_mt ? [`priced on LIFTABLE ${pricedQty.toLocaleString()} mt, not the ${req.qty_mt.toLocaleString()} mt stem (X19.3)`] : [])];
       stillIn.push(s);
     }
     intakeStage.out = stillIn.length;
