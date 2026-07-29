@@ -46,11 +46,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "budget_tokens must be at least 256" }, { status: 400 });
   }
   // the proxy's retrieval caps, mirrored: 50 units, 200k chars each, numeric
-  // weight — never an [object Object] in the prompt
-  const retrieved = (Array.isArray(body?.retrieved) ? (body.retrieved as Record<string, unknown>[]) : [])
+  // weight — never an [object Object] in the prompt. Drops are NAMED (the
+  // proxy names its own; a direct caller gets the same honesty).
+  const rawRetrieved = Array.isArray(body?.retrieved) ? (body.retrieved as Record<string, unknown>[]) : [];
+  const retrievalDrops: string[] = [];
+  if (rawRetrieved.length > 50) retrievalDrops.push(`${rawRetrieved.length - 50} unit(s) past the 50-unit limit`);
+  const retrieved = rawRetrieved
     .slice(0, 50)
-    .filter((r): r is Record<string, unknown> & { id: string; kind: string; text: string } =>
-      !!r && typeof r.id === "string" && typeof r.kind === "string" && typeof r.text === "string" && r.text.length <= 200_000)
+    .filter((r): r is Record<string, unknown> & { id: string; kind: string; text: string } => {
+      const keep = !!r && typeof r.id === "string" && typeof r.kind === "string" && typeof r.text === "string" && r.text.length <= 200_000;
+      if (!keep) retrievalDrops.push(typeof r?.id === "string" ? r.id : "(unidentifiable unit)");
+      return keep;
+    })
     .map((r) => ({ id: r.id, kind: r.kind, text: r.text, weight: typeof r.weight === "number" && Number.isFinite(r.weight) ? r.weight : undefined }));
   const skipReply = body?.skip_reply === true;
 
@@ -111,7 +118,10 @@ export async function POST(req: NextRequest) {
         scope: "user turns",
         unaccounted_tokens: result.conservation.verdicts.flatMap((v) => v.unaccounted).length,
       },
-      warnings: result.warnings,
+      warnings: [
+        ...result.warnings,
+        ...(retrievalDrops.length > 0 ? [`retrieval not admitted: ${retrievalDrops.join("; ")} — split oversized units at a semantic boundary and send the rest in another turn`] : []),
+      ],
     });
   } catch (e) {
     const message = (e as Error).message;

@@ -179,6 +179,7 @@ export async function POST(req: NextRequest) {
         // the turn NEVER RAN — saying "accepted" would lose it while claiming
         // otherwise, the exact closed-tab class this split exists to kill
         return NextResponse.json({
+          error: "turn processor failed",
           status: "error",
           note: "the turn processor did not answer validly (platform error) — the turn did not run; resubmitting is safe, nothing is in flight",
         }, { status: 502 });
@@ -204,6 +205,7 @@ export async function POST(req: NextRequest) {
         }, { status: 202 });
       }
       return NextResponse.json({
+        error: "turn processor unreachable",
         status: "error",
         note: "the turn processor is unreachable — the turn did not run; resubmitting is safe, nothing is in flight",
         detail: (e as Error).message,

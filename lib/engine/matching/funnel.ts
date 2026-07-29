@@ -228,6 +228,9 @@ export function runMatchingFunnel(
       if (loadRiver && !seaRiverClass && c.draft_m == null) {
         flags.push(`draft unverified — the Sulina bar transit check did NOT run (X19); a hull too deep for the bar would be kept wrongly`);
       }
+      if (loadRiver && seaRiverClass && c.draft_m == null) {
+        flags.push(`draft unverified — the ${loadRiver.draft_cap_m} m sea-river class cap is not enforceable on this candidate (X13.4)`);
+      }
       for (const code of positionCodes) {
         try {
           // X13.4: a river load port enforces its class cap per CANDIDATE —

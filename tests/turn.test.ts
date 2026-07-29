@@ -333,3 +333,22 @@ test("the tail reserves exactly one slot for the message about to land", async (
     "exactly the one message the arriving turn pushes out of the tail",
   );
 });
+
+test("an identical user turn inside 120 s is reused, never double-persisted (the detached-era retry rule)", async () => {
+  const fresh = new Date().toISOString(); // inside the dedupe window by construction
+  const { db, writes } = fakeSupabase({
+    chat_threads: [{ id: THREAD, tenant_id: TENANT, desk_id: null, linked_refs: null, private: false }],
+    thread_state: [],
+    chat_messages: [
+      { id: "m1", tenant_id: TENANT, thread_id: THREAD, role: "user", content: "same ask", created_at: fresh },
+    ],
+    stage_outcomes: [],
+    client_profiles: [],
+  });
+  const before = writes.filter((w) => w.table === "chat_messages").length;
+  const result = await runTurn(db, { tenant_id: TENANT, thread_id: THREAD, user_message: "same ask", skip_reply: true });
+  const after = writes.filter((w) => w.table === "chat_messages").length;
+  assert.equal(after, before, "no second insert for a retry inside the window");
+  assert.equal(result.message.id, "m1", "the existing row is reused");
+  assert.ok(result.warnings.some((w) => /reused, not double-persisted/.test(w)));
+});
