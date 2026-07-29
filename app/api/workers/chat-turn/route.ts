@@ -61,8 +61,20 @@ export async function POST(req: NextRequest) {
     .map((r) => ({ id: r.id, kind: r.kind, text: r.text, weight: typeof r.weight === "number" && Number.isFinite(r.weight) ? r.weight : undefined }));
   const skipReply = body?.skip_reply === true;
 
+  // X20.1: the server-side pending marker. A reloaded client reads this from
+  // the thread itself — "answer in progress" is a property of the thread,
+  // never of a tab. Cleared in the finally below, success or failure.
+  const admin = supabaseAdmin();
+  const startedAt = new Date().toISOString();
+  const setMarker = async (m: Record<string, unknown>) => {
+    const { error } = await admin.from("chat_threads").update({ turn_marker: m }).eq("id", threadId).eq("tenant_id", tenantId);
+    if (error) console.warn(`turn_marker write failed: ${error.message}`);
+  };
+  await setMarker({ status: "running", started_at: startedAt });
+  let outcome = "done";
+
   try {
-    const result = await withHeartbeat("chat-turn", () => runTurn(supabaseAdmin(), {
+    const result = await withHeartbeat("chat-turn", () => runTurn(admin, {
       tenant_id: tenantId,
       thread_id: threadId,
       user_message: message,
@@ -124,6 +136,7 @@ export async function POST(req: NextRequest) {
       ],
     });
   } catch (e) {
+    outcome = "failed";
     const message = (e as Error).message;
     // mirror the proxy's own mapping so client-visible status codes survive
     // the hop: bad input is a 400, never a server fault
@@ -131,5 +144,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: message }, { status: 400 });
     }
     return NextResponse.json({ error: message }, { status: 500 });
+  } finally {
+    // X20.1: the marker always resolves — a stuck "running" is the stale-failure
+    // case the client renders honestly after the 300 s ceiling
+    await setMarker({ status: outcome, finished_at: new Date().toISOString() }).catch(() => {});
   }
 }

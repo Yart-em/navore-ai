@@ -229,6 +229,10 @@ export function ThreadView({
    *  silently dropped — the store orders ASCENDING, so what is missing is the
    *  RECENT end, which is the half that matters. */
   const [historyTruncated, setHistoryTruncated] = useState(false);
+  /** X20.1: the thread's server-side pending-turn marker — "answer in
+   *  progress" is a property of the THREAD, never of a tab. A reload reads
+   *  it here and keeps watching until the reply lands. */
+  const [marker, setMarker] = useState<{ status?: string; started_at?: string; finished_at?: string } | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
   /** Alive only while THIS mount is on screen — see the guard in send(). */
   const mounted = useRef(true);
@@ -247,22 +251,33 @@ export function ThreadView({
    * damaging of the two to assert wrongly.
    */
   useEffect(() => {
-    if (!threadId) { setHistory([]); return; }
+    if (!threadId) { setHistory([]); setMarker(null); return; }
     let live = true;
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const pull = async () => {
       try {
         const r = await api<{
+          thread?: { turn_marker?: { status?: string; started_at?: string; finished_at?: string } | null };
           messages: { id: string; role: string; content: string; created_at: string }[];
           truncated?: boolean;
         }>(`/api/chat/history?thread_id=${encodeURIComponent(threadId)}&limit=200`);
-        if (live) { setHistory(r.messages ?? []); setHistoryTruncated(Boolean(r.truncated)); }
+        if (!live) return;
+        setHistory(r.messages ?? []);
+        setHistoryTruncated(Boolean(r.truncated));
+        const m = r.thread?.turn_marker ?? null;
+        setMarker(m);
+        // X20.1b: poll-until-arrival — while the worker's marker says running,
+        // re-read the thread every ~4 s; the reply appears when it lands,
+        // no resend, no orphaned "assembling" ghost
+        if (m?.status === "running") timer = setTimeout(pull, 4000);
       } catch (e) {
         if (!live) return;
         setHistory([]);
         setErr(e instanceof ApiError ? `Earlier turns could not be loaded (${e.status}) — this pane shows only this session.` : String(e));
       }
-    })();
-    return () => { live = false; };
+    };
+    void pull();
+    return () => { live = false; if (timer) clearTimeout(timer); };
   }, [threadId]);
 
   async function send() {
@@ -378,6 +393,19 @@ export function ThreadView({
             ))
           ) : null}
 
+          {(() => {
+            // X20.1c: a running marker older than the 300 s ceiling is the
+            // stale-failure case — named, never a spinner forever
+            const running = marker?.status === "running";
+            const stale = running && marker?.started_at != null && Date.now() - Date.parse(marker.started_at) > 300_000;
+            if (stale) {
+              return <div className="note" style={{ marginBottom: 10, color: "var(--ink-err)" }}>the answer may have failed in the background — the memory work is saved; re-ask to retry (a fast re-ask reuses the turn, it does not duplicate it)</div>;
+            }
+            if (running) {
+              return <div className="note" style={{ marginBottom: 10 }}>answer in progress{marker?.started_at ? ` (started ${marker.started_at.slice(11, 19)} UTC)` : ""} — it lands here when ready; nothing needs to be resent</div>;
+            }
+            return null;
+          })()}
           {turns.length === 0 && (!history || history.length === 0) && !err ? (
             <Empty title="No turns in this session">
               Ask for an estimate, a candidate list, or a market read. Every number that comes

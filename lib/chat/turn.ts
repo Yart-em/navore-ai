@@ -449,6 +449,15 @@ export async function runTurn(
   warnings.push(...siblings.warnings);
 
   // --- X12 sourcing loop: plan → execute → outcomes, into the retrieved socket
+  //
+  // THE TURN'S TIME ARITHMETIC, in one place (X20.2 — the 25 s→90 s history
+  // shows this class recurs): the platform ceiling is 300 s (maxDuration).
+  // Inside it: planner (PLANNER_TIMEOUT_MS) + capability execution
+  // (capabilityTimeoutMs each) + compose (reply 270 s + 280 s wrapper) +
+  // the DB writes that follow. Raising ONE budget silently starves the
+  // others — before touching any of them, check the sum here. On the worker
+  // route the same numbers hold; a retry-grammar ask removes the planner
+  // term entirely (X20.2 plan reuse).
   // Additive and degrade-safe: no OPENROUTER_API_KEY means no planner (same
   // posture as the reply path), and any loop failure lands as a warning with
   // the memory path intact — the sourcing loop can ADD units and outcomes,
@@ -585,18 +594,13 @@ export async function runTurn(
       unit_mismatched_numbers: [],
       nothing_sent: true,
     };
-    try {
-      const row = await appendMessage(db, {
-        tenant_id: input.tenant_id,
-        thread_id: input.thread_id,
-        role: "assistant",
-        content: reply.text,
-        outcome_ids: reply.cited_ids,
-      });
-      assistant_message_id = row.id;
-    } catch (e) {
-      warnings.push(`clarifying reply not persisted (${(e as Error).message}) — shown, not remembered`);
-    }
+    // X20.1d: shown-but-not-persisted is FORBIDDEN in either direction —
+    // the transcript the desk sees and the transcript the model holds next
+    // turn must never diverge. A question that cannot be remembered is not
+    // asked at all: degrade to no-reply with the reason named.
+    const persistedId = await persistClarifyingReply(db, input, reply.text, reply.cited_ids, warnings);
+    if (persistedId == null) reply = null;
+    else assistant_message_id = persistedId;
   } else if (!input.skip_reply) {
     // Verified against the window MINUS the assistant's own prior prose.
     //
@@ -723,4 +727,31 @@ export async function runTurn(
     sourcing_degraded: sourcing?.degraded != null,
     warnings,
   };
+}
+
+/**
+ * X20.1d: persist the assistant's clarifying question, or NULL it — a reply
+ * that cannot be remembered is not shown (the transcript the desk sees and
+ * the transcript the model holds must never diverge in either direction).
+ */
+export async function persistClarifyingReply(
+  db: SupabaseClient,
+  input: { tenant_id: string; thread_id: string },
+  replyText: string,
+  citedIds: string[],
+  warnings: string[],
+): Promise<string | null> {
+  try {
+    const row = await appendMessage(db, {
+      tenant_id: input.tenant_id,
+      thread_id: input.thread_id,
+      role: "assistant",
+      content: replyText,
+      outcome_ids: citedIds,
+    });
+    return row.id;
+  } catch (e) {
+    warnings.push(`clarifying reply NOT shown: persist failed (${(e as Error).message}) — an unpersisted question would diverge the transcripts (X20.1d); the plan asks again next turn`);
+    return null;
+  }
 }

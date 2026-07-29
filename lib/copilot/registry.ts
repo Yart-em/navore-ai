@@ -1907,6 +1907,24 @@ export function capabilityNames(): string[] {
 }
 
 /** planner-facing catalog text: names + classes + doctrine (X12.1/X12.4). */
+/**
+ * The planner's catalog. X20.2: COMPRESSED — the catalog is the planner's
+ * largest token block and its latency driver (a planner timeout on a retry
+ * is how this got measured). One line per capability: name, class, the
+ * doctrine's first sentence (bounded), and the input-field names so arg
+ * shapes stay documented. The full descriptions stay on the registry for
+ * every other consumer.
+ */
 export function catalogText(): string {
-  return CAPABILITY_REGISTRY.map((c) => `- ${c.name} [${c.class}] ${c.description}`).join("\n");
+  return CAPABILITY_REGISTRY.map((c) => {
+    const firstSentence = c.description.split(/(?<=[.!?])\s/)[0];
+    const doctrine = firstSentence.length > 140 ? `${firstSentence.slice(0, 137)}…` : firstSentence;
+    let argNames = "";
+    try {
+      const inputDef = (c.input as { _def?: { shape?: (() => Record<string, unknown>) | Record<string, unknown> } })._def;
+      const shape = typeof inputDef?.shape === "function" ? inputDef.shape() : inputDef?.shape;
+      if (shape) argNames = ` args: {${Object.keys(shape).join(", ")}}`;
+    } catch { /* arg names are a convenience, never a failure */ }
+    return `- ${c.name} [${c.class}] ${doctrine}${argNames}`;
+  }).join("\n");
 }

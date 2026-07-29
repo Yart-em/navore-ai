@@ -45,6 +45,52 @@ export interface SourcingLoopInput {
   capabilityTimeoutMs?: number;
 }
 
+/**
+ * X20.2: retry-grammar asks ("try again", a same-intent re-ask) reuse the
+ * thread's persisted plan and skip the planner call ENTIRELY — zero timeout
+ * exposure, zero cost. The grammar is deliberately small and whole-message:
+ * a long message is a new ask, not a retry.
+ */
+export function isRetryAsk(message: string): boolean {
+  const t = message.trim().toLowerCase();
+  // a pure-punctuation poke ("?", "?!", "…") IS a retry nudge
+  if (/^[?!.\s…]+$/.test(t)) return true;
+  const core = t.replace(/[.!?…\s]+$/g, "");
+  if (core.length > 40) return false;
+  return /^(try again|try once more|again|retry|re-try|once more|one more time|one more|repeat|go again|re-ask|same ask|same question|still waiting|any answer|any luck|what happened|ok go on|go on)$/.test(core);
+}
+
+/**
+ * The thread's newest USABLE persisted plan (a degraded plan outcome proves
+ * nothing about the intent). Returns the plan, its model id, and the outcome
+ * it was reused FROM — the reuse is re-persisted with `reused_from` so the
+ * audit trail and the citation chain both hold.
+ */
+export function latestUsablePlan(outcomes: StageOutcome[]): { plan: RetrievalPlanT; modelId: string | null; reusedFrom: string } | null {
+  const sorted = [...outcomes].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  for (const o of sorted) {
+    if (o.kind !== "retrieval_plan") continue;
+    const p = o.payload as {
+      degraded?: string; ask_type?: RetrievalPlanT["ask_type"]; calls?: RetrievalPlanT["calls"];
+      inferences?: string[]; not_fetching?: string[]; clarify?: string | null; stretch?: string | null; model?: string | null;
+    };
+    if (p.degraded || !p.ask_type) continue;
+    return {
+      plan: {
+        ask_type: p.ask_type,
+        calls: p.calls ?? [],
+        inferences: p.inferences ?? [],
+        not_fetching: p.not_fetching ?? [],
+        clarify: p.clarify ?? null,
+        stretch: p.stretch ?? null,
+      },
+      modelId: p.model ?? null,
+      reusedFrom: o.id,
+    };
+  }
+  return null;
+}
+
 export interface RetrievedUnit {
   id: string;
   kind: string;
@@ -175,8 +221,18 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   // ---- 1. PLAN (persisted first — the plan itself is citable, X12.2 step 1)
   let plan: RetrievalPlanT;
   let planModelId: string | null = input.planModelId ?? null;
+  let reusedFrom: string | null = null;
+  // X20.2: a retry ask in a planned thread NEVER pays the planner again —
+  // the persisted plan is the plan (the production incident: planner timeout
+  // on a retry, in a thread already holding the answer's plan)
+  const retryPlan = !input.plan && isRetryAsk(input.userMessage) ? latestUsablePlan(input.priorOutcomes) : null;
   if (input.plan) {
     plan = input.plan;
+  } else if (retryPlan) {
+    plan = retryPlan.plan;
+    planModelId = retryPlan.modelId;
+    reusedFrom = retryPlan.reusedFrom;
+    warnings.push(`retry ask — the thread's persisted plan is reused (X20.2): no planner call, zero timeout exposure, cited from ${retryPlan.reusedFrom.slice(0, 8)}`);
   } else {
     try {
       const priorSummary = input.priorOutcomes.length
@@ -238,6 +294,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       stretch: plan.stretch,
       model: planModelId,
       prompts_version: COPILOT_PROMPTS_VERSION,
+      ...(reusedFrom ? { reused_from: reusedFrom } : {}),
     },
   });
 

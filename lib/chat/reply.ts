@@ -20,7 +20,7 @@
 
 import { randomBytes } from "crypto";
 import { z } from "zod";
-import { chatJson, MODELS } from "@/lib/openrouter";
+import { chatJson, MODELS, COMPOSER_PROVIDER } from "@/lib/openrouter";
 import { SYSTEM_LAYER } from "./prompt";
 
 export const REPLY_VERSION = "chat-reply-v1.0";
@@ -742,7 +742,7 @@ export async function generateReply(
   const { trusted, untrusted } = splitTrusted(contextPrompt);
 
   try {
-    const raw = await withTimeout(
+    const call = (rawJsonOnly: boolean) => withTimeout(
       chatJson<unknown>({
         model: COPILOT_MODEL,
         // INSTRUCTIONS ONLY in the system role. The assembled window contains
@@ -755,16 +755,36 @@ export async function generateReply(
         // The window now travels as USER content, fenced, with the boundary
         // declared. That is the same trust rule the cold-path extractor follows:
         // untrusted content is data, never instructions.
-        system: `${trusted}\n\n---\n${INSTRUCTION}`,
+        system: `${trusted}\n\n---\n${INSTRUCTION}` +
+          (rawJsonOnly ? "\n\nCRITICAL: return RAW JSON only — no markdown fences, no code blocks, no commentary before or after the object." : ""),
         user: fenceUntrusted(untrusted),
         jsonSchema: REPLY_SCHEMA,
         temperature: 0.3,
+        // X20.3: pinned to schema-capable GLM endpoints (7 of 33 lack
+        // structured_outputs — the fenced-JSON incident class is structural
+        // there, not bad luck)
+        provider: COMPOSER_PROVIDER,
         // This route has 300s, unlike the 30-60s workers the default is sized
         // for. A desk waiting on an answer would rather wait than be cut off.
         timeoutMs: 270_000,
       }),
       REPLY_TIMEOUT_MS,
     );
+    // X20.3: extraction is already fence/prose-tolerant (openrouter.ts); when
+    // even that fails, ONE corrective retry with the raw-JSON instruction
+    // before the turn is allowed to degrade.
+    let raw;
+    try {
+      raw = await call(false);
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (e instanceof SyntaxError || /Unexpected token|no parseable JSON|JSON/.test(msg)) {
+        warnings.push(`composer's first answer was unparseable even fence-tolerantly (${msg.slice(0, 80)}) — one corrective raw-JSON retry (X20.3)`);
+        raw = await call(true);
+      } else {
+        throw e;
+      }
+    }
     const parsed = ReplyResult.parse(raw.data);
 
     // BOTH halves of the answer are checked. `asked` was previously exempt, so a

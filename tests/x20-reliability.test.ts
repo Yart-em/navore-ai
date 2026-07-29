@@ -1,0 +1,82 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { extractJson } from "../lib/openrouter";
+import { isRetryAsk, latestUsablePlan } from "../lib/copilot/runner";
+import { catalogText } from "../lib/copilot/registry";
+import { persistClarifyingReply } from "../lib/chat/turn";
+import { fakeSupabase } from "./fake-supabase";
+
+/**
+ * X20 — chat reliability hardening. X20.3: composer JSON survives
+ * decoration. X20.2: retry asks reuse the persisted plan. X20.1d: a
+ * clarifying reply that cannot persist is not shown.
+ */
+
+test("X20.3: raw JSON parses; ONE fence wrapper strips; prose-wrapped balanced object extracts", () => {
+  assert.deepEqual(extractJson('{"a": 1}'), { a: 1 });
+  assert.deepEqual(extractJson("```json\n{\"a\": 1}\n```"), { a: 1 });
+  assert.deepEqual(extractJson("```\n{\"a\": 1}\n```"), { a: 1 });
+  assert.deepEqual(extractJson('Here is the answer:\n{"a": 1, "b": {"c": "}"}}\nHope that helps.'), { a: 1, b: { c: "}" } });
+  assert.deepEqual(extractJson('prefix {"x": "\\"quoted\\"}"} suffix'), { x: '"quoted"}' });
+  assert.throws(() => extractJson("no json here at all"), SyntaxError, "the ORIGINAL parse error propagates — tolerance is not a new failure mode");
+});
+
+test("X20.2: retry grammar is whole-message and small; real asks never match", () => {
+  for (const m of ["try again", "again", "retry", "once more", "go again", "same question", "still waiting", "any answer", "?", "??", "go on"]) {
+    assert.equal(isRetryAsk(m), true, m);
+  }
+  for (const m of [
+    "try again with a different vessel class",
+    "again, what about the Danube coasters",
+    "can you retry the estimate for 30k mt",
+    "retry the port to Constanța instead",
+    "what's open in the Black Sea",
+  ]) {
+    assert.equal(isRetryAsk(m), false, m);
+  }
+});
+
+const planOutcome = (id: string, created: string, over: Record<string, unknown> = {}) => ({
+  id, thread_id: "t", kind: "retrieval_plan" as const, created_at: created,
+  payload: {
+    ask_type: "tonnage_screening", calls: [{ capability: "tonnage_search", args: { area: "black sea" } }],
+    inferences: [], not_fetching: [], clarify: null, stretch: null, model: "moonshotai/kimi-k3",
+    ...over,
+  },
+});
+
+test("X20.2: latestUsablePlan takes the newest NON-degraded plan; degraded plans are skipped", () => {
+  const usable = latestUsablePlan([
+    planOutcome("old", "2026-07-01T00:00:00Z"),
+    planOutcome("degraded", "2026-07-02T00:00:00Z", { degraded: "planner timeout", ask_type: undefined }),
+  ]);
+  assert.equal(usable?.reusedFrom, "old");
+  assert.equal(usable?.plan.ask_type, "tonnage_screening");
+  assert.equal(usable?.plan.calls.length, 1);
+  assert.equal(latestUsablePlan([planOutcome("d", "2026-07-01T00:00:00Z", { degraded: "x", ask_type: undefined })]), null);
+});
+
+test("X20.2: the catalog is compressed — bounded doctrine lines with arg names", () => {
+  const t = catalogText();
+  const lines = t.split("\n");
+  assert.ok(t.length < 6000, `${t.length} chars — the planner's largest token block must stay small`);
+  assert.ok(lines.length >= 25, "every capability still listed");
+  assert.ok(lines[0].includes("tonnage_search [read]"));
+  assert.ok(lines[0].includes("args: {"), "arg names ride the compressed line");
+});
+
+const TENANT = "11111111-1111-4111-8111-111111111111";
+const THREAD = "22222222-2222-4222-8222-222222222222";
+
+test("X20.1d: a clarifying reply that cannot persist is NOT shown (transcripts never diverge)", async () => {
+  const { db, writes } = fakeSupabase({}, { errors: { chat_messages: { message: "db down" } } });
+  const warnings: string[] = [];
+  const id = await persistClarifyingReply(db, { tenant_id: TENANT, thread_id: THREAD }, "one question?", ["p1"], warnings);
+  assert.equal(id, null, "persist failed → the question is NOT asked");
+  assert.ok(warnings.some((w) => /NOT shown/.test(w)), "the degrade is named");
+  const { db: db2, writes: writes2 } = fakeSupabase({ chat_messages: [] });
+  const okId = await persistClarifyingReply(db2, { tenant_id: TENANT, thread_id: THREAD }, "one question?", ["p1"], []);
+  assert.ok(okId != null);
+  const row = writes2.find((w) => w.table === "chat_messages")!.row as Record<string, unknown>;
+  assert.equal(row.role, "assistant");
+});

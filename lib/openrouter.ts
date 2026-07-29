@@ -229,6 +229,47 @@ async function postChat(body: Record<string, unknown>, apiKey: string, deadline:
   }
 }
 
+/**
+ * X20.3: tolerant JSON extraction. A weaker-JSON-mode ladder rung permits
+ * markdown decoration, and GLM-class models sometimes fence anyway —
+ * "```json {…}" then fails a naive JSON.parse over THREE BACKTICKS, and a
+ * generated reply is discarded over decoration. Order: raw parse → one
+ * fence wrapper stripped → the outermost BALANCED {…} (string-aware) →
+ * throw the honest error. Truncation is caught upstream (finish_reason)
+ * and never reaches here.
+ */
+export function extractJson(content: string): unknown {
+  const s = content.trim();
+  let firstError: unknown;
+  try { return JSON.parse(s); } catch (e) { firstError = e; }
+  const fenced = s.match(/^```(?:json|JSON)?\s*\n?([\s\S]*?)\s*```$/);
+  if (fenced) {
+    try { return JSON.parse(fenced[1]); } catch { /* next rung */ }
+  }
+  // prose-wrapped JSON: the outermost balanced object, string-aware
+  let start = -1, depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') { inStr = true; continue; }
+    if (c === "{") { if (depth === 0) start = i; depth++; }
+    else if (c === "}") {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        try { return JSON.parse(s.slice(start, i + 1)); } catch { start = -1; }
+      }
+    }
+  }
+  // the ORIGINAL parse error, not a new shape: consumers (and tests) pin its
+  // message — tolerance must not become a new failure mode of its own
+  throw firstError;
+}
+
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
@@ -475,8 +516,10 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
 
     // Parse BEFORE the success trace: a non-JSON content is a failed call,
     // and tracing success-then-error would record ONE call twice (a 100%
-    // parse failure reading as 50% in the cost view).
-    const data = JSON.parse(content) as T;
+    // parse failure reading as 50% in the cost view). X20.3: extraction is
+    // tolerant — markdown fences and wrapping prose are stripped first (a
+    // reply must never be discarded over three backticks).
+    const data = extractJson(content) as T;
     if (opts.trace) {
       void traceLlmGeneration({
         feature: opts.trace.feature, model: modelId, startedAt,
@@ -512,5 +555,23 @@ export const EXTRACTION_PROVIDER_ORDER: string[] = (process.env.EXTRACTION_PROVI
 
 export const EXTRACTION_PROVIDER: Record<string, unknown> = {
   order: EXTRACTION_PROVIDER_ORDER,
+  allow_fallbacks: false,
+};
+
+/**
+ * COMPOSER pin (X20.3, live-verified 2026-07-29): z-ai/glm-5.2 has 33
+ * endpoints and SEVEN lack structured_outputs (Novita, AkashML, Sail
+ * Research, DigitalOcean, SiliconFlow, AtlasCloud, Z.AI first-party) — the
+ * kimi-k2 lesson on the composer path. Unpinned routing lands the fenced-
+ * JSON weaker-mode ladder on those; the pin keeps the composer on big-cap
+ * schema-capable upstreams. Env override: comma-separated provider slugs.
+ */
+export const COMPOSER_PROVIDER_ORDER: string[] = (process.env.COMPOSER_PROVIDER_ORDER ?? "fireworks,alibaba,deepinfra,together")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+export const COMPOSER_PROVIDER: Record<string, unknown> = {
+  order: COMPOSER_PROVIDER_ORDER,
   allow_fallbacks: false,
 };
