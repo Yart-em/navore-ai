@@ -375,7 +375,8 @@ function frame(nowMs) {
 
   if (!revealed) {
     revealed = true;
-    if (window.Sea2D) window.Sea2D.stop(); // WebGPU came through after a watchdog fallback
+    if (window.Sea2D) window.Sea2D.stop();     // WebGPU came through after a watchdog fallback
+    if (window.SeaVideo) window.SeaVideo.stop();
     document.body.classList.remove('fallback');
     if (loaderEl.isConnected) loaderEl.classList.add('hidden');
     document.body.classList.add('loaded');
@@ -408,12 +409,13 @@ function showError(title, message) {
   loaderStatusEl.textContent = message;
 }
 
-/* graceful degradation: static midnight gradient, content always wins */
+/* graceful degradation: Apple gets the video sea, everything else the 2D canvas */
 function fallback(reason) {
   console.warn('[landing] static fallback:', reason);
   document.body.classList.add('fallback', 'loaded');
   if (loaderEl.isConnected) loaderEl.classList.add('hidden');
-  if (window.Sea2D) window.Sea2D.start();
+  if (window.SeaVideo && window.SeaVideo.isApple) window.SeaVideo.start();
+  else if (window.Sea2D) window.Sea2D.start();
 }
 
 const qs = new URLSearchParams(location.search);
@@ -426,6 +428,9 @@ if (qs.has('still')) {
 if (qs.has('fallback')) {
   // debug mode: force the static seascape
   fallback('forced via ?fallback');
+} else if (window.SeaVideo && window.SeaVideo.isApple) {
+  // Apple ecosystem: no WebGPU attempt — straight to the video sea
+  fallback('apple ecosystem');
 } else if (!navigator.gpu) {
   fallback('WebGPU unavailable');
 } else {

@@ -18,7 +18,8 @@ window.__landingWatchdog = setTimeout(function () {
     document.body.classList.add('fallback', 'loaded');
     var l = document.getElementById('loader');
     if (l) l.classList.add('hidden');
-    if (window.Sea2D) window.Sea2D.start();
+    if (window.SeaVideo && window.SeaVideo.isApple) window.SeaVideo.start();
+    else if (window.Sea2D) window.Sea2D.start();
   }
 }, 15000);
 </script>
@@ -58,6 +59,7 @@ body.fallback{
   background:linear-gradient(to bottom, #040406 0%, #05070e 50%, #0a1424 59%, #060b14 66%, #04060b 100%);
 }
 canvas.sea2d{position:fixed;inset:0;z-index:0;display:block}
+video.seavideo{position:fixed;inset:0;z-index:0;width:100%;height:100%;object-fit:cover;display:block}
 
 /* ---- vignette: pulls the sea back so the type carries ---- */
 .vignette{
@@ -212,8 +214,9 @@ h1 em{
 </div>
 
 <script src="/landing/landing-sea2d.js" defer></script>
+<script src="/landing/landing-seavideo.js" defer></script>
 <script type="module" src="/landing/landing-ocean.js"
-        onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden');if(window.Sea2D)window.Sea2D.start()"></script>
+        onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden');if(window.SeaVideo&&window.SeaVideo.isApple)window.SeaVideo.start();else if(window.Sea2D)window.Sea2D.start()"></script>
 
 </body>
 </html>
