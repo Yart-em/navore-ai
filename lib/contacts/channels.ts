@@ -80,9 +80,12 @@ export interface SendChannel {
 }
 
 /**
- * The send worker's pick, with the X24.1 rules:
- *  - email kind: deliverable/unknown status over undeliverable; an
- *    undeliverable address is only ever the LAST resort, named as such.
+ * The send worker's pick, with the X24.1/X25.5 rules:
+ *  - email kind: deliverable/unknown status over undeliverable; when EVERY
+ *    address is undeliverable there is NO pick (X25 acceptance #6 — a bounced
+ *    address stops the send worker re-picking it; the X24.1 "named last
+ *    resort" died with that amendment, because a last resort is exactly the
+ *    re-pick the bounce loop exists to prevent).
  *  - wa kind: MOBILE ONLY (WhatsApp requires it); a landline or untyped
  *    number is never picked silently — the caller gets the named reason.
  */
@@ -95,14 +98,39 @@ export function selectSendChannel(
     const emails = ch.email ?? [];
     const good = emails.find((e) => e.status !== "undeliverable");
     if (good) return { kind, value: good.v, why: `email ${good.status ?? "unknown"}` };
-    const dead = emails[0];
-    if (dead) return { kind, value: dead.v, why: "ONLY address is marked undeliverable — named, last resort" };
-    return null;
+    return null; // all dead or none — a bounce is a hard stop, not a last resort
   }
   const was = ch.wa ?? [];
   const mobile = was.find((e) => (e.type ?? "unknown") === "mobile" || phoneType(e.v) === "mobile");
   if (mobile) return { kind, value: mobile.v, why: "mobile (re-classified by prefix, not the source column)" };
   return null; // WhatsApp requires mobile — a landline is not a fallback
+}
+
+/**
+ * X25.5 — the bounce loop closes here. A `bounced`/`failed` receipt writes
+ * `status: "undeliverable"` back onto that address in `contacts.channel_ids`
+ * — the mechanism that stops the send worker re-picking the dead addresses.
+ * Legacy string entries normalize to typed ones on write-back (the X24.1
+ * direction; old rows upgrade, never break). Returns null when the address is
+ * not present — the caller distinguishes "no such address" from "already
+ * marked".
+ */
+export function markUndeliverable(
+  raw: ChannelIds | null | undefined,
+  address: string,
+  source: string,
+): ChannelIds | null {
+  const ch = normalizeChannelIds(raw);
+  const emails = ch.email ?? [];
+  const needle = address.trim().toLowerCase();
+  let changed = false;
+  const next = emails.map((e) => {
+    if (e.v.trim().toLowerCase() !== needle) return e;
+    changed = true;
+    return { ...e, status: "undeliverable" as const, verified_at: new Date().toISOString(), source };
+  });
+  if (!changed) return null;
+  return { ...(raw ?? {}), email: next };
 }
 
 /** X24.6's kept-row predicate: outreach-relevant AND (a mobile OR an email

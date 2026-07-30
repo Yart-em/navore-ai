@@ -339,8 +339,8 @@ test("out-of-order delivery does not move the first/last timestamps", () => {
   // first — making "first opened" really "first delivered", biased toward
   // making a counterparty look more attentive than they were. That is the one
   // number a broker times a follow-up off.
-  let meta = applyTracking(null, { kind: "opened", providerMessageId: "m", at: "2026-07-26T11:00:00.000Z", url: null });
-  meta = applyTracking(meta, { kind: "opened", providerMessageId: "m", at: "2026-07-26T09:00:00.000Z", url: null });
+  let meta = applyTracking(null, { kind: "opened", at: "2026-07-26T11:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "opened", at: "2026-07-26T09:00:00.000Z", url: null });
   const t = meta.tracking as Record<string, unknown>;
   assert.equal(t.first_opened_at, "2026-07-26T09:00:00.000Z", "earliest by CLOCK, not by arrival");
   assert.equal(t.last_event_at, "2026-07-26T11:00:00.000Z", "last_event_at must never move backwards");
@@ -350,8 +350,8 @@ test("opens accumulate as counts, and the FIRST open is the one kept", () => {
   // "How long did they sit on it" is the question a broker acts on; last-open
   // answers a different one. And a per-open array in jsonb grows without bound.
   let meta: Record<string, unknown> | null = { draft: { subject: "s" }, provider_message_id: "m1" };
-  meta = applyTracking(meta, { kind: "opened", providerMessageId: "m1", at: "2026-07-26T09:00:00.000Z", url: null });
-  meta = applyTracking(meta, { kind: "opened", providerMessageId: "m1", at: "2026-07-26T11:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "opened", at: "2026-07-26T09:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "opened", at: "2026-07-26T11:00:00.000Z", url: null });
   const t = meta.tracking as Record<string, unknown>;
   assert.equal(t.opens, 2);
   assert.equal(t.first_opened_at, "2026-07-26T09:00:00.000Z");
@@ -362,8 +362,8 @@ test("opens accumulate as counts, and the FIRST open is the one kept", () => {
 });
 
 test("clicks are counted separately from opens", () => {
-  let meta = applyTracking(null, { kind: "opened", providerMessageId: "m", at: "2026-07-26T09:00:00.000Z", url: null });
-  meta = applyTracking(meta, { kind: "clicked", providerMessageId: "m", at: "2026-07-26T09:05:00.000Z", url: "https://x.test" });
+  let meta = applyTracking(null, { kind: "opened", at: "2026-07-26T09:00:00.000Z", url: null });
+  meta = applyTracking(meta, { kind: "clicked", at: "2026-07-26T09:05:00.000Z", url: "https://x.test" });
   const t = meta.tracking as Record<string, unknown>;
   assert.equal(t.opens, 1);
   assert.equal(t.clicks, 1);
@@ -373,16 +373,21 @@ test("clicks are counted separately from opens", () => {
 
 test("tracking only claims what it can see, and says so", () => {
   // The obvious expectation — "now I can see who opened my emails" — is broader
-  // than a pixel in a body we composed. If that caveat leaves the file, the
-  // feature starts quietly overpromising.
-  const src = readFileSync(
+  // than a pixel in a body we composed. If that caveat leaves the feature, it
+  // starts quietly overpromising. X25 moved the join into the extracted
+  // handler (lib/unipile-tracking.ts) and widened it: mail receipts join on
+  // meta->>tracking_id, chat receipts on meta->>provider_message_id — the two
+  // controllers return different ids (X25.2.3).
+  const route = readFileSync(
     new URL("../app/api/webhooks/unipile/tracking/route.ts", import.meta.url),
     "utf8",
   );
-  assert.match(src, /only ever describes mail Navore itself sent/i);
-  assert.match(src, /meta->>provider_message_id/, "joins on the id we got when we sent");
+  assert.match(route, /only ever describes mail Navore itself sent/i);
   // A vendor payload we cannot read must not 500 into an endless retry loop.
-  assert.match(src, /recorded: false/);
+  const handler = readFileSync(new URL("../lib/unipile-tracking.ts", import.meta.url), "utf8");
+  assert.match(handler, /recorded: false/);
+  assert.match(handler, /meta->>tracking_id/, "mail receipts join on the email send's tracking_id");
+  assert.match(handler, /meta->>provider_message_id/, "chat receipts join on the chat send's message id");
 });
 
 /*

@@ -1,5 +1,6 @@
 /**
- * Unipile's OTHER two webhooks: account status, and mail tracking.
+ * Unipile's OTHER webhook feeds: account status, and the delivery receipts
+ * (mail tracking + messaging read/delivered).
  *
  * They must not share `/api/ingest/unipile`. That endpoint normalises whatever
  * it receives into a `messages` row, and neither of these carries a message: a
@@ -14,8 +15,9 @@
  *     it a expired Google token looks exactly like a slow week — the only
  *     symptom is a traffic counter that stops moving, and nobody watches a
  *     number for absence.
- *   - **Mail tracking** answers "has the owner opened the proposal yet?", which
- *     is the difference between a considered follow-up and a blind one.
+ *   - **Receipts** answer "has the owner opened the proposal yet?" (mail) and
+ *     "did the blue tick land?" (messaging) — the difference between a
+ *     considered follow-up and a blind one. X25.4 makes them a ledger.
  */
 
 /** What Unipile says, reduced to what `channel_accounts.status` should become. */
@@ -85,73 +87,169 @@ export function parseAccountStatus(body: unknown): AccountStatusEvent | null {
   return { accountId, rawStatus, status: mapAccountStatus(rawStatus) };
 }
 
-/* ───────────────────────────── mail tracking ───────────────────────────── */
+/* ───────────────────── delivery receipts (X25) ───────────────────── */
 
+export type ReceiptKind = "delivered" | "opened" | "clicked" | "read" | "bounced" | "failed";
+
+export interface ReceiptEvent {
+  kind: ReceiptKind;
+  /**
+   * The handle this receipt joins on (X25.2.3): mail receipts join
+   * `outreach_log.meta->>tracking_id`, chat receipts join
+   * `meta->>provider_message_id`. They are different ids from different
+   * controllers — joining mail on the chat key was defect three.
+   */
+  joinId: string;
+  /** Which controller delivered the event — decides the join key above. */
+  source: "email" | "messaging";
+  /** Chat receipts carry the provider message id — the hand-sent fallback
+   *  join via ingested_events (acceptance #4: the broker's own-phone sends
+   *  get receipts too, with WHATSAPP_OUTBOUND_ENABLED still false). */
+  messageId: string | null;
+  /** The ledger's dedup key: Unipile's event_id (mail). Messaging payloads
+   *  carry NO event_id (docs-verified 2026-07-30), so one is synthesized from
+   *  what a vendor retry repeats — message, event and timestamp. */
+  providerEventId: string;
+  /** The vendor's event time (occurred_at); ours is the row's received_at. */
+  at: string;
+  url: string | null;
+  /** Recipient IP + UA — personal data (X25.7): diagnostics only, never the
+   *  market plane, never a geolocation guess, purged with the tenant. */
+  ip: string | null;
+  userAgent: string | null;
+  label: string | null;
+  /** messaging account_type lowercased (whatsapp | linkedin | telegram | …). */
+  channel: string;
+}
+
+/**
+ * Parse a receipt from EITHER Unipile feed this route serves (docs-verified
+ * 2026-07-30, docs/tracking-email + docs/new-messages-webhook):
+ *
+ *   mail_tracking → {event: "mail_opened"|"mail_link_clicked", event_id,
+ *                    tracking_id, date, email_id, account_id, ip, user_agent,
+ *                    url, label, custom_domain}
+ *   messaging     → {event: "message_read"|"message_delivered"|…, account_id,
+ *                    account_type, chat_id, message_id, sender, attendees,
+ *                    timestamp}  — NO event_id
+ *
+ * What is NOT a receipt returns null: message_received belongs to the ingest
+ * route (pointing this handler at the messaging source delivers it here too —
+ * double-processing it would write phantom receipts), reactions/edits/deletes
+ * are not receipts either. Bounce/failure strings are mapped by shape, never
+ * guessed into a different kind: the ledger's kinds include them (X25.5), so
+ * the mechanism that closes the X24.1 loop exists whatever the vendor's exact
+ * future spelling.
+ */
+export function parseReceipt(body: unknown): ReceiptEvent | null {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const rawEvent = typeof b.event === "string" ? b.event : "";
+  if (!rawEvent) return null;
+
+  // ── mail_tracking ──
+  // Documented spellings are mail_opened / mail_link_clicked; pre-X25 payloads
+  // in our own tests used link_clicked/opened — mapped by shape, while a bare
+  // "delivered" (not a documented event name) stays unrecognised.
+  const s = rawEvent.toLowerCase();
+  const isMail = s.startsWith("mail_") || s.includes("click") || s.includes("bounce") || s.includes("fail") || s.includes("open");
+  if (isMail) {
+    const kind: ReceiptKind | null = s.includes("click") ? "clicked"
+      : s.includes("bounce") ? "bounced"
+      : s.includes("fail") ? "failed"
+      : s.includes("open") ? "opened"
+      : null;
+    if (!kind) return null;
+    // tracking_id is THE join key (X25.2.3); the rest are pre-X25 payload tolerance
+    const joinId = b.tracking_id ?? b.message_id ?? b.email_id;
+    if (typeof joinId !== "string" || !joinId) return null;
+    const at = parseEventTime(b.date ?? b.timestamp);
+    const eventId = typeof b.event_id === "string" && b.event_id
+      ? b.event_id
+      : `mail:${joinId}:${rawEvent}:${at}`; // a retry repeats all three
+    return {
+      kind, joinId, source: "email", messageId: null,
+      providerEventId: eventId, at,
+      url: typeof b.url === "string" ? b.url : null,
+      ip: typeof b.ip === "string" ? b.ip : null,
+      userAgent: typeof b.user_agent === "string" ? b.user_agent : null,
+      label: typeof b.label === "string" ? b.label : null,
+      channel: "email",
+    };
+  }
+
+  // ── messaging ──
+  const msg = rawEvent.toLowerCase();
+  if (msg === "message_read" || msg === "message_delivered") {
+    const messageId = b.message_id;
+    if (typeof messageId !== "string" || !messageId) return null;
+    const at = parseEventTime(b.timestamp ?? b.date);
+    return {
+      kind: msg === "message_read" ? "read" : "delivered",
+      joinId: messageId, source: "messaging", messageId,
+      providerEventId: `msg:${messageId}:${msg}:${at}`,
+      at,
+      url: null, ip: null, userAgent: null, label: null,
+      channel: typeof b.account_type === "string" ? b.account_type.toLowerCase() : "whatsapp",
+    };
+  }
+
+  return null; // message_received (the ingest route's), reactions, edits, deletes
+}
+
+function parseEventTime(raw: unknown): string {
+  const s = typeof raw === "string" ? raw : null;
+  const parsed = s ? new Date(s) : null;
+  return parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
+}
+
+/** Pre-X25 name kept as a thin alias over the mail branch, so a stale import
+ *  fails at the type level rather than silently mis-parsing. */
 export type TrackingKind = "opened" | "clicked";
-
 export interface TrackingEvent {
-  kind: TrackingKind;
-  /** The id Unipile gave us when WE sent — how this joins to outreach_log. */
+  kind: ReceiptKind;
   providerMessageId: string;
   at: string;
   url: string | null;
 }
-
-/**
- * Tracking only ever describes mail Navore itself sent: an open is a pixel in a
- * body we composed. Mail the broker sends from their own client is invisible to
- * it, and so is every message we merely read. Worth stating because the obvious
- * expectation — "now I can see who opened my emails" — is broader than what
- * this can deliver.
- */
 export function parseTracking(body: unknown): TrackingEvent | null {
-  const b = (body ?? {}) as Record<string, unknown>;
-  const id = b.message_id ?? b.messageId ?? b.tracking_id ?? b.email_id;
-  if (typeof id !== "string" || !id) return null;
-
-  const rawKind = String(b.event ?? b.type ?? b.status ?? "").toLowerCase();
-  const kind: TrackingKind | null = rawKind.includes("click")
-    ? "clicked"
-    : rawKind.includes("open") || rawKind.includes("read")
-      ? "opened"
-      : null;
-  if (!kind) return null;
-
-  const at = typeof b.timestamp === "string" ? b.timestamp : typeof b.date === "string" ? b.date : null;
-  const parsed = at ? new Date(at) : null;
-  return {
-    kind,
-    providerMessageId: id,
-    at: parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString(),
-    url: typeof b.url === "string" ? b.url : null,
-  };
+  const ev = parseReceipt(body);
+  if (!ev || ev.source !== "email") return null;
+  if (ev.kind !== "opened" && ev.kind !== "clicked") return null;
+  return { kind: ev.kind, providerMessageId: ev.joinId, at: ev.at, url: ev.url };
 }
 
 /**
- * Fold a tracking event into an outreach row's `meta`.
+ * Fold a receipt into an outreach row's `meta` — the denormalised fast path.
+ * The ledger of record is `message_receipts` (0069); this rollup answers
+ * "did they open" for ONE row without a join.
  *
  * Counts and firsts, never a per-open log: "opened 4 times, first at 09:12" is
  * what a broker acts on, and an array of timestamps in a jsonb column grows
  * without bound. FIRST open is kept rather than last, because the question is
  * "how long did they sit on it", and last-open answers a different one.
  */
+const COUNT_KEY: Record<ReceiptKind, string> = {
+  opened: "opens", clicked: "clicks", read: "reads",
+  delivered: "deliveries", bounced: "bounces", failed: "failures",
+};
+
 export function applyTracking(
   meta: Record<string, unknown> | null,
-  ev: TrackingEvent,
+  ev: { kind: ReceiptKind; at: string; url?: string | null },
 ): Record<string, unknown> {
   const base = meta ?? {};
   const t = (base.tracking ?? {}) as Record<string, unknown>;
-  const countKey = ev.kind === "opened" ? "opens" : "clicks";
-  const firstKey = ev.kind === "opened" ? "first_opened_at" : "first_clicked_at";
+  const countKey = COUNT_KEY[ev.kind];
+  const firstKey = `first_${ev.kind}_at`;
   /*
    * Vendor retries resend the SAME event, and `prev + 1` counted each one. The
    * open count is what a broker times a follow-up on, so it must not be
    * inflatable by a redelivery — every 500 from this route (or any at-least-once
-   * delivery) produced one.
-   *
-   * Keyed on kind+timestamp, which is what a retry repeats. Bounded, because an
+   * delivery) produced one. (The ledger of record dedups on the stronger
+   * provider_event_id; this rollup keys on kind+timestamp, what a retry repeats
+   * even across a resend carrying a fresh event id. Bounded, because an
    * unbounded array in a jsonb column is the growth problem this file already
-   * avoided for the per-open log.
+   * avoided for the per-open log.)
    */
   const seenKey = `${ev.kind}@${ev.at}`;
   const seen = Array.isArray(t.seen) ? (t.seen as string[]) : [];

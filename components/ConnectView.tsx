@@ -568,6 +568,13 @@ export function ConnectView() {
             from this mailbox. There is no self-serve send in the app yet, so you
             cannot trigger one from here — but connecting an email account is what gives that worker
             a mailbox to send from. WhatsApp and Telegram are read-and-draft only.
+            {/* X25.7 — changing what we DO without changing what we PROMISED is
+                the failure mode X8 exists to prevent: the tracking disclosure
+                ships in the same change as the tracking. */}
+            Mail Navore sends on your behalf carries open tracking (a one-pixel
+            image that tells us the message was opened) — never link rewriting on
+            negotiation mail, and never any pixel in mail you read or forward.
+            You can turn this off for your desk; untracked sends stay possible either way.
           </li>
           <li>
             {/* The canonical sentence, imported rather than paraphrased. This page

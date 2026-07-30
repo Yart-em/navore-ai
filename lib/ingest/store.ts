@@ -22,6 +22,9 @@ export interface IngestOutcome {
   message_id?: string;
   raw_ref?: string;
   own_origin?: boolean;
+  /** X25.3: the event was our own send's echo — an existing outbound row was
+   *  upgraded, no twin inserted. */
+  reconciled?: boolean;
   warning?: string;
 }
 
@@ -186,6 +189,48 @@ export async function ingestEvent(
   }
 
   // 5. Ledger insert
+  let warning: string | undefined;
+  /*
+   * X25.3 — the reconcile, or the folder shows every send twice. Unipile's
+   * mail/messaging feeds deliver our OWN sent item back as an outbound event.
+   * The send worker wrote first and claimed the provider ids, so when the
+   * echo's id matches we UPGRADE the existing row (the echo carries the real
+   * thread_ref the send could not know) rather than inserting a twin. No
+   * match = the broker sent it by hand from their own client — which we want,
+   * and which is not an A-Navore message.
+   */
+  if (normalized.direction === "outbound") {
+    const { data: twin, error: twinErr } = await db
+      .from("messages")
+      .select("id, thread_ref")
+      .eq("tenant_id", attributable.tenant_id)
+      .eq("direction", "outbound")
+      .not("outreach_id", "is", null)
+      .or(`provider_ids->>message_id.eq.${normalized.providerEventId},provider_ids->>provider_id.eq.${normalized.providerEventId},provider_ids->>tracking_id.eq.${normalized.providerEventId}`)
+      .limit(1)
+      .maybeSingle();
+    if (twinErr) throw new Error(`outbound reconcile read: ${twinErr.message}`);
+    if (twin) {
+      if (!twin.thread_ref && normalized.threadRef) {
+        const { error: upErr } = await db
+          .from("messages")
+          .update({ thread_ref: normalized.threadRef })
+          .eq("id", twin.id);
+        if (upErr) throw new Error(`outbound reconcile update: ${upErr.message}`);
+      }
+      if (dedupId != null) {
+        const { error: linkErr } = await db
+          .from("ingested_events")
+          .update({ tenant_id: attributable.tenant_id, message_id: twin.id })
+          .eq("id", dedupId);
+        if (linkErr) {
+          warning = "dedup row not linked; a redelivery of this event may duplicate";
+        }
+      }
+      return { status: "ingested", message_id: twin.id as string, raw_ref: rawRef, own_origin: true, reconciled: true, ...(warning ? { warning } : {}) };
+    }
+  }
+
   const { data: messageRow, error: msgErr } = await db
     .from("messages")
     .insert({
@@ -201,7 +246,6 @@ export async function ingestEvent(
     .single();
   if (msgErr) throw new Error(`messages insert failed: ${msgErr.message}`);
 
-  let warning: string | undefined;
   if (dedupId != null) {
     const { error: linkErr } = await db
       .from("ingested_events")

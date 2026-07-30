@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { selectSendChannel } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
 import { unipileBase } from "@/lib/unipile-connect";
+import { recordOutboundMessage, draftGeneratedBy } from "@/lib/outreach/record";
 
 /**
  * Outreach send worker (SOW F5 + Phase 3 exit): the ONLY door from
@@ -11,6 +12,18 @@ import { unipileBase } from "@/lib/unipile-connect";
  * Never double-sends: the provider message id is stored on the log row; a
  * retry after a provider success + DB failure sees the id and skips the send
  * (the provider is the source of truth for "was it sent").
+ *
+ * X25.2 — the three defects that made tracking a no-op are fixed here:
+ *   1. Email goes to Unipile's EMAIL endpoint (`POST /api/v1/emails` — a
+ *      different controller from chat, verified against the vendor docs
+ *      2026-07-30), not `/messages`.
+ *   2. `tracking_options` rides the send (opens/links are opt-in per message;
+ *      `label` = the outreach_log.id — the correlation handle the webhook
+ *      echoes back).
+ *   3. The email response has no `message_id` — it is
+ *      `{object:"EmailSent", tracking_id, provider_id, provider_immutable_id}`,
+ *      and all three are stored. Mail receipts join on `tracking_id`, chat
+ *      receipts on `message_id` (`provider_message_id` stays the chat key).
  */
 
 export class SendNotConfigured extends Error {
@@ -39,8 +52,12 @@ export interface SendTarget {
  * Turning this on is a product decision that needs a per-account "this is a
  * business number" signal and a change to the promise on the connection page —
  * not a flag flip. The path below is kept, gated, rather than deleted, so that
- * decision stays visible. Safe to switch off now: no account has ever been
- * connected, so this worker has never sent anything.
+ * decision stays visible.
+ *
+ * X25 does NOT depend on flipping it: message_read/message_delivered arrive
+ * for anything sent from the connected account — including what the broker
+ * typed on their own phone — so the chat half of the record has value on day
+ * one with sending still off.
  */
 export const WHATSAPP_OUTBOUND_ENABLED = false;
 
@@ -69,8 +86,9 @@ export function resolveTarget(
    */
   const on = (ch: string) => list.find((a) => a.channel === ch) ?? null;
 
-  // X24.1: quality-aware pick — deliverable/unknown email over a dead one;
-  // WhatsApp requires a re-classified MOBILE, a landline is not a fallback
+  // X24.1/X25.5: quality-aware pick — deliverable/unknown email over a dead
+  // one; an address whose mail BOUNCED is never re-picked (acceptance #6).
+  // WhatsApp requires a re-classified MOBILE, a landline is not a fallback.
   const emailAccount = on("email");
   if (emailAccount) {
     const pick = selectSendChannel(contact.channel_ids as never, "email");
@@ -85,26 +103,109 @@ export function resolveTarget(
   return null;
 }
 
-async function sendViaUnipile(target: SendTarget, subject: string, text: string): Promise<{ provider_message_id: string }> {
+/** X25.6: the tracking posture for one send. `null` = the tenant turned
+ *  tracking off — tracking_options is then omitted ENTIRELY (never
+ *  `{opens:false}`; an untracked message must survive at the send-worker
+ *  level, X25.7). */
+export interface TrackingPosture {
+  opens: boolean;
+  links: boolean;
+  /** The correlation handle the webhook echoes back — the outreach_log.id. */
+  label: string;
+}
+
+/**
+ * The request a send WOULD make — pure, so the X25.2 defects (wrong endpoint,
+ * missing tracking_options, no join key) are pinned by tests that run the
+ * decision, not by a source scan.
+ *
+ * Verified against Unipile's live docs 2026-07-30 (docs/send-email +
+ * docs/tracking-email): email is `POST /api/v1/emails` with
+ * `to: [{identifier, display_name?}]`, `subject`, `body`, and
+ * `tracking_options: {opens, links, label}` on THAT endpoint only; chat is
+ * `POST /api/v1/messages` with `to` as a bare string. Click tracking defaults
+ * OFF (X25.6): a firm offer carrying a marketing-tracker domain reads as a
+ * blast to a shipbroker; the white-label CNAME needs manual vendor
+ * authorisation, so it is lead-time, not a config flip.
+ */
+export function buildSendRequest(
+  target: SendTarget,
+  subject: string,
+  text: string,
+  tracking: TrackingPosture | null,
+): { path: string; body: Record<string, unknown> } {
+  if (target.via === "email") {
+    return {
+      path: "/emails",
+      body: {
+        account_id: target.account_id,
+        to: [{ identifier: target.to }],
+        subject,
+        body: text,
+        ...(tracking
+          ? { tracking_options: { opens: tracking.opens, links: tracking.links, label: tracking.label } }
+          : {}),
+      },
+    };
+  }
+  return {
+    path: "/messages",
+    body: { account_id: target.account_id, to: target.to, text },
+  };
+}
+
+export interface SendProviderIds {
+  /** Chat sends only — the join key for message_read/delivered receipts. */
+  message_id?: string;
+  /** Mail sends — the join key for mail_opened/mail_link_clicked receipts. */
+  tracking_id?: string;
+  provider_id?: string;
+  /** Outlook-specific; the only stable handle there. */
+  provider_immutable_id?: string;
+}
+
+export async function sendViaUnipile(
+  target: SendTarget,
+  subject: string,
+  text: string,
+  tracking: TrackingPosture | null,
+): Promise<SendProviderIds> {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new SendNotConfigured();
   // Unipile issues a per-account DSN; a hardcoded public host silently sends
   // from the wrong place. One resolver, every call site.
-  const res = await fetch(`${unipileBase()}/messages`, {
+  const req = buildSendRequest(target, subject, text, tracking);
+  const res = await fetch(`${unipileBase()}${req.path}`, {
     method: "POST",
     signal: AbortSignal.timeout(30_000),
     headers: { "x-api-key": apiKey, "content-type": "application/json" },
-    body: JSON.stringify(
-      target.via === "email"
-        ? { account_id: target.account_id, to: target.to, subject, text }
-        : { account_id: target.account_id, to: target.to, text },
-    ),
+    body: JSON.stringify(req.body),
   });
   if (!res.ok) throw new Error(`Unipile send ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const payload = (await res.json()) as { message_id?: string; id?: string };
-  const id = payload.message_id ?? payload.id;
-  if (!id) throw new Error("Unipile send returned no message id");
-  return { provider_message_id: id };
+  const payload = (await res.json()) as Record<string, unknown>;
+  /*
+   * The response shapes differ BY CONTROLLER (docs-verified 2026-07-30):
+   *   email  → {object: "EmailSent", tracking_id, provider_id, provider_immutable_id}
+   *   chat   → {message_id} (fall back to id)
+   * The old code looked for message_id on an EmailSent and THREW "returned no
+   * message id" on every email — defect X25.2.3. Require the id the channel's
+   * receipts join on; name the keys we did get when none fits.
+   */
+  if (target.via === "email") {
+    const ids: SendProviderIds = {
+      tracking_id: typeof payload.tracking_id === "string" ? payload.tracking_id : undefined,
+      provider_id: typeof payload.provider_id === "string" ? payload.provider_id : undefined,
+      provider_immutable_id: typeof payload.provider_immutable_id === "string" ? payload.provider_immutable_id : undefined,
+    };
+    if (!ids.tracking_id && !ids.provider_id) {
+      throw new Error(`Unipile email send returned no tracking_id/provider_id (got keys: ${Object.keys(payload).join(", ") || "none"})`);
+    }
+    return ids;
+  }
+  const messageId = typeof payload.message_id === "string" ? payload.message_id
+    : typeof payload.id === "string" ? payload.id : undefined;
+  if (!messageId) throw new Error(`Unipile chat send returned no message id (got keys: ${Object.keys(payload).join(", ") || "none"})`);
+  return { message_id: messageId };
 }
 
 export interface SendStats {
@@ -114,15 +215,66 @@ export interface SendStats {
   already_sent: number;
   /** Skipped because WHATSAPP_OUTBOUND_ENABLED is off, not because of missing data. */
   skipped_whatsapp_gated?: number;
+  /** X25.3: proposals expired this run (terminal state, draft recorded). */
+  expired?: number;
   errors: string[];
   not_configured: boolean;
 }
 
 const COOLDOWN_HOURS = 72;
+/** X25.3: a proposal nobody approved within this window EXPIRES — a terminal
+ *  state, recorded with its draft, so the folder can show what was never said
+ *  and why. 14 days is the chosen desk cadence, named here because "bounded"
+ *  with no number is how the X21.7 budget book got written. */
+export const PROPOSAL_TTL_DAYS = 14;
 
 export async function runOutreachSend(limit = 10): Promise<SendStats> {
   const db = supabaseAdmin();
   const stats: SendStats = { scanned: 0, sent: 0, skipped_no_target: 0, already_sent: 0, errors: [], not_configured: false };
+
+  /*
+   * X25.3 — the expiry pass, BEFORE the send scan. A proposal is a message
+   * A-Navore generated; left unapproved past its TTL it reaches the terminal
+   * state `expired`, and its draft is recorded (R2 + messages) like a sent
+   * one — the folder shows what was never said, and why.
+   */
+  const expireBefore = new Date(Date.now() - PROPOSAL_TTL_DAYS * 86_400_000).toISOString();
+  const { data: stale, error: staleErr } = await db
+    .from("outreach_log")
+    .select("id, tenant_id, counterparty_id, contact_id, meta, created_at")
+    .eq("status", "proposed")
+    .lt("created_at", expireBefore)
+    .limit(50);
+  if (staleErr) throw new Error(`expiry scan: ${staleErr.message}`);
+  for (const p of stale ?? []) {
+    const meta = (p.meta as Record<string, unknown> | null) ?? {};
+    const draft = meta.draft as { subject?: string; text?: string } | undefined;
+    const now = new Date().toISOString();
+    const { error: expErr } = await db
+      .from("outreach_log")
+      .update({
+        status: "expired",
+        meta: { ...meta, expired_at: now, expired_reason: `no approval within ${PROPOSAL_TTL_DAYS}d` },
+      })
+      .eq("id", p.id)
+      .eq("status", "proposed"); // a concurrent approval wins; the flip is conditional
+    if (expErr) { stats.errors.push(`${p.id}: expire failed — ${expErr.message}`); continue; }
+    if (draft?.text) {
+      try {
+        await recordOutboundMessage(db, {
+          tenantId: p.tenant_id as string, outreachId: p.id as string,
+          contactId: (p.contact_id as string | null) ?? null,
+          channel: "email",
+          proposed: { subject: draft.subject, text: draft.text },
+          sent: null, providerIds: null,
+          generatedBy: draftGeneratedBy(draft),
+          editedByHuman: meta.edited_by_human === true,
+          terminal: "expired", at: now,
+        });
+      } catch (e) { stats.errors.push(`${p.id}: expired but the record failed — ${(e as Error).message}`); }
+    }
+    stats.expired = (stats.expired ?? 0) + 1;
+  }
 
   // X16.6: waves order the queue — wave 1 (rings 0–1 + mailbox-known) first,
   // then wave 2, then 3. A later wave unlocks when no earlier-wave row is due
@@ -130,9 +282,9 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
   const WAVE_STAGGER_HOURS = 24;
   const { data: rows, error } = await db
     .from("outreach_log")
-    // outreach_log has no created_at (0001) — order by wave then id; uuid order
+    // outreach_log has created_at since 0064 — order by wave then id; uuid order
     // within a wave is arbitrary but stable enough for a FIFO-ish drain.
-    .select("id, tenant_id, counterparty_id, imo, cargo_order_id, approved_by, wave")
+    .select("id, tenant_id, counterparty_id, contact_id, imo, cargo_order_id, approved_by, wave")
     .eq("status", "approved")
     .is("sent_at", null)
     .order("wave", { ascending: true })
@@ -164,6 +316,18 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
    * WHATSAPP_OUTBOUND_ENABLED made this live: before the gate, wa-only rows
    * sent and left the queue.
    */
+  // X25.7: the tenant's tracking consent, read once per tenant per run.
+  const trackingConsent = new Map<string, boolean>();
+  const consentFor = async (tenantId: string): Promise<boolean> => {
+    const cached = trackingConsent.get(tenantId);
+    if (cached !== undefined) return cached;
+    const { data: t, error: tErr } = await db.from("tenants").select("tracking_enabled").eq("id", tenantId).single();
+    if (tErr) throw new Error(`tracking consent read: ${tErr.message}`);
+    const v = (t?.tracking_enabled as boolean | undefined) ?? true; // pre-0069 rows default on — the column is not null default true
+    trackingConsent.set(tenantId, v);
+    return v;
+  };
+
   let attempted = 0;
   for (const row of due) {
     if (attempted >= limit) break;
@@ -191,13 +355,21 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
       stats.errors.push(`${row.id}: pre-send read failed, refusing to send — ${freshErr.message}`);
       continue;
     }
-    if (fresh?.sent_at || (fresh?.meta as { provider_message_id?: string } | null)?.provider_message_id) {
+    const freshMeta = (fresh?.meta as Record<string, unknown> | null) ?? {};
+    if (fresh?.sent_at || freshMeta.provider_message_id || freshMeta.tracking_id) {
       stats.already_sent++;
       continue;
     }
 
+    /*
+     * X25.3: the proposal's ADDRESSEE first (0069 — propose accepted
+     * contact_id forever and never stored it); the company-first fallback is
+     * the pre-X25 behaviour for rows that predate the column.
+     */
     const [{ data: contact }, { data: account }] = await Promise.all([
-      db.from("contacts").select("channel_ids").eq("company_id", row.counterparty_id).limit(1).maybeSingle(),
+      row.contact_id
+        ? db.from("contacts").select("id, channel_ids").eq("id", row.contact_id).limit(1).maybeSingle()
+        : db.from("contacts").select("id, channel_ids").eq("company_id", row.counterparty_id).limit(1).maybeSingle(),
       // every active account, not the first one Postgres happens to return:
       // resolveTarget needs the one whose channel matches the target
       db.from("channel_accounts").select("provider_account_id, channel").eq("tenant_id", row.tenant_id).eq("status", "active"),
@@ -214,29 +386,66 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
     }
     attempted++;
 
-    // the send is what was PROPOSED — the stored draft, never a template
-    const draft = (fresh?.meta as { draft?: { subject?: string; text?: string } } | null)?.draft;
-    const subject = draft?.subject ?? `Open tonnage inquiry${row.imo ? ` — IMO ${row.imo}` : ""}`;
-    const text = draft?.text ?? `Re: open tonnage inquiry${row.imo ? ` (IMO ${row.imo})` : ""}`;
+    // the send is what was PROPOSED — the stored draft, never a template.
+    // X25.3: a human edit at approval rides meta.final_draft and is what goes
+    // out; approved-body ≠ sent-body is the signal, preserved in the record.
+    const draft = freshMeta.draft as { subject?: string; text?: string } | undefined;
+    const finalDraft = freshMeta.final_draft as { subject?: string; text?: string } | undefined;
+    const outgoing = finalDraft ?? draft;
+    const subject = outgoing?.subject ?? `Open tonnage inquiry${row.imo ? ` — IMO ${row.imo}` : ""}`;
+    const text = outgoing?.text ?? `Re: open tonnage inquiry${row.imo ? ` (IMO ${row.imo})` : ""}`;
 
     try {
-      const sent = await sendViaUnipile(target, subject, text);
+      // X25.6/X25.7: opens tracked by default on negotiation mail, links off;
+      // consent off = tracking_options omitted ENTIRELY.
+      const posture: TrackingPosture | null =
+        target.via === "email" && (await consentFor(row.tenant_id as string))
+          ? { opens: true, links: false, label: row.id as string }
+          : null;
+      const ids = await sendViaUnipile(target, subject, text, posture);
       const now = new Date();
+      const nowIso = now.toISOString();
       const cooldownUntil = new Date(now.getTime() + COOLDOWN_HOURS * 3600_000).toISOString();
+
+      // X25.3 — the record BEFORE the state flip: body to R2 exactly like
+      // inbound, one outbound messages row linked to the outreach row, both
+      // bodies when the human edited. Idempotent per outreach row.
+      const record = await recordOutboundMessage(db, {
+        tenantId: row.tenant_id as string,
+        outreachId: row.id as string,
+        contactId: (contact?.id as string | undefined) ?? null,
+        channel: target.via,
+        proposed: { subject: draft?.subject, text: draft?.text ?? text },
+        sent: { subject, text },
+        providerIds: ids as unknown as Record<string, string>,
+        generatedBy: draftGeneratedBy(draft),
+        editedByHuman: freshMeta.edited_by_human === true,
+        terminal: "sent",
+        at: nowIso,
+      });
+
       const { error: upErr } = await db
         .from("outreach_log")
         .update({
           status: "sent",
-          sent_at: now.toISOString(),
+          sent_at: nowIso,
           cooldown_until: cooldownUntil,
-          // MERGE, not replace: `meta.draft` (read three lines above) is the
-          // proposal a human approved. Overwriting the column with the send
-          // receipt destroyed the evidence of what was actually approved.
+          // MERGE, not replace: `meta.draft` (read above) is the proposal a
+          // human approved. Overwriting the column with the send receipt
+          // destroyed the evidence of what was actually approved.
           meta: {
-            ...((fresh?.meta as Record<string, unknown> | null) ?? {}),
-            provider_message_id: sent.provider_message_id,
+            ...freshMeta,
+            // X25.2.3 — store ALL the ids: mail receipts join on tracking_id,
+            // chat receipts on message_id (provider_message_id stays the chat
+            // key); provider_immutable_id is the only stable handle on Outlook.
+            ...(ids.message_id ? { provider_message_id: ids.message_id } : {}),
+            ...(ids.tracking_id ? { tracking_id: ids.tracking_id } : {}),
+            ...(ids.provider_id ? { provider_id: ids.provider_id } : {}),
+            ...(ids.provider_immutable_id ? { provider_immutable_id: ids.provider_immutable_id } : {}),
+            tracked: posture != null,
             via: target.via,
             to: target.to,
+            message_id: record.messageId,
           },
         })
         .eq("id", row.id)

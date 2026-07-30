@@ -75,6 +75,10 @@ export async function POST(req: NextRequest) {
         tenant_id,
         desk_id: await resolveStampDeskId(db, tenant_id, parsed.data.desk_id),
         counterparty_id,
+        // 0069/X25.3: the addressee is part of the proposal — the send worker
+        // used to re-pick "the first contact of the company", which is not
+        // necessarily who the draft was written for
+        contact_id: contact_id ?? null,
         imo: imo ?? null,
         cargo_order_id: cargo_order_id ?? null,
         status: verdict.verdict === "allow" ? "proposed" : "blocked",

@@ -75,8 +75,12 @@ test("selectSendChannel: deliverable/unknown email beats a dead one; WhatsApp ta
   assert.equal(email!.value, "ok@x.co");
   const wa = selectSendChannel(contact, "wa");
   assert.equal(wa, null, "WhatsApp requires mobile — a landline is not a fallback (X24.1)");
-  const lastResort = selectSendChannel({ email: [{ v: "dead@x.co", status: "undeliverable" as const }] }, "email");
-  assert.match(lastResort!.why, /last resort/);
+  // CHANGED 2026-07-30 (X25, acceptance #6): the X24.1 "named last resort"
+  // died with the bounce amendment — a last resort is exactly the re-pick the
+  // bounce loop exists to prevent. All addresses dead = NO pick, so the send
+  // worker skips rather than re-sending to a mailbox that bounced.
+  const allDead = selectSendChannel({ email: [{ v: "dead@x.co", status: "undeliverable" as const }] }, "email");
+  assert.equal(allDead, null, "every address undeliverable = no send (X25 #6 — a bounce is a hard stop, not a last resort)");
 });
 
 test("X24.6 import gate: crew dropped, contact-less dropped, mobile-less-no-email dropped, keeper passes", () => {

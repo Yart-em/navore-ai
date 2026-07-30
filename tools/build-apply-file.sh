@@ -160,6 +160,17 @@ begin
     select 1 from pg_constraint where conname = 'stage_outcomes_kind_ck'
       and pg_get_constraintdef(oid) like '%file_ingest%'
   ) then raise warning 'stage_outcomes_kind_ck does not admit file_ingest (re-run 0068) — the thread file-drop dies on every report write'; end if;
+
+  -- 0069: X25 — the receipt ledger and the outbound-record columns
+  if to_regclass('public.message_receipts') is null then raise warning 'MISSING table message_receipts (re-run 0069) — receipts have no ledger of record'; end if;
+  if to_regclass('public.messages') is not null and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'messages' and column_name = 'outreach_id'
+  ) then raise warning 'MISSING messages.outreach_id (re-run 0069) — the outbound record cannot link to its outreach row'; end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'tenants' and column_name = 'tracking_enabled'
+  ) then raise warning 'MISSING tenants.tracking_enabled (re-run 0069) — the X25.7 consent switch does not exist'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;
