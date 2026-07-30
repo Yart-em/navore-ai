@@ -51,34 +51,11 @@ body{
 
 canvas{position:fixed;inset:0;display:block;z-index:0}
 
-/* ---- static fallback seascape when WebGPU is unavailable or fails ---- */
+/* ---- static base paint behind everything; the 2D sea canvas draws over this ---- */
 body.fallback{
-  background:
-    linear-gradient(to bottom, #040406 0%, #05070e 50%, #0a1424 59%, #060b14 66%, #04060b 100%);
+  background:linear-gradient(to bottom, #040406 0%, #05070e 50%, #0a1424 59%, #060b14 66%, #04060b 100%);
 }
-/* moonlit horizon glow */
-body.fallback::before{
-  content:"";position:fixed;inset:0;z-index:1;pointer-events:none;
-  background:
-    radial-gradient(ellipse 75% 16% at 62% 59%, rgba(158,178,216,.22), transparent 68%),
-    radial-gradient(ellipse 30% 8% at 62% 59%, rgba(210,222,245,.18), transparent 70%);
-}
-/* water with a moon-glitter path, gently shimmering */
-body.fallback::after{
-  content:"";position:fixed;left:0;right:0;top:59%;bottom:0;z-index:1;pointer-events:none;
-  background:
-    radial-gradient(ellipse 32% 75% at 62% 0%, rgba(190,205,235,.15), transparent 72%),
-    repeating-linear-gradient(103deg, rgba(200,215,240,.05) 0 2px, transparent 2px 9px),
-    repeating-linear-gradient(77deg, rgba(200,215,240,.04) 0 3px, transparent 3px 12px);
-  animation:seashimmer 9s ease-in-out infinite alternate;
-}
-@keyframes seashimmer{
-  from{background-position:0 0,0 0,0 0}
-  to{background-position:0 0,64px 14px,-48px 10px}
-}
-@media (prefers-reduced-motion:reduce){
-  body.fallback::after{animation:none}
-}
+canvas.sea2d{position:fixed;inset:0;z-index:0;display:block}
 
 /* ---- vignette: pulls the sea back so the type carries ---- */
 .vignette{
