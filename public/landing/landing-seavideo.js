@@ -65,31 +65,47 @@
     s1080.addEventListener('error', degrade); // last source failing = total failure
 
     var revealed = false;
+    var autoplayBlocked = false;
     video.addEventListener('playing', function () {
       revealed = true;
       video.style.opacity = '1';
     });
-    // if autoplay didn't start playback (Low Power Mode etc.), never show the
-    // stalled element — degrade to the animated 2D sea instead
+    // Degrade on a genuine load hang only. If play() was policy-blocked the
+    // hidden element stays alive for the gesture-resume below — killing it on
+    // a timer is exactly how the video disappeared on autoplay-blocked Apple.
     var stallTimer = setTimeout(function () {
-      if (!revealed) degrade();
-    }, 6000);
+      if (!revealed && !autoplayBlocked) degrade();
+    }, 8000);
 
     document.body.prepend(video);
 
-    var p = video.play();
-    if (p && p.catch) {
-      p.catch(function () {
-        // autoplay blocked — retry on the first user gesture
-        var resume = function () {
-          video.play().catch(function () {});
-          document.removeEventListener('touchend', resume);
-          document.removeEventListener('click', resume);
-        };
-        document.addEventListener('touchend', resume, { once: true });
-        document.addEventListener('click', resume, { once: true });
-      });
+    function tryPlay() {
+      var p = video.play();
+      if (p && p.catch) {
+        p.catch(function () {
+          if (autoplayBlocked) return;
+          autoplayBlocked = true;
+          // keep a long backstop: a silent load hang must not strand the page
+          // on the gradient — gesture-resume still wins if the user taps first
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(function () {
+            if (!revealed) degrade();
+          }, 30000);
+          var resume = function () {
+            video.play().catch(function () {});
+            document.removeEventListener('touchend', resume);
+            document.removeEventListener('click', resume);
+          };
+          document.addEventListener('touchend', resume, { once: true });
+          document.addEventListener('click', resume, { once: true });
+        });
+      }
     }
+    tryPlay();
+    // a play() rejected for racing the load often succeeds on canplay
+    video.addEventListener('canplay', function () {
+      if (!revealed && !autoplayBlocked) tryPlay();
+    });
 
     function onVisibility() {
       if (document.hidden) video.pause();
