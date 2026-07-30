@@ -29,11 +29,12 @@ export type StageKind =
   | "leverage_read"
   | "strategy"
   | "draft"
-  | "turn_usage";
+  | "turn_usage"
+  | "file_ingest";
 
 export const STAGE_KINDS: readonly StageKind[] = [
   "retrieval_plan", "context_pack", "engine_run", "candidate_set",
-  "leverage_read", "strategy", "draft", "turn_usage",
+  "leverage_read", "strategy", "draft", "turn_usage", "file_ingest",
 ];
 
 /**

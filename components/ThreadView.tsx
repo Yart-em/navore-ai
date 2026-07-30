@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { RevisionRibbon } from "./RevisionRibbon";
 import { Empty, ErrorBanner, Figure, WrongTap } from "./Primitives";
-import { api, ApiError } from "@/lib/ui/client";
+import { api, ApiError, currentSession } from "@/lib/ui/client";
 import { fmtNum } from "@/lib/ui/format";
 
 /**
@@ -211,6 +211,8 @@ export function ThreadView({
   /** Confirmations from the P&C control. Separate from `onFlag`, which is the
    *  corrections queue and says so in its own toast. */
   const [notice, setNotice] = useState<string | null>(null);
+  /** the file-drop's own status line (processing → report) */
+  const [dropNote, setDropNote] = useState<string | null>(null);
   /** Message ids this session persisted, so history does not re-render them. */
   const sentThisSession = useMemo(() => {
     const ids = new Set<string>();
@@ -370,7 +372,35 @@ export function ThreadView({
         </div>
       ) : null}
 
-      <div className="scrollarea">
+      <div className="scrollarea"
+        // The thread file-drop: drag a list onto the pane — it is processed
+        // (screen → triage → extraction → evidence) and lands in context via
+        // the thread's own message + ledger, never just stored
+        onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }}
+        onDrop={async (e) => {
+          e.preventDefault();
+          const f = e.dataTransfer.files?.[0];
+          if (!f || !threadId) return;
+          setDropNote(`processing ${f.name}…`);
+          try {
+            const fd = new FormData();
+            fd.append("file", f, f.name);
+            const res = await fetch(`/api/chat/threads/${encodeURIComponent(threadId)}/files`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${(await currentSession())?.access_token ?? ""}` },
+              body: fd,
+            });
+            const body = await res.json().catch(() => ({}));
+            setDropNote(res.ok
+              ? (body.quarantined ? `⛔ ${f.name} quarantined by the injection screen — nothing entered the ledger` : `📎 ${f.name}: ${body.facts_written ?? 0} facts extracted — the next asks see them`)
+              : `✖ ${f.name}: ${body.error ?? `HTTP ${res.status}`}`);
+          } catch (err) {
+            setDropNote(`✖ ${f.name}: upload failed (${String(err)})`);
+          }
+          void pullRef.current?.(); // the server's message lands in history
+        }}
+      >
+        {dropNote ? <div className="note" style={{ margin: "8px 12px 0", color: "var(--ink-meta)" }}>{dropNote}</div> : null}
         <div className="stream">
           {/* The ribbon owns its own frame: it returns null while loading and
               on 404 (no chain yet), so drawing the card here produced a titled
