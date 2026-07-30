@@ -88,8 +88,12 @@ export async function POST(req: NextRequest) {
           // "unknown" because a CSV arrived (round-1 HIGH).
           const mergeEntries = (kind: "email" | "wa", incoming: string[], mk: (v: string) => { v: string; [k: string]: unknown }) => {
             const existing = ch[kind] ?? [];
-            const have = new Set(existing.map((e) => e.v));
-            return [...existing, ...incoming.filter((v) => v && !have.has(v)).map(mk)];
+            // normalize both sides of the comparison — a legacy stored entry
+            // ("Orhan@Deval.com") must match its normalized incoming or the
+            // same channel appends twice (N7)
+            const norm = kind === "email" ? (v: string) => v.trim().toLowerCase() : (v: string) => v.replace(/[^\d+]/g, "");
+            const have = new Set(existing.map((e) => norm(e.v)));
+            return [...existing, ...incoming.filter((v) => v && !have.has(norm(v))).map(mk)];
           };
           const { error: upErr } = await db
             .from("contacts")
@@ -110,7 +114,7 @@ export async function POST(req: NextRequest) {
           stats.merged++;
           decisions.push({ action: "merge", name: c.name, reason: d.reason });
         } else {
-          const { error: inErr } = await db.from("contacts").insert({
+          const { data: inserted, error: inErr } = await db.from("contacts").insert({
             tenant_id,
             company_id: companyId,
             name: c.name || null,
@@ -124,14 +128,16 @@ export async function POST(req: NextRequest) {
             sanctions_status: "unknown",
             source: "crm_import",
             confirmed_by_user: false, // F5: no outreach until a human confirms
-          });
+          }).select("id, channel_ids").single();
           if (inErr) throw new Error(inErr.message);
           stats.inserted++;
           decisions.push({ action: "insert", name: c.name, reason: "new contact" });
           // intra-CSV dedupe: this row joins the set for the rows that follow
+          // — with its REAL id, so a later identical row merges into it
+          // properly instead of 400-ing against a placeholder (N2)
           existing.push({
-            id: "pending", name: c.name || null,
-            channel_ids: { email: c.email ? [c.email] : [], wa: c.phone ? [c.phone] : [], tg: [] } as never,
+            id: inserted.id as string, name: c.name || null,
+            channel_ids: inserted.channel_ids as never,
           });
         }
       } catch (e) {

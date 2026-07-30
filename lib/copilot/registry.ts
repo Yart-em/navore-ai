@@ -97,7 +97,7 @@ const PRIVATE_REFUSAL: CapabilityResult = {
 /* ─────────────────────────── READ class ─────────────────────────── */
 
 import { matchRange, rangeMemberPorts, resolvePositionText } from "@/lib/engine/matching/ranges";
-import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
@@ -389,17 +389,25 @@ const tonnage_search: Capability = {
       }
       const ring = (v.ring as number | undefined) ?? 4;
       const position = ring <= 1 ? "danube_system" as const : ring === 2 ? "black_sea_marmara" as const : ring === 3 ? "near_med" as const : "far" as const;
-      // trajectory: strike ONLY on a POSITIVE outside resolution — a dest that
-      // resolves nowhere (GALATI before the map, garbled text) is "none",
-      // never "away". Danube-correlated RO/MD ports count as the Danube
-      // system (they are the river trade; they are just not UA credit).
-      const DANUBE_CORRIDOR = new Set(["ROGAL", "ROBRA", "ROTUL", "MDGIU"]);
+      // trajectory: strike ONLY on a POSITIVE outside resolution. danubeCode
+      // returns uppercased TEXT for unresolved destinations — text is not a
+      // code, and text is never "away". A dest that resolves nowhere
+      // (ISTANBUL until the matcher learns it, a typo) is "none", and a dest
+      // that positively resolves outside the corridor is struck (X23.2).
+      const inCorridor = (code: string | null): boolean =>
+        code != null && (["UAREN", "UAIZM", "UAUST"].includes(code) ||
+          DANUBE_SYSTEM_PORTS.has(code) || riverSegment(code) != null || DANUBE_CORRIDOR_PORTS.has(code));
+      // a positive resolution is a routing code OR a resolvable name — text
+      // that resolves neither way is "none", never struck
+      const resolvedOutside = destCode != null && !inCorridor(destCode) && !BLACK_SEA_MARMARA_PORTS.has(destCode)
+        ? (isRoutingPortCode(destCode) || matchPortCode(dest!) != null)
+        : false;
       const trajectory =
         destCode && ["UAREN", "UAIZM", "UAUST"].includes(destCode) ? "ua_river_bound" as const :
-        destCode && (DANUBE_SYSTEM_PORTS.has(destCode) || riverSegment(destCode) != null || DANUBE_CORRIDOR.has(destCode)) ? "danube_system_bound" as const :
+        destCode && (DANUBE_SYSTEM_PORTS.has(destCode) || riverSegment(destCode) != null || DANUBE_CORRIDOR_PORTS.has(destCode)) ? "danube_system_bound" as const :
         destCode && BLACK_SEA_MARMARA_PORTS.has(destCode) ? "black_sea_bound" as const :
         v.open_signal ? "to_order" as const :
-        destCode ? "ballast_away" as const :
+        resolvedOutside ? "ballast_away" as const :
         "none" as const;
       const operatorKey = (v.commercial_manager_imo as number | null)?.toString() ?? (v.commercial_manager as string | null) ?? null;
       const w = scoreWillingness({
@@ -1164,7 +1172,7 @@ import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
 import { runSieve, judgedHashesFor, storedFitsFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
-import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, UA_CREDIT_PORTS, BLACK_SEA_MARMARA_PORTS, danubeCode } from "@/lib/discovery/rings";
+import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, UA_CREDIT_PORTS, BLACK_SEA_MARMARA_PORTS, DANUBE_CORRIDOR_PORTS, danubeCode } from "@/lib/discovery/rings";
 import { riverSegment } from "@/lib/engine/routing/river-segments";
 import { scoreWillingness } from "@/lib/discovery/willingness";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";

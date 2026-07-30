@@ -37,6 +37,11 @@ export const DANUBE_SYSTEM_PORTS = new Set(["UAREN", "UAIZM", "UAUST", "ROSUL", 
  */
 export const UA_CREDIT_PORTS = new Set(["UAREN", "UAIZM", "UAUST"]);
 
+/** The Danube corridor: RO/MD river berths that are the TRADE AREA (trajectory
+ *  danube_system, rings' danube checks) but never UA CREDIT (X23.7). One set,
+ *  exported — a local copy in the registry would drift (verify round N6). */
+export const DANUBE_CORRIDOR_PORTS = new Set(["ROGAL", "ROBRA", "ROTUL", "MDGIU"]);
+
 /** Black Sea / Marmara basin ports the cascade treats as Ring 2 territory
  *  (by routing-artifact code; free-text areas resolve upstream). */
 export const BLACK_SEA_MARMARA_PORTS = new Set(["ROCND", "UAODS", "UAYUZ", "UAMPW", "UABER", "RUNVS", "BGVAR", "TRIST", "TRAMB", "TRHAY", "TRTEK"]);
@@ -112,9 +117,9 @@ export function assignRing(v: RingInput): RingAssignment {
   const cur = danubeCode(v.currentPort);
   const dest = danubeCode(v.destination);
   const danubeHere =
-    (cur != null && (DANUBE_SYSTEM_PORTS.has(cur) || riverSegment(cur) != null));
+    (cur != null && (DANUBE_SYSTEM_PORTS.has(cur) || DANUBE_CORRIDOR_PORTS.has(cur) || riverSegment(cur) != null));
   const danubeBound =
-    dest != null && (DANUBE_SYSTEM_PORTS.has(dest) || riverSegment(dest) != null);
+    dest != null && (DANUBE_SYSTEM_PORTS.has(dest) || DANUBE_CORRIDOR_PORTS.has(dest) || riverSegment(dest) != null);
 
   // Ring 1 first — a vessel ALREADY COMING to the system outranks one sitting
   if (danubeBound && (v.state === "underway" || v.state === "departed_ballast")) {

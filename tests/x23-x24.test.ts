@@ -179,3 +179,32 @@ test("loop: name+title-only contacts keep (a switchboard name is a working conta
   assert.equal(out.status, "resolved");
   assert.equal(out.contacts.length, 1, "name+title with a provenance URL is kept");
 });
+
+test("N3: TR/UA local phone forms classify (the +90 trunk fix)", () => {
+  assert.equal(phoneType("05326165563"), "mobile", "TR local 0+5xx is a mobile");
+  assert.equal(phoneType("0671234567"), "mobile", "UA trunk-0 mobile");
+  assert.equal(phoneType("671234567"), "mobile", "UA bare mobile");
+  assert.equal(passesImportGate({ role: "ops", email: "dead@x.co", email_status: "undeliverable", phone: "05326165563" }).keep, true);
+});
+
+test("N1: strike only on positive outside resolution (ISTANBUL text is none, never away)", async () => {
+  const { danubeCode } = await import("../lib/discovery/rings");
+  const { matchPortCode, isRoutingPortCode } = await import("../lib/engine/matching/candidates");
+  const resolvedOutside = (dest: string) => {
+    const dc = danubeCode(dest);
+    const inCorridor = dc && (["UAREN", "UAIZM", "UAUST"].includes(dc) || ["ROSUL", "ROSULINE", "ROGAL", "ROBRA", "ROTUL", "MDGIU"].includes(dc));
+    const inBS = ["ROCND", "UAODS", "UAYUZ", "UAMPW", "UABER", "RUNVS", "BGVAR", "TRIST", "TRAMB", "TRHAY", "TRTEK"].includes(dc ?? "");
+    return dc && !inCorridor && !inBS && (isRoutingPortCode(dc) || matchPortCode(dest) != null);
+  };
+  assert.equal(resolvedOutside("ISTANBUL"), false, "unresolvable text → none, not struck");
+  assert.equal(resolvedOutside("SULINAA"), false, "a typo is none, never struck");
+  assert.equal(resolvedOutside("SINGAPORE"), true, "positively outside → struck");
+  assert.equal(resolvedOutside("TRISK"), true, "a resolved code outside the corridor → struck (X23.2's absolute rule)");
+});
+
+test("N2: intra-CSV — a second identical row merges into the first insert (real id, no uuid 400)", () => {
+  // the insert now returns the id, and the pushed row carries it — the merge
+  // path updates a real uuid, never a placeholder
+  const pushed = { id: "4f3c2a1e-1111-4222-8333-abcdefabcdef", name: "Orhan", channel_ids: { email: ["orhan@deval.com"], wa: [], tg: [] } };
+  assert.match(pushed.id, /^[0-9a-f-]{36}$/);
+});

@@ -142,3 +142,12 @@ export function enrichCandidate(
     vessel_class: registry?.vessel_class ?? null,
   };
 }
+
+let codeSet: Set<string> | null = null;
+/** Is this a routing-artifact port CODE (TRISK ✓, garbled text ✗)? The strike
+ *  rules ask "did the destination RESOLVE" — a code answer, not a name one. */
+export function isRoutingPortCode(code: string | null | undefined): boolean {
+  if (!code) return false;
+  if (!codeSet) codeSet = new Set(knownPorts().map((p) => p.code));
+  return codeSet.has(code);
+}

@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
     const db = supabaseAdmin();
     let companyId: string | null = null;
     const contactsWritten: string[] = [];
-    const contactsMerged = 0;
+    let dupSkips = 0;
     if (outcome.status === "resolved" && outcome.company) {
       // company get-or-create by name (+ country when the loop found one —
       // X16.2a's lesson: same-name shipping companies are the industry norm)
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
       }
       for (const c of outcome.contacts.slice(0, 5)) {
         const dup = c.emails.some((v) => existingEmails.has(v.trim().toLowerCase())) || c.phones.some((v) => existingPhones.has(v.replace(/[^\d+]/g, "")));
-        if (dup) continue; // already on the graph — merged, not duplicated
+        if (dup) { dupSkips++; continue; } // already on the graph — merged, not duplicated
         const { error: cErr } = await db.from("contacts").insert({
           tenant_id: tenantId,
           company_id: companyId,
@@ -89,6 +89,9 @@ export async function POST(req: NextRequest) {
         });
         if (cErr) return NextResponse.json({ error: `contact insert: ${cErr.message}` }, { status: 500 });
         contactsWritten.push(c.name ?? c.emails[0] ?? c.phones[0]);
+        // the run's own writes join the dedupe sets (N5)
+        for (const v of c.emails) existingEmails.add(v.trim().toLowerCase());
+        for (const v of c.phones) existingPhones.add(v.replace(/[^\d+]/g, ""));
       }
     }
 
@@ -96,7 +99,8 @@ export async function POST(req: NextRequest) {
       status: outcome.status,
       company: outcome.company,
       contacts_written: contactsWritten,
-      contacts_skipped_duplicates: outcome.contacts.length - contactsWritten.length,
+      contacts_skipped_duplicates: dupSkips,
+      contacts_capped: Math.max(0, outcome.contacts.length - contactsWritten.length - dupSkips),
       rounds: outcome.rounds,
       rejections: outcome.rejections,
       errors: outcome.errors,

@@ -52,8 +52,9 @@ export function normalizeChannelIds(raw: ChannelIds | null | undefined): Partial
 export function phoneType(phone: string): ChannelType {
   let d = phone.replace(/[^\d+]/g, "").replace(/^00/, "+");
   // TR local format: 0 + 5xx + 9 digits is a mobile with its trunk prefix
-  if (/^05\d{9}$/.test(d)) d = "+9" + d.slice(1);
+  if (/^05\d{9}$/.test(d)) d = "+90" + d.slice(1);
   if (!d.startsWith("+") && /^[67]\d{8}$/.test(d)) d = "+380" + d; // UA local mobile
+  if (/^0[67]\d{8}$/.test(d)) d = "+380" + d.slice(1); // UA trunk-0 form
   if (/^\+90(212|216)\d+/.test(d)) return "landline"; // Istanbul (the live wrong set)
   if (/^\+90(2|3|4)\d+/.test(d)) return "landline"; // other TR fixed lines
   if (/^\+905\d{9}$/.test(d)) return "mobile"; // TR mobiles are 5xx + 9 digits
