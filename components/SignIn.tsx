@@ -13,11 +13,10 @@ import { supabaseBrowser, isConfigured } from "@/lib/ui/client";
  * that must be configured before any signed-in user can read a single row.
  */
 export function SignIn({
-  onSignUp,
   onForgot,
   initialEmail = "",
 }: {
-  onSignUp?: (email?: string) => void;
+  onSignUp?: (email?: string) => void; // accepted but not rendered — sign-up is off the login page for now (Artem, 2026-07-30)
   onForgot?: (email?: string) => void;
   initialEmail?: string;
 }) {
@@ -184,22 +183,6 @@ export function SignIn({
             {busy ? "Signing in…" : "Sign in"}
           </button>
         </form>
-
-        {onSignUp ? (
-          <p className="note" style={{ marginTop: 14, textAlign: "center" }}>
-            No account yet?{" "}
-            <button type="button" className="btn quiet" onClick={() => onSignUp(email.trim())} style={{ padding: "2px 6px" }}>
-              Create one
-            </button>
-          </p>
-        ) : null}
-
-        <p className="note" style={{ marginTop: 14 }}>
-          Your token must carry a <b>tenant_id</b> claim — row-level security keys off it, so a
-          session without it reads zero rows by design. That claim comes from the Supabase custom
-          access token hook; if sign-in works but every view is empty with a 403, that hook is the
-          thing to configure.
-        </p>
       </div>
     </div>
   );
