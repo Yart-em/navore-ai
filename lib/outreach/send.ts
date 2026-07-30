@@ -446,6 +446,14 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
    * explicable in one line". (desc order — the first row per tenant is its
    * latest; sent_at-null rows are excluded by the query and, defensively,
    * by the Number.isFinite guard.)
+   *
+   * The 200-row window, named (verify NEW-3): if 200 wave-1 sends land across
+   * the deploy newer than a tenant's latest, that tenant falls out of the
+   * window and its stagger reads OPEN — wave-2 goes out up to 24h early.
+   * That is the fail-OPEN direction (a pacing violation, never a wrong
+   * recipient), accepted: the pre-fix behavior in the same scenario was
+   * global suppression for everyone, and 200 wave-1 sends per 24h is a
+   * scale-era problem (hourly worker × limit 10).
    */
   const latestWave1ByTenant = new Map<string, number>();
   for (const r of wave1Sends ?? []) {

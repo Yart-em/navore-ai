@@ -243,10 +243,13 @@ export function channelMix(messages: CommsMessage[]): Record<string, number> {
 }
 
 /** The wave-1 stagger (X16.6): open when no wave-1 send exists yet or the
- *  latest is older than 24h. */
+ *  latest is older than 24h. Counts ONLY wave === 1 sends — the worker's
+ *  stagger query is `.eq("wave", 1)` (verify NEW-4): a legacy null-wave send
+ *  must not hold the folder's stagger closed while the worker's reads open,
+ *  or the "waits for the stagger" line lies. */
 export function waveStaggerOpen(sentWave1: CommsOutreach[], nowIso: string): boolean {
   const latest = sentWave1
-    .filter((o) => o.status === "sent" && (o.wave ?? 1) === 1 && o.sent_at)
+    .filter((o) => o.status === "sent" && o.wave === 1 && o.sent_at)
     .map((o) => Date.parse(o.sent_at!))
     .sort((a, b) => b - a)[0];
   return latest == null || Date.parse(nowIso) - latest > 24 * 3600_000;

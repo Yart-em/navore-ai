@@ -285,8 +285,11 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
   // not the jsonb rollup — X25.4 names the table the ledger of record, and a
   // queue reading the cache provably contradicts the thread rollups on the
   // same screen (the rollup write can fail after the ledger insert; the
-  // seen-array caps at 50). The 5000-receipt window truncates queue and
-  // threads identically — agreement is the invariant that matters.
+  // seen-array caps at 50). The map and the threads share the 5000-receipt
+  // window, so within it they agree by construction; when an outreach's
+  // receipts fall ENTIRELY out of the window the map has no entry and the
+  // rollup is the fallback (verify R3: the queue then over-counts vs the
+  // thread — the benign direction, named, not claimed away).
   const opensByOutreach = new Map<string, number>();
   for (const r of receipts) {
     if (r.outreach_id && r.kind === "opened") {

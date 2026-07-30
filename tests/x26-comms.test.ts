@@ -107,6 +107,10 @@ test("waveStaggerOpen + channelMix", () => {
   assert.equal(waveStaggerOpen([], NOW), true, "no wave-1 send yet = open");
   assert.equal(waveStaggerOpen([{ ...OUT, sent_at: "2026-07-30T10:00:00.000Z" }], NOW), false, "a wave-1 send 2h ago holds the stagger");
   assert.equal(waveStaggerOpen([{ ...OUT, sent_at: "2026-07-28T10:00:00.000Z" }], NOW), true, "24h passed");
+  // verify NEW-4: a legacy null-wave send must NOT hold the folder's stagger
+  // closed — the worker's stagger query is .eq("wave", 1), so only wave === 1
+  // counts, or the "waits for the stagger" line contradicts the worker
+  assert.equal(waveStaggerOpen([{ ...OUT, wave: null, sent_at: "2026-07-30T10:00:00.000Z" }], NOW), true, "null-wave is not wave 1 — folder and worker agree");
   assert.deepEqual(channelMix([
     { channel: "email" }, { channel: "email" }, { channel: "whatsapp" },
   ] as CommsMessage[]), { email: 2, whatsapp: 1 });
