@@ -154,6 +154,12 @@ begin
     select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = 'custom_access_token_hook'
   ) then raise warning 'MISSING function custom_access_token_hook (re-run 0066) — every token lacks tenant_id until this exists AND is enabled in the dashboard (Authentication → Hooks)'; end if;
+
+  -- 0068: file_ingest — the thread file-drop's report kind
+  if not exists (
+    select 1 from pg_constraint where conname = 'stage_outcomes_kind_ck'
+      and pg_get_constraintdef(oid) like '%file_ingest%'
+  ) then raise warning 'stage_outcomes_kind_ck does not admit file_ingest (re-run 0068) — the thread file-drop dies on every report write'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;

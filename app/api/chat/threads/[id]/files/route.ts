@@ -9,6 +9,9 @@ export const runtime = "nodejs";
 export const maxDuration = 120;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// the rate cap keys on the deterministic drop-message prefix (dropMessageBody)
+const DROP_MESSAGE_LIKE = "📎 [file:%";
+const DROP_CAP_PER_HOUR = 20;
 
 /**
  * POST /api/chat/threads/[id]/files — the thread file-drop. A broker drops a
@@ -29,6 +32,24 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
   const thread = await getThread(auth.db, auth.tenantId, threadId);
   if (!thread) return NextResponse.json({ error: "thread not found for this tenant" }, { status: 404 });
+
+  // soft rate cap — a thread takes at most DROP_CAP_PER_HOUR drops/hour; a
+  // count failure fails open (soft guard, RLS scopes the blast radius anyway)
+  const { count: recentDrops, error: countErr } = await auth.db
+    .from("chat_messages")
+    .select("id", { count: "exact", head: true })
+    .eq("thread_id", threadId)
+    .eq("role", "user")
+    .like("content", DROP_MESSAGE_LIKE)
+    .gte("created_at", new Date(Date.now() - 3_600_000).toISOString());
+  if (countErr) {
+    console.error(`[file-drop] rate-cap count failed (fail-open): ${countErr.message}`);
+  } else if ((recentDrops ?? 0) >= DROP_CAP_PER_HOUR) {
+    return NextResponse.json(
+      { error: `file-drop rate cap: ${DROP_CAP_PER_HOUR} files per thread per hour — wait and retry` },
+      { status: 429 },
+    );
+  }
 
   let file: File | null = null;
   try {
@@ -94,7 +115,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     role: "user",
     content: dropMessageBody(report) + (rawKey ? "" : " (original not archived — R2 store failed, named)"),
   });
-  if (msgErr) return NextResponse.json({ error: `thread message write failed: ${msgErr.message}` }, { status: 500 });
+  if (msgErr) {
+    // evidence rows were already written against the pre-generated messageId
+    // and carry no FK — without this sweep they would dangle at a message
+    // that never landed
+    await db.from("evidence").delete().eq("source_message_id", messageId);
+    return NextResponse.json({ error: `thread message write failed: ${msgErr.message}` }, { status: 500 });
+  }
 
   const outcome = await recordOutcome(db, {
     tenant_id: auth.tenantId,

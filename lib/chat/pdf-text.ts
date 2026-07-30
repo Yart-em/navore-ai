@@ -21,9 +21,14 @@ function unescapePdfString(s: string): string {
     const n = s[++i];
     if (n == null) break;
     if (/[0-7]/.test(n)) {
-      const oct = s.slice(i, i + 2).match(/^[0-7]{1,2}/);
-      if (oct) { out += String.fromCharCode(parseInt(n + oct[0], 8)); i += oct[0].length; }
-      else out += n;
+      // up to TWO more octal digits AFTER the first — the first is `n` itself
+      const rest = s.slice(i + 1, i + 3).match(/^[0-7]{1,2}/);
+      if (rest) {
+        out += String.fromCharCode(parseInt(n + rest[0], 8));
+        i += rest[0].length;
+      } else {
+        out += String.fromCharCode(parseInt(n, 8));
+      }
     } else if (n === "n") out += "\n";
     else if (n === "r") out += "\r";
     else if (n === "t") out += "\t";
@@ -32,7 +37,8 @@ function unescapePdfString(s: string): string {
     else if (n === "(") out += "(";
     else if (n === ")") out += ")";
     else if (n === "\\") out += "\\";
-    // a bare backslash-newline is a line continuation: swallowed
+    else if (n === "\n" || n === "\r") { /* a bare backslash-newline is a line continuation: swallowed */ }
+    else out += n; // spec: backslash before any other char yields that char (\] → ])
   }
   return out;
 }
@@ -57,7 +63,10 @@ function literalStrings(s: string): string[] {
   return out;
 }
 
-const STREAM_RE = /stream\r?\n([\s\S]*?)endstream/g;
+// the stream data ends at EOL + endstream — a bare "endstream" INSIDE the
+// content (a sentence about endstream, or deflate bytes with the sequence)
+// must not truncate the capture; bare-CR delimiters are spec-legal
+const STREAM_RE = /stream(?:\r\n|\r|\n)([\s\S]*?)\r?\nendstream/g;
 
 export interface PdfTextResult {
   text: string;
@@ -77,6 +86,7 @@ export function extractPdfText(buf: Buffer): PdfTextResult | null {
 
   const parts: string[] = [];
   let streams = 0;
+  let sawFlate = false;
   for (const m of buf.toString("latin1").matchAll(STREAM_RE)) {
     let data = Buffer.from(m[1], "latin1");
     let method: PdfTextResult["method"] = "raw_tj";
@@ -88,18 +98,21 @@ export function extractPdfText(buf: Buffer): PdfTextResult | null {
     }
     const content = data.toString("latin1");
     if (!/Tj|TJ|'|"/.test(content)) continue;
-    const chunk: string[] = [];
-    // [ (a)(b) ] TJ arrays · (text) Tj singles · (text) ' quote operators —
-    // the FULL match goes to literalStrings (it owns paren extraction)
-    const opRe = /\[[^\]]*\]\s*TJ|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*Tj|\((?:\\.|[^()\\])*\)\s*'/g;
+    // one op ≈ one line in generated docs — join with \n so a 200-line
+    // position list stays a list (chunkText is line-bounded; a mega-line
+    // defeats it). TJ arrays are parsed paren-aware (a ] inside a string is
+    // not the array's end); ' and " quote operators are line-shows.
+    const opRe = /\[(?:\\.|[^\[\]\\]|\((?:\\.|[^()\\])*\))*\]\s*TJ|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*Tj|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*'|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*"/g;
+    const lines: string[] = [];
     for (const seg of content.matchAll(opRe)) {
-      for (const lit of literalStrings(seg[0])) chunk.push(unescapePdfString(lit));
-      chunk.push(" ");
+      const parts = literalStrings(seg[0]).map(unescapePdfString);
+      const line = parts.join("").replace(/[ \t]+/g, " ").trim();
+      if (line) lines.push(line);
     }
-    const t = chunk.join("").replace(/[ \t]+/g, " ").trim();
-    if (t.length > 3) { parts.push(t); streams++; }
+    const t = lines.join("\n").trim();
+    if (t.length > 3) { parts.push(t); streams++; if (method === "flate_tj") sawFlate = true; }
   }
   if (streams === 0) return null;
   const text = parts.join("\n").replace(/\n{3,}/g, "\n\n");
-  return { text, method: "flate_tj", streams_read: streams };
+  return { text, method: sawFlate ? "flate_tj" : "raw_tj", streams_read: streams };
 }

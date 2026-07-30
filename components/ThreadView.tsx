@@ -213,6 +213,9 @@ export function ThreadView({
   const [notice, setNotice] = useState<string | null>(null);
   /** the file-drop's own status line (processing → report) */
   const [dropNote, setDropNote] = useState<string | null>(null);
+  /** per-drop sequence — with two drops in flight only the latest writes the
+   *  note, so a slow upload never clobbers a faster one's report */
+  const dropSeq = useRef(0);
   /** Message ids this session persisted, so history does not re-render them. */
   const sentThisSession = useMemo(() => {
     const ids = new Set<string>();
@@ -381,7 +384,9 @@ export function ThreadView({
           e.preventDefault();
           const f = e.dataTransfer.files?.[0];
           if (!f || !threadId) return;
-          setDropNote(`processing ${f.name}…`);
+          const seq = ++dropSeq.current;
+          const note = (s: string | null) => { if (seq === dropSeq.current) setDropNote(s); };
+          note(`processing ${f.name}…`);
           try {
             const fd = new FormData();
             fd.append("file", f, f.name);
@@ -391,12 +396,13 @@ export function ThreadView({
               body: fd,
             });
             const body = await res.json().catch(() => ({}));
-            setDropNote(res.ok
+            note(res.ok
               ? (body.quarantined ? `⛔ ${f.name} quarantined by the injection screen — nothing entered the ledger` : `📎 ${f.name}: ${body.facts_written ?? 0} facts extracted — the next asks see them`)
               : `✖ ${f.name}: ${body.error ?? `HTTP ${res.status}`}`);
           } catch (err) {
-            setDropNote(`✖ ${f.name}: upload failed (${String(err)})`);
+            note(`✖ ${f.name}: upload failed (${String(err)})`);
           }
+          setTimeout(() => note(null), 6000); // a terminal note never lingers
           void pullRef.current?.(); // the server's message lands in history
         }}
       >
