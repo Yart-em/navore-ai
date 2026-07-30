@@ -127,6 +127,9 @@ export async function POST(req: NextRequest) {
             },
             sanctions_status: "unknown",
             source: "crm_import",
+            // X29.6: the desk's own contacts outrank the registry — written
+            // with the tier that supersedes registry-derived operators
+            confirmation_tier: "user_supplied",
             confirmed_by_user: false, // F5: no outreach until a human confirms
           }).select("id, channel_ids").single();
           if (inErr) throw new Error(inErr.message);

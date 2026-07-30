@@ -560,6 +560,45 @@ export function mergeIdentity(
 }
 
 /**
+ * X33.2 — the rekey case. Reconnecting an account makes Unipile mint a NEW
+ * provider_account_id, so decideBind sees "no row" and a second insert would
+ * leave the desk with TWO rows for one mailbox: the stale one (which every
+ * send 404s against) and the new one. The re-resolution: same tenant, same
+ * channel, and a PROVEN identity overlap (an email address or handle in
+ * common) — then the existing row is re-keyed to the new provider id, never
+ * duplicated.
+ *
+ * Revoked rows are never re-keyed: a human's Disconnect outranks a vendor's
+ * reconnect, always. No identity overlap → no candidate: a rekey is proven
+ * or it does not happen.
+ */
+export function findRekeyCandidate(
+  accounts: {
+    id: string;
+    tenant_id: string;
+    channel: string;
+    provider_account_id: string;
+    status: string;
+    identity: { emails?: string[]; handles?: string[] } | null;
+  }[],
+  tenantId: string,
+  channel: string,
+  identity: { emails?: string[]; handles?: string[] },
+): { id: string; provider_account_id: string } | null {
+  const next = new Set(
+    [...(identity.emails ?? []), ...(identity.handles ?? [])].map((s) => s.trim().toLowerCase()).filter(Boolean),
+  );
+  if (!next.size) return null;
+  for (const a of accounts) {
+    if (a.tenant_id !== tenantId || a.channel !== channel) continue;
+    if (a.status === "revoked") continue;
+    const old = [...(a.identity?.emails ?? []), ...(a.identity?.handles ?? [])].map((s) => s.trim().toLowerCase());
+    if (old.some((x) => next.has(x))) return { id: a.id, provider_account_id: a.provider_account_id };
+  }
+  return null;
+}
+
+/**
  * Revoke one account, scoped to its owner.
  *
  * A helper rather than four chained calls in the route, because the

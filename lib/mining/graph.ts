@@ -1,0 +1,284 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { createHash } from "node:crypto";
+
+/**
+ * X30.1/X30.3 — the vessel⇄contact graph writer. Every NEW piece of
+ * evidence (the extraction cron's output) with a vessel in it updates the
+ * graph: fresh position, dates, cargo, rate — a living view of what the
+ * desk can reach, never a one-off harvest.
+ *
+ * The X29.2 provenance rules are enforced at the write:
+ *   - speaker: only messages the counterparty SENT (desk-inbound, not
+ *     own-origin) — our own words in their thread say nothing about what
+ *     they hold;
+ *   - artifact_kind: a vessel named in a CARGO ORDER is seeks_cargo_for — a
+ *     target, not inventory;
+ *   - role_evidence: owns/operates only when the counterparty's company
+ *     resolved to shipowner/operator (X29) — a broker offering tonnage is an
+ *     intermediary until proven otherwise, which is exactly what
+ *     access_kind = via_broker means (X32.1). registry_only rows are never
+ *     published (X32.4).
+ *
+ * Also X31.2: logical_sources gets USED here — the common-root signature
+ * (subject + day + value) groups five brokers forwarding one circular into
+ * one logical source, and evidence.logical_source_id is backfilled.
+ */
+
+export interface GraphStats {
+  tenant_id: string;
+  evidence_scanned: number;
+  links_written: number;
+  links_refreshed: number;
+  direct_owner: number;
+  via_broker: number;
+  registry_only: number;
+  unattributed: number;   // evidence whose message has no counterparty we know
+  logical_sources_written: number;
+  model_calls: 0;         // this worker is deterministic — it spends nothing
+  errors: string[];
+}
+
+const GRAPHABLE = new Set(["open_tonnage", "quote", "cargo_order", "fixture_report", "sale_listing"]);
+const BATCH = 300;
+
+interface EvidenceRow {
+  id: string;
+  tenant_id: string;
+  fact_type: string;
+  payload: Record<string, unknown>;
+  imo: number | null;
+  source_message_id: string | null;
+  observed_at: string;
+  extracted_at: string;
+}
+
+function relationFor(factType: string, companyRole: string | null): string {
+  if (factType === "cargo_order") return "seeks_cargo_for"; // a target, not inventory (X29.2)
+  if (factType === "open_tonnage") {
+    return companyRole === "shipowner" || companyRole === "operator" ? "operates" : "brokers";
+  }
+  return "mentioned"; // quote/fixture/sale context
+}
+
+function accessFor(relation: string): "direct_owner" | "via_broker" | "registry_only" {
+  if (relation === "operates") return "direct_owner"; // role shipowner/operator was required upstream
+  if (relation === "brokers") return "via_broker";
+  return "registry_only"; // seeks_cargo_for / mentioned — never a route (X32.4)
+}
+
+function artifactFor(factType: string): string {
+  switch (factType) {
+    case "open_tonnage": return "tonnage_circular";
+    case "cargo_order": return "cargo_order";
+    case "quote": return "quote";
+    case "fixture_report": return "fixture_recap";
+    case "sale_listing": return "sale_listing";
+    default: return factType;
+  }
+}
+
+/** X31.2: the common-root signature — five brokers forwarding one circular
+ *  are ONE logical source (subject + the day + the number). */
+export function logicalSignature(payload: Record<string, unknown>, observedAt: string): string | null {
+  const subject = String(payload.subject ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!subject) return null;
+  const day = observedAt.slice(0, 10);
+  const value = payload.value ?? payload.dwt ?? "";
+  return createHash("sha256").update(`${subject}|${day}|${value}`).digest("hex").slice(0, 24);
+}
+
+export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClient): Promise<GraphStats> {
+  const db = dbOverride ?? supabaseAdmin();
+  const stats: GraphStats = {
+    tenant_id: tenantId, evidence_scanned: 0, links_written: 0, links_refreshed: 0,
+    direct_owner: 0, via_broker: 0, registry_only: 0, unattributed: 0,
+    logical_sources_written: 0, model_calls: 0, errors: [],
+  };
+
+  const { data: cur } = await db.from("mining_cursor").select("mined_before, graphed_before").eq("tenant_id", tenantId).maybeSingle();
+  const graphedBefore = (cur?.graphed_before as string | undefined) ?? "1970-01-01T00:00:00.000Z";
+  const minedBeforeExisting = (cur?.mined_before as string | undefined) ?? null;
+
+  const { data: evRows, error } = await db
+    .from("evidence")
+    .select("id, tenant_id, fact_type, payload, imo, source_message_id, observed_at, extracted_at")
+    .eq("tenant_id", tenantId)
+    .gt("extracted_at", graphedBefore)
+    .order("extracted_at", { ascending: true })
+    .limit(BATCH);
+  if (error) throw new Error(`graph evidence fetch: ${error.message}`);
+  const evidence = ((evRows ?? []) as EvidenceRow[]).filter((e) => GRAPHABLE.has(e.fact_type) && e.source_message_id);
+  stats.evidence_scanned = (evRows ?? []).length;
+
+  // contacts + companies in memory (desk scale) — attribution is deterministic
+  const [{ data: contacts }, { data: companies }] = await Promise.all([
+    db.from("contacts").select("id, company_id, channel_ids").eq("tenant_id", tenantId).limit(1000),
+    db.from("companies").select("id, role").eq("tenant_id", tenantId).limit(1000),
+  ]);
+  const roleByCompany = new Map((companies ?? []).map((c) => [c.id as string, (c.role as string | null) ?? null]));
+  const contactByAddress = new Map<string, { id: string; company_id: string | null }>();
+  for (const c of contacts ?? []) {
+    const ids = (c.channel_ids ?? {}) as Record<string, (string | { v: string })[]>;
+    for (const list of Object.values(ids)) {
+      for (const e of list ?? []) {
+        const v = (typeof e === "string" ? e : e.v).trim().toLowerCase();
+        if (v) contactByAddress.set(v, { id: c.id as string, company_id: (c.company_id as string | null) ?? null });
+      }
+    }
+  }
+
+  // the source messages (chunked .in — M4's lesson)
+  const msgIds = [...new Set(evidence.map((e) => e.source_message_id!))];
+  const msgById = new Map<string, { sender: string | null; channel: string; is_own_origin: boolean; received_at: string }>();
+  for (let i = 0; i < msgIds.length; i += 200) {
+    const { data: msgs, error: mErr } = await db
+      .from("messages")
+      .select("id, sender, channel, is_own_origin, received_at")
+      .in("id", msgIds.slice(i, i + 200));
+    if (mErr) { stats.errors.push(`messages read: ${mErr.message}`); continue; }
+    for (const m of msgs ?? []) msgById.set(m.id as string, m as never);
+  }
+
+  let newest: string | null = null;
+  for (const ev of evRows ?? []) {
+    // the watermark is the MAX, never "the last row returned" — a fake or a
+    // future query change that breaks ordering must not rewind the graph
+    if (!newest || ev.extracted_at > newest) newest = ev.extracted_at;
+    if (!GRAPHABLE.has(ev.fact_type) || !ev.source_message_id) continue;
+    const msg = msgById.get(ev.source_message_id);
+    // X29.2 speaker: only what the counterparty SENT — own-origin and
+    // unattributable messages build no relationship rows
+    if (!msg || msg.is_own_origin || !msg.sender) { stats.unattributed++; continue; }
+    const contact = contactByAddress.get(msg.sender.trim().toLowerCase());
+    if (!contact) { stats.unattributed++; continue; }
+    const role = contact.company_id ? (roleByCompany.get(contact.company_id) ?? null) : null;
+    const relation = relationFor(ev.fact_type, role);
+    const access = accessFor(relation);
+    const vesselName = typeof ev.payload.subject === "string" ? ev.payload.subject : null;
+    if (ev.imo == null && !vesselName) { stats.unattributed++; continue; }
+
+    const seenAt = msg.received_at ?? ev.observed_at; // the MESSAGE date (X31.1), never ingest time
+    // the generated vessel_key, computed identically here for the refresh path
+    const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.toLowerCase()}`;
+    const row = {
+      tenant_id: tenantId,
+      imo: ev.imo,
+      vessel_name: vesselName,
+      contact_id: contact.id,
+      company_id: contact.company_id,
+      relation,
+      access_kind: access,
+      evidence_source: msg.channel === "email" ? "desk_email" : "desk_chat",
+      first_seen_at: seenAt,
+      last_seen_at: seenAt,
+      n_observations: 1,
+      source_message_id: ev.source_message_id,
+      speaker: msg.sender,
+      artifact_kind: artifactFor(ev.fact_type),
+    };
+    const { error: insErr } = await db.from("vessel_contacts").insert(row);
+    if (insErr && insErr.code === "23505") {
+      // seen before: refresh recency + weight (X30.3 the living graph) —
+      // read-then-write (PostgREST has no n+1, and the unique key is the
+      // GENERATED vessel_key, so the imo filter would miss name-keyed rows)
+      const { data: existing } = await db
+        .from("vessel_contacts")
+        .select("id, n_observations, last_seen_at")
+        .eq("tenant_id", tenantId)
+        .eq("vessel_key", vesselKey)
+        .eq("contact_id", contact.id)
+        .eq("relation", relation)
+        .maybeSingle();
+      if (existing) {
+        const { error: upErr } = await db
+          .from("vessel_contacts")
+          .update({
+            last_seen_at: Date.parse(seenAt) > Date.parse(existing.last_seen_at as string) ? seenAt : existing.last_seen_at,
+            n_observations: (existing.n_observations as number) + 1,
+          })
+          .eq("id", existing.id);
+        if (upErr) { stats.errors.push(`refresh ${ev.id}: ${upErr.message}`); continue; }
+        stats.links_refreshed++;
+      }
+    } else if (insErr) {
+      stats.errors.push(`link ${ev.id}: ${insErr.message}`);
+      continue;
+    } else {
+      stats.links_written++;
+    }
+    if (access === "direct_owner") stats.direct_owner++;
+    else if (access === "via_broker") stats.via_broker++;
+    else stats.registry_only++;
+  }
+
+  // X31.2 — logical_sources gets USED: group this batch's evidence by the
+  // common-root signature and backfill evidence.logical_source_id
+  const bySignature = new Map<string, { signature: string; root: string; ids: string[] }>();
+  for (const ev of evRows ?? []) {
+    if (!ev.source_message_id) continue;
+    const sig = logicalSignature(ev.payload ?? {}, ev.observed_at);
+    if (!sig) continue;
+    const key = sig;
+    const group = bySignature.get(key) ?? { signature: sig, root: ev.source_message_id, ids: [] as string[] };
+    group.ids.push(ev.id);
+    bySignature.set(key, group);
+  }
+  for (const g of bySignature.values()) {
+    const { data: existing } = await db
+      .from("logical_sources")
+      .select("id")
+      .eq("tenant_id", tenantId)
+      .eq("signature", g.signature)
+      .maybeSingle();
+    let sourceId = existing?.id as string | undefined;
+    if (!sourceId) {
+      const { data: created, error: lsErr } = await db
+        .from("logical_sources")
+        .insert({ tenant_id: tenantId, root_message_id: g.root, signature: g.signature })
+        .select("id")
+        .single();
+      if (lsErr) { stats.errors.push(`logical_source: ${lsErr.message}`); continue; }
+      sourceId = created.id as string;
+      stats.logical_sources_written++;
+    }
+    for (const id of g.ids) {
+      await db.from("evidence").update({ logical_source_id: sourceId }).eq("id", id).is("logical_source_id", null);
+    }
+  }
+
+  if (newest) {
+    await db.from("mining_cursor").upsert({
+      tenant_id: tenantId,
+      // never rewind the MINING watermark — this row is shared, and an absent
+      // mined_before (fresh tenant) would violate the not-null
+      mined_before: minedBeforeExisting ?? newest,
+      graphed_before: newest,
+      updated_at: new Date().toISOString(),
+    });
+  }
+
+  await appendAuditLog(db, "worker:graph-update", { tenant_id: tenantId, stats });
+  return stats;
+}
+
+export async function runGraphUpdateAll(limit: number, dbOverride?: SupabaseClient): Promise<GraphStats[]> {
+  const db = dbOverride ?? supabaseAdmin();
+  const { data, error } = await db.from("channel_accounts").select("tenant_id").limit(200);
+  if (error) throw new Error(`tenant scan: ${error.message}`);
+  const tenants = [...new Set((data ?? []).map((r) => r.tenant_id as string))].slice(0, Math.max(1, limit));
+  const out: GraphStats[] = [];
+  for (const t of tenants) {
+    try {
+      out.push(await runGraphUpdate(t, db));
+    } catch (e) {
+      out.push({
+        tenant_id: t, evidence_scanned: 0, links_written: 0, links_refreshed: 0,
+        direct_owner: 0, via_broker: 0, registry_only: 0, unattributed: 0,
+        logical_sources_written: 0, model_calls: 0, errors: [(e as Error).message],
+      });
+    }
+  }
+  return out;
+}

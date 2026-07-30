@@ -59,6 +59,14 @@
     {
       "path": "/api/workers/news-refresh",
       "schedule": "41 */12 * * *"
+    },
+    {
+      "path": "/api/workers/mine-mailbox",
+      "schedule": "9 * * * *"
+    },
+    {
+      "path": "/api/workers/graph-update",
+      "schedule": "29 * * * *"
     }
   ]
 }

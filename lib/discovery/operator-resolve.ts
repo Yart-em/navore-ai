@@ -183,6 +183,9 @@ export async function runResolutionLoop(
           "when the pages support it with a concrete match: the company's city or country, a vessel on its fleet list " +
           "that matches the subject, or a company IMO number that matches. REJECT (verified=false) yacht-charter " +
           "firms, crewing/manning agencies, shipyards, and same-name companies (namesakes are the industry norm). " +
+          "X29.5 — the match must also survive SIZE CLASS: a company whose fleet is an order of magnitude off the " +
+          "subject's size (an Oslo-listed VLGC owner named as manager of a 4,617 dwt coaster) is a right-industry " +
+          "namesake in the WRONG CLASS — reject it exactly as firmly as a yacht firm. " +
           "When you reject, write follow_up_queries that would find the RIGHT company: the vessel name with " +
           "\"manager\"/\"operator\", the local-language legal form, the company IMO. When you accept, extract " +
           "contacts — emails and phones VERBATIM from the pages (never pattern-guessed, never inferred), each with " +

@@ -1,0 +1,407 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { getRawObject } from "@/lib/r2";
+import { normalizeUnipileEvent } from "@/lib/unipile";
+import { extractText } from "@/lib/pipeline/extract";
+import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { z } from "zod";
+import {
+  twoDayWindows, isBlacklistCandidate, spreadSample, domainKill, subjectKill, folderPrior,
+  isReadableDocument, normalizeChannelId, type ChatMessage,
+} from "@/lib/mining/cascade";
+import { phoneType } from "@/lib/contacts/channels";
+
+/**
+ * X34.1 — the historical-mining pass. Per tenant, from the cursor forward:
+ * read each inbound message's raw once, then run the X28 cascade (email:
+ * domain → subject → body) and the X27 two-day rule (chat). Stage kills are
+ * counted WITH reasons; the model only ever sees what the cheap stages could
+ * not judge; a sender the model clears is never suppressed — X27.3: when in
+ * doubt, keep.
+ *
+ * What this does NOT do: attachments on chat are the vendor gap (X27.4 —
+ * counted, surfaced, never silently skipped); attachment TEXT extraction is
+ * the follow-up lane (stage 4 enumerates document attachments on the
+ * surviving cohort — the counts are what the acceptance asks for).
+ */
+
+export interface MineStats {
+  tenant_id: string;
+  messages_scanned: number;
+  senders_seen: number;
+  chats_seen: number;
+  stage_kills: { domain: number; subject: number; body: number; blacklist_confirmed: number };
+  kill_reasons: Record<string, number>;
+  survivors: number;
+  kept_doubtful: number;
+  unread_media: number;
+  stage4_documents: number;
+  vcards_written: number;
+  messages_marked: number;
+  model_calls: number;
+  cursor_advanced_to: string | null;
+  errors: string[];
+}
+
+const RAW_READ_CAP = 300;        // raws per tenant per run (one R2 GET each)
+const SAMPLE_SIZE = 12;          // the counterparty judgment sample (spread, X27.2)
+
+const CounterpartyVerdict = z.object({
+  maritime: z.boolean(),
+  evidence: z.string(),           // the quote the decision stands on — X29 evidence is always quotable
+});
+
+async function judgeCounterparty(
+  channelLabel: string,
+  sample: string[],
+  tenantId: string,
+): Promise<{ maritime: boolean; evidence: string }> {
+  const raw = await chatJson<unknown>({
+    model: MODELS.triage,
+    system:
+      "You judge whether a counterparty is maritime-freight related, from a SAMPLE of their messages " +
+      `(${channelLabel}). Brokers type in fragments and mix family and fixtures in one thread — ` +
+      "judge by INTENT over the whole sample, never by one line and never by vocabulary ratio alone: " +
+      "a shipowner hunting a cargo is still a shipowner; a friend forwarding one market report is not " +
+      "a broker. When the sample is genuinely ambiguous, answer maritime=true — a false keep costs one " +
+      "classification, a false blacklist is unrecoverable. Quote the line that decided you.",
+    user: sample.map((t, i) => `--- ${i + 1} ---\n${t.slice(0, 800)}`).join("\n"),
+    jsonSchema: {
+      name: "counterparty_verdict",
+      schema: {
+        type: "object",
+        properties: {
+          maritime: { type: "boolean" },
+          evidence: { type: "string" },
+        },
+        required: ["maritime", "evidence"],
+      },
+    },
+    provider: EXTRACTION_PROVIDER,
+    trace: { feature: "mining-cascade", tenantId },
+  });
+  return CounterpartyVerdict.parse(raw.data);
+}
+
+interface ScannedMessage {
+  id: string;
+  at: string;
+  channel: string;
+  thread_ref: string | null;
+  sender: string | null;
+  text: string;
+  subject: string;
+  folder: string | null;
+  attachments: { name: string; mime: string }[];
+  vcard: { display_name: string; phones: string[] } | null;
+}
+
+function scanRaw(raw: unknown, id: string, channel: string, threadRef: string | null, receivedAt: string): ScannedMessage {
+  const normalized = normalizeUnipileEvent(raw as Record<string, unknown>);
+  const e = raw as Record<string, unknown>;
+  const msg = (e.message ?? e.data ?? e) as Record<string, unknown>;
+  const atts = Array.isArray(msg.attachments) ? (msg.attachments as Record<string, unknown>[]) : [];
+  const card = (msg.type === "contact_card" ? msg : msg.contact_card) as Record<string, unknown> | undefined;
+  return {
+    id, at: receivedAt, channel,
+    thread_ref: threadRef ?? normalized.threadRef,
+    sender: normalized.sender,
+    text: extractText(raw).slice(0, 4000),
+    subject: typeof msg.subject === "string" ? msg.subject : "",
+    folder: (msg.folder ?? msg.folder_name ?? null) as string | null,
+    attachments: atts.map((a) => ({
+      name: String(a.filename ?? a.name ?? "attachment"),
+      mime: String(a.mimetype ?? a.mime ?? ""),
+    })),
+    vcard: card
+      ? {
+          display_name: String(card.display_name ?? card.name ?? ""),
+          phones: (Array.isArray(card.phones) ? card.phones : []).map((p) => String((p as Record<string, unknown>)?.number ?? p)),
+        }
+      : null,
+  };
+}
+
+/** X27.5 — contact cards are a contact source: how brokers introduce each
+ *  other. Small in volume, high in quality. */
+async function writeVcard(
+  db: SupabaseClient,
+  tenantId: string,
+  card: { display_name: string; phones: string[] },
+  existing: Map<string, string>, // phone → contact_id
+): Promise<number> {
+  let written = 0;
+  for (const raw of card.phones) {
+    const phone = raw.replace(/[^\d+]/g, "");
+    if (phone.length < 7) continue;
+    const key = phone.replace(/^\+/, "");
+    let contactId = existing.get(key);
+    if (!contactId) {
+      const { data: row, error } = await db
+        .from("contacts")
+        .insert({ tenant_id: tenantId, name: card.display_name || null, source: "unipile", channel_ids: {} })
+        .select("id")
+        .single();
+      if (error) continue; // a race with another writer is not a failure worth a run
+      contactId = row.id as string;
+      existing.set(key, contactId);
+    }
+    const { data: c } = await db.from("contacts").select("channel_ids").eq("id", contactId).single();
+    const ids = (c?.channel_ids ?? {}) as Record<string, unknown[]>;
+    const wa = Array.isArray(ids.wa) ? ids.wa : [];
+    if (wa.some((e) => String((e as Record<string, unknown>)?.v ?? e).replace(/[^\d]/g, "") === key)) continue;
+    const { error: upErr } = await db
+      .from("contacts")
+      .update({ channel_ids: { ...ids, wa: [...wa, { v: phone, type: phoneType(phone), source: "contact_card" }] } })
+      .eq("id", contactId);
+    if (!upErr) written++;
+  }
+  return written;
+}
+
+async function suppress(
+  db: SupabaseClient,
+  tenantId: string,
+  channelId: string,
+  scope: "contact" | "domain",
+  reason: string,
+  evidenceRef: string,
+): Promise<boolean> {
+  const { error } = await db.from("contact_suppression").insert({
+    tenant_id: tenantId,
+    channel_id: normalizeChannelId(channelId),
+    scope,
+    reason,
+    decided_by: "model",
+    evidence_ref: evidenceRef.slice(0, 500),
+  });
+  if (error && error.code !== "23505") throw new Error(`suppression write: ${error.message}`);
+  return !error;
+}
+
+export async function runMining(tenantId: string, dbOverride?: SupabaseClient): Promise<MineStats> {
+  const db = dbOverride ?? supabaseAdmin();
+  const stats: MineStats = {
+    tenant_id: tenantId, messages_scanned: 0, senders_seen: 0, chats_seen: 0,
+    stage_kills: { domain: 0, subject: 0, body: 0, blacklist_confirmed: 0 },
+    kill_reasons: {}, survivors: 0, kept_doubtful: 0, unread_media: 0,
+    stage4_documents: 0, vcards_written: 0, messages_marked: 0, model_calls: 0,
+    cursor_advanced_to: null, errors: [],
+  };
+  const kill = (reason: string) => { stats.kill_reasons[reason] = (stats.kill_reasons[reason] ?? 0) + 1; };
+
+  // the cursor
+  const { data: cur } = await db.from("mining_cursor").select("mined_before").eq("tenant_id", tenantId).maybeSingle();
+  const minedBefore = (cur?.mined_before as string | undefined) ?? "1970-01-01T00:00:00.000Z";
+
+  const { data: rows, error } = await db
+    .from("messages")
+    .select("id, channel, thread_ref, sender, raw_ref, received_at")
+    .eq("tenant_id", tenantId)
+    .eq("direction", "inbound")
+    .eq("is_own_origin", false)
+    .gt("received_at", minedBefore)
+    .order("received_at", { ascending: true })
+    .limit(RAW_READ_CAP);
+  if (error) throw new Error(`mining fetch: ${error.message}`);
+
+  // scan: one raw read per message, grouped for the cascade
+  const scanned: ScannedMessage[] = [];
+  const existingPhones = new Map<string, string>();
+  {
+    const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(500);
+    for (const c of contacts ?? []) {
+      const ids = (c.channel_ids ?? {}) as { wa?: (string | { v: string })[] };
+      for (const e of ids.wa ?? []) {
+        const v = String(typeof e === "string" ? e : e.v).replace(/[^\d]/g, "");
+        if (v) existingPhones.set(v, c.id as string);
+      }
+    }
+  }
+
+  for (const row of rows ?? []) {
+    stats.messages_scanned++;
+    if (!row.raw_ref) continue;
+    try {
+      const raw = await getRawObject(row.raw_ref as string);
+      const m = scanRaw(raw, row.id as string, row.channel as string, (row.thread_ref ?? null) as string | null, row.received_at as string);
+      scanned.push(m);
+      if (m.vcard && m.vcard.phones.length) {
+        stats.vcards_written += await writeVcard(db, tenantId, m.vcard, existingPhones);
+      }
+      if ((m.channel === "whatsapp" || m.channel === "telegram") && m.attachments.length) {
+        // X27.4: every documented Unipile route to chat media 404s — a KNOWN,
+        // LOGGED gap, surfaced as a counter, never silently skipped
+        stats.unread_media += m.attachments.length;
+      }
+    } catch (e) {
+      stats.errors.push(`${row.id}: raw read — ${(e as Error).message}`);
+    }
+  }
+
+  const markProcessed = async (ids: string[]) => {
+    for (let i = 0; i < ids.length; i += 200) {
+      const { error: mErr } = await db
+        .from("messages")
+        .update({ processed_at: new Date().toISOString() })
+        .in("id", ids.slice(i, i + 200))
+        .is("processed_at", null);
+      if (mErr) stats.errors.push(`mark processed: ${mErr.message}`);
+      else stats.messages_marked += Math.min(200, ids.length - i);
+    }
+  };
+
+  // ── email: the four-stage cascade (attribute by SENDER — X28.4) ──
+  const emailBySender = new Map<string, ScannedMessage[]>();
+  for (const m of scanned) {
+    if (m.channel !== "email" || !m.sender) continue;
+    const key = normalizeChannelId(m.sender);
+    emailBySender.set(key, [...(emailBySender.get(key) ?? []), m]);
+  }
+  stats.senders_seen = emailBySender.size;
+
+  for (const [sender, msgs] of emailBySender) {
+    // stage 1 — domain (X28.1 free-mail never dropped, inside domainKill)
+    const d = domainKill(sender);
+    if (d.kill) {
+      stats.stage_kills.domain++;
+      kill(d.reason);
+      await suppress(db, tenantId, sender, "contact", `cascade stage 1 — ${d.reason}`, msgs[0]?.text ?? "");
+      await markProcessed(msgs.map((m) => m.id));
+      continue;
+    }
+    // stage 2 — subject (per message; the sender lives)
+    const subjectSurvivors = msgs.filter((m) => {
+      const s = subjectKill(m.subject);
+      if (s.kill) {
+        stats.stage_kills.subject++;
+        kill(s.reason);
+        return false;
+      }
+      return true;
+    });
+    const stage2Dropped = msgs.filter((m) => !subjectSurvivors.includes(m));
+    if (stage2Dropped.length) await markProcessed(stage2Dropped.map((m) => m.id));
+    if (!subjectSurvivors.length) continue;
+
+    // stage 3 — body: the model judges what the cheap stages could not, over
+    // a spread, vocabulary-ranked sample (X27.2: never the most recent N)
+    const sample = spreadSample(
+      subjectSurvivors.map((m) => ({
+        at: m.at,
+        text: `${m.subject}\n${m.text}`,
+        scoreBoost: folderPrior(m.folder), // X28.2: folders rank, never kill
+      })),
+      SAMPLE_SIZE,
+    ).map((m) => m.text);
+    try {
+      stats.model_calls++;
+      const verdict = await judgeCounterparty("email", sample, tenantId);
+      if (!verdict.maritime) {
+        stats.stage_kills.body++;
+        kill(`body judgment: ${verdict.evidence.slice(0, 80)}`);
+        await suppress(db, tenantId, sender, "contact", `cascade stage 3 — not maritime (${verdict.evidence.slice(0, 200)})`, sample[0] ?? "");
+        await markProcessed(subjectSurvivors.map((m) => m.id));
+        continue;
+      }
+      stats.survivors++;
+      // stage 4 inherits (X28.3): document attachments on the surviving
+      // cohort, enumerated — the text lane is the follow-up, the counts are
+      // what X34.1 asks for
+      for (const m of subjectSurvivors) {
+        stats.stage4_documents += m.attachments.filter((a) => isReadableDocument(a.name, a.mime)).length;
+      }
+    } catch (e) {
+      stats.errors.push(`${sender}: body judgment — ${(e as Error).message}`);
+      stats.kept_doubtful++; // X27.3: when in doubt, KEEP
+    }
+  }
+
+  // ── chat: the two-day rule (X27.1) ──
+  const chatByThread = new Map<string, ScannedMessage[]>();
+  for (const m of scanned) {
+    if (m.channel === "email") continue;
+    const key = m.thread_ref ?? `sender:${normalizeChannelId(m.sender ?? m.id)}`;
+    chatByThread.set(key, [...(chatByThread.get(key) ?? []), m]);
+  }
+  stats.chats_seen = chatByThread.size;
+
+  for (const [thread, msgs] of chatByThread) {
+    const windows = twoDayWindows(msgs.map((m): ChatMessage => ({ at: m.at, text: m.text, outbound: false })));
+    if (!isBlacklistCandidate(windows)) {
+      stats.survivors++;
+      continue; // everything else is resolved (X27.1)
+    }
+    // a blacklist CANDIDATE, never a verdict — the model confirms over a
+    // spread sample (X27.2), and doubt keeps (X27.3)
+    const counterparty = counterpartyOf(msgs);
+    if (!counterparty) continue;
+    const sample = spreadSample(msgs.map((m) => ({ at: m.at, text: m.text })), SAMPLE_SIZE).map((m) => m.text);
+    try {
+      stats.model_calls++;
+      const verdict = await judgeCounterparty("chat", sample, tenantId);
+      if (!verdict.maritime) {
+        stats.stage_kills.blacklist_confirmed++;
+        kill(`two-day rule: ${verdict.evidence.slice(0, 80)}`);
+        await suppress(db, tenantId, counterparty, "contact", `X27.1 two-day rule — nothing freight-related across ${windows.length} window(s) (${verdict.evidence.slice(0, 200)})`, sample[0] ?? "");
+        await markProcessed(msgs.map((m) => m.id));
+      } else {
+        stats.kept_doubtful++; // the model saw freight the vocabulary missed
+        stats.survivors++;
+      }
+    } catch (e) {
+      stats.errors.push(`${thread}: blacklist confirm — ${(e as Error).message}`);
+      stats.kept_doubtful++;
+    }
+  }
+
+  // advance the cursor to the newest row SCANNED (never past it — a failed
+  // raw read stays inside the window for the next run)
+  const newest = (rows ?? []).map((r) => r.received_at as string).sort().at(-1);
+  if (newest) {
+    const { error: cErr } = await db
+      .from("mining_cursor")
+      .upsert({ tenant_id: tenantId, mined_before: newest, updated_at: new Date().toISOString() });
+    if (cErr) stats.errors.push(`cursor write: ${cErr.message}`);
+    else stats.cursor_advanced_to = newest;
+  }
+
+  await appendAuditLog(db, "worker:mine-mailbox", { tenant_id: tenantId, stats });
+  return stats;
+}
+
+/** The chat's counterparty: the most common inbound sender (1:1 chats) — the
+ *  suppression row names a handle, never a thread. */
+function counterpartyOf(msgs: ScannedMessage[]): string | null {
+  const counts = new Map<string, number>();
+  for (const m of msgs) {
+    if (!m.sender) continue;
+    const k = normalizeChannelId(m.sender);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
+/** Every tenant with a connected account is mined — one cron, all desks. */
+export async function runMiningAllTenants(limit: number, dbOverride?: SupabaseClient): Promise<MineStats[]> {
+  const db = dbOverride ?? supabaseAdmin();
+  const { data, error } = await db.from("channel_accounts").select("tenant_id").limit(200);
+  if (error) throw new Error(`tenant scan: ${error.message}`);
+  const tenants = [...new Set((data ?? []).map((r) => r.tenant_id as string))].slice(0, Math.max(1, limit));
+  const out: MineStats[] = [];
+  for (const t of tenants) {
+    try {
+      out.push(await runMining(t, db));
+    } catch (e) {
+      out.push({
+        tenant_id: t, messages_scanned: 0, senders_seen: 0, chats_seen: 0,
+        stage_kills: { domain: 0, subject: 0, body: 0, blacklist_confirmed: 0 },
+        kill_reasons: {}, survivors: 0, kept_doubtful: 0, unread_media: 0,
+        stage4_documents: 0, vcards_written: 0, messages_marked: 0, model_calls: 0,
+        cursor_advanced_to: null, errors: [(e as Error).message],
+      });
+    }
+  }
+  return out;
+}

@@ -8,6 +8,7 @@ import {
   buildAccountRow,
   consumeConnectNonce,
   decideBind,
+  findRekeyCandidate,
   mergeIdentity,
   fetchUnipileAccount,
   isSuccess,
@@ -129,11 +130,62 @@ export async function POST(req: NextRequest) {
     return { existing: existing ?? null, decision: decideBind(existing ?? null, tenantId) };
   };
 
-  let outcome: { action: string; conflicted: boolean };
+  let outcome: { action: string; conflicted: boolean } | null = null;
   try {
     let { existing, decision } = await bind();
 
     if (decision.action === "insert") {
+      /*
+       * X33.2 — before inserting, the rekey case: a RECONNECT mints a new
+       * provider_account_id, and the desk's existing row for the same mailbox
+       * (proven by an identity overlap) must be re-keyed, never duplicated —
+       * otherwise every send keeps 404ing against the stale id and the desk
+       * has two rows for one mailbox.
+       */
+      const { data: tenantAccounts, error: taErr } = await db
+        .from("channel_accounts")
+        .select("id, tenant_id, channel, provider_account_id, status, identity")
+        .eq("provider", "unipile")
+        .eq("channel", channel)
+        .limit(200);
+      if (taErr) throw new Error(taErr.message);
+      const rekey = findRekeyCandidate(
+        (tenantAccounts ?? []) as never,
+        tenantId,
+        channel,
+        { emails: account.emails, handles: account.handles },
+      );
+      if (rekey) {
+        const { data: rekeyed, error: rkErr } = await db
+          .from("channel_accounts")
+          .update({
+            provider_account_id: notify.accountId,
+            status: "active",
+            identity: mergeIdentity(
+              (tenantAccounts ?? []).find((a) => (a as { id: string }).id === rekey.id)
+                ? ((tenantAccounts ?? []).find((a) => (a as { id: string }).id === rekey.id) as { identity: unknown }).identity
+                : null,
+              { hosted_provider: provider, emails: account.emails, handles: account.handles },
+            ),
+          })
+          .eq("id", rekey.id)
+          .eq("tenant_id", tenantId) // belt and braces
+          .neq("status", "revoked")
+          .select("id")
+          .maybeSingle();
+        if (rkErr) throw new Error(rkErr.message);
+        if (!rekeyed) throw new Error("rekey raced a disconnect — the human's revoke stands, nothing written");
+        outcome = { action: "rekeyed", conflicted: false };
+        await appendAuditLog(db, "channel_account.rekeyed", {
+          tenant_id: tenantId,
+          channel,
+          old_provider_account_id: rekey.provider_account_id,
+          new_provider_account_id: notify.accountId,
+        });
+      }
+    }
+
+    if (decision.action === "insert" && !outcome) {
       const { error } = await db
         .from("channel_accounts")
         .insert(buildAccountRow(tenantId, provider, notify.accountId, account));
@@ -182,7 +234,7 @@ export async function POST(req: NextRequest) {
       if (!data) throw new Error("reactivate matched no row");
     }
 
-    outcome = { action: decision.action, conflicted: decision.action === "conflict" };
+    outcome = outcome ?? { action: decision.action, conflicted: decision.action === "conflict" };
   } catch {
     /*
      * Nothing was written on this path either — the bind() SELECT failing is our
@@ -194,6 +246,12 @@ export async function POST(req: NextRequest) {
      */
     await releaseConnectNonce(db, notify.state).catch(() => {});
     return NextResponse.json({ error: "connection could not be completed" }, { status: 500 });
+  }
+
+  if (!outcome) {
+    // Unreachable by construction (every branch sets it); a guard because the
+    // alternative is reporting connected:true on a path that did nothing.
+    return NextResponse.json({ error: "connection produced no outcome" }, { status: 500 });
   }
 
   // The account id is the opaque identifier Unipile gave us, never a credential.

@@ -627,6 +627,21 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     counter: (db) =>
       count(() => db.from("outreach_log").select("id", { count: "exact", head: true }).eq("status", "approved").is("sent_at", null)),
   },
+  "mine-mailbox": {
+    kind: "none",
+    note:
+      "No global claim queue. The X34.1 mining pass advances a PER-TENANT watermark (mining_cursor.mined_before): " +
+      "its backlog is inbound history newer than that cursor, which is per-tenant state, not a count this tab can " +
+      "honestly total. Watch the heartbeat's stage_kills/unread_media instead — a cursor that stops advancing " +
+      "while ingest continues is the anomaly, and worker_dry sees it.",
+  },
+  "graph-update": {
+    kind: "none",
+    note:
+      "No global claim queue. The X30.3 graph writer advances a per-tenant watermark (mining_cursor.graphed_before) " +
+      "behind extraction; the access-ledger publish rides the same run. Its backlog is evidence newer than the " +
+      "cursor — per-tenant state. A cursor stuck behind a growing extraction queue is what worker_dry watches.",
+  },
   sanctions: {
     kind: "claim",
     note:

@@ -156,7 +156,7 @@ export async function processDrop(
       schema: {
         type: "object",
         properties: {
-          labels: { type: "array", items: { type: "string", enum: ["position_list", "quote", "firm_offer", "cargo_circular", "fixture_report", "ops_question", "chatter", "spam", "other", "uncertain"] } },
+          labels: { type: "array", items: { type: "string", enum: ["position_list", "quote", "firm_offer", "cargo_circular", "fixture_report", "market_report", "ops_question", "chatter", "spam", "other", "uncertain"] } },
           confidence: { type: "number" },
         },
         required: ["labels", "confidence"],

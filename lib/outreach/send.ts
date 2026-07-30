@@ -34,6 +34,31 @@ export class SendNotConfigured extends Error {
   }
 }
 
+/** X33.2: the provider re-minted the account's id on a silent reconnect —
+ *  sends against the stored one 404 "Account not found". Surfaced as its own
+ *  class: it is a RECONNECT-REQUIRED signal, never a generic send error. */
+export class ReconnectRequired extends Error {
+  constructor(detail: string) {
+    super(`reconnect required — the provider no longer knows this account id (X33.2): ${detail}`);
+    this.name = "ReconnectRequired";
+  }
+}
+
+/**
+ * X33.3: Unipile's `body` is HTML — plain text arrives as ONE unbroken block
+ * (four live emails went out unformatted before this was caught). Outbound
+ * composes HTML, deterministically: escaped, paragraphs on blank lines,
+ * <br> on single newlines. The broker's draft text is never interpreted as
+ * markup — everything is entity-escaped first.
+ */
+export function textToHtml(text: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return text
+    .split(/\n{2,}/)
+    .map((p) => `<p>${esc(p.trim()).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+
 export interface SendTarget {
   account_id: string;
   to: string; // email address or wa handle
@@ -142,7 +167,7 @@ export function buildSendRequest(
         account_id: target.account_id,
         to: [{ identifier: target.to }],
         subject,
-        body: text,
+        body: textToHtml(text), // X33.3 — the email controller's body is HTML
         ...(tracking
           ? { tracking_options: { opens: tracking.opens, links: tracking.links, label: tracking.label } }
           : {}),
@@ -182,7 +207,15 @@ export async function sendViaUnipile(
     headers: { "x-api-key": apiKey, "content-type": "application/json" },
     body: JSON.stringify(req.body),
   });
-  if (!res.ok) throw new Error(`Unipile send ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const detail = (await res.text()).slice(0, 300);
+    // X33.2: a re-minted account id 404s as "Account not found" — that is a
+    // reconnect-required signal with its own name, never a generic send error
+    if (res.status === 404 || /account not found/i.test(detail)) {
+      throw new ReconnectRequired(`${res.status}: ${detail}`);
+    }
+    throw new Error(`Unipile send ${res.status}: ${detail}`);
+  }
   const payload = (await res.json()) as Record<string, unknown>;
   /*
    * The response shapes differ BY CONTROLLER (docs-verified 2026-07-30):
@@ -221,6 +254,9 @@ export interface SendStats {
   /** H1: stale 'sending' claims recovered — bookkeeping completed vs requeued. */
   claims_completed?: number;
   claims_requeued?: number;
+  /** X33.2: sends refused by the provider as account-unknown — the account
+   *  needs a human reconnect, named so /ops can show it apart from errors. */
+  reconnect_required?: number;
   errors: string[];
   not_configured: boolean;
 }
@@ -658,6 +694,12 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
       if (e instanceof SendNotConfigured) {
         stats.not_configured = true;
         break;
+      }
+      if (e instanceof ReconnectRequired) {
+        // X33.2: the account needs a human reconnect — say so, and stop
+        // hammering the stale id this run (the account webhook / a fresh
+        // connect re-keys the row; then sends resume)
+        stats.reconnect_required = (stats.reconnect_required ?? 0) + 1;
       }
       stats.errors.push(`${row.id}: ${(e as Error).message}`);
     }

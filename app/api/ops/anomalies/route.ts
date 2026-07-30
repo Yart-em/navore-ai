@@ -124,6 +124,11 @@ const WORKERS: readonly WorkerReg[] = [
   { worker: "outreach-send",   cron: "7 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "release",         cron: "13 * * * *",      intervalMinutes: 60,    queue: "release_overdue" },
   { worker: "voyage-progress", cron: "19 * * * *",      intervalMinutes: 60,    queue: null },
+  // A3: the historical-mining cascade (:09) and the vessel⇄contact graph +
+  // access-ledger publish (:29). Both advance per-tenant watermarks — the
+  // queue is per-tenant state, so worker_dry's heartbeat watch is the guard.
+  { worker: "mine-mailbox",    cron: "9 * * * *",       intervalMinutes: 60,    queue: null },
+  { worker: "graph-update",    cron: "29 * * * *",      intervalMinutes: 60,    queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

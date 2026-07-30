@@ -85,6 +85,9 @@ export async function POST(req: NextRequest) {
           },
           sanctions_status: "unknown",
           source: "operator_resolve",
+          // X29.6: registry/web-resolved tier — the desk's own contacts
+          // (user_supplied) outrank and supersede this tier
+          confirmation_tier: "registry_confirmed",
           confirmed_by_user: false, // F5: no outreach until a human confirms
         });
         if (cErr) return NextResponse.json({ error: `contact insert: ${cErr.message}` }, { status: 500 });

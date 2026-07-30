@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getRawObject } from "@/lib/r2";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { appendAuditLog } from "@/lib/audit";
+import { landMarketReport } from "@/lib/mining/reports";
 
 /**
  * Zone 2 cold-path worker (SOW F2): injection screen → triage → extraction.
@@ -35,6 +36,9 @@ const ACTIONABLE_LABELS: Record<string, string> = {
 
 const TRIAGE_LABEL_ENUM = [
   ...Object.keys(ACTIONABLE_LABELS),
+  // X31: a received market report is a BENCHMARK FOR ITS OWN DATE — triaged,
+  // then landed by landMarketReport (snapshots + signals), never Fact-extracted
+  "market_report",
   "ops_question", "chatter", "spam", "other", "uncertain",
 ];
 
@@ -316,7 +320,10 @@ export async function extractFactsFromText(
 
 export interface BatchStats {
   scanned: number; claimed: number; quarantined: number; triaged: number;
-  evidence_written: number; skipped_already: number; missing_raw: number; dead_letters: number; errors: string[];
+  evidence_written: number; skipped_already: number; missing_raw: number; dead_letters: number;
+  /** X31: received market reports landed as dated benchmarks. */
+  reports_landed?: number;
+  errors: string[];
 }
 
 async function processMessage(
@@ -406,6 +413,18 @@ async function processMessage(
         stats.errors.push(`evidence ${message.id}: ${evErr.message}`);
         evidenceFailures++;
       } else { stats.evidence_written++; evidenceCount++; }
+    }
+  }
+
+  // X31: a received market report is a benchmark for ITS OWN DATE — landed
+  // as snapshots + signals dated to the MESSAGE (lib/mining/reports.ts),
+  // never Fact-extracted, never confused with a live observation
+  if (triage.labels.includes("market_report")) {
+    try {
+      const landing = await landMarketReport(db, message, text);
+      stats.reports_landed = (stats.reports_landed ?? 0) + landing.snapshots_written;
+    } catch (e) {
+      stats.errors.push(`market report ${message.id}: ${(e as Error).message}`);
     }
   }
 

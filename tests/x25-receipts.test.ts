@@ -42,7 +42,7 @@ test("X25.2.1/X25.2.2: email goes to /emails with tracking_options; chat stays o
   assert.equal(tracked.path, "/emails", "email on the chat controller was defect 1 — no pixel can ever be injected there");
   assert.deepEqual(tracked.body.to, [{ identifier: "ops@owner.com" }], "the email controller takes an attendee array, not a bare string");
   assert.equal(tracked.body.subject, "Firm interest");
-  assert.equal(tracked.body.body, "MV ALPHA …");
+  assert.equal(tracked.body.body, "<p>MV ALPHA …</p>", "X33.3: the email controller's body is HTML — plain text arrives as one unbroken block");
   assert.deepEqual(
     tracked.body.tracking_options,
     { opens: true, links: false, label: "outreach-42" },

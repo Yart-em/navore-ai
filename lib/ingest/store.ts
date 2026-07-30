@@ -37,6 +37,9 @@ export interface IngestOutcome {
   /** X25.3: the event was our own send's echo — an existing outbound row was
    *  upgraded, no twin inserted. */
   reconciled?: boolean;
+  /** X27.3: the sender is on contact_suppression — filed with its marker,
+   *  dropped from the pipeline before any model call (the row says why). */
+  suppressed?: string;
   warning?: string;
 }
 
@@ -200,6 +203,30 @@ export async function ingestEvent(
     return { status: "stored_unassigned", raw_ref: rawRef };
   }
 
+  /*
+   * 4.5 — the suppression gate (X27.3/X30.2): consulted at INGEST, before any
+   * model call (triage/extraction run on the cron, which only claims rows
+   * with processed_at null). A suppressed counterparty's message is stored
+   * verbatim (step 2) and filed WITH its marker — dropped from the pipeline,
+   * never from the record: nothing is ever silently dropped, and /ops can
+   * count the marker.
+   */
+  let suppressed: string | null = null;
+  if (normalized.sender) {
+    const sid = normalized.sender.toLowerCase();
+    const domain = sid.includes("@") ? sid.split("@")[1] : null;
+    const { data: supRows, error: supErr } = await db
+      .from("contact_suppression")
+      .select("channel_id, scope, reason")
+      .eq("tenant_id", attributable.tenant_id)
+      .is("cleared_at", null)
+      .in("channel_id", domain ? [sid, domain] : [sid]);
+    if (supErr) throw new Error(`suppression read: ${supErr.message}`);
+    const hit = (supRows ?? []).find((r) => r.channel_id === sid) ??
+      (domain ? (supRows ?? []).find((r) => r.channel_id === domain) : undefined);
+    if (hit) suppressed = `${hit.scope}:${hit.channel_id} — ${hit.reason}`;
+  }
+
   // 5. Ledger insert
   let warning: string | undefined;
   /*
@@ -260,10 +287,19 @@ export async function ingestEvent(
       tenant_id: attributable.tenant_id,
       channel,
       thread_ref: normalized.threadRef,
+      // A3: the sender rides the row — suppression, mining and the graph all
+      // attribute by it, and none should need the R2 raw to do so (0070)
+      sender: normalized.sender,
       raw_ref: rawRef,
       received_at: normalized.receivedAt,
       direction: normalized.direction,
       is_own_origin: isOwnOrigin,
+      // X27.3: processed NOW, before any model call — the extraction cron only
+      // claims processed_at-null rows, so a suppressed counterparty costs
+      // nothing. The marker keeps the drop countable and explainable.
+      ...(suppressed
+        ? { processed_at: new Date().toISOString(), triage_labels: { labels: ["suppressed"], confidence: 1 } }
+        : {}),
     })
     .select("id")
     .single();
@@ -281,5 +317,5 @@ export async function ingestEvent(
     }
   }
 
-  return { status: "ingested", message_id: messageRow.id, raw_ref: rawRef, own_origin: isOwnOrigin, ...(warning ? { warning } : {}) };
+  return { status: "ingested", message_id: messageRow.id, raw_ref: rawRef, own_origin: isOwnOrigin, ...(suppressed ? { suppressed } : {}), ...(warning ? { warning } : {}) };
 }

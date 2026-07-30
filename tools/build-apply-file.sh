@@ -171,6 +171,16 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'tenants' and column_name = 'tracking_enabled'
   ) then raise warning 'MISSING tenants.tracking_enabled (re-run 0069) — the X25.7 consent switch does not exist'; end if;
+
+  -- 0070: A3 — the vessel⇄contact graph, suppression, and the access ledger
+  if to_regclass('public.vessel_contacts') is null then raise warning 'MISSING table vessel_contacts (re-run 0070) — "who can show me this ship" has no graph'; end if;
+  if to_regclass('public.contact_suppression') is null then raise warning 'MISSING table contact_suppression (re-run 0070) — the ingest gate reads nothing, blacklists cost full price'; end if;
+  if to_regclass('public.access_routes') is null then raise warning 'MISSING table access_routes (re-run 0070) — the X32 access ledger does not exist'; end if;
+  if to_regclass('public.mining_cursor') is null then raise warning 'MISSING table mining_cursor (re-run 0070) — the mining/graph watermarks have nowhere to live'; end if;
+  if to_regclass('public.messages') is not null and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'messages' and column_name = 'sender'
+  ) then raise warning 'MISSING messages.sender (re-run 0070) — mining and the graph cannot attribute by counterparty'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;
