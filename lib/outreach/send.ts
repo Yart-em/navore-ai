@@ -325,7 +325,7 @@ export async function recoverStaleClaims(
   const staleBefore = new Date(Date.now() - CLAIM_STALE_MS).toISOString();
   const { data: stale, error } = await db
     .from("outreach_log")
-    .select("id, tenant_id, meta")
+    .select("id, tenant_id, counterparty_id, contact_id, meta")
     .eq("status", "sending")
     .lt("meta->>sending_at", staleBefore)
     .limit(limit);
@@ -343,12 +343,40 @@ export async function recoverStaleClaims(
     if (recErr) { out.errors.push(`${row.id}: stale-claim record read: ${recErr.message}`); continue; }
     if (rec) {
       const ids = (rec.provider_ids ?? {}) as Record<string, string>;
+      /*
+       * Verify-NEW-2: a crash-recovered send must look EXACTLY like a
+       * completed one — the first version restored only ids + sent_at, and
+       * the bounce loop reads meta.to, so a bounce on a recovered send
+       * silently never marked the address undeliverable. `via` and `tracked`
+       * derive honestly from the ids (a chat send returns message_id; a
+       * tracked mail send returns tracking_id); `to` is re-resolved through
+       * the same deterministic path the send took — when that is no longer
+       * possible it is NAMED, not guessed.
+       */
+      const [{ data: contact }, { data: accounts }] = await Promise.all([
+        row.contact_id
+          ? db.from("contacts").select("id, channel_ids").eq("id", row.contact_id).limit(1).maybeSingle()
+          : db.from("contacts").select("id, channel_ids").eq("company_id", row.counterparty_id).limit(1).maybeSingle(),
+        db.from("channel_accounts").select("provider_account_id, channel").eq("tenant_id", row.tenant_id).eq("status", "active"),
+      ]);
+      const target = resolveTarget(contact, accounts);
+      const sentAt = rec.received_at as string;
       const { error: upErr } = await db
         .from("outreach_log")
         .update({
           status: "sent",
-          sent_at: rec.received_at as string,
-          meta: { ...meta, ...idMeta(ids), message_id: rec.id, recovered_from_stale_claim: true },
+          sent_at: sentAt,
+          cooldown_until: new Date(Date.parse(sentAt) + COOLDOWN_HOURS * 3600_000).toISOString(),
+          meta: {
+            ...meta,
+            ...idMeta(ids),
+            message_id: rec.id,
+            via: ids.message_id ? "whatsapp" : "email",
+            tracked: Boolean(ids.tracking_id),
+            ...(target ? { to: target.to } : { recovered_target_unresolved: true }),
+            sending_at: null,
+            recovered_from_stale_claim: true,
+          },
         })
         .eq("id", row.id)
         .eq("status", "sending");

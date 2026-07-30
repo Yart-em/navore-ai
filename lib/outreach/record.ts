@@ -118,8 +118,17 @@ export function decideApprovalEdit(
   edited: { subject?: string; text?: string } | undefined,
 ): { wasEdited: boolean; finalDraft: { subject?: string; text?: string } | undefined } {
   if (!edited) return { wasEdited: false, finalDraft: undefined };
-  const subjectChanged = edited.subject !== undefined && edited.subject !== draft?.subject;
-  const textChanged = edited.text !== undefined && edited.text !== draft?.text;
+  // NON-STRING values are not an edit (verify NEW-1): the old typeof guard
+  // refused them; without it a {text:{…}} sailed into the Unipile body and
+  // the row error-looped hourly, un-re-editable (approve requires 'proposed')
+  const subjectChanged = typeof edited.subject === "string" && edited.subject !== draft?.subject;
+  const textChanged = typeof edited.text === "string" && edited.text !== draft?.text;
   const wasEdited = subjectChanged || textChanged;
-  return { wasEdited, finalDraft: wasEdited ? { ...draft, ...edited } : undefined };
+  // Only the VALIDATED changed fields cross over — a blind {...draft, ...edited}
+  // spread carried junk/extra keys into the record (and, before NEW-1, into
+  // the provider body).
+  const finalDraft = wasEdited
+    ? { ...draft, ...(subjectChanged ? { subject: edited.subject } : {}), ...(textChanged ? { text: edited.text } : {}) }
+    : undefined;
+  return { wasEdited, finalDraft };
 }

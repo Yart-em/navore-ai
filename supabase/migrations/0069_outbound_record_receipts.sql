@@ -35,7 +35,7 @@ create index if not exists messages_provider_message_idx on messages ((provider_
 -- not necessarily who the draft was written for.
 alter table outreach_log add column if not exists contact_id uuid references contacts(id);
 comment on column outreach_log.contact_id is 'X25.3: who the proposal addresses (0069 — null on older rows).';
-comment on column outreach_log.status is 'Lifecycle: proposed → approved → sent | blocked (0001); X25.3 adds rejected and expired as terminal states so the folder can show what was never said and why. No CHECK constraint by design — add states by comment, not by migration.';
+comment on column outreach_log.status is 'Lifecycle: proposed → approved → sent | blocked (0001); X25.3 adds rejected and expired as terminal states so the folder can show what was never said and why; the bounty-H1 claim adds sending (approved → sending → sent — a crash-safe lease, recovered after 1h stale). No CHECK constraint by design — add states by comment, not by migration.';
 
 create table if not exists message_receipts (
   id                uuid primary key default gen_random_uuid(),

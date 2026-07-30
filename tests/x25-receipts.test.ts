@@ -613,3 +613,50 @@ test("H1: two overlapping workers — the claim admits exactly ONE send, with tr
   assert.equal(emailCalls.length, emailsBefore, "no provider call from the losing worker");
   assert.equal(b.ops.filter((o) => o.op === "update" && (o.payload as { status?: string }).status === "sent").length, 0);
 });
+
+test("NEW-1: non-string edit values are refused (the old typeof guard, restored)", () => {
+  const draft = { subject: "S", text: "T" };
+  assert.equal(decideApprovalEdit(draft, { subject: 123 as unknown as string }).wasEdited, false, "a numeric subject is not an edit — it error-looped the row hourly");
+  assert.equal(decideApprovalEdit(draft, { text: { evil: 1 } as unknown as string }).wasEdited, false);
+  // a real edit alongside a junk key: the real field still lands
+  const mixed = decideApprovalEdit(draft, { text: "new body", subject: 42 as unknown as string });
+  assert.equal(mixed.wasEdited, true);
+  assert.equal(mixed.finalDraft?.subject, "S", "the junk subject does not overwrite the crafted one");
+  assert.equal(mixed.finalDraft?.text, "new body");
+});
+
+test("NEW-2: a crash-recovered send restores to/via/tracked/cooldown — the bounce loop closes on recovered rows", async () => {
+  const sendingRow = {
+    id: "o-1", tenant_id: "t-1", counterparty_id: "co-1", contact_id: "ct-1",
+    meta: { sending_at: "2026-07-30T08:00:00Z", draft: { text: "b" } },
+  };
+  const db = fakeDb({
+    outreach_log: [sendingRow],
+    messages: [{ id: "m-1", provider_ids: { tracking_id: "trk-1", provider_id: "prv-1" }, received_at: "2026-07-30T08:00:31Z" }],
+    contacts: [{ id: "ct-1", channel_ids: { email: [{ v: "ops@owner.com" }] } }],
+    channel_accounts: [{ provider_account_id: "acc-1", channel: "email", status: "active" }],
+  });
+  const r = await recoverStaleClaims(db.client as never);
+  assert.equal(r.completed, 1);
+  const fin = db.ops.find((o) => o.op === "update" && (o.payload as { status?: string }).status === "sent");
+  const meta = (fin!.payload as { meta: Record<string, unknown> }).meta;
+  assert.equal(meta.to, "ops@owner.com", "the bounce writeback reads meta.to — a recovered send must carry it");
+  assert.equal(meta.via, "email", "no message_id in the ids = the email lane");
+  assert.equal(meta.tracked, true, "a tracking_id back means the pixel was armed");
+  assert.equal(meta.sending_at, null, "no stale claim marker on a sent row");
+  const cooldown = Date.parse((fin!.payload as { cooldown_until?: string }).cooldown_until ?? "");
+  assert.equal(cooldown - Date.parse("2026-07-30T08:00:31Z"), 72 * 3600_000, "the 72h cooldown runs from the real send time");
+
+  // …and when the target can no longer be resolved, the gap is NAMED, not guessed
+  const unresolved = fakeDb({
+    outreach_log: [sendingRow],
+    messages: [{ id: "m-1", provider_ids: { tracking_id: "trk-1" }, received_at: "2026-07-30T08:00:31Z" }],
+    contacts: [],
+    channel_accounts: [],
+  });
+  await recoverStaleClaims(unresolved.client as never);
+  const fin2 = unresolved.ops.find((o) => o.op === "update" && (o.payload as { status?: string }).status === "sent");
+  const meta2 = (fin2!.payload as { meta: Record<string, unknown> }).meta;
+  assert.equal(meta2.recovered_target_unresolved, true);
+  assert.ok(!("to" in meta2), "never invent an address");
+});
