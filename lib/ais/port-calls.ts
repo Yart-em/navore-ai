@@ -58,7 +58,11 @@ export const TRI_POINT_NM = 5;
 
 /** Nearest routing port to a fix, or null beyond NEAR_NM. Tri-point rule
  *  first: within 5 nm, nearest-wins across the UA river ports AND their
- *  non-UA neighbours; outside it, the normal nearest-port rule stands. */
+ *  non-UA neighbours (the ONLY rule that decides UA-vs-boundary). Beyond the
+ *  window the tri sets join the normal index at anchorage width — X23.5's
+ *  25 nm doctrine: waiting time off a river berth IS a call, at whatever set
+ *  the berth belongs to (a Galați call at 8 nm records Galați — a fact, and
+ *  never UA credit — and a Reni anchorage at 8 nm records Reni). */
 export function nearestPort(lat: number, lon: number): { code: string; nm: number } | null {
   let best: { code: string; nm: number } | null = null;
   for (const p of ports()) {
@@ -70,12 +74,17 @@ export function nearestPort(lat: number, lon: number): { code: string; nm: numbe
     const nm = greatCircleNm([lat, lon], [b.lat, b.lon]);
     if (!tri || nm < tri.nm) tri = { code: b.code, nm };
   }
-  // within the tolerance the nearer set wins — a boundary berth at 3 nm beats
-  // a UA port at 7; a UA port at 3 beats the boundary at 6
+  // the competition window: within it, the nearer set wins — a boundary berth
+  // at 3 nm beats a UA port at 7; a UA port at 3 beats the boundary at 6
   if (tri && tri.nm <= TRI_POINT_NM && (best == null || tri.nm < best.nm)) {
     return tri;
   }
-  return best && best.nm <= NEAR_NM ? best : null;
+  // outside it, the tri sets compete at anchorage width like any port —
+  // the boundary trap only bites INSIDE the window, so this cannot
+  // reintroduce it (a Galați win at 8 nm is a Galați call, never a UA one)
+  const overall = [best, tri].filter((x): x is { code: string; nm: number } => x != null)
+    .sort((a, b) => a.nm - b.nm)[0];
+  return overall && overall.nm <= NEAR_NM ? overall : null;
 }
 
 /** Does this fix look like a port call? Slow + near. */

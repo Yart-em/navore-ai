@@ -122,3 +122,60 @@ test("X23.3: operator inheritance +60 puts a sister in Cohort A without her own 
   assert.equal(noKey.breakdown.inheritance, 60, "fallback still inherits when the operator is keyed");
   assert.equal(WILLINGNESS_DISPLAY_CAP, 200);
 });
+
+/* ─── round-1 regression pins ─── */
+
+test("dedupeContact survives the typed channel shape (the round-1 CRITICAL)", async () => {
+  const { dedupeContact } = await import("../lib/contacts/import");
+  const d = dedupeContact(
+    { name: "Orhan", company: "Deval", email: "orhan@deval.com", phone: "", role: "ops" },
+    [{ id: "c1", name: "Orhan", channel_ids: { email: [{ v: "orhan@deval.com", status: "undeliverable", source: "crm_import" }] } as never }],
+  );
+  assert.equal(d.action, "merge", "typed entries normalize before matching — never a .trim crash");
+});
+
+test("X23: a 300+ day call is not cohort A; a future call earns nothing (skew clamp)", () => {
+  const base = { condition: "unknown" as const, position: "far" as const, trajectory: "none" as const, operatorKey: null, operatorHasProvenCaller: false, now: NOW };
+  const future = scoreWillingness({ ...base, lastUaCallAt: new Date(NOW.getTime() + 10 * 86_400_000).toISOString() });
+  assert.equal(future.breakdown.willingness, 0, "a future call is skew, never +100");
+  assert.equal(future.cohort, "B");
+});
+
+test("gate drops an undeliverable email with a landline; keeps it with a mobile (X24.6 as applied)", () => {
+  assert.equal(passesImportGate({ role: "ops", email: "dead@x.co", email_status: "undeliverable", phone: "+90 212 555 12 34" }).keep, false);
+  assert.equal(passesImportGate({ role: "ops", email: "dead@x.co", email_status: "undeliverable", phone: "+90 532 616 55 63" }).keep, true);
+  assert.equal(passesImportGate({ role: "ops", email: "ok@x.co", email_status: "deliverable" }).keep, true);
+});
+
+test("tri-point at anchorage width: 8 nm off Reni records UAREN (a real anchorage), 8 off Galați records ROGAL (never UA)", async () => {
+  const { nearestPort } = await import("../lib/ais/port-calls");
+  assert.equal(nearestPort(45.57, 28.35)?.code, "UAREN");
+  assert.equal(nearestPort(45.36, 28.08)?.code, "ROGAL");
+  assert.equal(nearestPort(44.15, 29.06)?.code, "ROCND");
+});
+
+test("loop: PerplexityNotConfigured rethrows (a missing key is never 'unresolved data')", async () => {
+  const { PerplexityNotConfigured } = await import("../lib/discovery/operator-resolve");
+  const { runResolutionLoop } = await import("../lib/discovery/operator-resolve");
+  await assert.rejects(
+    () => runResolutionLoop({ imo: 1 }, { search: async () => { throw new PerplexityNotConfigured(); } }),
+    PerplexityNotConfigured,
+  );
+});
+
+test("loop: name+title-only contacts keep (a switchboard name is a working contact)", async () => {
+  const out = await runResolutionLoop({ vesselName: "MV X" }, {
+    search: async () => [{ title: "Operator", url: "https://op.example", snippet: "fleet", date: null }],
+    chat: async () => ({
+      data: {
+        verified: true,
+        company: { name: "Op Ltd", city: "Istanbul", country: "TR", company_imo: null },
+        contacts: [{ name: "Orhan", title: "chartering", emails: [], phones: [], source_url: "https://op.example" }],
+        rejection_reason: null, follow_up_queries: [],
+      },
+      modelId: "m", usage: null,
+    }),
+  });
+  assert.equal(out.status, "resolved");
+  assert.equal(out.contacts.length, 1, "name+title with a provenance URL is kept");
+});

@@ -40,7 +40,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "no contact rows found (expect name,company,email,phone,role header)" }, { status: 400 });
     }
 
-    const { data: existing } = await db.from("contacts").select("id, name, channel_ids").eq("tenant_id", tenant_id);
+    const { data: existingRows } = await db.from("contacts").select("id, name, channel_ids").eq("tenant_id", tenant_id);
+    // intra-CSV dedupe: rows inserted DURING this run join the existing set,
+    // or two identical CSV rows both insert (round-1 MEDIUM)
+    const existing = (existingRows ?? []).map((r) => ({ ...r })) as { id: string; name: string | null; channel_ids: never }[];
     const stats = { rows: contacts.length, inserted: 0, merged: 0, skipped: 0, errors: [] as string[] };
     const decisions: { action: string; name: string; reason: string }[] = [];
 
@@ -48,8 +51,8 @@ export async function POST(req: NextRequest) {
       try {
         // X24.6 — the import quality gate (as applied live: 27 kept of 203).
         // A row imports only when it is outreach-relevant AND carries a mobile
-        // OR an email; crew, contact-less and mobile-less-no-email rows are
-        // dropped with the reason named, never silently absorbed.
+        // OR an email that is not marked undeliverable; crew, contact-less and
+        // dead-email-with-landline rows drop with the reason named.
         const gate = passesImportGate(c);
         if (!gate.keep) {
           stats.skipped++;
@@ -57,7 +60,7 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        const d = dedupeContact(c, (existing ?? []) as never);
+        const d = dedupeContact(c, existing as never);
         // company get-or-create by normalized name
         let companyId: string | null = null;
         if (c.company) {
@@ -77,25 +80,30 @@ export async function POST(req: NextRequest) {
         }
 
         if (d.action === "merge" && d.existing_id) {
-          const { data: cur } = await db.from("contacts").select("channel_ids").eq("id", d.existing_id).single();
+          const { data: cur } = await db.from("contacts").select("channel_ids, title").eq("id", d.existing_id).single();
           const ch = normalizeChannelIds(cur?.channel_ids as never);
-          const emails = new Set((ch.email ?? []).map((e) => e.v));
-          const was = new Set((ch.wa ?? []).map((e) => e.v));
-          if (c.email) emails.add(c.email);
-          if (c.phone) was.add(c.phone);
-          // X24.1: typed channel entries — status/type re-derived, never
-          // trusted from the source column
+          // X24.1: PROVENANCE SURVIVES MERGE — existing entries keep their
+          // status/verified_at/source; only genuinely new channels join as
+          // fresh typed entries. A dead address must never resurrect to
+          // "unknown" because a CSV arrived (round-1 HIGH).
+          const mergeEntries = (kind: "email" | "wa", incoming: string[], mk: (v: string) => { v: string; [k: string]: unknown }) => {
+            const existing = ch[kind] ?? [];
+            const have = new Set(existing.map((e) => e.v));
+            return [...existing, ...incoming.filter((v) => v && !have.has(v)).map(mk)];
+          };
           const { error: upErr } = await db
             .from("contacts")
             .update({
               channel_ids: {
                 ...ch,
-                email: [...emails].map((v) => ({ v, status: "unknown", source: "crm_import" })),
-                wa: [...was].map((v) => ({ v, type: phoneType(v), source: "crm_import" })),
+                email: mergeEntries("email", [c.email], (v) => ({ v, status: c.email_status ?? "unknown", source: "crm_import" })),
+                wa: mergeEntries("wa", [c.phone], (v) => ({ v, type: phoneType(v), source: "crm_import" })),
               },
               company_id: companyId ?? undefined,
               name: c.name || undefined,
-              ...(c.role ? { title: c.role } : {}),
+              // X24.2: title fills only when ABSENT — an ops-curated title is
+              // never overwritten by a CSV row
+              ...(c.role && !cur?.title ? { title: c.role } : {}),
             })
             .eq("id", d.existing_id);
           if (upErr) throw new Error(upErr.message);
@@ -109,7 +117,7 @@ export async function POST(req: NextRequest) {
             // X24.1/X24.2: typed channel shape + the person's title (0067)
             title: c.role || null,
             channel_ids: {
-              email: c.email ? [{ v: c.email, status: "unknown", source: "crm_import" }] : [],
+              email: c.email ? [{ v: c.email, status: c.email_status ?? "unknown", source: "crm_import" }] : [],
               wa: c.phone ? [{ v: c.phone, type: phoneType(c.phone), source: "crm_import" }] : [],
               tg: [],
             },
@@ -120,6 +128,11 @@ export async function POST(req: NextRequest) {
           if (inErr) throw new Error(inErr.message);
           stats.inserted++;
           decisions.push({ action: "insert", name: c.name, reason: "new contact" });
+          // intra-CSV dedupe: this row joins the set for the rows that follow
+          existing.push({
+            id: "pending", name: c.name || null,
+            channel_ids: { email: c.email ? [c.email] : [], wa: c.phone ? [c.phone] : [], tg: [] } as never,
+          });
         }
       } catch (e) {
         stats.errors.push(`${c.name || c.email}: ${(e as Error).message}`);

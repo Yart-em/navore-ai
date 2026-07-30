@@ -12,6 +12,9 @@ export interface CsvContact {
   email: string;
   phone: string;
   role: string;
+  /** X24.6: the supplier's own deliverability mark when the CSV carries one —
+   *  "undeliverable" rows die at the gate (the live file: 9 of 203) */
+  email_status?: "deliverable" | "undeliverable" | "unknown";
 }
 
 /** Minimal robust CSV: quoted fields, embedded commas/newlines, CRLF. */
@@ -70,12 +73,20 @@ export function rowsToContacts(rows: string[][]): CsvContact[] {
   const cEmail = idx(["email", "mail"], 2);
   const cPhone = idx(["phone", "tel", "mobile", "wa", "whatsapp"], 3);
   const cRole = idx(["role", "title", "position"], 4);
+  const cEmailStatus = idx(["email_status", "email status", "deliverable", "status"], -1);
+  const emailStatus = (v: string | undefined): CsvContact["email_status"] => {
+    const t = (v ?? "").trim().toLowerCase();
+    if (t === "undeliverable" || t === "dead" || t === "bounced") return "undeliverable";
+    if (t === "deliverable" || t === "ok" || t === "valid") return "deliverable";
+    return undefined;
+  };
   return rows.slice(1).map((r) => ({
     name: (r[cName] ?? "").trim(),
     company: (r[cCompany] ?? "").trim(),
     email: normEmail(r[cEmail] ?? ""),
     phone: normPhone(r[cPhone] ?? ""),
     role: (r[cRole] ?? "").trim(),
+    ...(cEmailStatus >= 0 ? { email_status: emailStatus(r[cEmailStatus]) } : {}),
   })).filter((c) => c.name || c.email || c.phone);
 }
 
@@ -86,16 +97,20 @@ export interface DedupeDecision {
   reason: string;
 }
 
-/** Match an import row against existing contacts by normalized email/phone. */
+/** Match an import row against existing contacts by normalized email/phone.
+ *  Existing channel entries may be legacy strings OR the X24.1 typed shape —
+ *  normalize first (round-1 CRITICAL: .trim() on a typed entry crashed every
+ *  re-import). */
 export function dedupeContact(
   c: CsvContact,
-  existing: { id: string; name: string | null; channel_ids: { email?: string[]; wa?: string[]; tg?: string[] } }[],
+  existing: { id: string; name: string | null; channel_ids: { email?: (string | { v: string })[]; wa?: (string | { v: string })[]; tg?: unknown[] } }[],
 ): DedupeDecision {
   const cEmail = normEmail(c.email);
   const cPhone = normPhone(c.phone);
+  const value = (e: string | { v: string }): string => (typeof e === "string" ? e : e.v);
   for (const e of existing) {
-    const emails = (e.channel_ids?.email ?? []).map(normEmail);
-    const phones = (e.channel_ids?.wa ?? []).map(normPhone);
+    const emails = (e.channel_ids?.email ?? []).map((x) => normEmail(value(x)));
+    const phones = (e.channel_ids?.wa ?? []).map((x) => normPhone(value(x)));
     if (cEmail && emails.includes(cEmail)) {
       return { action: "merge", contact: c, existing_id: e.id, reason: `email ${cEmail} already on ${e.name ?? e.id}` };
     }

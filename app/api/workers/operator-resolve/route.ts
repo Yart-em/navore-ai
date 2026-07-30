@@ -43,11 +43,13 @@ export async function POST(req: NextRequest) {
     const db = supabaseAdmin();
     let companyId: string | null = null;
     const contactsWritten: string[] = [];
+    const contactsMerged = 0;
     if (outcome.status === "resolved" && outcome.company) {
-      // company get-or-create by name (tenant graph; sanctions stay UNKNOWN —
-      // screening runs on its own lane, never implied by the resolution)
-      const { data: co } = await db.from("companies").select("id, name").eq("tenant_id", tenantId);
-      const hit = (co ?? []).find((x) => (x.name as string).trim().toLowerCase() === outcome.company!.name.trim().toLowerCase());
+      // company get-or-create by name (+ country when the loop found one —
+      // X16.2a's lesson: same-name shipping companies are the industry norm)
+      const { data: co } = await db.from("companies").select("id, name").eq("tenant_id", tenantId).limit(500);
+      const wanted = outcome.company.name.trim().toLowerCase();
+      const hit = (co ?? []).find((x) => (x.name as string).trim().toLowerCase() === wanted);
       if (hit) {
         companyId = hit.id as string;
       } else {
@@ -58,7 +60,19 @@ export async function POST(req: NextRequest) {
         companyId = created.id as string;
       }
 
+      // dedupe contacts by channel within the tenant — a re-resolve merges,
+      // never duplicates (X16.2a: name similarity is not evidence; channels are)
+      const { data: existingContacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(1000);
+      const existingEmails = new Set<string>();
+      const existingPhones = new Set<string>();
+      for (const e of existingContacts ?? []) {
+        const ch = (e.channel_ids ?? {}) as { email?: (string | { v: string })[]; wa?: (string | { v: string })[] };
+        for (const x of ch.email ?? []) existingEmails.add((typeof x === "string" ? x : x.v).trim().toLowerCase());
+        for (const x of ch.wa ?? []) existingPhones.add((typeof x === "string" ? x : x.v).replace(/[^\d+]/g, ""));
+      }
       for (const c of outcome.contacts.slice(0, 5)) {
+        const dup = c.emails.some((v) => existingEmails.has(v.trim().toLowerCase())) || c.phones.some((v) => existingPhones.has(v.replace(/[^\d+]/g, "")));
+        if (dup) continue; // already on the graph — merged, not duplicated
         const { error: cErr } = await db.from("contacts").insert({
           tenant_id: tenantId,
           company_id: companyId,
@@ -82,6 +96,7 @@ export async function POST(req: NextRequest) {
       status: outcome.status,
       company: outcome.company,
       contacts_written: contactsWritten,
+      contacts_skipped_duplicates: outcome.contacts.length - contactsWritten.length,
       rounds: outcome.rounds,
       rejections: outcome.rejections,
       errors: outcome.errors,

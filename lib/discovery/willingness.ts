@@ -85,7 +85,13 @@ export const UA_RECENCY_180D = 60;
 /** X23.3: a war-risk call is a COMPANY decision — sisters inherit the proof. */
 export const OPERATOR_INHERIT_BONUS = 60;
 
-const daysSince = (iso: string, now: Date): number => (now.getTime() - Date.parse(iso)) / 86_400_000;
+/** Floored at 0: a FUTURE date (clock skew, a bad vendor timestamp) is an
+ *  error, not a fresher call — it must never earn the top bonus. */
+const daysSince = (iso: string, now: Date): number => {
+  const d = (now.getTime() - Date.parse(iso)) / 86_400_000;
+  // a FUTURE date is skew, not freshness — beyond every tier, never the top one
+  return d < 0 ? Infinity : d;
+};
 
 export function scoreWillingness(v: WillingnessInput): WillingnessScore {
   if (v.trajectory === "ballast_away") {

@@ -162,13 +162,14 @@ export async function runResolutionLoop(
       pages = await search(queries.slice(0, 3), 5);
       searches++;
     } catch (e) {
+      if (e instanceof PerplexityNotConfigured) throw e; // a missing key is a 500-with-hint, never "unresolved"
       out.errors.push(`search round ${round}: ${(e as Error).message}`);
       break;
     }
     if (pages.length === 0) {
       out.rejections.push({ round, reason: "search returned no pages — the vessel may have no web footprint under this name" });
       if (round === 1) out.status = "no_domain_found"; // X24.4: a normal outcome, not a failure
-      continue;
+      break; // identical re-searches buy nothing — the queries only change after a VERDICT
     }
 
     const pageDigest = pages.map((p, i) => `[${i}] ${p.title} — ${p.url}\n${p.snippet}`).join("\n\n");
@@ -201,8 +202,19 @@ export async function runResolutionLoop(
     if (verdict.verified && verdict.company) {
       out.status = "resolved";
       out.company = verdict.company;
-      out.contacts = verdict.contacts.filter((c) => c.emails.length > 0 || c.phones.length > 0);
+      // name+title-only contacts KEEP — "call the switchboard, ask for Orhan"
+      // is a working contact for this segment (X24.4/X24.5)
+      out.contacts = verdict.contacts.filter((c) => c.name || c.title || c.emails.length > 0 || c.phones.length > 0);
       out.cost_note = `${searches} search request(s), ${round} verify call(s) — the X24.3 pairing (≈$0.005 + pennies)`;
+      return out;
+    }
+    if (verdict.verified && !verdict.company && verdict.contacts.length > 0) {
+      // the pages verified but named no company — the contacts are still real,
+      // with their URLs; returned, never silently discarded
+      out.status = "resolved";
+      out.contacts = verdict.contacts.filter((c) => c.name || c.title || c.emails.length > 0 || c.phones.length > 0);
+      out.rejections.push({ round, reason: "pages verified but no company extracted — contacts kept without a company record" });
+      out.cost_note = `${searches} search request(s), ${round} verify call(s) — the X24.3 pairing`;
       return out;
     }
     out.rejections.push({ round, reason: verdict.rejection_reason ?? "entity not verified (no city/vessel/company-IMO match)" });
@@ -211,7 +223,10 @@ export async function runResolutionLoop(
   }
 
   if (out.status !== "no_domain_found" && out.contacts.length === 0) {
-    out.status = out.rejections.some((r) => /no pages/.test(r.reason)) ? "no_domain_found" : out.rejections.length ? "rejected" : "unresolved";
+    // an entity rejection outranks "no footprint" as the final word — a
+    // namesake rejection is information; "no pages" after it is just the tail
+    const entityRejection = out.rejections.find((r) => !/no pages/.test(r.reason));
+    out.status = entityRejection ? "rejected" : out.rejections.length ? "no_domain_found" : "unresolved";
   }
   out.cost_note = `${searches} search request(s), ${out.rounds} verify call(s) — the X24.3 pairing`;
   return out;

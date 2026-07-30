@@ -50,7 +50,10 @@ export function normalizeChannelIds(raw: ChannelIds | null | undefined): Partial
  * confidently typed in either direction.
  */
 export function phoneType(phone: string): ChannelType {
-  const d = phone.replace(/[^\d+]/g, "").replace(/^00/, "+");
+  let d = phone.replace(/[^\d+]/g, "").replace(/^00/, "+");
+  // TR local format: 0 + 5xx + 9 digits is a mobile with its trunk prefix
+  if (/^05\d{9}$/.test(d)) d = "+9" + d.slice(1);
+  if (!d.startsWith("+") && /^[67]\d{8}$/.test(d)) d = "+380" + d; // UA local mobile
   if (/^\+90(212|216)\d+/.test(d)) return "landline"; // Istanbul (the live wrong set)
   if (/^\+90(2|3|4)\d+/.test(d)) return "landline"; // other TR fixed lines
   if (/^\+905\d{9}$/.test(d)) return "mobile"; // TR mobiles are 5xx + 9 digits
@@ -101,10 +104,10 @@ export function selectSendChannel(
   return null; // WhatsApp requires mobile — a landline is not a fallback
 }
 
-/** X24.6's kept-row predicate: outreach-relevant AND (a mobile OR a
- *  deliverable/unknown email). Crew rows, contact-less rows and dead-email-
- *  only rows are dropped with the reason named. */
-export function passesImportGate(c: { name?: string; role?: string; email?: string; phone?: string }): { keep: boolean; reason: string | null } {
+/** X24.6's kept-row predicate: outreach-relevant AND (a mobile OR an email
+ *  not marked undeliverable). Crew rows, contact-less rows, dead-email-with-
+ *  landline rows — dropped with the reason named. */
+export function passesImportGate(c: { name?: string; role?: string; email?: string; phone?: string; email_status?: "deliverable" | "undeliverable" | "unknown" }): { keep: boolean; reason: string | null } {
   const role = (c.role ?? "").toLowerCase();
   if (/crew|captain|master|chief officer|chief engineer|bosun|seaman|sailor|crew/.test(role)) {
     return { keep: false, reason: "crew — not an outreach target (the live gate: 155 of 203 dropped here)" };
@@ -113,6 +116,11 @@ export function passesImportGate(c: { name?: string; role?: string; email?: stri
   const email = (c.email ?? "").trim();
   if (!phone && !email) return { keep: false, reason: "no channel at all" };
   if (phone && phoneType(phone) === "mobile") return { keep: true, reason: null };
-  if (email) return { keep: true, reason: null }; // status unknown until first bounce — kept, marked
-  return { keep: false, reason: `phone is ${phoneType(phone)} (WhatsApp requires mobile) and there is no email` };
+  if (email && c.email_status !== "undeliverable") return { keep: true, reason: null };
+  return {
+    keep: false,
+    reason: email && c.email_status === "undeliverable"
+      ? `only email is marked undeliverable and phone is ${phoneType(phone)} (WhatsApp requires mobile)`
+      : `phone is ${phoneType(phone)} (WhatsApp requires mobile) and there is no usable email`,
+  };
 }

@@ -285,10 +285,13 @@ const tonnage_search: Capability = {
         .limit(500);
       qErr("evidence", evErr);
       for (const r of ev ?? []) mailboxByImo.add(r.imo as number);
+      // X23.7: UA-CREDIT ports only (Reni/Izmail/Ust-Dunaysk) — Sulina is
+      // Romanian territory: a roads anchorage is Danube-system evidence for
+      // the rings, never a Ukrainian call for the willingness credit/gate
       const { data: riskCalls, error: rcErr } = await ctx.db.from("port_calls")
         .select("imo, port, last_seen_at")
         .in("imo", resultImos)
-        .in("port", [...DANUBE_SYSTEM_PORTS])
+        .in("port", [...UA_CREDIT_PORTS])
         .order("last_seen_at", { ascending: false })
         .limit(1000);
       qErr("port_calls", rcErr);
@@ -366,19 +369,37 @@ const tonnage_search: Capability = {
       const imo = v.imo as number | null;
       const state = v.opening_state as string | undefined;
       const dest = state === "departed_ballast" ? (v.open_port as string | null) : null;
-      const destUp = dest?.toUpperCase() ?? null;
-      const condition =
-        state === "departed_ballast" ? "idle_ballast" as const :
-        state === "discharging" ? "laden_or_discharging" as const :
-        "unknown" as const; // open/open_signal/own/market: draught unconsulted at this state — named
+      const destCode = danubeCode(dest);
+      // X23.2's C1 is IDLE and ballast — a moving ballaster is trajectory,
+      // not C1; an idle vessel earns C1 only on draught evidence (recomputed
+      // here from the same fix the ladder used, never assumed)
+      let condition: "idle_ballast" | "laden_or_discharging" | "idle_not_ballast" | "indeterminate" | "unknown";
+      if (state === "discharging") {
+        condition = "laden_or_discharging";
+      } else if (state === "departed_ballast") {
+        condition = "idle_not_ballast"; // moving — the trajectory bonus is her score
+      } else if (state === "open" && imo != null) {
+        const fix = latestFix.get(imo);
+        const b = fix?.draught_m
+          ? assessBallast({ draughtM: fix.draught_m, summerDraftM: summerByImo.get(imo) ?? null, draughtObservedAt: fix.observed_at, lastPortCallAt: lastCallAt.get(imo) ?? null, now: ctx.now })
+          : null;
+        condition = b?.state === "ballast" ? "idle_ballast" : b?.state === "not_ballast" ? "idle_not_ballast" : "unknown";
+      } else {
+        condition = "unknown"; // open_signal/own/market: no state evidence — named
+      }
       const ring = (v.ring as number | undefined) ?? 4;
       const position = ring <= 1 ? "danube_system" as const : ring === 2 ? "black_sea_marmara" as const : ring === 3 ? "near_med" as const : "far" as const;
+      // trajectory: strike ONLY on a POSITIVE outside resolution — a dest that
+      // resolves nowhere (GALATI before the map, garbled text) is "none",
+      // never "away". Danube-correlated RO/MD ports count as the Danube
+      // system (they are the river trade; they are just not UA credit).
+      const DANUBE_CORRIDOR = new Set(["ROGAL", "ROBRA", "ROTUL", "MDGIU"]);
       const trajectory =
-        destUp && ["UAREN", "UAIZM", "UAUST"].includes(destUp) ? "ua_river_bound" as const :
-        destUp && (DANUBE_SYSTEM_PORTS.has(destUp) || riverSegment(destUp) != null) ? "danube_system_bound" as const :
-        destUp && BLACK_SEA_MARMARA_PORTS.has(destUp) ? "black_sea_bound" as const :
+        destCode && ["UAREN", "UAIZM", "UAUST"].includes(destCode) ? "ua_river_bound" as const :
+        destCode && (DANUBE_SYSTEM_PORTS.has(destCode) || riverSegment(destCode) != null || DANUBE_CORRIDOR.has(destCode)) ? "danube_system_bound" as const :
+        destCode && BLACK_SEA_MARMARA_PORTS.has(destCode) ? "black_sea_bound" as const :
         v.open_signal ? "to_order" as const :
-        destUp ? "ballast_away" as const :
+        destCode ? "ballast_away" as const :
         "none" as const;
       const operatorKey = (v.commercial_manager_imo as number | null)?.toString() ?? (v.commercial_manager as string | null) ?? null;
       const w = scoreWillingness({
@@ -1143,7 +1164,7 @@ import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
 import { runSieve, judgedHashesFor, storedFitsFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
-import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, BLACK_SEA_MARMARA_PORTS } from "@/lib/discovery/rings";
+import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, UA_CREDIT_PORTS, BLACK_SEA_MARMARA_PORTS, danubeCode } from "@/lib/discovery/rings";
 import { riverSegment } from "@/lib/engine/routing/river-segments";
 import { scoreWillingness } from "@/lib/discovery/willingness";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";

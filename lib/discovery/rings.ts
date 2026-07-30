@@ -26,6 +26,17 @@ import { riverSegment } from "@/lib/engine/routing/river-segments";
 /** The UA Danube system: the X13.4 river ports + Sulina roads. */
 export const DANUBE_SYSTEM_PORTS = new Set(["UAREN", "UAIZM", "UAUST", "ROSUL", "ROSULINE"]);
 
+/**
+ * UA-CREDIT ports (X23.7) — the set that proves WILLINGNESS. X23's own
+ * finding: every one of the 35 callers in twelve months called Reni, Izmail
+ * or Ust-Dunaysk — NOT one deep-sea port. Sulina is Romanian territory: a
+ * vessel at the roads is waiting FOR the river (strong signal, and it earns
+ * the Danube-system ring/trajectory above), but it is NOT a Ukrainian call,
+ * and it must never earn the +100/+60 willingness credit or pass the X16.6a
+ * gate as "prior UA call on record".
+ */
+export const UA_CREDIT_PORTS = new Set(["UAREN", "UAIZM", "UAUST"]);
+
 /** Black Sea / Marmara basin ports the cascade treats as Ring 2 territory
  *  (by routing-artifact code; free-text areas resolve upstream). */
 export const BLACK_SEA_MARMARA_PORTS = new Set(["ROCND", "UAODS", "UAYUZ", "UAMPW", "UABER", "RUNVS", "BGVAR", "TRIST", "TRAMB", "TRHAY", "TRTEK"]);
@@ -62,7 +73,12 @@ export interface RingAssignment {
   via_open_marker?: boolean;
 }
 
-const daysSince = (iso: string, now: Date): number => (now.getTime() - Date.parse(iso)) / 86_400_000;
+/** Floored at 0: a future call is skew, not recency (same clamp as X23). */
+const daysSince = (iso: string, now: Date): number => {
+  const d = (now.getTime() - Date.parse(iso)) / 86_400_000;
+  // a future call is skew, not recency — beyond every tier
+  return d < 0 ? Infinity : d;
+};
 
 /** Free-text Danube names → codes. Evidence payloads and AIS destinations
  *  state the beachhead ports as TEXT ("Izmail", "Sulina roads") — matchPortCode
@@ -73,11 +89,17 @@ const DANUBE_TEXT_TO_CODE: Record<string, string> = {
   izmail: "UAIZM", ismail: "UAIZM",
   "ust-dunaysk": "UAUST", "ust-dunaisk": "UAUST", "ust dunaysk": "UAUST", kiliia: "UAUST", kiliya: "UAUST", kilia: "UAUST",
   sulina: "ROSUL", "sulina roads": "ROSULINE", "sulina roadstead": "ROSULINE", "sulina anchorage": "ROSULINE",
+  // X23.7 corridor: Danube-correlated RO/MD berths (never UA credit, but
+  // trajectory "danube_system" — a ballaster here is coming TO the trade)
+  galati: "ROGAL", "galati romania": "ROGAL", braila: "ROBRA", tulcea: "ROTUL",
+  giurgiulesti: "MDGIU", "md giu": "MDGIU", giurgiulest: "MDGIU",
 };
 
 /** A code passes through (case-normalized); known free text maps; anything
- *  else stays uppercased text — the basin checks downstream still apply. */
-const danubeCode = (s: string | null): string | null => {
+ *  else stays uppercased text — the basin checks downstream still apply.
+ *  EXPORTED for trajectory resolution (X23: "SULINA"/"GALATI" text must
+ *  resolve before any strike decision). */
+export const danubeCode = (s: string | null): string | null => {
   if (!s) return null;
   const up = s.trim().toUpperCase();
   if (DANUBE_SYSTEM_PORTS.has(up) || riverSegment(up) != null) return up;
