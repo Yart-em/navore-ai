@@ -163,9 +163,14 @@ export function parseReceipt(body: unknown): ReceiptEvent | null {
     const joinId = b.tracking_id ?? b.message_id ?? b.email_id;
     if (typeof joinId !== "string" || !joinId) return null;
     const at = parseEventTime(b.date ?? b.timestamp);
+    // The fallback dedup key must be REPEAT-STABLE: key on the raw timestamp
+    // string a retry echoes verbatim, never on the parsed time — an
+    // unparseable one falls back to now() and a retry would mint a fresh key
+    // (and a duplicate receipt) every delivery.
+    const rawTs = typeof (b.date ?? b.timestamp) === "string" ? String(b.date ?? b.timestamp) : "no-ts";
     const eventId = typeof b.event_id === "string" && b.event_id
       ? b.event_id
-      : `mail:${joinId}:${rawEvent}:${at}`; // a retry repeats all three
+      : `mail:${joinId}:${rawEvent}:${rawTs}`;
     return {
       kind, joinId, source: "email", messageId: null,
       providerEventId: eventId, at,
@@ -183,10 +188,16 @@ export function parseReceipt(body: unknown): ReceiptEvent | null {
     const messageId = b.message_id;
     if (typeof messageId !== "string" || !messageId) return null;
     const at = parseEventTime(b.timestamp ?? b.date);
+    // No event_id exists in messaging payloads (docs-verified) — the key is
+    // what a retry repeats: message, event, and the RAW timestamp string
+    // (the parsed time falls back to now() on garbage, which would mint a
+    // fresh key per delivery; "no-ts" degrades to one row per message+event,
+    // the honest granularity for at-least-once delivery without an event id).
+    const rawTs = typeof (b.timestamp ?? b.date) === "string" ? String(b.timestamp ?? b.date) : "no-ts";
     return {
       kind: msg === "message_read" ? "read" : "delivered",
       joinId: messageId, source: "messaging", messageId,
-      providerEventId: `msg:${messageId}:${msg}:${at}`,
+      providerEventId: `msg:${messageId}:${msg}:${rawTs}`,
       at,
       url: null, ip: null, userAgent: null, label: null,
       channel: typeof b.account_type === "string" ? b.account_type.toLowerCase() : "whatsapp",

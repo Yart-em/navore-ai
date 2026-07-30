@@ -413,3 +413,15 @@ test("recordOutboundMessage: body to R2, one outbound messages row with ids + pr
   assert.equal(again.messageId, "m-existing");
   assert.equal(dup.writes.filter((w) => w.table === "messages").length, 0, "idempotent per outreach row");
 });
+
+test("parseReceipt: a garbage timestamp still yields a REPEAT-STABLE dedup key (the self-hunted dup)", () => {
+  // occurred_at falls back to now() on garbage — but the dedup key must not,
+  // or every vendor retry mints a fresh key and the ledger doubles.
+  const a = parseReceipt({ event: "message_read", message_id: "m1", timestamp: "not-a-date", account_type: "WHATSAPP" });
+  const b = parseReceipt({ event: "message_read", message_id: "m1", timestamp: "not-a-date", account_type: "WHATSAPP" });
+  assert.ok(a && b);
+  assert.equal(a.providerEventId, b.providerEventId, "a retry echoes the raw string — the key follows it, never now()");
+  assert.ok(!Number.isNaN(Date.parse(a.at)), "occurred_at itself stays a valid time (named fallback)");
+  const missing = parseReceipt({ event: "message_delivered", message_id: "m1", account_type: "WHATSAPP" });
+  assert.equal(missing?.providerEventId, "msg:m1:message_delivered:no-ts", "no timestamp degrades to one row per message+event — the honest granularity");
+});
