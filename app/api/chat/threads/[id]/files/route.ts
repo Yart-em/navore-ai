@@ -9,8 +9,10 @@ export const runtime = "nodejs";
 export const maxDuration = 120;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// the rate cap keys on the deterministic drop-message prefix (dropMessageBody)
-const DROP_MESSAGE_LIKE = "📎 [file:%";
+// the rate cap keys on the deterministic drop-report marker (dropMessageBody)
+// — BOTH the 📎 success and the ⛔ quarantine shapes carry `[file: `, so
+// toxic-file spam counts toward the cap too (verify-round N1)
+const DROP_MESSAGE_LIKE = "%[file: %";
 const DROP_CAP_PER_HOUR = 20;
 
 /**
@@ -92,8 +94,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       receivedAt: new Date().toISOString(),
       raw: {
         file_name: file.name, mime: file.type, size: file.size, kind,
-        content: kind === "pdf" ? buf.toString("base64") : text,
-        encoding: kind === "pdf" ? "base64" : "utf8",
+        // verbatim bytes for EVERY kind (the house rule) — the decoded text
+        // rides alongside for csv/txt so the archive stays greppable (N5)
+        content: buf.toString("base64"),
+        encoding: "base64",
+        ...(kind === "pdf" ? {} : { text }),
       },
     });
   } catch (e) {
@@ -103,9 +108,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const messageId = crypto.randomUUID();
-  const report = await processDrop(db, {
-    tenantId: auth.tenantId, fileName: file.name, kind, text, sourceMessageId: messageId, pdfMethod,
-  });
+  let report;
+  try {
+    report = await processDrop(db, {
+      tenantId: auth.tenantId, fileName: file.name, kind, text, sourceMessageId: messageId, pdfMethod,
+    });
+  } catch (e) {
+    // a mid-pipeline throw (model 500, zod parse) can leave evidence already
+    // written against a message that will never land — sweep it, and name
+    // the R2 original that stays archived with no ledger pointer (N2)
+    await db.from("evidence").delete().eq("source_message_id", messageId);
+    return NextResponse.json(
+      { error: `processing failed mid-pipeline: ${(e as Error).message} — partial facts were swept` + (rawKey ? ` (the original is archived at ${rawKey} with no ledger pointer)` : "") },
+      { status: 502 },
+    );
+  }
 
   // the thread message: the desk's drop, with the deterministic report body
   const { error: msgErr } = await db.from("chat_messages").insert({

@@ -182,3 +182,23 @@ test("dropText: UTF-16 BOMs decode (LE + BE), garbled UTF-8 falls back to latin1
   // clean UTF-8 keeps its own bytes
   assert.match(dropText(Buffer.from("São Paulo", "utf8"), "text", "x.csv").text, /São Paulo/);
 });
+
+test("pdf-text: CR-only stream delimiters read (spec-legal bare CR on both ends)", () => {
+  const stream = deflateSync(Buffer.from("BT (carriage return lane) Tj ET", "latin1"));
+  const buf = Buffer.concat([
+    Buffer.from("%PDF-1.4\r1 0 obj\r<< >>\rstream\r", "latin1"),
+    stream,
+    Buffer.from("\rendstream\rendobj\r%%EOF", "latin1"),
+  ]);
+  const r = extractPdfText(buf);
+  assert.ok(r, "a CR-delimited stream is spec-legal — must not return null");
+  assert.match(r!.text, /carriage return lane/);
+});
+
+test("pdf-text: a backslash-EOL line continuation inside a string is swallowed, the op survives", () => {
+  // a generator wrapping a long string at backslash-newline — without /s the
+  // op never matches and the line vanishes silently (verify-round item 9)
+  const r = extractPdfText(pdfWithOps("BT (long\\\nstring pad) Tj ET"));
+  assert.ok(r);
+  assert.match(r!.text, /longstring pad/);
+});

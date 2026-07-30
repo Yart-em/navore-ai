@@ -65,8 +65,9 @@ function literalStrings(s: string): string[] {
 
 // the stream data ends at EOL + endstream — a bare "endstream" INSIDE the
 // content (a sentence about endstream, or deflate bytes with the sequence)
-// must not truncate the capture; bare-CR delimiters are spec-legal
-const STREAM_RE = /stream(?:\r\n|\r|\n)([\s\S]*?)\r?\nendstream/g;
+// must not truncate the capture; bare-CR delimiters are spec-legal on BOTH
+// ends (\r\n is tried first so a CRLF terminator never splits)
+const STREAM_RE = /stream(?:\r\n|\r|\n)([\s\S]*?)(?:\r\n|\r|\n)endstream/g;
 
 export interface PdfTextResult {
   text: string;
@@ -101,8 +102,12 @@ export function extractPdfText(buf: Buffer): PdfTextResult | null {
     // one op ≈ one line in generated docs — join with \n so a 200-line
     // position list stays a list (chunkText is line-bounded; a mega-line
     // defeats it). TJ arrays are parsed paren-aware (a ] inside a string is
-    // not the array's end); ' and " quote operators are line-shows.
-    const opRe = /\[(?:\\.|[^\[\]\\]|\((?:\\.|[^()\\])*\))*\]\s*TJ|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*Tj|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*'|\((?:\\.|[^()\\]|\([^()]*\))*\)\s*"/g;
+    // not the array's end); ' and " quote operators are line-shows. The
+    // escaped-pair matcher is `\\[\s\S]` (not `\\.`) so a backslash-EOL — the
+    // spec's line-continuation — matches without needing the /s flag (the
+    // tsconfig target predates es2018); without it a wrapped string loses
+    // the whole op.
+    const opRe = /\[(?:\\[\s\S]|[^\[\]\\]|\((?:\\[\s\S]|[^()\\])*\))*\]\s*TJ|\((?:\\[\s\S]|[^()\\]|\([^()]*\))*\)\s*Tj|\((?:\\[\s\S]|[^()\\]|\([^()]*\))*\)\s*'|\((?:\\[\s\S]|[^()\\]|\([^()]*\))*\)\s*"/g;
     const lines: string[] = [];
     for (const seg of content.matchAll(opRe)) {
       const parts = literalStrings(seg[0]).map(unescapePdfString);

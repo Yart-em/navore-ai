@@ -394,6 +394,9 @@ export function ThreadView({
               method: "POST",
               headers: { authorization: `Bearer ${(await currentSession())?.access_token ?? ""}` },
               body: fd,
+              // the route's own ceiling is 120 s — a hung fetch must not pin
+              // "processing…" forever (N3); the catch names the timeout
+              signal: AbortSignal.timeout(150_000),
             });
             const body = await res.json().catch(() => ({}));
             note(res.ok
