@@ -257,7 +257,13 @@ let renderer, scene, camera, controls, postProcessing;
 let revealed = false;
 let prevTime = 0;
 
+function status(msg) {
+  console.log('[landing]', msg);
+  if (loaderStatusEl && loaderStatusEl.isConnected) loaderStatusEl.textContent = msg;
+}
+
 async function init() {
+  status('creating renderer…');
   renderer = new THREE.WebGPURenderer({
     antialias: true,
     powerPreference: 'high-performance'
@@ -299,18 +305,49 @@ async function init() {
   controls.autoRotate = true;
   controls.autoRotateSpeed = 0.22;
 
+  status('requesting WebGPU device…');
+  await Promise.race([
+    renderer.init(),
+    new Promise((_, rej) => setTimeout(() => rej(new Error('WebGPU device request timed out')), 20000))
+  ]);
+
+  status('compiling shaders…');
   postProcessing = new THREE.PostProcessing(renderer);
   const scenePass = pass(scene, camera);
   const sceneColor = scenePass.getTextureNode('output');
   postProcessing.outputNode = sceneColor.add(bloom(sceneColor, 0.35, 0.3, 0.9));
 
-  await renderer.init();
+  // precompile pipelines here — if a driver hangs on compile it hangs with a
+  // visible status, and a timeout lets the first frame retry instead of dying
+  try {
+    await Promise.race([
+      renderer.compileAsync(scene, camera),
+      new Promise((res) => setTimeout(res, 25000))
+    ]);
+  } catch (e) {
+    console.warn('[landing] compileAsync failed, first frame will compile instead', e);
+  }
 
   applyMidnight();
 
   window.addEventListener('resize', onResize);
   document.addEventListener('visibilitychange', onVisibilityChange);
 
+  // GPU reset/driver crash after everything is live → drop to the static
+  // gradient. Registered after the listeners so teardown removes real ones;
+  // a loss before this point is caught by the init catch / watchdog instead.
+  const gpuDevice = renderer.device || (renderer.backend && renderer.backend.device);
+  if (gpuDevice && gpuDevice.lost) {
+    gpuDevice.lost.then(() => {
+      renderer.setAnimationLoop(null);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.remove();
+      fallback('GPU device lost');
+    });
+  }
+
+  status('first frame…');
   prevTime = performance.now();
   renderer.setAnimationLoop(frame);
 }
@@ -359,27 +396,28 @@ function showError(title, message) {
   loaderStatusEl.textContent = message;
 }
 
-if (location.search.includes('still')) {
+/* graceful degradation: static midnight gradient, content always wins */
+function fallback(reason) {
+  console.warn('[landing] static fallback:', reason);
+  document.body.classList.add('fallback', 'loaded');
+  if (loaderEl.isConnected) loaderEl.classList.add('hidden');
+}
+
+if (new URLSearchParams(location.search).has('still')) {
   // debug/verification mode: no loader gate, no entrance animation
   loaderEl.remove();
   document.body.classList.add('loaded', 'noanim');
 }
 
 if (!navigator.gpu) {
-  // no WebGPU → drop the loader and let the plain midnight background stand
-  loaderEl.classList.add('hidden');
-  document.body.classList.add('loaded');
+  fallback('WebGPU unavailable');
 } else {
   // failsafe: never trap the content behind the loader
   setTimeout(() => {
-    loaderEl.classList.add('hidden');
-    document.body.classList.add('loaded');
-  }, 10000);
+    if (!revealed) fallback('watchdog timeout');
+  }, 12000);
   init().catch((err) => {
     console.error(err);
-    showError(
-      'Initialization failed',
-      `${err && err.message ? err.message : err}`
-    );
+    fallback(err && err.message ? err.message : err);
   });
 }

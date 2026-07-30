@@ -4,6 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Navore — Broker. Intelligent.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Playfair+Display:ital,wght@0,400;0,500;1,400&display=swap">
+<noscript><style>.rise{opacity:1 !important}#loader{display:none !important}</style></noscript>
+<script>
+/* last-resort watchdog — lives OUTSIDE the ES module so a module/CDN/script
+   failure can never strand the loader. The module's own logic normally beats
+   this; if body.loaded is already set this is a no-op. */
+window.__landingWatchdog = setTimeout(function () {
+  if (!document.body.classList.contains('loaded')) {
+    document.body.classList.add('fallback', 'loaded');
+    var l = document.getElementById('loader');
+    if (l) l.classList.add('hidden');
+  }
+}, 15000);
+</script>
 <style>
 /* ================================================================
    NAVORE · landing — midnight ocean
@@ -12,8 +28,6 @@
        copper accent · gilded strokes · hairlines, no shadows
    Ocean: Gerstner swell · FBM micro-surface · spectral sky (WebGPU)
    ================================================================ */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Playfair+Display:ital,wght@0,400;0,500;1,400&display=swap');
-
 :root{
   --onyx:#040406; --obsidian:#08080a; --carbon:#121317;
   --graphite:#1c1d22; --slate:#2e3038; --smoke:#464853;
@@ -36,6 +50,13 @@ body{
 ::selection{background:rgba(204,145,102,.28)}
 
 canvas{position:fixed;inset:0;display:block;z-index:0}
+
+/* ---- static fallback seascape when WebGPU is unavailable or fails ---- */
+body.fallback{
+  background:
+    radial-gradient(ellipse 90% 42% at 62% 64%, rgba(158,178,216,.14), transparent 60%),
+    linear-gradient(to bottom, #040406 0%, #060810 44%, #0a1220 58%, #050a12 72%, #040406 100%);
+}
 
 /* ---- vignette: pulls the sea back so the type carries ---- */
 .vignette{
@@ -141,10 +162,10 @@ h1 em{
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.webgpu.js",
-    "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.webgpu.js",
-    "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.tsl.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.178.0/examples/jsm/"
+    "three": "./vendor/three/three.webgpu.js",
+    "three/webgpu": "./vendor/three/three.webgpu.js",
+    "three/tsl": "./vendor/three/three.tsl.js",
+    "three/addons/": "./vendor/three/addons/"
   }
 }
 </script>
@@ -168,7 +189,8 @@ h1 em{
   <p class="loader-status" id="loaderStatus">Initializing renderer…</p>
 </div>
 
-<script type="module" src="landing-ocean.js"></script>
+<script type="module" src="landing-ocean.js"
+        onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden')"></script>
 
 </body>
 </html>
