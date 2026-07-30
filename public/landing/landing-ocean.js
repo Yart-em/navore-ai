@@ -403,13 +403,17 @@ function fallback(reason) {
   if (loaderEl.isConnected) loaderEl.classList.add('hidden');
 }
 
-if (new URLSearchParams(location.search).has('still')) {
+const qs = new URLSearchParams(location.search);
+if (qs.has('still')) {
   // debug/verification mode: no loader gate, no entrance animation
   loaderEl.remove();
   document.body.classList.add('loaded', 'noanim');
 }
 
-if (!navigator.gpu) {
+if (qs.has('fallback')) {
+  // debug mode: force the static seascape
+  fallback('forced via ?fallback');
+} else if (!navigator.gpu) {
   fallback('WebGPU unavailable');
 } else {
   // failsafe: never trap the content behind the loader

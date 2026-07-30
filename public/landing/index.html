@@ -54,8 +54,30 @@ canvas{position:fixed;inset:0;display:block;z-index:0}
 /* ---- static fallback seascape when WebGPU is unavailable or fails ---- */
 body.fallback{
   background:
-    radial-gradient(ellipse 90% 42% at 62% 64%, rgba(158,178,216,.14), transparent 60%),
-    linear-gradient(to bottom, #040406 0%, #060810 44%, #0a1220 58%, #050a12 72%, #040406 100%);
+    linear-gradient(to bottom, #040406 0%, #05070e 50%, #0a1424 59%, #060b14 66%, #04060b 100%);
+}
+/* moonlit horizon glow */
+body.fallback::before{
+  content:"";position:fixed;inset:0;z-index:1;pointer-events:none;
+  background:
+    radial-gradient(ellipse 75% 16% at 62% 59%, rgba(158,178,216,.22), transparent 68%),
+    radial-gradient(ellipse 30% 8% at 62% 59%, rgba(210,222,245,.18), transparent 70%);
+}
+/* water with a moon-glitter path, gently shimmering */
+body.fallback::after{
+  content:"";position:fixed;left:0;right:0;top:59%;bottom:0;z-index:1;pointer-events:none;
+  background:
+    radial-gradient(ellipse 32% 75% at 62% 0%, rgba(190,205,235,.15), transparent 72%),
+    repeating-linear-gradient(103deg, rgba(200,215,240,.05) 0 2px, transparent 2px 9px),
+    repeating-linear-gradient(77deg, rgba(200,215,240,.04) 0 3px, transparent 3px 12px);
+  animation:seashimmer 9s ease-in-out infinite alternate;
+}
+@keyframes seashimmer{
+  from{background-position:0 0,0 0,0 0}
+  to{background-position:0 0,64px 14px,-48px 10px}
+}
+@media (prefers-reduced-motion:reduce){
+  body.fallback::after{animation:none}
 }
 
 /* ---- vignette: pulls the sea back so the type carries ---- */
@@ -100,8 +122,8 @@ body.noanim .rise{opacity:1;animation:none;transform:none}
 }
 h1{
   font-family:var(--serif);font-weight:400;
-  font-size:clamp(44px,7.2vw,84px);line-height:1.04;letter-spacing:-.005em;
-  color:var(--bone);
+  font-size:clamp(38px,7.2vw,84px);line-height:1.08;letter-spacing:-.005em;
+  color:var(--bone);text-wrap:balance;max-width:100%;
   filter:drop-shadow(0 3px 22px rgba(4,4,6,.9)) drop-shadow(0 0 7px rgba(4,4,6,.7));
 }
 h1 em{
@@ -110,7 +132,7 @@ h1 em{
   -webkit-background-clip:text;background-clip:text;color:transparent;
 }
 .sub{
-  margin-top:22px;max-width:520px;
+  margin-top:22px;max-width:min(520px,100%);
   font-size:14.5px;font-weight:450;letter-spacing:.002em;line-height:1.65;
   color:var(--silver);
   text-shadow:0 1px 14px rgba(4,4,6,.95),0 0 3px rgba(4,4,6,.8);
@@ -135,7 +157,7 @@ h1 em{
   position:fixed;left:0;right:0;bottom:26px;z-index:5;
   text-align:center;pointer-events:none;
   font-size:10px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;
-  color:var(--fog);
+  color:var(--fog);line-height:1.8;padding:0 20px;
   text-shadow:0 1px 10px rgba(4,4,6,.9);
 }
 
@@ -171,7 +193,10 @@ h1 em{
 
 @media (max-width:640px){
   .brand{font-size:27px}
+  h1{font-size:clamp(36px,11vw,48px)}
   .sub{font-size:13.5px}
+  .legal{letter-spacing:.14em}
+  .login{top:16px;right:16px}
 }
 </style>
 
