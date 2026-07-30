@@ -59,8 +59,8 @@ body{
 
 canvas{position:fixed;inset:0;display:block;z-index:0}
 
-/* the sea, 15% darker, across all three renderers (WebGPU, 2D canvas, video) */
-canvas, video.seavideo{filter:brightness(.85)}
+/* the sea, 15% darker — Apple video path only (CSS filter blacks out WebGPU canvases) */
+video.seavideo{filter:brightness(.85)}
 
 /* ---- static base paint behind everything; the 2D sea canvas draws over this ---- */
 body.fallback{
