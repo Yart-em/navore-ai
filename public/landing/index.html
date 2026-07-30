@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navore — Broker. Intelligent.</title>
+<style>
+/* ================================================================
+   NAVORE · landing — midnight ocean
+   UI: Slash design system — "midnight vault with gilded ledger lines"
+       serif display-only · Inter body, negative tracking
+       copper accent · gilded strokes · hairlines, no shadows
+   Ocean: Gerstner swell · FBM micro-surface · spectral sky (WebGPU)
+   ================================================================ */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Playfair+Display:ital,wght@0,400;0,500;1,400&display=swap');
+
+:root{
+  --onyx:#040406; --obsidian:#08080a; --carbon:#121317;
+  --graphite:#1c1d22; --slate:#2e3038; --smoke:#464853;
+  --ash:#5e616e; --steel:#777a88; --fog:#9194a1; --mist:#acafb9;
+  --silver:#c7c9d1; --bone:#e2e3e9; --white:#ffffff;
+  --copper:#cc9166;
+  --gild-a:rgb(174,147,87); --gild-b:rgb(255,240,204);
+  --serif:"Ivy Presto Display","Playfair Display","Didot","Bodoni 72",Georgia,serif;
+  --sans:"Inter",-apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif;
+  --out:cubic-bezier(0.23,1,0.32,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{color-scheme:dark}
+html,body{height:100%}
+body{
+  background:var(--onyx);color:var(--bone);
+  font-family:var(--sans);font-size:15px;line-height:1.5;letter-spacing:-.004em;
+  min-height:100vh;overflow:hidden;-webkit-font-smoothing:antialiased;
+}
+::selection{background:rgba(204,145,102,.28)}
+
+canvas{position:fixed;inset:0;display:block;z-index:0}
+
+/* ---- vignette: pulls the sea back so the type carries ---- */
+.vignette{
+  position:fixed;inset:0;z-index:2;pointer-events:none;
+  background:
+    linear-gradient(to top, rgba(4,4,6,.55), transparent 34%),
+    linear-gradient(to bottom, rgba(4,4,6,.42), transparent 30%),
+    radial-gradient(ellipse 120% 90% at 50% 42%, transparent 46%, rgba(4,4,6,.62) 100%);
+}
+
+/* ---- motion: ease-out rise, staggered once — plays after the loader lifts ---- */
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.rise{opacity:0}
+body.loaded .rise{animation:rise .6s var(--out) forwards}
+body.noanim .rise{opacity:1;animation:none;transform:none}
+.d1{animation-delay:.10s}.d2{animation-delay:.24s}.d3{animation-delay:.38s}.d4{animation-delay:.55s}
+@media (prefers-reduced-motion:reduce){
+  body.loaded .rise{animation:fadeonly .2s ease forwards}
+  @keyframes fadeonly{from{opacity:0}to{opacity:1}}
+}
+
+/* ---- centered stage ---- */
+.stage{
+  position:fixed;inset:0;z-index:5;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:0 24px;pointer-events:none;
+}
+.brand{
+  font-family:var(--serif);font-weight:400;font-size:34px;letter-spacing:.01em;
+  color:var(--white);
+}
+.brand i{
+  font-style:normal;
+  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.rule{
+  width:56px;height:1px;border:none;margin:26px 0 30px;
+  background:radial-gradient(50% 816.76% at 50% 50%,var(--slate) 36.7%,rgba(46,48,56,0) 100%);
+}
+h1{
+  font-family:var(--serif);font-weight:400;
+  font-size:clamp(44px,7.2vw,84px);line-height:1.04;letter-spacing:-.005em;
+  color:var(--bone);
+}
+h1 em{
+  font-style:italic;
+  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.sub{
+  margin-top:22px;max-width:520px;
+  font-size:14.5px;font-weight:450;letter-spacing:.002em;line-height:1.65;
+  color:var(--silver);
+  text-shadow:0 1px 14px rgba(4,4,6,.95),0 0 3px rgba(4,4,6,.8);
+}
+
+/* ---- footer ---- */
+.legal{
+  position:fixed;left:0;right:0;bottom:26px;z-index:5;
+  text-align:center;pointer-events:none;
+  font-size:10px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--fog);
+  text-shadow:0 1px 10px rgba(4,4,6,.9);
+}
+
+/* ---- loader ---- */
+#loader{
+  position:fixed;inset:0;z-index:10;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+  background:var(--onyx);transition:opacity .9s ease;
+}
+#loader.hidden{opacity:0;pointer-events:none;visibility:hidden;transition:opacity .9s ease,visibility 0s .95s}
+.loader-title{font-family:var(--serif);font-weight:400;font-size:30px;color:var(--white)}
+.loader-title i{
+  font-style:normal;
+  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.loader-title.error{font-family:var(--sans);font-size:18px;color:#b0574d}
+.loader-bar{
+  width:168px;height:2px;border-radius:1px;background:var(--graphite);
+  overflow:hidden;position:relative;
+}
+.loader-bar .streak{
+  position:absolute;top:0;left:0;width:56px;height:100%;
+  background:linear-gradient(90deg,transparent,var(--copper),transparent);
+  animation:streak 1.4s linear infinite;
+}
+@keyframes streak{from{transform:translateX(-56px)}to{transform:translateX(168px)}}
+.loader-status{
+  max-width:420px;padding:0 24px;text-align:center;
+  font-size:10px;line-height:1.8;letter-spacing:.22em;text-transform:uppercase;
+  color:var(--ash);
+}
+
+@media (max-width:640px){
+  .brand{font-size:27px}
+  .sub{font-size:13.5px}
+}
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.webgpu.js",
+    "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.webgpu.js",
+    "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.178.0/build/three.tsl.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.178.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div class="vignette" aria-hidden="true"></div>
+
+<main class="stage">
+  <div class="brand rise d1">Navore<i>.</i></div>
+  <hr class="rule rise d2">
+  <h1 class="rise d2">Broker. <em>Intelligent.</em></h1>
+  <p class="sub rise d3">20 years of shipping experience leveraged with state-of-the-art AI technologies</p>
+</main>
+
+<footer class="legal rise d4">Navore Limited LLC, Hong Kong. All rights reserved.</footer>
+
+<div id="loader" role="status">
+  <div class="loader-title" id="loaderTitle">Navore<i>.</i></div>
+  <div class="loader-bar" id="loaderBar"><div class="streak"></div></div>
+  <p class="loader-status" id="loaderStatus">Initializing renderer…</p>
+</div>
+
+<script type="module" src="landing-ocean.js"></script>
+
+</body>
+</html>
