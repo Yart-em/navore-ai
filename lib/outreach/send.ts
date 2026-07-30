@@ -429,16 +429,35 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
     .order("id", { ascending: true })
     .limit(limit * 2);
   if (error) throw new Error(`approved fetch: ${error.message}`);
-  const { data: lastWave1 } = await db
+  const { data: wave1Sends, error: w1Err } = await db
     .from("outreach_log")
-    .select("sent_at")
+    .select("tenant_id, sent_at")
     .eq("wave", 1)
     .not("sent_at", "is", null)
     .order("sent_at", { ascending: false })
-    .limit(1);
-  const staggerOpen = (lastWave1 ?? []).length === 0 ||
-    Date.now() - Date.parse((lastWave1 ?? [])[0].sent_at as string) > WAVE_STAGGER_HOURS * 3600_000;
-  const due = (rows ?? []).filter((r) => (r.wave as number) <= 1 || staggerOpen);
+    .limit(200);
+  if (w1Err) throw new Error(`wave-1 stagger read: ${w1Err.message}`);
+  /*
+   * Bounty M2 (X26 round): the stagger is PER TENANT. It was computed from
+   * the latest wave-1 send across ALL tenants (service role, no filter) — so
+   * one busy tenant's cadence suppressed every OTHER tenant's wave-2s, and
+   * the /comms folder's tenant-scoped "in the send queue" line contradicted
+   * the worker on exactly the promise "nothing sent must always be
+   * explicable in one line". (desc order — the first row per tenant is its
+   * latest; sent_at-null rows are excluded by the query and, defensively,
+   * by the Number.isFinite guard.)
+   */
+  const latestWave1ByTenant = new Map<string, number>();
+  for (const r of wave1Sends ?? []) {
+    const t = r.tenant_id as string;
+    const at = Date.parse(r.sent_at as string);
+    if (!latestWave1ByTenant.has(t) && Number.isFinite(at)) latestWave1ByTenant.set(t, at);
+  }
+  const staggerOpenFor = (tenantId: string): boolean => {
+    const latest = latestWave1ByTenant.get(tenantId);
+    return latest == null || Date.now() - latest > WAVE_STAGGER_HOURS * 3600_000;
+  };
+  const due = (rows ?? []).filter((r) => (r.wave as number) <= 1 || staggerOpenFor(r.tenant_id as string));
 
   /*
    * The budget counts ATTEMPTS THAT COULD SEND, not rows examined.

@@ -144,6 +144,8 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
       };
       b.maybeSingle = () => Promise.resolve({ data: filtered()[0] ? project(filtered()[0]) : null, error: null });
       b.single = () => Promise.resolve({ data: filtered()[0] ? project(filtered()[0]) : null, error: null });
+      b.insert = (payload: unknown) => { rec.op = "insert"; rec.payload = payload; return chain(); };
+      b.update = (payload: unknown) => { rec.op = "update"; rec.payload = payload; return chain(); };
       b.then = (ok: (v: unknown) => unknown, err?: (e: unknown) => unknown) =>
         Promise.resolve({ data: filtered().map(project), error: null }).then(ok, err);
       return b;
@@ -226,4 +228,125 @@ test("the plane boundary: the assembly reads nothing outside the private plane",
   for (const op of db.ops) {
     assert.ok(allowed.has(op.table), `/comms read ${op.table} — the folder is private-plane only (X26)`);
   }
+});
+
+/* ── bounty round 1 — the fixes, each executed ───────────────────────────── */
+
+test("M1: the queue reads the LEDGER's opens, not the jsonb rollup — the screen and the queue cannot contradict", () => {
+  // 5 opened receipts in the ledger, meta.tracking missing (a rollup-write
+  // failure left it behind): the thread shows opened ×5 — the queue must too.
+  const rollupBehind = { ...OUT, id: "o-div", meta: { ...OUT.meta, tracking: { opens: 0 } } };
+  const q = followUpQueue([rollupBehind], new Map(), NOW, new Map([["o-div", 5]]));
+  assert.equal(q.length, 1);
+  assert.equal(q[0].situation, "warmed", "X25.4: the table is the ledger of record — it wins over the cache");
+  assert.equal(q[0].opens, 5);
+  // …and without the map, the rollup is the fallback cache (pure callers)
+  const fallback = followUpQueue([rollupBehind], new Map(), NOW);
+  assert.equal(fallback[0].situation, "never_seen");
+});
+
+test("M2: another tenant's wave-1 cadence does NOT suppress our wave-2 (the stagger is per-tenant)", async () => {
+  const { runOutreachSend } = await import("../lib/outreach/send");
+  process.env.UNIPILE_API_KEY = "k";
+  process.env.UNIPILE_DSN = "https://dsn.test/api/v1";
+  process.env.R2_ACCOUNT_ID = "acct";
+  process.env.R2_ACCESS_KEY_ID = "key";
+  process.env.R2_SECRET_ACCESS_KEY = "secret";
+  const emailCalls: string[] = [];
+  globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
+    const u = String(url instanceof Request ? url.url : url);
+    if (u.endsWith("/emails")) {
+      emailCalls.push(JSON.parse(init?.body ?? "{}").tracking_options?.label ?? "unlabeled");
+      return new Response(JSON.stringify({ object: "EmailSent", tracking_id: "trk-1" }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+
+  const ourWave2 = {
+    id: "o-a2", tenant_id: "tenant-A", counterparty_id: "co-1", contact_id: "ct-1", imo: null,
+    cargo_order_id: null, approved_by: "u-1", wave: 2, status: "approved", sent_at: null,
+    meta: { draft: { subject: "s", text: "t" } },
+  };
+  const theirWave1Sent = {
+    id: "o-b1", tenant_id: "tenant-B", counterparty_id: "co-2", contact_id: null, imo: null,
+    cargo_order_id: null, approved_by: "u-2", wave: 1, status: "sent",
+    sent_at: new Date(Date.now() - 30 * 60_000).toISOString(), // 30 min ago — the GLOBAL stagger would be closed
+    meta: { draft: { subject: "s", text: "t" } },
+  };
+  const db = fakeDb({
+    outreach_log: [ourWave2, theirWave1Sent] as unknown as Record<string, unknown>[],
+    contacts: [{ id: "ct-1", channel_ids: { email: [{ v: "ops@owner.com" }] } }],
+    channel_accounts: [{ provider_account_id: "acc-1", channel: "email", status: "active", tenant_id: "tenant-A" }],
+    tenants: [{ tracking_enabled: true }],
+    messages: [],
+  });
+  await runOutreachSend(10, db.client as never);
+  // Pre-fix: the global stagger (tenant B sent 30 min ago) excluded o-a2 from
+  // `due` — no claim op, no send, and the folder's "in the send queue" line
+  // lied. Post-fix: tenant A's own stagger is open, the row is claimed.
+  const claimForA = db.ops.find(
+    (o) => o.op === "update"
+      && (o.payload as { status?: string }).status === "sending"
+      && o.filters.some(([m, c, v]) => m === "eq" && c === "id" && v === "o-a2"),
+  );
+  assert.ok(claimForA, "tenant A's wave-2 must be due when TENANT A's stagger is open — another tenant's wave-1 is irrelevant");
+  assert.ok(emailCalls.includes("o-a2"), "the send carried o-a2's label");
+});
+
+test("M3: an inbound-only counterparty appears as a correspondence thread — the folder's purpose is 'with whom we communicated'", async () => {
+  const tables = {
+    outreach_log: [],
+    companies: [{ id: "co-9", name: "Owner Nine" }],
+    contacts: [{ id: "ct-9", company_id: "co-9", name: "Nina", title: null, seniority: null, channel_ids: { email: [{ v: "nina@nine.co" }] } }],
+    messages: [
+      { id: "i-9", direction: "inbound", channel: "email", thread_ref: "t-9", contact_id: "ct-9", outreach_id: null, received_at: "2026-07-29T08:00:00.000Z", edited_by_human: null },
+    ],
+    message_receipts: [],
+  };
+  const model = await assembleComms(fakeDb(tables as unknown as Record<string, Record<string, unknown>[]>).client as never, NOW);
+  assert.equal(model.companies.length, 1, "zero outreach must not mean zero folder — that empty state lied");
+  const co = model.companies[0] as { name: string; threads: { state: string; thread_ref?: string }[] };
+  assert.equal(co.name, "Owner Nine");
+  assert.equal(co.threads[0].state, "correspondence");
+  assert.equal(co.threads[0].thread_ref, "t-9");
+  assert.equal(model.queue.length, 0, "no sends = no follow-ups");
+});
+
+test("M4: the companies/contacts fetches chunk at 200 ids (a 19.5 KB GET URL 414s the biggest tenants)", async () => {
+  const big = Array.from({ length: 250 }, (_, i) => ({
+    ...OUT, id: `o-${i}`, counterparty_id: `co-${i}`,
+  }));
+  const db = fakeDb({
+    outreach_log: big as unknown as Record<string, unknown>[],
+    messages: [], message_receipts: [], companies: [], contacts: [],
+  });
+  await assembleComms(db.client as never, NOW);
+  const companyReads = db.ops.filter((o) => o.table === "companies" && o.op === "select").length;
+  const contactReads = db.ops.filter((o) => o.table === "contacts" && o.op === "select").length;
+  assert.equal(companyReads, 2, "250 ids → two 200-bounded chunks");
+  assert.equal(contactReads, 2, "contacts by company chunk the same way (the by-id pass has nothing to add)");
+});
+
+test("L1/L2: malformed dates degrade loud or safe — never silently empty the queue", () => {
+  const garbageSent = { ...OUT, sent_at: "not-a-date" };
+  const inbound: CommsMessage[] = [
+    { id: "i-0", direction: "inbound", channel: "email", thread_ref: null, contact_id: "ct-1", outreach_id: null, received_at: "2026-07-01T09:30:00.000Z", edited_by_human: null },
+  ];
+  assert.equal(detectReply(garbageSent, inbound, []), null, "NaN sent_at inverted the time gate — a PRE-send inbound became a reply and emptied the queue");
+
+  const garbageCooldown = { ...OUT, cooldown_until: "garbage", meta: { ...OUT.meta, tracking: { opens: 0 } } };
+  const q = followUpQueue([garbageCooldown], new Map(), NOW);
+  assert.equal(q.length, 1, "a malformed cooldown falls back to sent+72h — a queue must not swallow due work");
+  assert.equal(q[0].situation, "never_seen");
+});
+
+test("L3: a hand-send's `sent` step dates from the message itself, not the vendor's clock", () => {
+  const receipts: CommsReceipt[] = [
+    { message_id: "m-2", outreach_id: null, kind: "read", occurred_at: "2026-07-28T09:50:00.000Z" }, // vendor clock −10 min
+  ];
+  const steps = receiptStrip(null, receipts, null, "whatsapp", "2026-07-28T10:00:00.000Z");
+  assert.equal(steps.find((s) => s.step === "sent")!.at, "2026-07-28T10:00:00.000Z", "the message's own stamp wins over the earliest receipt");
+  // …and the receipt time is the last resort only
+  const noMsg = receiptStrip(null, receipts, null, "whatsapp");
+  assert.equal(noMsg.find((s) => s.step === "sent")!.at, "2026-07-28T09:50:00.000Z");
 });

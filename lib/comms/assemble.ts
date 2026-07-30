@@ -26,6 +26,22 @@ export const COMMS_HONESTY =
   "An open is a pixel fetch, not a human; no open is never evidence of no read. " +
   "Rows marked tracked:false are recorded, not tracked.";
 
+/** Bounty M4: PostgREST `.in()` rides the GET request line — 500 uuids is a
+ *  19.5 KB URL and a 414 at the gateway, for exactly the largest tenants.
+ *  Chunk at 200, mirroring lib/negotiation/relationship.ts. */
+async function inChunks(
+  ids: string[],
+  run: (chunk: string[]) => PromiseLike<{ data: any[] | null; error: { message: string } | null }>,
+): Promise<any[]> {
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await run(ids.slice(i, i + 200));
+    if (error) throw new Error(error.message);
+    out.push(...(data ?? []));
+  }
+  return out;
+}
+
 export async function assembleComms(db: SupabaseClient, now: string): Promise<CommsModel> {
   // 1. The outreach spine (every state — the folder shows what was never
   //    said and why, not just what went out)
@@ -67,17 +83,27 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
   if (rErr) throw new Error(rErr.message);
   const receipts = (recRows ?? []) as unknown as CommsReceipt[];
 
-  // 4. Companies + their contacts (persons + the deliverability lane)
-  const [{ data: companies, error: cErr }, { data: contacts, error: ctErr }] = await Promise.all([
-    companyIds.length
-      ? db.from("companies").select("id, name").in("id", companyIds)
-      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
-    companyIds.length
-      ? db.from("contacts").select("id, company_id, name, title, seniority, channel_ids").in("company_id", companyIds).limit(500)
-      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
-  ]);
-  if (cErr) throw new Error(cErr.message);
-  if (ctErr) throw new Error(ctErr.message);
+  // 4. Companies + their contacts (persons + the deliverability lane).
+  //    Bounty M3: contacts are gathered by company AND by inbound contact id —
+  //    an inbound-only counterparty is still someone the desk communicated
+  //    with, and without their contact link their thread lands in "unfiled"
+  //    while the DB says otherwise.
+  const inboundContactIds = [...new Set(inbound.map((m) => m.contact_id).filter((x): x is string => !!x))];
+  const CONTACT_COLS = "id, company_id, name, title, seniority, channel_ids";
+  const contactsByCompany = await inChunks(companyIds, (chunk) =>
+    db.from("contacts").select(CONTACT_COLS).in("company_id", chunk).limit(500));
+  const haveContact = new Set(contactsByCompany.map((c) => c.id as string));
+  const contactsById = await inChunks(
+    inboundContactIds.filter((id) => !haveContact.has(id)),
+    (chunk) => db.from("contacts").select(CONTACT_COLS).in("id", chunk).limit(500),
+  );
+  const contacts = [...contactsByCompany, ...contactsById];
+  const allCompanyIds = [...new Set([
+    ...companyIds,
+    ...contacts.map((c) => c.company_id as string | undefined).filter((x): x is string => !!x),
+  ])];
+  const companies = await inChunks(allCompanyIds, (chunk) =>
+    db.from("companies").select("id, name").in("id", chunk));
 
   // ── assembly ──
   const replies = new Map<string, string | null>();
@@ -99,6 +125,7 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
   }>();
   const companyName = new Map((companies ?? []).map((c) => [c.id as string, (c.name as string) ?? "—"]));
 
+  const usedInbound = new Set<string>();
   for (const o of outreach) {
     const cid = o.counterparty_id ?? "unknown";
     if (!byCompany.has(cid)) byCompany.set(cid, { id: cid, name: companyName.get(cid) ?? "—", threads: [], messages: [] });
@@ -108,6 +135,7 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
       ...inbound.filter((m) => o.contact_id && m.contact_id === o.contact_id),
     ].sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at));
     company.messages.push(...threadMsgs);
+    for (const m of threadMsgs) if (m.direction === "inbound") usedInbound.add(m.id);
     const threadReceipts = receiptsFor(o, threadMsgs);
     const repliedAt = replies.get(o.id) ?? null;
     company.threads.push({
@@ -127,7 +155,7 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
       messages: threadMsgs.map((m) => ({
         id: m.id, direction: m.direction, channel: m.channel, at: m.received_at,
         edited_by_human: m.edited_by_human === true,
-        strip: m.direction === "outbound" ? receiptStrip(o, threadReceipts, repliedAt, m.channel) : null,
+        strip: m.direction === "outbound" ? receiptStrip(o, threadReceipts, repliedAt, m.channel, m.received_at) : null,
       })),
     });
   }
@@ -150,6 +178,7 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
     if (!byCompany.has(cid)) byCompany.set(cid, { id: cid, name: companyName.get(cid) ?? "unfiled (no company link)", threads: [], messages: [] });
     const company = byCompany.get(cid)!;
     company.messages.push(...msgs, ...inboundHere);
+    for (const m of inboundHere) usedInbound.add(m.id);
     company.threads.push({
       outreach_id: null,
       thread_ref: key,
@@ -168,7 +197,44 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
         .map((m) => ({
           id: m.id, direction: m.direction, channel: m.channel, at: m.received_at,
           edited_by_human: false,
-          strip: m.direction === "outbound" ? receiptStrip(null, threadReceipts, null, m.channel) : null,
+          strip: m.direction === "outbound" ? receiptStrip(null, threadReceipts, null, m.channel, m.received_at) : null,
+        })),
+    });
+  }
+
+  /*
+   * Bounty M3 — correspondence threads. Inbound with no outreach home: an
+   * inbound-only counterparty is still someone the desk communicated with
+   * ("with whom we communicated" is the folder's stated purpose), and without
+   * this pass the empty state said "nothing here yet" over a full inbox.
+   */
+  const corrByKey = new Map<string, CommsMessage[]>();
+  for (const m of inbound) {
+    if (usedInbound.has(m.id)) continue;
+    const key = m.thread_ref ?? `contact:${m.contact_id ?? m.id}`;
+    corrByKey.set(key, [...(corrByKey.get(key) ?? []), m]);
+  }
+  for (const [key, msgs] of corrByKey) {
+    const contact = (contacts ?? []).find((c) => c.id === msgs[0]?.contact_id);
+    const cid = (contact?.company_id as string | undefined) ?? "unfiled";
+    if (!byCompany.has(cid)) byCompany.set(cid, { id: cid, name: companyName.get(cid) ?? "—", threads: [], messages: [] });
+    const company = byCompany.get(cid)!;
+    company.messages.push(...msgs);
+    company.threads.push({
+      outreach_id: null,
+      thread_ref: key,
+      state: "correspondence",
+      wave: null,
+      why_not_sent: null,
+      tracked: false,
+      last_touch: msgs.map((m) => m.received_at).sort().at(-1) ?? null,
+      receipts_rollup: { opens: 0, clicks: 0, reads: 0, deliveries: 0 },
+      messages: msgs
+        .slice()
+        .sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at))
+        .map((m) => ({
+          id: m.id, direction: m.direction, channel: m.channel, at: m.received_at,
+          edited_by_human: false, strip: null,
         })),
     });
   }
@@ -215,7 +281,19 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
     };
   }).sort((a, b) => Date.parse(String(b.last_touch ?? 0)) - Date.parse(String(a.last_touch ?? 0)));
 
-  const queue = followUpQueue(outreach, replies, now).map((q) => ({
+  // Bounty M1: the queue's opens come from the LEDGER (message_receipts rows),
+  // not the jsonb rollup — X25.4 names the table the ledger of record, and a
+  // queue reading the cache provably contradicts the thread rollups on the
+  // same screen (the rollup write can fail after the ledger insert; the
+  // seen-array caps at 50). The 5000-receipt window truncates queue and
+  // threads identically — agreement is the invariant that matters.
+  const opensByOutreach = new Map<string, number>();
+  for (const r of receipts) {
+    if (r.outreach_id && r.kind === "opened") {
+      opensByOutreach.set(r.outreach_id, (opensByOutreach.get(r.outreach_id) ?? 0) + 1);
+    }
+  }
+  const queue = followUpQueue(outreach, replies, now, opensByOutreach).map((q) => ({
     ...q,
     company: companyName.get(q.company_id ?? "") ?? "—",
     person: (contacts ?? []).find((c) => c.id === q.contact_id)?.name ?? null,

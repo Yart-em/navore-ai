@@ -68,6 +68,10 @@ export function receiptStrip(
   receipts: CommsReceipt[],
   repliedAt: string | null,
   channel: string,
+  /** The message's own received_at — the honest `sent` date for a hand-sent
+   *  row (bounty L3: the earliest RECEIPT dates the send by the vendor's
+   *  clock, which can precede the real one). */
+  messageAt?: string,
 ): StripStep[] {
   const at = (kind: CommsReceipt["kind"]) =>
     receipts.filter((r) => r.kind === kind).map((r) => r.occurred_at).sort()[0] ?? null;
@@ -78,7 +82,7 @@ export function receiptStrip(
   return [
     { step: "drafted", at: outreach?.created_at ?? null, greyed: handSent ? "sent by hand — no draft exists" : null },
     { step: "approved", at: outreach?.approved_at ?? null, greyed: handSent ? "sent by hand — no approval exists" : null },
-    { step: "sent", at: outreach?.sent_at ?? (receipts.length ? receipts.map((r) => r.occurred_at).sort()[0] : null), greyed: null },
+    { step: "sent", at: outreach?.sent_at ?? messageAt ?? (receipts.length ? receipts.map((r) => r.occurred_at).sort()[0] : null), greyed: null },
     {
       step: "delivered",
       at: at("delivered"),
@@ -107,6 +111,10 @@ export function detectReply(
 ): string | null {
   if (!outreach.sent_at) return null;
   const sentAt = Date.parse(outreach.sent_at);
+  // bounty L1: a malformed sent_at must not answer the question AT ALL — the
+  // `<=` time gate inverts on NaN and every inbound (even pre-send) became a
+  // "reply", silently emptying the queue
+  if (!Number.isFinite(sentAt)) return null;
   const ourRefs = new Set(ourOutbound.map((m) => m.thread_ref).filter((r): r is string => !!r));
   const via = outreach.meta?.via;
   const hit = inbound
@@ -137,19 +145,30 @@ export interface QueueItem {
 }
 
 /** The two situations the SOW names, plus the honest middle. T = the row's
- *  own cooldown (72h from send) — "past T" is per-row, not a magic constant. */
+ *  own cooldown (72h from send) — "past T" is per-row, not a magic constant.
+ *
+ *  `opensByOutreach` (bounty M1): the LEDGER's open counts. The folder's
+ *  thread rollups count message_receipts rows; a queue reading the jsonb
+ *  rollup instead provably contradicts the screen above it (the rollup write
+ *  can fail after the ledger insert, and the seen-array caps at 50). X25.4
+ *  names the table the ledger of record — when the map is supplied it WINS;
+ *  the jsonb rollup is the fallback cache for callers without receipts. */
 export function followUpQueue(
   sent: CommsOutreach[],
   replies: Map<string, string | null>, // outreach_id → first reply at
   nowIso: string,
+  opensByOutreach?: Map<string, number>,
 ): QueueItem[] {
   const now = Date.parse(nowIso);
   const items: QueueItem[] = [];
   for (const o of sent) {
     if (o.status !== "sent" || !o.sent_at) continue;
     if (replies.get(o.id)) continue; // a reply ENDS the follow-up question
-    const opens = o.meta?.tracking?.opens ?? 0;
-    const t = o.cooldown_until ? Date.parse(o.cooldown_until) : Date.parse(o.sent_at) + 72 * 3600_000;
+    const opens = opensByOutreach?.get(o.id) ?? o.meta?.tracking?.opens ?? 0;
+    const cd = o.cooldown_until ? Date.parse(o.cooldown_until) : NaN;
+    // bounty L2: a malformed cooldown must degrade to the 72h fallback, never
+    // to silence — a queue that exists to surface due work may not swallow it
+    const t = Number.isFinite(cd) ? cd : Date.parse(o.sent_at) + 72 * 3600_000;
     const pastT = now >= t;
     if (opens >= 2) {
       items.push({
