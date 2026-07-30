@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     .eq("imo", route.imo)
     .eq("access_kind", route.access_kind)
     .order("last_seen_at", { ascending: false })
-    .limit(10);
+    .limit(50); // verify NEW-3: 10 was a false 410 when the publisher sat behind 10 fresher same-kind holders
   if (hErr) return NextResponse.json({ error: hErr.message }, { status: 500 });
   const holderTenantId = publisherTenant(
     (candidates ?? []).map((c) => ({ tenant_id: c.tenant_id as string })),
@@ -107,9 +107,13 @@ export async function POST(req: NextRequest) {
     // bounty #7: an intro with no holder link is a permanent wedge — no desk
     // can ever see or decide it, and the retry reads "already pending".
     // Compensate: remove the orphan BEFORE the 500 (the vendor's retry then
-    // starts clean).
-    await db.from("access_intro_requests").delete().eq("id", intro.id);
-    return NextResponse.json({ error: `holder link failed: ${sErr.message}` }, { status: 500 });
+    // starts clean). If the COMPENSATION fails too, that is the answer's
+    // payload — a silent failure here leaves the wedge in place (NEW-4).
+    const { error: delErr } = await db.from("access_intro_requests").delete().eq("id", intro.id);
+    return NextResponse.json(
+      { error: `holder link failed: ${sErr.message}` + (delErr ? ` — and the cleanup failed too: ${delErr.message} (orphan intro ${intro.id} needs a manual delete)` : "") },
+      { status: 500 },
+    );
   }
 
   return NextResponse.json({

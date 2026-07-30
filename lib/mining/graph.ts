@@ -114,7 +114,9 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
 
   // contacts + companies in memory (desk scale) — attribution is deterministic
   const [{ data: contacts }, { data: companies }] = await Promise.all([
-    db.from("contacts").select("id, company_id, channel_ids").eq("tenant_id", tenantId).limit(1000),
+    // ordered: two contacts sharing one phone collapse to one map key, and an
+    // unordered read made attribution Postgres-order luck (verify NEW-2)
+    db.from("contacts").select("id, company_id, channel_ids").eq("tenant_id", tenantId).order("id", { ascending: true }).limit(1000),
     db.from("companies").select("id, role").eq("tenant_id", tenantId).limit(1000),
   ]);
   const roleByCompany = new Map((companies ?? []).map((c) => [c.id as string, (c.role as string | null) ?? null]));
@@ -182,7 +184,7 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
     const row = {
       tenant_id: tenantId,
       imo: ev.imo,
-      vessel_name: vesselName,
+      vessel_name: vesselName?.trim() ?? null, // trimmed — the generated vessel_key btrims (0071), so does the stored name
       contact_id: contact.id,
       company_id: contact.company_id,
       relation,

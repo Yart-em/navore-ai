@@ -21,7 +21,7 @@ create table if not exists vessel_contacts (
   desk_id          uuid references desks(id),
   imo              bigint,                    -- resolved when possible; name-only sightings stay name-keyed
   vessel_name      text,
-  vessel_key       text generated always as (coalesce(imo::text, 'name:' || lower(coalesce(vessel_name, 'unknown')))) stored,
+  vessel_key       text generated always as (coalesce(imo::text, 'name:' || lower(btrim(coalesce(vessel_name, 'unknown'))))) stored, -- btrim: 0071 — the JS mirror trims, so must the column
   contact_id       uuid references contacts(id),
   company_id       uuid references companies(id),
   relation         text not null check (relation in ('owns','operates','brokers','seeks_cargo_for','mentioned')),

@@ -552,3 +552,50 @@ test("#12: the folder prior actually ranks (X28.2 was a claim, not a mechanism)"
   const sample = spreadSample(msgs, 1);
   assert.equal(sample[0].text, "ok", "the boost rides the ranking — folders RANK (never kill)");
 });
+
+/* ── verify round — the completion fixes, each executed ──────────────────── */
+
+test("#14 completion: the stored vessel_name is trimmed at insert (the column btrims, 0071)", async () => {
+  const tables = {
+    mining_cursor: [],
+    evidence: [
+      { id: "ev-1", tenant_id: "t-1", fact_type: "open_tonnage", payload: { subject: "MV ALPHA  " }, imo: null, source_message_id: "m-1", observed_at: "2026-07-27T09:00:00Z", extracted_at: "2026-07-27T10:00:00Z" },
+    ],
+    messages: [{ id: "m-1", sender: "broker@owner.co", channel: "email", is_own_origin: false, received_at: "2026-07-27T09:00:00Z" }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", channel_ids: { email: [{ v: "broker@owner.co" }] } }],
+    companies: [{ id: "co-1", tenant_id: "t-1", role: "shipowner" }],
+    vessel_contacts: [],
+    logical_sources: [],
+  };
+  const db = fakeDb(tables);
+  await runGraphUpdate("t-1", db.client as never);
+  const link = db.ops.find((o) => o.table === "vessel_contacts" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(link.vessel_name, "MV ALPHA", "an untrimmed LLM subject is trimmed at the door");
+});
+
+test("NEW-1/NEW-7: `*` can never alias to a wildcard, and wa phones filter as trailing digits", async () => {
+  const tables = {
+    companies: [{ id: "co-1", tenant_id: "t-1", name: "C", role: null, can_supply_tonnage: null }],
+    contacts: [{
+      id: "ct-1", tenant_id: "t-1", company_id: "co-1",
+      channel_ids: { email: [{ v: "sales*@x.co" }], wa: [{ v: "+90 532 616 55 63" }] },
+    }],
+    messages: [],
+    relationship_notes: [],
+  };
+  const db = fakeDb(tables);
+  await runCounterpartyResolve("t-1", 25, db.client as never);
+  const orFilter = String(db.ops.find((o) => o.table === "messages" && o.op === "select")!.filters.find(([m]) => m === "or")![1]);
+  assert.ok(!orFilter.includes("*"), "a `*` in the value becomes PostgREST's `%` alias — a domain-wide net (the #1 class, partially alive)");
+  assert.ok(orFilter.includes("sender.ilike.sales@x.co"), "the email clause is wildcard-free equality");
+  assert.ok(orFilter.includes("sender.ilike.%905326165563"), "the wa clause is trailing digits — the vendor's '+' form meets it (the resolver's phone blindness, NEW-7, is dead)");
+});
+
+test("NEW-5 documented: the cursor guard is serial-only, and the comment says so", () => {
+  // The regression pin is the claim itself: an earlier comment asserted
+  // concurrency-safety the code does not have. Static but load-bearing —
+  // the next person to parallelize the tenant loop reads this first.
+  const src = require("node:fs").readFileSync(new URL("../lib/mining/mine.ts", import.meta.url), "utf8");
+  assert.match(src, /SERIAL per-tenant loop/);
+  assert.match(src, /guarded update|greatest\(\)/);
+});

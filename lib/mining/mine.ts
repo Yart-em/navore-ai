@@ -369,6 +369,12 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
    */
   const newest = scanned.map((m) => m.at).sort().at(-1) ?? null;
   if (newest && newest > minedBefore) {
+    // The `>` compares against THIS run's local read, so it is safe only
+    // because runMiningAllTenants is a SERIAL per-tenant loop. If mining is
+    // ever parallelized per tenant, two runs sharing a stale watermark can
+    // rewind each other — the upsert then needs a DB-side greatest() or a
+    // guarded update, not this comparison (verify NEW-5). A rewind today is
+    // an idempotent rescan (suppression 23505, markProcessed's is-null).
     const { error: cErr } = await db
       .from("mining_cursor")
       .upsert({ tenant_id: tenantId, mined_before: newest, updated_at: new Date().toISOString() });

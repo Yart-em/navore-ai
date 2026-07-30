@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { z } from "zod";
-import { spreadSample, normalizeChannelId } from "@/lib/mining/cascade";
+import { spreadSample } from "@/lib/mining/cascade";
 import { getRawObject } from "@/lib/r2";
 import { extractText } from "@/lib/pipeline/extract";
 
@@ -114,27 +114,39 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
       .eq("company_id", co.id)
       .limit(50);
     const addresses = new Set<string>();
+    const clauses: string[] = [];
     for (const c of contacts ?? []) {
       const ids = (c.channel_ids ?? {}) as { email?: (string | { v: string })[]; wa?: (string | { v: string })[]; tg?: (string | { v: string })[] };
-      for (const list of [ids.email ?? [], ids.wa ?? [], ids.tg ?? []]) {
-        for (const e of list) {
-          const a = normalizeChannelId(typeof e === "string" ? e : e.v);
-          // Bounty #1: a garbage channel value must not become a filter. After
-          // the PostgREST-grammar strip below, anything under 3 chars or with
-          // no alnum is discarded — `sender.ilike.%%` matched the ENTIRE
-          // tenant mailbox and wrote a confident verdict over it (sticky,
-          // because the write guard then never re-judges).
-          const clean = a.replace(/[%_,()"]/g, "");
-          if (clean.length >= 3 && /[a-z0-9]/i.test(clean)) addresses.add(clean);
+      for (const [kind, list] of Object.entries(ids)) {
+        for (const e of list ?? []) {
+          const raw = (typeof e === "string" ? e : e.v).trim();
+          // Bounty #1: a garbage channel value must not become a filter —
+          // cleaned values only (no PostgREST grammar chars, ≥3, an alnum) —
+          // and verify NEW-1: `*` is a like-pattern alias for `%`, and `\`
+          // is the ILIKE escape; both leave the gate.
+          // Verify NEW-7: wa/tg phones compare as DIGITS with a trailing
+          // wildcard (the vendor's sender carries the '+'), emails as
+          // case-insensitive equality (ilike with no wildcards).
+          if (kind === "email") {
+            const clean = raw.toLowerCase().replace(/[*%_,()"\\]/g, "");
+            if (clean.length >= 3 && /[a-z0-9]/.test(clean)) {
+              addresses.add(clean);
+              clauses.push(`sender.ilike.${clean}`);
+            }
+          } else {
+            const digits = raw.replace(/[^\d]/g, "");
+            if (digits.length >= 7) {
+              addresses.add(digits);
+              clauses.push(`sender.ilike.%${digits}`);
+            }
+          }
         }
       }
     }
     if (!addresses.size) { stats.no_history++; continue; }
 
-    // their messages: desk INBOUND from those senders (their outbound).
-    // `ilike` with NO wildcards is case-insensitive EQUALITY — a substring
-    // pattern also matched lookalikes (za@b.co inherited a@b.co's judgment).
-    const orFilter = [...addresses].map((a) => `sender.ilike.${a}`).join(",");
+    // their messages: desk INBOUND from those senders (their outbound)
+    const orFilter = clauses.join(",");
     const { data: msgs, error: mErr } = await db
       .from("messages")
       .select("received_at, raw_ref")

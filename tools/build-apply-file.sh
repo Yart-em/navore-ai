@@ -181,6 +181,13 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'messages' and column_name = 'sender'
   ) then raise warning 'MISSING messages.sender (re-run 0070) — mining and the graph cannot attribute by counterparty'; end if;
+
+  -- 0071: bounty #14 — vessel_key must btrim like the JS mirror
+  if to_regclass('public.vessel_contacts') is not null and not exists (
+    select 1 from pg_attrdef
+    where adrelid = 'public.vessel_contacts'::regclass
+      and pg_get_expr(adbin, adrelid) like '%btrim%'
+  ) then raise warning 'vessel_key does not btrim (re-run 0071) — inserts and refreshes disagree on untrimmed subjects'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;
