@@ -331,7 +331,7 @@ const tonnage_search: Capability = {
     // (commercial manager = who fixes her; registry_confirmed, fetch date on it)
     if (resultImos.length) {
       const { data: owners, error: oErr } = await ctx.db.from("vessel_ownership")
-        .select("imo, commercial_manager, commercial_manager_country, operator, beneficial_owner, confirmation_tier, fetched_at")
+        .select("imo, commercial_manager, commercial_manager_imo, commercial_manager_country, operator, beneficial_owner, confirmation_tier, fetched_at")
         .in("imo", resultImos)
         .limit(1000);
       qErr("vessel_ownership", oErr);
@@ -340,6 +340,7 @@ const tonnage_search: Capability = {
         const o = v.imo != null ? byImo.get(v.imo as number) : undefined;
         if (!o) continue;
         v.commercial_manager = o.commercial_manager ?? null;
+        v.commercial_manager_imo = o.commercial_manager_imo ?? null;
         v.commercial_manager_country = o.commercial_manager_country ?? null;
         v.operator = o.operator ?? null;
         v.beneficial_owner = o.beneficial_owner ?? null;
@@ -347,8 +348,66 @@ const tonnage_search: Capability = {
         v.ownership_fetched_at = o.fetched_at;
       }
     }
-    // the cascade's ordering: ring asc, mailbox-known before cold, then input order
-    out.sort((x, y) => ((x.ring as number) - (y.ring as number)) || (Number(y.mailbox_known) - Number(x.mailbox_known)));
+
+    // ── X23: willingness as the PRIMARY axis. Cohort A (proven UA callers +
+    // operator-inherited) splits from Cohort B; ballast heading AWAY is
+    // struck and named; recency is worth more than breadth (the caller rate
+    // halves at six months — X23's own finding). The ring fields stay on
+    // every row as evidence; the willingness score is the sort.
+    const operatorHasCaller = new Set<string>();
+    for (const v of out) {
+      const imo = v.imo as number | null;
+      const key = (v.commercial_manager_imo as number | null)?.toString() ?? (v.commercial_manager as string | null) ?? null;
+      if (key && imo != null && lastRiskCallByImo.has(imo)) operatorHasCaller.add(key);
+    }
+    let struckCount = 0;
+    const scored: Record<string, unknown>[] = [];
+    for (const v of out) {
+      const imo = v.imo as number | null;
+      const state = v.opening_state as string | undefined;
+      const dest = state === "departed_ballast" ? (v.open_port as string | null) : null;
+      const destUp = dest?.toUpperCase() ?? null;
+      const condition =
+        state === "departed_ballast" ? "idle_ballast" as const :
+        state === "discharging" ? "laden_or_discharging" as const :
+        "unknown" as const; // open/open_signal/own/market: draught unconsulted at this state — named
+      const ring = (v.ring as number | undefined) ?? 4;
+      const position = ring <= 1 ? "danube_system" as const : ring === 2 ? "black_sea_marmara" as const : ring === 3 ? "near_med" as const : "far" as const;
+      const trajectory =
+        destUp && ["UAREN", "UAIZM", "UAUST"].includes(destUp) ? "ua_river_bound" as const :
+        destUp && (DANUBE_SYSTEM_PORTS.has(destUp) || riverSegment(destUp) != null) ? "danube_system_bound" as const :
+        destUp && BLACK_SEA_MARMARA_PORTS.has(destUp) ? "black_sea_bound" as const :
+        v.open_signal ? "to_order" as const :
+        destUp ? "ballast_away" as const :
+        "none" as const;
+      const operatorKey = (v.commercial_manager_imo as number | null)?.toString() ?? (v.commercial_manager as string | null) ?? null;
+      const w = scoreWillingness({
+        condition, position, trajectory,
+        lastUaCallAt: imo != null ? lastRiskCallByImo.get(imo) ?? null : null,
+        operatorKey,
+        operatorHasProvenCaller: operatorKey != null && operatorHasCaller.has(operatorKey),
+        now: ctx.now,
+      });
+      if (w.struck) { struckCount++; continue; }
+      v.willingness_score = w.score;
+      v.cohort = w.cohort;
+      v.willingness_proven = w.proven;
+      v.willingness_inherited = w.inherited;
+      v.willingness_breakdown = w.breakdown;
+      scored.push(v);
+    }
+    if (struckCount > 0) gaps.push(`${struckCount} candidate(s) struck: in ballast heading AWAY from the region (X23.2 — a ballaster with a fixed destination elsewhere is not a candidate here)`);
+    // the sort: cohort A first (score desc), then B (score desc); X23.4 —
+    // never look past rank 200 for a willing vessel
+    scored.sort((x, y) =>
+      ((x.cohort === "A" ? 0 : 1) - (y.cohort === "A" ? 0 : 1)) ||
+      ((y.willingness_score as number) - (x.willingness_score as number)) ||
+      (Number(y.mailbox_known) - Number(x.mailbox_known)),
+    );
+    out.length = 0;
+    out.push(...scored);
+    const cohortAN = scored.filter((v) => v.cohort === "A").length;
+    if (scored.length > 0) gaps.push(`cohort split (X23.1): ${cohortAN} willing (A: proven + operator-inherited) of ${scored.length} — separate outreach populations, separate messaging; B is only worked if A cannot cover the stem`);
 
     const trimmed = out.slice(0, a.limit);
     if (out.length === 0) gaps.push(`no tonnage found${a.area ? ` in "${a.area}"` : ""}${a.vessel_class ? ` for class ${a.vessel_class}` : ""} across own positions, the released market plane, and AIS-inferred openings`);
@@ -1084,7 +1143,9 @@ import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
 import { runSieve, judgedHashesFor, storedFitsFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
-import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS } from "@/lib/discovery/rings";
+import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, BLACK_SEA_MARMARA_PORTS } from "@/lib/discovery/rings";
+import { riverSegment } from "@/lib/engine/routing/river-segments";
+import { scoreWillingness } from "@/lib/discovery/willingness";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
 
 const mailbox_xref: Capability = {

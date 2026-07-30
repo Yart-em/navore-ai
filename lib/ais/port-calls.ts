@@ -10,7 +10,10 @@ import type { PositionFix } from "./provider";
  */
 
 export const SLOW_KN = 1.0;
-export const NEAR_NM = 15;
+/** X23.5: anchorage-width tolerance. Waiting time is most of a call and
+ *  anchorages sit well off the berth — 15 nm cut real calls in half (the
+ *  X23 live reconstruction: 3 calls found at ~8–15, 20 at 25). */
+export const NEAR_NM = 25;
 
 export interface InferredCall {
   imo: number;
@@ -24,12 +27,53 @@ function ports(): { code: string; lat: number; lon: number }[] {
   return portIndex;
 }
 
-/** Nearest routing port to a fix, or null beyond NEAR_NM. */
+/**
+ * X23.7 — the Danube tri-point trap. The river ports are FIXED SEGMENTS
+ * (X13.4), not gridded routing ports, so the attribution index never saw
+ * them at all; and at the confluence the nearest-UA-port test credits
+ * ROMANIAN/MOLDOVAN berths as Ukrainian calls (Giurgiuleşti MD sits 6 nm
+ * from Reni, Tulcea RO 10 from Izmail): naive attribution handed +100 to
+ * vessels that never touched Ukraine.
+ *
+ * The fix is nearest-wins across BOTH sets at ≤ 5 nm: the UA river ports
+ * below (with coordinates) compete against their non-UA neighbours — a fix
+ * 3 nm off Galați records Galați, a fix 3 nm off Reni records Reni. The
+ * boundary ports are NOT routing ports; they exist only so attribution
+ * cannot mistake them for Ukraine.
+ */
+export const TRI_POINT_UA_PORTS: { code: string; name: string; lat: number; lon: number }[] = [
+  { code: "UAREN", name: "Reni (UA)", lat: 45.476, lon: 28.294 },
+  { code: "UAIZM", name: "Izmail (UA)", lat: 45.354, lon: 28.835 },
+  { code: "UAUST", name: "Ust-Dunaysk/Kiliia (UA)", lat: 45.467, lon: 29.450 },
+  { code: "ROSUL", name: "Sulina (RO, Danube system anchorage)", lat: 45.156, lon: 29.653 },
+];
+
+export const TRI_POINT_BOUNDARY_PORTS: { code: string; name: string; lat: number; lon: number }[] = [
+  { code: "ROGAL", name: "Galați (RO)", lat: 45.43, lon: 28.05 },
+  { code: "ROTUL", name: "Tulcea (RO)", lat: 45.17, lon: 28.80 },
+  { code: "MDGIU", name: "Giurgiulești (MD)", lat: 45.48, lon: 28.19 },
+  { code: "ROBRA", name: "Brăila (RO)", lat: 45.27, lon: 27.98 },
+];
+export const TRI_POINT_NM = 5;
+
+/** Nearest routing port to a fix, or null beyond NEAR_NM. Tri-point rule
+ *  first: within 5 nm, nearest-wins across the UA river ports AND their
+ *  non-UA neighbours; outside it, the normal nearest-port rule stands. */
 export function nearestPort(lat: number, lon: number): { code: string; nm: number } | null {
   let best: { code: string; nm: number } | null = null;
   for (const p of ports()) {
     const nm = greatCircleNm([lat, lon], [p.lat, p.lon]);
     if (!best || nm < best.nm) best = { code: p.code, nm };
+  }
+  let tri: { code: string; nm: number } | null = null;
+  for (const b of [...TRI_POINT_UA_PORTS, ...TRI_POINT_BOUNDARY_PORTS]) {
+    const nm = greatCircleNm([lat, lon], [b.lat, b.lon]);
+    if (!tri || nm < tri.nm) tri = { code: b.code, nm };
+  }
+  // within the tolerance the nearer set wins — a boundary berth at 3 nm beats
+  // a UA port at 7; a UA port at 3 beats the boundary at 6
+  if (tri && tri.nm <= TRI_POINT_NM && (best == null || tri.nm < best.nm)) {
+    return tri;
   }
   return best && best.nm <= NEAR_NM ? best : null;
 }

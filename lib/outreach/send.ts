@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { selectSendChannel } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
 import { unipileBase } from "@/lib/unipile-connect";
 
@@ -52,7 +53,7 @@ export const WHATSAPP_OUTBOUND_ENABLED = false;
  * WhatsApp" untrue in the first place.
  */
 export function resolveTarget(
-  contact: { channel_ids?: { email?: string[]; wa?: string[]; tg?: string[] } } | null,
+  contact: { channel_ids?: { email?: (string | { v: string; status?: string })[]; wa?: (string | { v: string; type?: string })[]; tg?: unknown[] } } | null,
   accounts: { provider_account_id: string; channel?: string }[] | { provider_account_id: string; channel?: string } | null,
 ): SendTarget | null {
   if (!contact || !accounts) return null;
@@ -68,16 +69,18 @@ export function resolveTarget(
    */
   const on = (ch: string) => list.find((a) => a.channel === ch) ?? null;
 
-  const email = contact.channel_ids?.email?.[0];
+  // X24.1: quality-aware pick — deliverable/unknown email over a dead one;
+  // WhatsApp requires a re-classified MOBILE, a landline is not a fallback
   const emailAccount = on("email");
-  if (email && emailAccount) {
-    return { account_id: emailAccount.provider_account_id, to: email, via: "email" };
+  if (emailAccount) {
+    const pick = selectSendChannel(contact.channel_ids as never, "email");
+    if (pick) return { account_id: emailAccount.provider_account_id, to: pick.value, via: "email" };
   }
 
-  const wa = contact.channel_ids?.wa?.[0];
   const waAccount = on("whatsapp");
-  if (wa && waAccount && WHATSAPP_OUTBOUND_ENABLED) {
-    return { account_id: waAccount.provider_account_id, to: wa, via: "whatsapp" };
+  if (waAccount && WHATSAPP_OUTBOUND_ENABLED) {
+    const pick = selectSendChannel(contact.channel_ids as never, "wa");
+    if (pick) return { account_id: waAccount.provider_account_id, to: pick.value, via: "whatsapp" };
   }
   return null;
 }

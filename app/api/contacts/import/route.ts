@@ -4,6 +4,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { dedupeContact, normName, parseCsv, rowsToContacts } from "@/lib/contacts/import";
+import { normalizeChannelIds, passesImportGate, phoneType } from "@/lib/contacts/channels";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -45,6 +46,17 @@ export async function POST(req: NextRequest) {
 
     for (const c of contacts) {
       try {
+        // X24.6 — the import quality gate (as applied live: 27 kept of 203).
+        // A row imports only when it is outreach-relevant AND carries a mobile
+        // OR an email; crew, contact-less and mobile-less-no-email rows are
+        // dropped with the reason named, never silently absorbed.
+        const gate = passesImportGate(c);
+        if (!gate.keep) {
+          stats.skipped++;
+          decisions.push({ action: "skip", name: c.name, reason: gate.reason! });
+          continue;
+        }
+
         const d = dedupeContact(c, (existing ?? []) as never);
         // company get-or-create by normalized name
         let companyId: string | null = null;
@@ -66,14 +78,25 @@ export async function POST(req: NextRequest) {
 
         if (d.action === "merge" && d.existing_id) {
           const { data: cur } = await db.from("contacts").select("channel_ids").eq("id", d.existing_id).single();
-          const ch = (cur?.channel_ids ?? {}) as { email?: string[]; wa?: string[]; tg?: string[] };
-          const emails = new Set(ch.email ?? []);
-          const was = new Set(ch.wa ?? []);
+          const ch = normalizeChannelIds(cur?.channel_ids as never);
+          const emails = new Set((ch.email ?? []).map((e) => e.v));
+          const was = new Set((ch.wa ?? []).map((e) => e.v));
           if (c.email) emails.add(c.email);
           if (c.phone) was.add(c.phone);
+          // X24.1: typed channel entries — status/type re-derived, never
+          // trusted from the source column
           const { error: upErr } = await db
             .from("contacts")
-            .update({ channel_ids: { ...ch, email: [...emails], wa: [...was] }, company_id: companyId ?? undefined, name: c.name || undefined })
+            .update({
+              channel_ids: {
+                ...ch,
+                email: [...emails].map((v) => ({ v, status: "unknown", source: "crm_import" })),
+                wa: [...was].map((v) => ({ v, type: phoneType(v), source: "crm_import" })),
+              },
+              company_id: companyId ?? undefined,
+              name: c.name || undefined,
+              ...(c.role ? { title: c.role } : {}),
+            })
             .eq("id", d.existing_id);
           if (upErr) throw new Error(upErr.message);
           stats.merged++;
@@ -83,7 +106,13 @@ export async function POST(req: NextRequest) {
             tenant_id,
             company_id: companyId,
             name: c.name || null,
-            channel_ids: { email: c.email ? [c.email] : [], wa: c.phone ? [c.phone] : [], tg: [] },
+            // X24.1/X24.2: typed channel shape + the person's title (0067)
+            title: c.role || null,
+            channel_ids: {
+              email: c.email ? [{ v: c.email, status: "unknown", source: "crm_import" }] : [],
+              wa: c.phone ? [{ v: c.phone, type: phoneType(c.phone), source: "crm_import" }] : [],
+              tg: [],
+            },
             sanctions_status: "unknown",
             source: "crm_import",
             confirmed_by_user: false, // F5: no outreach until a human confirms

@@ -145,3 +145,26 @@ test("runHistoryBackfill: a mid-window 404 is NAMED, billed days are honest, the
   assert.match(String(row.inferred_note), /truncated/, "the insert must not claim the full 90 d it did not read");
   assert.match(String(row.inferred_note), /18 d/);
 });
+
+test("X23.5: segments at the same port within 36 h merge (anchorage drift is not two calls)", () => {
+  const cnd = near(44.15, 28.7);
+  const calls = reconstructCalls(9439566, [
+    fix(cnd.lat, cnd.lon, 0.2, "2026-07-01T00:00:00Z"),
+    fix(cnd.lat, cnd.lon, 1.5, "2026-07-02T00:00:00Z"), // swings across 1 kn — old logic split here
+    fix(cnd.lat, cnd.lon, 0.1, "2026-07-02T12:00:00Z"), // back to anchor, 12 h later — ONE call
+    fix(cnd.lat, cnd.lon, 0.3, "2026-07-05T00:00:00Z"),
+  ]);
+  assert.equal(calls.length, 1, "the swing at anchor is one call, not two");
+  assert.equal(calls[0].fixes_count, 3);
+  assert.equal(calls[0].departed_at, null);
+});
+
+test("X23.5: a gap over 36 h does NOT merge (that IS two calls)", () => {
+  const cnd = near(44.15, 28.7);
+  const calls = reconstructCalls(9439566, [
+    fix(cnd.lat, cnd.lon, 0.2, "2026-07-01T00:00:00Z"),
+    fix(44.0, 29.5, 11, "2026-07-02T00:00:00Z"),
+    fix(cnd.lat, cnd.lon, 0.1, "2026-07-04T00:00:00Z"), // 2 days later
+  ]);
+  assert.equal(calls.length, 2);
+});

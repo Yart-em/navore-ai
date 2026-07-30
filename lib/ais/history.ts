@@ -107,18 +107,22 @@ export interface ReconstructedCall {
 
 /**
  * Dwell reconstruction: a stationary segment = consecutive slow fixes near the
- * SAME routing port (nearestPort ≤ 15 NM, same radius as the live worker's
+ * SAME routing port (nearestPort ≤ 25 NM, same radius as the live worker's
  * inferCall). A segment closes on a fast fix or a fix near a different port —
  * departed_at is the first non-qualifying fix; a segment still open at the
  * window's end has departed_at null.
+ *
+ * X23.5: segments at the SAME port merge when the gap between them is ≤ 36 h —
+ * a ship swinging at anchor crosses 1 kn repeatedly and a naive segmenter
+ * fragments one call into several (live: 3 calls found before the merge, 20 after).
  */
 export function reconstructCalls(imo: number, fixes: HistoryFix[]): ReconstructedCall[] {
-  const calls: ReconstructedCall[] = [];
+  const raw: ReconstructedCall[] = [];
   let cur: ReconstructedCall | null = null;
   const close = (departedAt: string | null) => {
     if (!cur) return;
     cur.departed_at = departedAt;
-    calls.push(cur);
+    raw.push(cur);
     cur = null;
   };
   for (const f of fixes) {
@@ -136,7 +140,22 @@ export function reconstructCalls(imo: number, fixes: HistoryFix[]): Reconstructe
     }
   }
   close(null); // still there at window end — an OPEN call
-  return calls;
+
+  // X23.5 merge pass: same port, gap ≤ 36 h between the previous segment's end
+  // and the next's start → ONE call (anchorage drift, not two calls)
+  const MERGE_GAP_MS = 36 * 3_600_000;
+  const merged: ReconstructedCall[] = [];
+  for (const c of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.port === c.port && (Date.parse(c.first_seen_at) - Date.parse(prev.last_seen_at)) <= MERGE_GAP_MS) {
+      prev.last_seen_at = c.last_seen_at;
+      prev.departed_at = c.departed_at;
+      prev.fixes_count += c.fixes_count;
+    } else {
+      merged.push({ ...c });
+    }
+  }
+  return merged;
 }
 
 export interface HistoryBackfillStats {

@@ -95,6 +95,11 @@ export const KEY_REGISTRY: VendorKey[] = [
     datasets: [{ name: "PortCalls (2 cr/record)", status: "pending", note: "reserved; awaiting sales reply" }],
   },
   {
+    env: "PERPLEXITY_API_KEY",
+    vendor: "Perplexity — Search API (operator resolution, X24.3)",
+    datasets: [{ name: "POST /search", status: "verified", note: "docs-verified 2026-07-30: $5/1,000 requests flat, no token charge, 50 qps; Bearer auth" }],
+  },
+  {
     env: "BETTERCONTACT_API_KEY",
     vendor: "BetterContact — contact waterfall",
     datasets: [{ name: "find_contacts", status: "verified", note: "live-tested 2026-07-28; thin for small shipowners (last rung)" }],
