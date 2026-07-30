@@ -1,0 +1,225 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  receiptStrip, detectReply, followUpQueue, whyNotSent, channelMix, waveStaggerOpen,
+  type CommsOutreach, type CommsMessage, type CommsReceipt,
+} from "@/lib/comms/followup";
+import { normalizeChannelIds } from "@/lib/contacts/channels";
+
+/**
+ * The /comms read model (X26), extracted from the route so tests EXECUTE the
+ * assembly with an injected client — company → person → thread, the strips,
+ * the queue, the deliverability lane. The caller's db decides the tenant
+ * (the route passes the RLS-scoped client; the boundary is the policy, not
+ * this code).
+ */
+
+export interface CommsModel {
+  honesty: string;
+  queue: Record<string, unknown>[];
+  deliverability: Record<string, unknown>[];
+  companies: Record<string, unknown>[];
+}
+
+export const COMMS_HONESTY =
+  "Email opens describe only mail Navore composed; mail you send yourself is invisible to it. " +
+  "Chat read/delivered describes everything sent from the connected account. " +
+  "An open is a pixel fetch, not a human; no open is never evidence of no read. " +
+  "Rows marked tracked:false are recorded, not tracked.";
+
+export async function assembleComms(db: SupabaseClient, now: string): Promise<CommsModel> {
+  // 1. The outreach spine (every state — the folder shows what was never
+  //    said and why, not just what went out)
+  const { data: outreachRows, error: oErr } = await db
+    .from("outreach_log")
+    .select("id, counterparty_id, contact_id, imo, status, wave, created_at, approved_at, sent_at, cooldown_until, meta")
+    .order("created_at", { ascending: false })
+    .limit(500);
+  if (oErr) throw new Error(oErr.message);
+  const outreach = (outreachRows ?? []) as unknown as CommsOutreach[];
+
+  const companyIds = [...new Set(outreach.map((o) => o.counterparty_id).filter((x): x is string => !!x))];
+
+  // 2. Outbound messages (the record) + inbound replies (the only thing that
+  //    ends a follow-up question — X25.5)
+  const [{ data: outRows, error: mOutErr }, { data: inRows, error: mInErr }] = await Promise.all([
+    db.from("messages")
+      .select("id, direction, channel, thread_ref, contact_id, outreach_id, received_at, edited_by_human")
+      .eq("direction", "outbound")
+      .order("received_at", { ascending: false })
+      .limit(1000),
+    db.from("messages")
+      .select("id, direction, channel, thread_ref, contact_id, outreach_id, received_at, edited_by_human")
+      .eq("direction", "inbound")
+      .order("received_at", { ascending: false })
+      .limit(2000),
+  ]);
+  if (mOutErr) throw new Error(mOutErr.message);
+  if (mInErr) throw new Error(mInErr.message);
+  const outbound = (outRows ?? []) as unknown as CommsMessage[];
+  const inbound = (inRows ?? []) as unknown as CommsMessage[];
+
+  // 3. The receipts (append-only ledger of record — 0069)
+  const { data: recRows, error: rErr } = await db
+    .from("message_receipts")
+    .select("message_id, outreach_id, kind, occurred_at")
+    .order("occurred_at", { ascending: false })
+    .limit(5000);
+  if (rErr) throw new Error(rErr.message);
+  const receipts = (recRows ?? []) as unknown as CommsReceipt[];
+
+  // 4. Companies + their contacts (persons + the deliverability lane)
+  const [{ data: companies, error: cErr }, { data: contacts, error: ctErr }] = await Promise.all([
+    companyIds.length
+      ? db.from("companies").select("id, name").in("id", companyIds)
+      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+    companyIds.length
+      ? db.from("contacts").select("id, company_id, name, title, seniority, channel_ids").in("company_id", companyIds).limit(500)
+      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+  ]);
+  if (cErr) throw new Error(cErr.message);
+  if (ctErr) throw new Error(ctErr.message);
+
+  // ── assembly ──
+  const replies = new Map<string, string | null>();
+  for (const o of outreach) replies.set(o.id, detectReply(o, inbound, outbound.filter((m) => m.outreach_id === o.id)));
+
+  const receiptsFor = (o: CommsOutreach | null, msgs: CommsMessage[]): CommsReceipt[] => {
+    const msgIds = new Set(msgs.map((m) => m.id));
+    return receipts.filter((r) =>
+      (o != null && r.outreach_id === o.id) || (r.message_id != null && msgIds.has(r.message_id)),
+    );
+  };
+
+  const staggerOpen = waveStaggerOpen(outreach, now);
+
+  const byCompany = new Map<string, {
+    id: string; name: string;
+    threads: Record<string, unknown>[];
+    messages: CommsMessage[];
+  }>();
+  const companyName = new Map((companies ?? []).map((c) => [c.id as string, (c.name as string) ?? "—"]));
+
+  for (const o of outreach) {
+    const cid = o.counterparty_id ?? "unknown";
+    if (!byCompany.has(cid)) byCompany.set(cid, { id: cid, name: companyName.get(cid) ?? "—", threads: [], messages: [] });
+    const company = byCompany.get(cid)!;
+    const threadMsgs = [
+      ...outbound.filter((m) => m.outreach_id === o.id),
+      ...inbound.filter((m) => o.contact_id && m.contact_id === o.contact_id),
+    ].sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at));
+    company.messages.push(...threadMsgs);
+    const threadReceipts = receiptsFor(o, threadMsgs);
+    const repliedAt = replies.get(o.id) ?? null;
+    company.threads.push({
+      outreach_id: o.id,
+      imo: o.imo,
+      state: o.status,
+      wave: o.wave ?? 1,
+      why_not_sent: whyNotSent(o, staggerOpen, now),
+      tracked: o.meta?.tracked === true,
+      last_touch: threadMsgs.map((m) => m.received_at).sort().at(-1) ?? o.created_at,
+      receipts_rollup: {
+        opens: threadReceipts.filter((r) => r.kind === "opened").length,
+        clicks: threadReceipts.filter((r) => r.kind === "clicked").length,
+        reads: threadReceipts.filter((r) => r.kind === "read").length,
+        deliveries: threadReceipts.filter((r) => r.kind === "delivered").length,
+      },
+      messages: threadMsgs.map((m) => ({
+        id: m.id, direction: m.direction, channel: m.channel, at: m.received_at,
+        edited_by_human: m.edited_by_human === true,
+        strip: m.direction === "outbound" ? receiptStrip(o, threadReceipts, repliedAt, m.channel) : null,
+      })),
+    });
+  }
+
+  // hand-sent outbound (no outreach) — the broker's own sends, recorded,
+  // grouped by thread_ref, receipts where they exist (X25 acceptance #4)
+  const handSent = outbound.filter((m) => !m.outreach_id);
+  const handThreads = new Map<string, CommsMessage[]>();
+  for (const m of handSent) {
+    const key = m.thread_ref ?? `contact:${m.contact_id ?? m.id}`;
+    handThreads.set(key, [...(handThreads.get(key) ?? []), m]);
+  }
+  for (const [key, msgs] of handThreads) {
+    const threadReceipts = receiptsFor(null, msgs);
+    const inboundHere = msgs[0]?.thread_ref ? inbound.filter((i) => i.thread_ref === msgs[0]!.thread_ref) : [];
+    // hand-sent threads attach to no company we can prove — they land under
+    // the contact's company when the contact names one, else "unfiled"
+    const contact = (contacts ?? []).find((c) => c.id === msgs[0]?.contact_id);
+    const cid = (contact?.company_id as string | undefined) ?? "unfiled";
+    if (!byCompany.has(cid)) byCompany.set(cid, { id: cid, name: companyName.get(cid) ?? "unfiled (no company link)", threads: [], messages: [] });
+    const company = byCompany.get(cid)!;
+    company.messages.push(...msgs, ...inboundHere);
+    company.threads.push({
+      outreach_id: null,
+      thread_ref: key,
+      state: "recorded",
+      wave: null,
+      why_not_sent: null,
+      tracked: false, // hand-sent mail is INVISIBLE to tracking (X25.5) — stated, never implied
+      last_touch: [...msgs, ...inboundHere].map((m) => m.received_at).sort().at(-1) ?? null,
+      receipts_rollup: {
+        opens: 0, clicks: 0,
+        reads: threadReceipts.filter((r) => r.kind === "read").length,
+        deliveries: threadReceipts.filter((r) => r.kind === "delivered").length,
+      },
+      messages: [...msgs, ...inboundHere]
+        .sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at))
+        .map((m) => ({
+          id: m.id, direction: m.direction, channel: m.channel, at: m.received_at,
+          edited_by_human: false,
+          strip: m.direction === "outbound" ? receiptStrip(null, threadReceipts, null, m.channel) : null,
+        })),
+    });
+  }
+
+  // persons + the deliverability lane
+  const personsByCompany = new Map<string, Record<string, unknown>[]>();
+  const deliverability: Record<string, unknown>[] = [];
+  for (const c of contacts ?? []) {
+    const cid = (c.company_id as string | undefined) ?? "unknown";
+    const ch = normalizeChannelIds(c.channel_ids as never);
+    const dead: { channel: string; value: string; verified_at?: string; source?: string }[] = [];
+    for (const kind of ["email", "wa", "tg"] as const) {
+      for (const e of ch[kind] ?? []) {
+        if (e.status === "undeliverable") {
+          dead.push({ channel: kind, value: e.v, verified_at: e.verified_at, source: e.source });
+          deliverability.push({
+            contact_id: c.id, company_id: cid, name: c.name ?? "—",
+            channel: kind, address: e.v, marked_at: e.verified_at ?? null, source: e.source ?? null,
+          });
+        }
+      }
+    }
+    const list = personsByCompany.get(cid) ?? [];
+    list.push({
+      id: c.id, name: c.name ?? "—", title: c.title ?? null, seniority: c.seniority ?? null,
+      channels: Object.fromEntries(Object.entries(ch).map(([k, v]) => [k, v.length])),
+      dead_channels: dead,
+      state: dead.length ? "has undeliverable addresses" : "ok",
+    });
+    personsByCompany.set(cid, list);
+  }
+
+  const companiesOut = [...byCompany.values()].map((c) => {
+    // A message shared by several threads (the contact-fallback inbound lands
+    // on every thread of that contact) must count ONCE at company level
+    const companyMsgs = [...new Map(c.messages.map((m) => [m.id, m])).values()];
+    return {
+      id: c.id,
+      name: c.name,
+      last_touch: companyMsgs.map((m) => m.received_at).sort().at(-1) ?? null,
+      channel_mix: channelMix(companyMsgs),
+      persons: personsByCompany.get(c.id) ?? [],
+      threads: c.threads.sort((a, b) => Date.parse(String(b.last_touch ?? 0)) - Date.parse(String(a.last_touch ?? 0))),
+    };
+  }).sort((a, b) => Date.parse(String(b.last_touch ?? 0)) - Date.parse(String(a.last_touch ?? 0)));
+
+  const queue = followUpQueue(outreach, replies, now).map((q) => ({
+    ...q,
+    company: companyName.get(q.company_id ?? "") ?? "—",
+    person: (contacts ?? []).find((c) => c.id === q.contact_id)?.name ?? null,
+  }));
+
+  return { honesty: COMMS_HONESTY, queue, deliverability, companies: companiesOut };
+}
