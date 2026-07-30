@@ -59,6 +59,9 @@ body{
 
 canvas{position:fixed;inset:0;display:block;z-index:0}
 
+/* the sea, 15% darker, across all three renderers (WebGPU, 2D canvas, video) */
+canvas, video.seavideo{filter:brightness(.85)}
+
 /* ---- static base paint behind everything; the 2D sea canvas draws over this ---- */
 body.fallback{
   background:linear-gradient(to bottom, #040406 0%, #05070e 50%, #0a1424 59%, #060b14 66%, #04060b 100%);
