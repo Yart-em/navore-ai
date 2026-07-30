@@ -89,13 +89,15 @@ export async function landMarketReport(
     if (!sErr) snapshots++;
 
     // signals_feeds is unique on (feed, scope, as_of) — one row per index
-    // per day; a second report on the same index+day is kept as the LATEST
+    // per day; a second report on the same index+day REPLACES it (bounty #2:
+    // without onConflict the upsert targeted the identity PK, the second
+    // report 23505'd, and the stale FIRST level silently stood)
     const { error: fErr } = await db.from("signals_feeds").upsert({
       feed: "market_report",
       scope: name.toLowerCase(),
       payload: { level: idx.level, basis: idx.basis, note: idx.note, source: "received_report" },
       as_of: asOf,
-    });
+    }, { onConflict: "feed,scope,as_of" });
     if (!fErr) feeds++;
   }
   return { snapshots_written: snapshots, feeds_written: feeds, model_id: raw.modelId };

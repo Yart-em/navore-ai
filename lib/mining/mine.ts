@@ -356,10 +356,19 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     }
   }
 
-  // advance the cursor to the newest row SCANNED (never past it — a failed
-  // raw read stays inside the window for the next run)
-  const newest = (rows ?? []).map((r) => r.received_at as string).sort().at(-1);
-  if (newest) {
+  /*
+   * The cursor advances only over rows whose raw was actually READ (bounty
+   * #3: it used to track the newest FETCHED row, so an R2 failure on the
+   * newest message moved the watermark past it — that message was then
+   * `gt`-excluded forever, never cascade-classified). A failure SANDWICHED
+   * between successes is skipped with its error logged (it had its shot);
+   * a failure AT the watermark is retried next run. Ties at the exact
+   * watermark are skipped by `.gt` — millisecond timestamps make them rare,
+   * and the model-judge idempotence (suppression 23505, markProcessed's
+   * is-null guard) makes a boundary rescan harmless when it happens.
+   */
+  const newest = scanned.map((m) => m.at).sort().at(-1) ?? null;
+  if (newest && newest > minedBefore) {
     const { error: cErr } = await db
       .from("mining_cursor")
       .upsert({ tenant_id: tenantId, mined_before: newest, updated_at: new Date().toISOString() });

@@ -143,6 +143,10 @@ create table if not exists access_intro_requests (
 
 comment on table access_intro_requests is 'X32.3: the introduction is brokered by the system, consent is explicit. Declining is SILENT — the requester sees closed_unavailable, never who declined. The holder''s identity lives only in the service-role side table.';
 
+-- one pending ask per (route, requester) — the code-level check raced (bounty #7)
+create unique index if not exists access_intro_pending_uidx
+  on access_intro_requests (access_route_id, requester_tenant_id) where state = 'pending';
+
 create table if not exists access_intro_holders (
   intro_id          uuid primary key references access_intro_requests(id),
   holder_tenant_id  uuid not null references tenants(id)

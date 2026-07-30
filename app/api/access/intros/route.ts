@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRead } from "@/lib/read-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { publisherTenant } from "@/lib/access/publish";
 
 export const runtime = "nodejs";
 
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
   // this is the service-side re-check — never trust the id alone)
   const { data: route, error: rErr } = await db
     .from("access_routes")
-    .select("id, imo, access_kind, release_at")
+    .select("id, imo, access_kind, release_at, contributor_hash")
     .eq("id", parsed.data.access_route_id)
     .maybeSingle();
   if (rErr) return NextResponse.json({ error: rErr.message }, { status: 500 });
@@ -44,19 +45,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "the route is still embargoed" }, { status: 409 });
   }
 
-  // the holder: the tenant whose vessel_contacts proves this access — the
-  // ONLY tenant↔vessel mapping in the system
-  const { data: holder, error: hErr } = await db
+  /*
+   * The holder: the tenant whose vessel_contacts proves this access — and
+   * specifically the ROUTE'S publisher (bounty #5: two tenants holding the
+   * same imo+kind made the freshest row win — a request on tenant A's route
+   * was decided by tenant B, who may never have published a route at all).
+   * The hash is verified forward (lib/access/publish.ts#publisherTenant).
+   */
+  const { data: candidates, error: hErr } = await db
     .from("vessel_contacts")
-    .select("tenant_id")
+    .select("tenant_id, last_seen_at")
     .eq("imo", route.imo)
     .eq("access_kind", route.access_kind)
     .order("last_seen_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(10);
   if (hErr) return NextResponse.json({ error: hErr.message }, { status: 500 });
-  if (!holder) return NextResponse.json({ error: "the route no longer has a holder" }, { status: 410 });
-  if (holder.tenant_id === auth.tenantId) {
+  const holderTenantId = publisherTenant(
+    (candidates ?? []).map((c) => ({ tenant_id: c.tenant_id as string })),
+    route.contributor_hash as string,
+  );
+  if (!holderTenantId) return NextResponse.json({ error: "the route no longer has a holder" }, { status: 410 });
+  if (holderTenantId === auth.tenantId) {
     return NextResponse.json({ error: "your own network holds this route — it is already yours" }, { status: 409 });
   }
 
@@ -75,12 +84,33 @@ export async function POST(req: NextRequest) {
     .insert({ access_route_id: route.id, requester_tenant_id: auth.tenantId, state: "pending" })
     .select("id")
     .single();
-  if (iErr) return NextResponse.json({ error: iErr.message }, { status: 500 });
+  if (iErr) {
+    if (iErr.code === "23505") {
+      // a concurrent POST won the race (bounty #7: the code-level check was
+      // never atomic — the partial unique index is) — answer with the winner
+      const { data: winner } = await db
+        .from("access_intro_requests")
+        .select("id")
+        .eq("access_route_id", route.id)
+        .eq("requester_tenant_id", auth.tenantId)
+        .eq("state", "pending")
+        .maybeSingle();
+      if (winner) return NextResponse.json({ status: "ok", intro_id: winner.id, note: "already pending — one ask per route" });
+    }
+    return NextResponse.json({ error: iErr.message }, { status: 500 });
+  }
 
   const { error: sErr } = await db
     .from("access_intro_holders")
-    .insert({ intro_id: intro.id, holder_tenant_id: holder.tenant_id });
-  if (sErr) return NextResponse.json({ error: `holder link failed: ${sErr.message}` }, { status: 500 });
+    .insert({ intro_id: intro.id, holder_tenant_id: holderTenantId });
+  if (sErr) {
+    // bounty #7: an intro with no holder link is a permanent wedge — no desk
+    // can ever see or decide it, and the retry reads "already pending".
+    // Compensate: remove the orphan BEFORE the 500 (the vendor's retry then
+    // starts clean).
+    await db.from("access_intro_requests").delete().eq("id", intro.id);
+    return NextResponse.json({ error: `holder link failed: ${sErr.message}` }, { status: 500 });
+  }
 
   return NextResponse.json({
     status: "ok",

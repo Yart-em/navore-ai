@@ -117,13 +117,24 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
     for (const c of contacts ?? []) {
       const ids = (c.channel_ids ?? {}) as { email?: (string | { v: string })[]; wa?: (string | { v: string })[]; tg?: (string | { v: string })[] };
       for (const list of [ids.email ?? [], ids.wa ?? [], ids.tg ?? []]) {
-        for (const e of list) addresses.add(normalizeChannelId(typeof e === "string" ? e : e.v));
+        for (const e of list) {
+          const a = normalizeChannelId(typeof e === "string" ? e : e.v);
+          // Bounty #1: a garbage channel value must not become a filter. After
+          // the PostgREST-grammar strip below, anything under 3 chars or with
+          // no alnum is discarded — `sender.ilike.%%` matched the ENTIRE
+          // tenant mailbox and wrote a confident verdict over it (sticky,
+          // because the write guard then never re-judges).
+          const clean = a.replace(/[%_,()"]/g, "");
+          if (clean.length >= 3 && /[a-z0-9]/i.test(clean)) addresses.add(clean);
+        }
       }
     }
     if (!addresses.size) { stats.no_history++; continue; }
 
-    // their messages: desk INBOUND from those senders (their outbound)
-    const orFilter = [...addresses].map((a) => `sender.ilike.%${a.replace(/[%_,()"]/g, "")}%`).join(",");
+    // their messages: desk INBOUND from those senders (their outbound).
+    // `ilike` with NO wildcards is case-insensitive EQUALITY — a substring
+    // pattern also matched lookalikes (za@b.co inherited a@b.co's judgment).
+    const orFilter = [...addresses].map((a) => `sender.ilike.${a}`).join(",");
     const { data: msgs, error: mErr } = await db
       .from("messages")
       .select("received_at, raw_ref")

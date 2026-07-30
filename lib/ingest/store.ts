@@ -212,7 +212,10 @@ export async function ingestEvent(
    * count the marker.
    */
   let suppressed: string | null = null;
-  if (normalized.sender) {
+  if (normalized.sender && normalized.direction !== "outbound" && !isOwnOrigin) {
+    // bounty #13: the gate answers for INBOUND counterparties only — an
+    // outbound/own-origin message's sender is the desk itself, and a human
+    // domain-suppression must never marker-process the desk's own record
     const sid = normalized.sender.toLowerCase();
     const domain = sid.includes("@") ? sid.split("@")[1] : null;
     const { data: supRows, error: supErr } = await db

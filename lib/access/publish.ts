@@ -20,6 +20,27 @@ import { appendAuditLog } from "@/lib/audit";
 
 const RELATIONSHIP_EMBARGO_HOURS = 12;
 
+/**
+ * X32.3: the route's publisher among candidate holders. The contributor hash
+ * is one-way by design, but it is VERIFIABLE forward — hash each candidate
+ * and keep the exact match (bounty #5: freshest-row-wins let a tenant who
+ * never published the route decide its fate). ANON_SALT missing fails
+ * closed: no holder, no intro.
+ */
+export function publisherTenant(
+  candidates: { tenant_id: string }[],
+  contributorHash: string,
+): string | null {
+  for (const c of candidates) {
+    try {
+      if (contributorHashHex(c.tenant_id) === contributorHash) return c.tenant_id;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export interface AccessPublishStats {
   tenant_id: string;
   candidates: number;
@@ -42,11 +63,22 @@ export async function runAccessPublish(tenantId: string, dbOverride?: SupabaseCl
     .limit(1000);
   if (error) throw new Error(`access publish read: ${error.message}`);
 
-  // the strongest access per vessel wins: direct_owner > via_broker
+  /*
+   * The strongest access per vessel wins — with a recency bound (bounty #9,
+   * X32.5's spirit): only rows proven in the last 365 days compete on KIND,
+   * so a two-year-old direct_owner claim never outranks yesterday's active
+   * broker. A vessel with nothing fresh publishes nothing this run — a stale
+   * route row that already exists keeps its age on the read side, exactly as
+   * X32.5 intends ("published WITH its age"), and the intro holder check
+   * (freshest row) decides what that age is worth.
+   */
+  const FRESH_MS = 365 * 86_400_000;
+  const now = Date.now();
   const strongest = new Map<number, { access_kind: string; first_seen_at: string; last_seen_at: string }>();
   for (const r of rows ?? []) {
     if (r.imo == null) continue;
     if (r.access_kind === "registry_only") { stats.skipped_registry_only++; continue; }
+    if (now - Date.parse(r.last_seen_at as string) > FRESH_MS) continue;
     stats.candidates++;
     const imo = r.imo as number;
     const cur = strongest.get(imo);

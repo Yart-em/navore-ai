@@ -121,10 +121,18 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
   const contactByAddress = new Map<string, { id: string; company_id: string | null }>();
   for (const c of contacts ?? []) {
     const ids = (c.channel_ids ?? {}) as Record<string, (string | { v: string })[]>;
-    for (const list of Object.values(ids)) {
+    for (const [kind, list] of Object.entries(ids)) {
       for (const e of list ?? []) {
-        const v = (typeof e === "string" ? e : e.v).trim().toLowerCase();
-        if (v) contactByAddress.set(v, { id: c.id as string, company_id: (c.company_id as string | null) ?? null });
+        // Bounty #4: the key must survive format divergence. wa/tg entries are
+        // stored RAW (CSV import writes "+90 532 616 55 63") while vendor
+        // senders are digit strings — byte-comparison made the whole chat
+        // half of the graph silently dark. Phones key on DIGITS ONLY (≥7,
+        // or it's not a phone); anything else falls back to its lowercase
+        // form so a non-phone handle still matches byte-for-byte.
+        const raw = (typeof e === "string" ? e : e.v).trim();
+        const digits = raw.replace(/[^\d]/g, "");
+        const key = kind === "email" ? raw.toLowerCase() : digits.length >= 7 ? digits : raw.toLowerCase();
+        if (key) contactByAddress.set(key, { id: c.id as string, company_id: (c.company_id as string | null) ?? null });
       }
     }
   }
@@ -151,7 +159,13 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
     // X29.2 speaker: only what the counterparty SENT — own-origin and
     // unattributable messages build no relationship rows
     if (!msg || msg.is_own_origin || !msg.sender) { stats.unattributed++; continue; }
-    const contact = contactByAddress.get(msg.sender.trim().toLowerCase());
+    // Bounty #4: the lookup normalizes like the map — phones to digits (≥7),
+    // everything else to its lowercase form
+    const senderDigits = msg.sender.replace(/[^\d]/g, "");
+    const senderKey = msg.channel === "email"
+      ? msg.sender.trim().toLowerCase()
+      : senderDigits.length >= 7 ? senderDigits : msg.sender.trim().toLowerCase();
+    const contact = contactByAddress.get(senderKey);
     if (!contact) { stats.unattributed++; continue; }
     const role = contact.company_id ? (roleByCompany.get(contact.company_id) ?? null) : null;
     const relation = relationFor(ev.fact_type, role);
@@ -161,7 +175,10 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
 
     const seenAt = msg.received_at ?? ev.observed_at; // the MESSAGE date (X31.1), never ingest time
     // the generated vessel_key, computed identically here for the refresh path
-    const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.toLowerCase()}`;
+    // (bounty #14: an untrimmed LLM subject forked the key — 'name:mv alpha '
+    // ≠ 'name:mv alpha'. Non-ASCII lower() can still diverge from the DB's
+    // collation — bounded, and vessel names are overwhelmingly ASCII.)
+    const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.trim().toLowerCase()}`;
     const row = {
       tenant_id: tenantId,
       imo: ev.imo,

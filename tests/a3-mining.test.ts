@@ -13,7 +13,7 @@ import {
 import { runMining } from "../lib/mining/mine";
 import { runCounterpartyResolve } from "../lib/mining/resolve";
 import { runGraphUpdate, logicalSignature } from "../lib/mining/graph";
-import { runAccessPublish } from "../lib/access/publish";
+import { runAccessPublish, publisherTenant } from "../lib/access/publish";
 import { landMarketReport } from "../lib/mining/reports";
 import { textToHtml, ReconnectRequired, sendViaUnipile } from "../lib/outreach/send";
 import { findRekeyCandidate } from "../lib/unipile-connect";
@@ -90,7 +90,7 @@ test("X28 stage 2/3 helpers: subject kills are certain-only; folders rank never 
 
 /* ── the executed fake (per-table, filters applied on plain columns) ── */
 
-type Op = { op: string; table: string; payload?: unknown; filters: [string, string, unknown][]; columns: string[] | null };
+type Op = { op: string; table: string; payload?: unknown; filters: [string, string, unknown][]; columns: string[] | null; upsertOpts?: unknown };
 function fakeDb(
   tables: Record<string, Record<string, unknown>[]>,
   opts: { insertErrors?: Record<string, { message: string; code?: string }> } = {},
@@ -132,7 +132,7 @@ function fakeDb(
         : { data: filtered()[0] ? project(filtered()[0]) : null, error: null });
       b.insert = (payload: unknown) => { rec.op = "insert"; rec.payload = payload; return chain(); };
       b.update = (payload: unknown) => { rec.op = "update"; rec.payload = payload; return chain(); };
-      b.upsert = (payload: unknown) => { rec.op = "upsert"; rec.payload = payload; return chain(); };
+      b.upsert = (payload: unknown, upsertOpts?: unknown) => { rec.op = "upsert"; rec.payload = payload; rec.upsertOpts = upsertOpts ?? null; return chain(); };
       b.then = (ok: (v: unknown) => unknown, err?: (e: unknown) => unknown) => {
         if (rec.op === "insert" || rec.op === "upsert") {
           return Promise.resolve({ data: null, error: opts.insertErrors?.[table] ?? null }).then(ok, err);
@@ -418,4 +418,137 @@ test("logicalSignature: five brokers forwarding one circular is ONE logical sour
   assert.equal(a, b, "subject + day + value — the common root (X31.2)");
   assert.notEqual(logicalSignature({ subject: "MV ALPHA", value: 14.5 }, "2026-07-28T09:00:00Z"), a, "another day, another root");
   assert.equal(logicalSignature({}, "2026-07-27T09:00:00Z"), null, "no subject, no signature");
+});
+
+/* ── bounty round 1 — the fixes, each executed ───────────────────────────── */
+
+test("#1: a garbage channel value can no longer turn the resolver loose on the whole mailbox", async () => {
+  const tables = {
+    companies: [{ id: "co-1", tenant_id: "t-1", name: "Victim Co", role: null, can_supply_tonnage: null }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", channel_ids: { email: [{ v: "%@%,," }], wa: [{ v: " " }] } }],
+    messages: [
+      { id: "m-1", tenant_id: "t-1", received_at: "2026-07-20T09:00:00Z", raw_ref: "r2://b/raw/x.json", direction: "inbound", is_own_origin: false, sender: "someone@else.co" },
+    ],
+    relationship_notes: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runCounterpartyResolve("t-1", 25, db.client as never);
+  assert.equal(stats.resolved, 0, "nothing garbage → no verdict");
+  assert.equal(stats.no_history, 1);
+  assert.equal(db.ops.filter((o) => o.table === "companies" && o.op === "update").length, 0, "the victim company is untouched — the sticky poisoning is dead");
+
+  // …and the exact-match filter: ilike with NO wildcards is case-insensitive
+  // EQUALITY, so za@b.co can never inherit a@b.co's judgment
+  const tables2 = {
+    companies: [{ id: "co-1", tenant_id: "t-1", name: "Real Co", role: null, can_supply_tonnage: null }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", channel_ids: { email: [{ v: "a@b.co" }] } }],
+    messages: [],
+    relationship_notes: [],
+  };
+  const db2 = fakeDb(tables2);
+  await runCounterpartyResolve("t-1", 25, db2.client as never);
+  const orFilter = db2.ops.find((o) => o.table === "messages" && o.op === "select")!.filters.find(([m]) => m === "or");
+  assert.equal(orFilter![1], "sender.ilike.a@b.co", "no wildcards — equality, not a substring net");
+});
+
+test("#2: the report upsert names its conflict target — the second same-day report REPLACES, never 23505s into silence", async () => {
+  stubModels({ market_report_read: { indices: [{ name: "BHSI", level: 12100, basis: "$/day", note: "firmer" }] } });
+  const db = fakeDb({ market_index_snapshots: [], signals_feeds: [] });
+  await landMarketReport(db.client as never, { id: "m-1", tenant_id: "t-1", received_at: "2026-07-20T09:00:00Z" }, "BHSI 12100");
+  const feed = db.ops.find((o) => o.table === "signals_feeds" && o.op === "upsert")!;
+  assert.deepEqual(feed.upsertOpts, { onConflict: "feed,scope,as_of" }, "the unique secondary index is the target — merge-duplicates on the identity PK was the silent discard");
+});
+
+test("#3: a failed raw read at the newest row holds the cursor — the message is retried, never skipped forever", async () => {
+  process.env.R2_ACCOUNT_ID = "acct";
+  process.env.R2_ACCESS_KEY_ID = "key";
+  process.env.R2_SECRET_ACCESS_KEY = "secret";
+  globalThis.fetch = (async (url: unknown) => {
+    const u = String(url instanceof Request ? url.url : url);
+    if (u.endsWith("newer.json")) return new Response("boom", { status: 500 });
+    return new Response(JSON.stringify({ type: "whatsapp_message_new", account_id: "a2", message: { id: "w1", chat_id: "c-1", sender: "+40700111222", text: "5000 dwt open reni", timestamp: "2026-07-20T09:00:00Z" } }), { status: 200 });
+  }) as typeof fetch;
+  const tables = {
+    messages: [
+      { id: "m-1", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-1", sender: null, raw_ref: "r2://raw-messages/raw/x/older.json", received_at: "2026-07-20T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-2", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-1", sender: null, raw_ref: "r2://raw-messages/raw/x/newer.json", received_at: "2026-07-22T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+    ],
+    mining_cursor: [],
+    contacts: [],
+    contact_suppression: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runMining("t-1", db.client as never);
+  assert.equal(stats.errors.length, 1);
+  assert.equal(stats.cursor_advanced_to, "2026-07-20T09:00:00Z", "the watermark stops at the newest READ row — the failed one stays in the window");
+});
+
+test("#4: phone-format divergence can no longer darken the chat half of the graph", async () => {
+  const tables = {
+    mining_cursor: [],
+    evidence: [
+      { id: "ev-1", tenant_id: "t-1", fact_type: "open_tonnage", payload: { subject: "MV ALPHA" }, imo: 9876543, source_message_id: "m-1", observed_at: "2026-07-27T09:00:00Z", extracted_at: "2026-07-27T10:00:00Z" },
+    ],
+    messages: [{ id: "m-1", sender: "+905326165563", channel: "whatsapp", is_own_origin: false, received_at: "2026-07-27T09:00:00Z" }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", channel_ids: { wa: [{ v: "+90 532 616 55 63" }] } }],
+    companies: [{ id: "co-1", tenant_id: "t-1", role: "owners_broker" }],
+    vessel_contacts: [],
+    logical_sources: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runGraphUpdate("t-1", db.client as never);
+  assert.equal(stats.links_written, 1, "CSV-spaced number meets the vendor's digit string");
+  assert.equal(stats.unattributed, 0);
+});
+
+test("#5: the publisher is recovered exactly — freshest-row-wins is dead", () => {
+  process.env.ANON_SALT = "test-salt";
+  const { contributorHashHex } = require("../lib/pipeline/anonymize") as typeof import("../lib/pipeline/anonymize");
+  const hash = contributorHashHex("tenant-A");
+  assert.equal(publisherTenant([{ tenant_id: "tenant-B" }, { tenant_id: "tenant-A" }], hash), "tenant-A");
+  assert.equal(publisherTenant([{ tenant_id: "tenant-B" }], hash), null, "no match, no intro — never the wrong desk");
+});
+
+test("#9: a two-year-old direct claim does not outrank yesterday's broker; nothing fresh publishes nothing", async () => {
+  process.env.ANON_SALT = "test-salt";
+  const tables = {
+    vessel_contacts: [
+      { tenant_id: "t-1", imo: 9876543, access_kind: "direct_owner", first_seen_at: "2024-01-01T09:00:00Z", last_seen_at: "2024-01-01T09:00:00Z", n_observations: 1 },
+      { tenant_id: "t-1", imo: 9876543, access_kind: "via_broker", first_seen_at: "2026-07-20T09:00:00Z", last_seen_at: new Date(Date.now() - 86_400_000).toISOString(), n_observations: 3 },
+    ],
+    access_routes: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runAccessPublish("t-1", db.client as never);
+  const row = db.ops.find((o) => o.table === "access_routes" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(row.access_kind, "via_broker", "X32.5: reachability decays — kind competes only inside the fresh window");
+  assert.equal(stats.candidates, 1, "the stale direct never entered the competition");
+
+  const ancient = fakeDb({
+    vessel_contacts: [
+      { tenant_id: "t-1", imo: 9876543, access_kind: "direct_owner", first_seen_at: "2019-01-01T09:00:00Z", last_seen_at: "2019-06-01T09:00:00Z", n_observations: 1 },
+    ],
+    access_routes: [],
+  });
+  const s2 = await runAccessPublish("t-1", ancient.client as never);
+  assert.equal(s2.candidates, 0);
+  assert.equal(ancient.ops.filter((o) => o.table === "access_routes" && o.op === "insert").length, 0, "a 2019 thread is not a route in 2026 (X32.5)");
+});
+
+test("#10/#11: everyday words no longer feed the gate; the Black Sea phrases fire", () => {
+  assert.equal(freightScore("are you open tomorrow?"), 0, "'open' was keeping social chats alive with no model call");
+  assert.equal(freightScore("change the subject"), 0);
+  assert.equal(freightScore("rate the hotel"), 0);
+  assert.ok(freightScore("ice class 1A") > 0, "the multi-word phrases were dead entries");
+  assert.ok(freightScore("black sea handy") > 0);
+  assert.ok(freightScore("5000 dwt open port") > freightScore("5000 dwt"), "open port is a phrase now");
+});
+
+test("#12: the folder prior actually ranks (X28.2 was a claim, not a mechanism)", () => {
+  const msgs = [
+    { at: "2026-07-20T09:00:00Z", text: "ok", scoreBoost: 2 },   // chartering folder, thin text
+    { at: "2026-07-20T10:00:00Z", text: "dwt", scoreBoost: -1 }, // spam folder, one token
+  ];
+  const sample = spreadSample(msgs, 1);
+  assert.equal(sample[0].text, "ok", "the boost rides the ranking — folders RANK (never kill)");
 });

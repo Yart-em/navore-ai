@@ -147,6 +147,8 @@ export async function POST(req: NextRequest) {
         .select("id, tenant_id, channel, provider_account_id, status, identity")
         .eq("provider", "unipile")
         .eq("channel", channel)
+        .eq("tenant_id", tenantId) // bounty #8: the window was GLOBAL — past 200 shared accounts the candidate's presence was Postgres-order luck
+        .order("created_at", { ascending: true }) // deterministic first-overlap-wins
         .limit(200);
       if (taErr) throw new Error(taErr.message);
       const rekey = findRekeyCandidate(

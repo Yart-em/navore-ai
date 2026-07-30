@@ -58,11 +58,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ status: "ok", state: "closed_unavailable", note: "the requester sees a closed route — never who declined" });
   }
 
-  // accept: the MINIMAL reveal — who to call, on one channel, from the
-  // holder's own graph row for this vessel
+  // accept: the MINIMAL reveal — who to call, on ONE channel, from the
+  // holder's graph row FOR THIS ROUTE'S KIND (bounty #6: an unfiltered
+  // newest-row pick could hand out a registry_only contact — someone who
+  // merely named the vessel in a cargo order, which X32.4 says is never
+  // access — while the desk consented to the route's actual shape)
   const { data: route } = await db
     .from("access_routes")
-    .select("imo")
+    .select("imo, access_kind")
     .eq("id", intro.access_route_id)
     .maybeSingle();
   const { data: link } = route
@@ -71,6 +74,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         .select("contact_id")
         .eq("tenant_id", auth.tenantId)
         .eq("imo", route.imo)
+        .eq("access_kind", route.access_kind)
         .not("contact_id", "is", null)
         .order("last_seen_at", { ascending: false })
         .limit(1)
@@ -89,8 +93,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const wa = (ids.wa ?? [])[0];
       revealed = {
         contact_name: contact.name ?? null,
-        ...(email ? { email: typeof email === "string" ? email : email.v } : {}),
-        ...(wa ? { whatsapp: typeof wa === "string" ? wa : wa.v } : {}),
+        // ONE channel — email first (the documented preference), wa otherwise
+        ...(email
+          ? { email: typeof email === "string" ? email : email.v }
+          : wa
+            ? { whatsapp: typeof wa === "string" ? wa : wa.v }
+            : {}),
       };
     }
   }

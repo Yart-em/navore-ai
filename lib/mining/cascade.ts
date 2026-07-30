@@ -13,25 +13,35 @@
  */
 
 /** Freight vocabulary for RANKING (X27.2) — never for killing. A message is
- *  ranked by how much of this it carries; classification is the model's job. */
+ *  ranked by how much of this it carries; classification is the model's job.
+ *  Bounty #10: everyday-English tokens ("open", "subject", "offers", "ideas",
+ *  "rate", "med", "bs") made the blacklist-candidate gate unreachable (one
+ *  stray hit kept a social chat forever with no model call) — pruned. */
 export const FREIGHT_VOCAB: readonly string[] = [
   "dwt", "dwcc", "laycan", "ballast", "fixture", "recap", "charter", "voyage",
   "tonnage", "cargo", "freight", "demurrage", "despatch", "laytime", "sof",
-  "nor", "aps", "aip", "ppt", "open", "stem", "grain", "wheat", "corn", "barley",
+  "nor", "aps", "aip", "ppt", "stem", "grain", "wheat", "corn", "barley",
   "bps", "blk", "bulk", "coaster", "supramax", "handymax", "panamax", "imo",
-  "blt", "grt", "nrt", "loa", "holds", "hatches", "gear", "crane", "ice class",
-  "load", "disch", "discharge", "loading", "rate", "hire", "tc", "address comm",
-  "comm", "clean fix", "subs", "subject", "offers", "ideas", "indication",
+  "blt", "grt", "nrt", "loa", "holds", "hatches", "gear", "crane",
+  "load", "disch", "discharge", "loading", "hire", "tc",
+  "comm", "subs", "indication",
   "reni", "izmail", "constanta", "odesa", "chornomorsk", "danube", "sulina",
-  "med", "bs", "black sea", "marmara", "djibouti", "red sea",
+  "marmara", "djibouti",
+];
+
+/** Multi-word freight phrases — checked against the raw text (bounty #11:
+ *  WORD_RE is single-word, so the highest-value Black Sea phrases never
+ *  fired). */
+export const FREIGHT_PHRASES: readonly string[] = [
+  "ice class", "address comm", "black sea", "red sea", "clean fix", "open port",
 ];
 
 const WORD_RE = /[a-z]+/g;
 
 /** Vocabulary hits per message — the RANKING signal (never a kill switch). */
 export function freightScore(text: string): number {
-  const words = text.toLowerCase().match(WORD_RE) ?? [];
-  if (!words.length) return 0;
+  const lower = text.toLowerCase();
+  const words = lower.match(WORD_RE) ?? [];
   let hits = 0;
   const seen = new Set<string>();
   for (const w of words) {
@@ -41,6 +51,9 @@ export function freightScore(text: string): number {
     } else if ((FREIGHT_VOCAB as readonly string[]).includes(w)) {
       hits += 1;
     }
+  }
+  for (const p of FREIGHT_PHRASES) {
+    if (lower.includes(p)) hits += 2;
   }
   return hits;
 }
@@ -108,12 +121,16 @@ export function isBlacklistCandidate(windows: ChatWindow[]): boolean {
  * richest sender (486 emails, 480 never opened — all sat below the fold).
  * The sample is: top-ranked by score, but no more than `perWindow` from any
  * one window — so one hot week cannot crowd out the year.
+ * `scoreBoost` (e.g. the folder prior, X28.2) rides the ranking — bounty
+ * #12: it was accepted and never read, so "folders rank" was a claim, not a
+ * mechanism.
  */
-export function spreadSample<T extends { at: string; text: string }>(messages: T[], n: number, perWindow = 2): T[] {
+export function spreadSample<T extends { at: string; text: string; scoreBoost?: number }>(messages: T[], n: number, perWindow = 2): T[] {
+  const scoreOf = (m: T) => freightScore(m.text) + (m.scoreBoost ?? 0);
   const windows = twoDayWindows(messages);
   const picked: T[] = [];
   const ranked = windows
-    .map((w) => ({ w, msgs: (w.messages as T[]).slice().sort((a, b) => freightScore(b.text) - freightScore(a.text)) }))
+    .map((w) => ({ w, msgs: (w.messages as T[]).slice().sort((a, b) => scoreOf(b) - scoreOf(a)) }))
     .sort((a, b) => b.w.score - a.w.score);
   for (const { msgs } of ranked) {
     for (const m of msgs.slice(0, perWindow)) {
@@ -125,7 +142,7 @@ export function spreadSample<T extends { at: string; text: string }>(messages: T
   if (picked.length < n) {
     const rest = messages
       .filter((m) => !picked.includes(m))
-      .sort((a, b) => freightScore(b.text) - freightScore(a.text));
+      .sort((a, b) => scoreOf(b) - scoreOf(a));
     for (const m of rest) {
       if (picked.length < n) picked.push(m);
     }
