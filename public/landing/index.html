@@ -9,6 +9,11 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Playfair+Display:ital,wght@0,400;0,500;1,400&display=swap">
 <noscript><style>.rise{opacity:1 !important}#loader{display:none !important}</style></noscript>
 <script>
+/* OAuth returns land here — tokens/errors in the hash (implicit flow) or
+   ?error= / ?code= in the query (GoTrue errors, PKCE). Forward into the app. */
+if (/(access_token|refresh_token|error|error_code|code)=/.test(location.search + location.hash)) {
+  location.replace('/app' + location.search + location.hash);
+}
 /* last-resort watchdog — lives OUTSIDE the ES module so a module/CDN/script
    failure can never strand the loader. The module's own logic normally beats
    this; if body.loaded is already set this is a no-op. Starts the 2D sea
@@ -196,7 +201,7 @@ h1 em{
 
 <div class="vignette" aria-hidden="true"></div>
 
-<a class="login rise d1" href="/">Log in</a>
+<a class="login rise d1" href="/app">Log in</a>
 
 <main class="stage">
   <div class="brand rise d1">Navore<i>.</i></div>

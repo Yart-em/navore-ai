@@ -93,7 +93,7 @@ export default function AccountPage() {
       )}
 
       <p className="note" style={{ marginTop: 18 }}>
-        <a href="/">← Back to the desk</a>
+        <a href="/app">← Back to the desk</a>
       </p>
     </Frame>
   );

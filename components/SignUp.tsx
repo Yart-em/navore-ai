@@ -132,7 +132,7 @@ export function SignUp({
       // The token in hand predates the users row, so it has no tenant_id claim
       // and every view would render empty. Refresh mints one that has it.
       await db.auth.refreshSession();
-      window.location.assign("/");
+      window.location.assign("/app");
     } catch (e) {
       setBusy(false);
       /*

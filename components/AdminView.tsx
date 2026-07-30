@@ -238,7 +238,7 @@ export function DeskVisibilityList({
        would have been decoration implying otherwise. */
     <div>
       <div className="pad">
-        <a href="/" className="btn quiet" style={{ marginLeft: -10, marginBottom: 8, display: "inline-flex", gap: 6 }}>
+        <a href="/app" className="btn quiet" style={{ marginLeft: -10, marginBottom: 8, display: "inline-flex", gap: 6 }}>
           <Icon name="chev" className="ic back-chev" />
           <span>Back to threads</span>
         </a>

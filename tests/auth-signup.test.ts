@@ -412,7 +412,7 @@ test("the provisioning retry cannot loop forever", () => {
    * a service-role round trip and a refresh-token rotation, which GoTrue
    * rate-limits and eventually invalidates the session over.
    */
-  const page = read("../app/page.tsx");
+  const page = read("../app/app/page.tsx");
   const effect = page.slice(page.indexOf("Finish sign-up for a session"), page.indexOf("A P&C claim is one-way"));
   assert.match(effect, /hasTenantClaim\(refreshed/, "the claim must be re-checked after the refresh");
   assert.match(effect, /setClaimMissing\(true\)/, "…and its absence must be a terminal state, not another attempt");
@@ -421,7 +421,7 @@ test("the provisioning retry cannot loop forever", () => {
 test("a stuck user can always get out", () => {
   // The Shell carries every other link and only renders once provisioning and
   // onboarding resolve, so without this the failure screen was a trap.
-  const page = read("../app/page.tsx");
+  const page = read("../app/app/page.tsx");
   const screen = page.slice(page.indexOf("Your desk is not ready"));
   assert.match(screen, /signOut\(\)/, "the provisioning-failed screen needs a way out");
 });
@@ -429,13 +429,13 @@ test("a stuck user can always get out", () => {
 test("the desk name survives the confirm-email round trip", () => {
   /*
    * With confirmations ON, provisioning happens on the NEXT sign-in and the
-   * typed name lived only in component state — app/page.tsx passed a hard-coded
+   * typed name lived only in component state — app/app/page.tsx passed a hard-coded
    * null, so a user who filled the field silently got their email domain.
    */
   const signUp = read("../components/SignUp.tsx");
   assert.match(signUp, /rememberPendingDeskName/);
   assert.match(signUp, /localStorage/, "sessionStorage does not survive the new tab the link opens");
-  assert.match(read("../app/page.tsx"), /provisionDesk\(token, pendingDeskName\(\)\)/);
+  assert.match(read("../app/app/page.tsx"), /provisionDesk\(token, pendingDeskName\(\)\)/);
 });
 
 test("the current-password field is never unmasked by the new-password toggle", () => {

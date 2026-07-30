@@ -74,7 +74,7 @@ test("skipping is recorded, so it is not asked again forever", () => {
   assert.match(migration(), /onboarded_at timestamptz/);
   const route = read("app/api/onboarding/route.ts");
   assert.match(route, /onboarded_at: new Date\(\)\.toISOString\(\)/);
-  const page = read("app/page.tsx");
+  const page = read("app/app/page.tsx");
   assert.match(page, /onboarded_at == null/, "the app must gate on onboarded_at, not on seats.length");
 });
 
@@ -157,7 +157,7 @@ test("seats are READ, not just written — the framing promise is kept", () => {
   const nv = read("components/NegotiationView.tsx");
   assert.match(nv, /ACTING_SEATS/, "the seat chips must use the shared vocabulary");
   assert.ok(!/const SEATS = \[/.test(nv), "NegotiationView must not redeclare the seat vocabulary");
-  const page = read("app/page.tsx");
+  const page = read("app/app/page.tsx");
   assert.match(page, /seats=\{seats\}/, "page.tsx must pass the saved seats into the negotiation view");
 
   // And no literal side may be baked in ANYWHERE in the seat wiring — not the
@@ -249,7 +249,7 @@ test("the connect checklist reads the same predicate RLS enforces", () => {
 
 test("a user the roster cannot record is not asked forever", () => {
   /*
-   * M7. The lockout was fixed, but `app/page.tsx` gates on
+   * M7. The lockout was fixed, but `app/app/page.tsx` gates on
    * `onboarded_at == null`, and for a `known: false` user the POST 404s without
    * writing — so `onboarded_at` can NEVER be set and the question returns on
    * every reload. The component's own docstring says an answered-and-declined
@@ -285,7 +285,7 @@ test("a user the roster cannot record is not asked forever", () => {
 
 test("the onboarding load does not reset the broker's in-progress selection", () => {
   /*
-   * `load` was `useCallback(…, [onDone])`, and `app/page.tsx` passes
+   * `load` was `useCallback(…, [onDone])`, and `app/app/page.tsx` passes
    * `onDone={() => setNeedsOnboarding(false)}` — a fresh arrow on EVERY Page
    * render. So `load` was a new function on every Page render, the effect
    * re-ran, and `setPicked(r.seats ?? [])` wiped whatever had been ticked:

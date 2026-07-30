@@ -201,7 +201,7 @@ export function SetNewPassword() {
         <p className="sub" style={{ marginBottom: 22 }}>
           Reset links are single-use and time-limited. Request a new one and use it straight away.
         </p>
-        <a className="btn primary" href="/" style={{ display: "inline-block" }}>Back to sign in</a>
+        <a className="btn primary" href="/app" style={{ display: "inline-block" }}>Back to sign in</a>
       </>
     );
   }
@@ -213,7 +213,7 @@ export function SetNewPassword() {
         <p className="sub" style={{ marginBottom: 22 }}>
           {err ?? "Your other devices have been signed out."}
         </p>
-        <a className="btn primary" href="/" style={{ display: "inline-block" }}>Go to your desk</a>
+        <a className="btn primary" href="/app" style={{ display: "inline-block" }}>Go to your desk</a>
       </>
     );
   }

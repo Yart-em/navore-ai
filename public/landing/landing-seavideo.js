@@ -22,6 +22,13 @@
     if (active) return;
     var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    // reduced motion: no video at all — a paused <video> paints a big play
+    // glyph on iOS. The 2D sea renders one static frame instead.
+    if (reduceMotion) {
+      if (window.Sea2D) window.Sea2D.start();
+      return;
+    }
+
     var video = document.createElement('video');
     video.className = 'seavideo';
     video.setAttribute('aria-hidden', 'true');
@@ -32,9 +39,13 @@
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
     video.disablePictureInPicture = true;
-    video.preload = reduceMotion ? 'none' : 'auto'; // poster-only users don't download the loop
+    video.preload = 'auto';
     video.poster = '/landing/media/ocean_poster.jpg';
-    if (!reduceMotion) video.autoplay = true;
+    video.autoplay = true;
+    // hidden until genuinely playing — otherwise iOS/macOS Safari paint a
+    // play button over the stalled element
+    video.style.opacity = '0';
+    video.style.transition = 'opacity .8s ease';
 
     var s720 = document.createElement('source');
     s720.src = '/landing/media/ocean_loop_720.mp4';
@@ -53,26 +64,34 @@
     video.addEventListener('error', degrade);
     s1080.addEventListener('error', degrade); // last source failing = total failure
 
+    var revealed = false;
+    video.addEventListener('playing', function () {
+      revealed = true;
+      video.style.opacity = '1';
+    });
+    // if autoplay didn't start playback (Low Power Mode etc.), never show the
+    // stalled element — degrade to the animated 2D sea instead
+    var stallTimer = setTimeout(function () {
+      if (!revealed) degrade();
+    }, 6000);
+
     document.body.prepend(video);
 
-    if (!reduceMotion) {
-      var p = video.play();
-      if (p && p.catch) {
-        p.catch(function () {
-          // autoplay blocked — retry on the first user gesture
-          var resume = function () {
-            video.play().catch(function () {});
-            document.removeEventListener('touchend', resume);
-            document.removeEventListener('click', resume);
-          };
-          document.addEventListener('touchend', resume, { once: true });
-          document.addEventListener('click', resume, { once: true });
-        });
-      }
+    var p = video.play();
+    if (p && p.catch) {
+      p.catch(function () {
+        // autoplay blocked — retry on the first user gesture
+        var resume = function () {
+          video.play().catch(function () {});
+          document.removeEventListener('touchend', resume);
+          document.removeEventListener('click', resume);
+        };
+        document.addEventListener('touchend', resume, { once: true });
+        document.addEventListener('click', resume, { once: true });
+      });
     }
 
     function onVisibility() {
-      if (reduceMotion) return;
       if (document.hidden) video.pause();
       else video.play().catch(function () {});
     }
@@ -80,6 +99,7 @@
 
     active = {
       stop: function () {
+        clearTimeout(stallTimer);
         document.removeEventListener('visibilitychange', onVisibility);
         video.pause();
         video.removeAttribute('src');
