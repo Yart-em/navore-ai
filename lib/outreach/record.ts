@@ -104,3 +104,22 @@ export function draftGeneratedBy(draft: unknown): Record<string, unknown> | null
   const g = (draft as { generated_by?: unknown } | null)?.generated_by;
   return g && typeof g === "object" && !Array.isArray(g) ? (g as Record<string, unknown>) : null;
 }
+
+/**
+ * The approval-edit decision (bounty M2). Checking only `.text` dropped a
+ * subject-only edit on the floor, and a text-only edit then REPLACED the
+ * whole draft — the human's body went out under the generic template
+ * subject, which is precisely the "template substitution after the fact" the
+ * stored-draft rule forbids. An edit is per-field, and the final draft MERGES
+ * over the proposed one, so an untouched field keeps its crafted value.
+ */
+export function decideApprovalEdit(
+  draft: { subject?: string; text?: string } | undefined,
+  edited: { subject?: string; text?: string } | undefined,
+): { wasEdited: boolean; finalDraft: { subject?: string; text?: string } | undefined } {
+  if (!edited) return { wasEdited: false, finalDraft: undefined };
+  const subjectChanged = edited.subject !== undefined && edited.subject !== draft?.subject;
+  const textChanged = edited.text !== undefined && edited.text !== draft?.text;
+  const wasEdited = subjectChanged || textChanged;
+  return { wasEdited, finalDraft: wasEdited ? { ...draft, ...edited } : undefined };
+}

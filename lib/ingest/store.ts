@@ -17,6 +17,18 @@ import type { NormalizedEvent } from "@/lib/unipile";
 
 const CLAIM_STALE_MS = 3600_000;
 
+/**
+ * A provider id that is safe to interpolate into a PostgREST `.or()` filter
+ * string (bounty L5): the filter-grammar characters `,()` and quotes are
+ * rejected outright rather than escaped — an id needing them is an id we
+ * cannot join on, and skipping the reconcile (normal insert path) beats a
+ * broken filter or a false match. Returns null when unusable.
+ */
+export function reconcileFilterValue(raw: string): string | null {
+  if (!raw || raw.length > 200) return null;
+  return /[,()"\\]/.test(raw) ? null : raw;
+}
+
 export interface IngestOutcome {
   status: "ingested" | "duplicate" | "stored_unassigned" | "unknown_account";
   message_id?: string;
@@ -200,34 +212,45 @@ export async function ingestEvent(
    * and which is not an A-Navore message.
    */
   if (normalized.direction === "outbound") {
-    const { data: twin, error: twinErr } = await db
-      .from("messages")
-      .select("id, thread_ref")
-      .eq("tenant_id", attributable.tenant_id)
-      .eq("direction", "outbound")
-      .not("outreach_id", "is", null)
-      .or(`provider_ids->>message_id.eq.${normalized.providerEventId},provider_ids->>provider_id.eq.${normalized.providerEventId},provider_ids->>tracking_id.eq.${normalized.providerEventId}`)
-      .limit(1)
-      .maybeSingle();
-    if (twinErr) throw new Error(`outbound reconcile read: ${twinErr.message}`);
-    if (twin) {
-      if (!twin.thread_ref && normalized.threadRef) {
-        const { error: upErr } = await db
-          .from("messages")
-          .update({ thread_ref: normalized.threadRef })
-          .eq("id", twin.id);
-        if (upErr) throw new Error(`outbound reconcile update: ${upErr.message}`);
-      }
-      if (dedupId != null) {
-        const { error: linkErr } = await db
-          .from("ingested_events")
-          .update({ tenant_id: attributable.tenant_id, message_id: twin.id })
-          .eq("id", dedupId);
-        if (linkErr) {
-          warning = "dedup row not linked; a redelivery of this event may duplicate";
+    /*
+     * The echo id rides a PostgREST .or() string verbatim — a value carrying
+     * `,()` breaks the filter parse and 500s the ingest (bounty L5), and a
+     * silently rewritten id could FALSE-MATCH a different row. So: usable
+     * characters pass through; anything else skips the reconcile entirely and
+     * the event takes the normal insert path (a recorded second row beats a
+     * wrong join or a dropped message).
+     */
+    const echoId = reconcileFilterValue(normalized.providerEventId);
+    if (echoId) {
+      const { data: twin, error: twinErr } = await db
+        .from("messages")
+        .select("id, thread_ref")
+        .eq("tenant_id", attributable.tenant_id)
+        .eq("direction", "outbound")
+        .not("outreach_id", "is", null)
+        .or(`provider_ids->>message_id.eq.${echoId},provider_ids->>provider_id.eq.${echoId},provider_ids->>tracking_id.eq.${echoId}`)
+        .limit(1)
+        .maybeSingle();
+      if (twinErr) throw new Error(`outbound reconcile read: ${twinErr.message}`);
+      if (twin) {
+        if (!twin.thread_ref && normalized.threadRef) {
+          const { error: upErr } = await db
+            .from("messages")
+            .update({ thread_ref: normalized.threadRef })
+            .eq("id", twin.id);
+          if (upErr) throw new Error(`outbound reconcile update: ${upErr.message}`);
         }
+        if (dedupId != null) {
+          const { error: linkErr } = await db
+            .from("ingested_events")
+            .update({ tenant_id: attributable.tenant_id, message_id: twin.id })
+            .eq("id", dedupId);
+          if (linkErr) {
+            warning = "dedup row not linked; a redelivery of this event may duplicate";
+          }
+        }
+        return { status: "ingested", message_id: twin.id as string, raw_ref: rawRef, own_origin: true, reconciled: true, ...(warning ? { warning } : {}) };
       }
-      return { status: "ingested", message_id: twin.id as string, raw_ref: rawRef, own_origin: true, reconciled: true, ...(warning ? { warning } : {}) };
     }
   }
 

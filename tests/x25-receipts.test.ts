@@ -10,11 +10,12 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
-import { buildSendRequest, sendViaUnipile, SendNotConfigured } from "../lib/outreach/send";
-import { recordOutboundMessage } from "../lib/outreach/record";
+import { buildSendRequest, sendViaUnipile, SendNotConfigured, runOutreachSend, expireStaleProposals, recoverStaleClaims } from "../lib/outreach/send";
+import { recordOutboundMessage, decideApprovalEdit } from "../lib/outreach/record";
 import { parseReceipt, applyTracking } from "../lib/unipile-events";
 import { markUndeliverable, selectSendChannel } from "../lib/contacts/channels";
 import { handleTracking } from "../lib/unipile-tracking";
+import { reconcileFilterValue } from "../lib/ingest/store";
 import { fakeSupabase } from "./fake-supabase";
 
 const REAL_FETCH = globalThis.fetch;
@@ -177,10 +178,16 @@ type Op = { op: string; table: string; payload?: unknown; filters: [string, stri
 
 /** A per-table supabase fake in the unipile-events.test.ts tradition: records
  *  ops (with filter VALUES and the projection), projects only selected
- *  columns, injects insert errors. */
+ *  columns, injects insert errors. `updateData` lets an update().select()
+ *  resolve DIFFERENT rows than the table's — the race branches (a claim or a
+ *  conditional flip matching 0 rows) only exist there. */
 function fakeDb(
   tables: Record<string, Record<string, unknown>[]>,
-  opts: { insertErrors?: Record<string, { message: string; code?: string }> } = {},
+  opts: {
+    insertErrors?: Record<string, { message: string; code?: string }>;
+    updateData?: Record<string, Record<string, unknown>[]>;
+    updateErrors?: Record<string, { message: string }>;
+  } = {},
 ) {
   const ops: Op[] = [];
   const client = {
@@ -203,15 +210,27 @@ function fakeDb(
         for (const c of rec.columns) if (c in r) out[c] = r[c];
         return out;
       };
-      b.maybeSingle = () => Promise.resolve({ data: rows[0] ? project(rows[0]) : null, error: null });
-      b.single = () => Promise.resolve({ data: rows[0] ? project(rows[0]) : null, error: null });
+      b.maybeSingle = () => Promise.resolve(rec.op === "insert"
+        ? { data: rec.payload ? project(rec.payload as Record<string, unknown>) : null, error: opts.insertErrors?.[table] ?? null }
+        : { data: rows[0] ? project(rows[0]) : null, error: null });
+      b.single = () => Promise.resolve(rec.op === "insert"
+        ? { data: rec.payload ? project(rec.payload as Record<string, unknown>) : null, error: opts.insertErrors?.[table] ?? null }
+        : { data: rows[0] ? project(rows[0]) : null, error: null });
       b.insert = (payload: unknown) => {
         rec.op = "insert"; rec.payload = payload;
-        return Promise.resolve({ data: null, error: opts.insertErrors?.[table] ?? null });
+        return chain(); // PostgREST chains .select() after an insert
       };
       b.update = (payload: unknown) => { rec.op = "update"; rec.payload = payload; return chain(); };
-      b.then = (ok: (v: unknown) => unknown, err?: (e: unknown) => unknown) =>
-        Promise.resolve({ data: rows.map(project), error: null }).then(ok, err);
+      b.then = (ok: (v: unknown) => unknown, err?: (e: unknown) => unknown) => {
+        if (rec.op === "insert") {
+          return Promise.resolve({ data: null, error: opts.insertErrors?.[table] ?? null }).then(ok, err);
+        }
+        if (rec.op === "update" && opts.updateErrors?.[table]) {
+          return Promise.resolve({ data: null, error: opts.updateErrors[table] }).then(ok, err);
+        }
+        const data = rec.op === "update" ? (opts.updateData?.[table] ?? rows) : rows;
+        return Promise.resolve({ data: data.map(project), error: null }).then(ok, err);
+      };
       return b;
     },
   };
@@ -270,8 +289,13 @@ test("a mail_opened lands ONE ledger row with the receipt fields, and the rollup
   assert.deepEqual(meta.draft, { subject: "s", text: "b" }, "the rollup merges — the approved draft survives");
 });
 
-test("a replayed event (same event_id, delivered twice) is ONE receipt and the rollup does not move twice", async () => {
+test("a replayed event (same event_id, delivered twice) is ONE receipt — and the rollup is REAPPLIED, healing the gap", async () => {
   // Acceptance #2: the second delivery hits the unique provider_event_id.
+  // Bounty L1: the first version returned BEFORE the rollup on a replay — a
+  // delivery that died between insert and rollup left the fast path wrong
+  // FOREVER (the ledger right, meta.tracking missing the event). Now the
+  // replay reapplies the rollup; applyTracking's seen-array makes a true
+  // repeat a content no-op, so it heals and never double-counts.
   const body = { event: "mail_opened", event_id: "s-abc", tracking_id: "trk-1", date: "2026-07-30T09:12:00Z" };
   const r = await runTracking(
     { outreach_log: [OUTREACH], messages: [{ id: "msg-1" }] },
@@ -280,7 +304,23 @@ test("a replayed event (same event_id, delivered twice) is ONE receipt and the r
   );
   assert.equal(r.status, 200, "a replay is answered 200 — a 500 is a retry storm");
   assert.deepEqual(r.json, { ok: true, recorded: true, dedup: true, kind: "opened" });
-  assert.equal(r.ops.filter((o) => o.table === "outreach_log" && o.op === "update").length, 0, "the rollup must not move on a replay");
+  const rollups = r.ops.filter((o) => o.table === "outreach_log" && o.op === "update");
+  assert.equal(rollups.length, 1, "the rollup is reapplied on a replay — the L1 heal");
+
+  // …and a TRUE repeat (the rollup already has this kind@timestamp) is a
+  // content no-op: the count does not move.
+  const metaWithSeen = {
+    ...OUTREACH,
+    meta: { ...OUTREACH.meta, tracking: { opens: 1, seen: ["opened@2026-07-30T09:12:00.000Z"], first_opened_at: "2026-07-30T09:12:00.000Z" } },
+  };
+  const r2 = await runTracking(
+    { outreach_log: [metaWithSeen], messages: [{ id: "msg-1" }] },
+    body,
+    { insertErrors: { message_receipts: { message: "duplicate key", code: "23505" } } },
+  );
+  const rollup2 = r2.ops.find((o) => o.table === "outreach_log" && o.op === "update");
+  const written = (rollup2!.payload as { meta: { tracking: { opens: number } } }).meta;
+  assert.equal(written.tracking.opens, 1, "a true replay never double-counts — the seen-array holds");
 });
 
 test("a receipt for an id we never sent is 200 recorded:false — not a 500, not a retry storm (acceptance #3)", async () => {
@@ -424,4 +464,152 @@ test("parseReceipt: a garbage timestamp still yields a REPEAT-STABLE dedup key (
   assert.ok(!Number.isNaN(Date.parse(a.at)), "occurred_at itself stays a valid time (named fallback)");
   const missing = parseReceipt({ event: "message_delivered", message_id: "m1", account_type: "WHATSAPP" });
   assert.equal(missing?.providerEventId, "msg:m1:message_delivered:no-ts", "no timestamp degrades to one row per message+event — the honest granularity");
+});
+
+/* ── bounty round 1 — the fixes, each executed ───────────────────────────── */
+
+test("L2: the parser gates hold — message_failed is messaging, open_rate_report is nothing, numeric timestamps key stable", () => {
+  // L2a: message_-prefixed events leaked into the MAIL gate (silently
+  // undeliverable there) — now they parse as messaging.
+  const failed = parseReceipt({ event: "message_failed", message_id: "wa-1", timestamp: "2026-07-30T10:00:00Z", account_type: "WHATSAPP" });
+  assert.equal(failed?.kind, "failed");
+  assert.equal(failed?.source, "messaging");
+
+  // L2c: the loose "open" gate — these are not receipts.
+  assert.equal(parseReceipt({ event: "open_rate_report", tracking_id: "t", event_id: "e" }), null);
+  assert.equal(parseReceipt({ event: "conversation_reopened", message_id: "m", timestamp: "t", account_type: "WHATSAPP" }), null);
+  assert.equal(parseReceipt({ event: "mail_sent", tracking_id: "t", event_id: "e" }), null, "a send confirmation is not a receipt kind");
+  // …while the documented + pre-X25 spellings still land.
+  assert.equal(parseReceipt({ event: "mail_opened", tracking_id: "t", event_id: "e" })?.kind, "opened");
+  assert.equal(parseReceipt({ event: "link_clicked", tracking_id: "t", event_id: "e" })?.kind, "clicked");
+
+  // L2b: a numeric timestamp keys stable (the collapse was two reads → one key)
+  const n1 = parseReceipt({ event: "message_read", message_id: "m1", timestamp: 1753903200, account_type: "WHATSAPP" });
+  const n2 = parseReceipt({ event: "message_read", message_id: "m1", timestamp: 1753903200, account_type: "WHATSAPP" });
+  assert.equal(n1?.providerEventId, "msg:m1:message_read:1753903200");
+  assert.equal(n1?.providerEventId, n2?.providerEventId);
+});
+
+test("M2: the approval edit is per-field and MERGES — a subject-only edit lands, a text-only edit keeps the crafted subject", () => {
+  const draft = { subject: "MV ALPHA — firm interest, 12k dwt", text: "as proposed" };
+  const subjectOnly = decideApprovalEdit(draft, { subject: "REVISED SUBJECT" });
+  assert.equal(subjectOnly.wasEdited, true, "a subject-only edit was silently dropped");
+  assert.deepEqual(subjectOnly.finalDraft, { subject: "REVISED SUBJECT", text: "as proposed" });
+
+  const textOnly = decideApprovalEdit(draft, { text: "rewritten body" });
+  assert.equal(textOnly.wasEdited, true);
+  assert.equal(textOnly.finalDraft?.subject, "MV ALPHA — firm interest, 12k dwt", "the wholesale replace sent the human's body under the TEMPLATE subject");
+
+  assert.equal(decideApprovalEdit(draft, { subject: draft.subject, text: draft.text }).wasEdited, false, "an identical edit is no edit");
+  assert.equal(decideApprovalEdit(draft, undefined).wasEdited, false);
+});
+
+test("M1: the expiry records only what it actually flips — a concurrent approval means NO record", async () => {
+  process.env.R2_ACCOUNT_ID = "acct";
+  process.env.R2_ACCESS_KEY_ID = "key";
+  process.env.R2_SECRET_ACCESS_KEY = "secret";
+  globalThis.fetch = (async () => new Response("{}", { status: 200 })) as typeof fetch;
+  const staleRow = {
+    id: "o-stale", tenant_id: "t-1", counterparty_id: "co-1", contact_id: null,
+    meta: { draft: { subject: "s", text: "old draft" } }, created_at: "2026-07-01T00:00:00Z",
+  };
+
+  // the normal path: the flip lands, the draft is recorded
+  const ok = fakeDb({ outreach_log: [staleRow], messages: [] });
+  const done = await expireStaleProposals(ok.client as never);
+  assert.equal(done.count, 1);
+  const flip = ok.ops.find((o) => o.table === "outreach_log" && o.op === "update" && (o.payload as { status?: string }).status === "expired");
+  const ff = flip!.filters.map(([m, c, v]) => `${m}:${c}=${String(v)}`);
+  assert.ok(ff.includes("eq:status=proposed"), `the flip is conditional: ${ff.join(", ")}`);
+  assert.ok(ok.ops.some((o) => o.table === "messages" && o.op === "insert"), "the expired draft is recorded");
+
+  // M1: a concurrent approval won (the conditional flip matched 0 rows) —
+  // recording anyway poisoned the real send's idempotency check.
+  const raced = fakeDb({ outreach_log: [staleRow], messages: [] }, { updateData: { outreach_log: [] } });
+  const skipped = await expireStaleProposals(raced.client as never);
+  assert.equal(skipped.count, 0, "0 rows flipped = nothing expired");
+  assert.equal(raced.ops.filter((o) => o.table === "messages" && o.op === "insert").length, 0, "0 rows flipped = NO record (the twin-message cascade)");
+});
+
+test("H1 recovery: a stale claim with a landed record COMPLETES the bookkeeping; without one it REQUEUES", async () => {
+  const sendingRow = { id: "o-1", tenant_id: "t-1", meta: { sending_at: "2026-07-30T08:00:00Z", draft: { text: "b" } } };
+
+  const complete = fakeDb({
+    outreach_log: [sendingRow],
+    messages: [{ id: "m-1", provider_ids: { tracking_id: "trk-1", provider_id: "prv-1" }, received_at: "2026-07-30T08:00:31Z" }],
+  });
+  const c = await recoverStaleClaims(complete.client as never);
+  assert.deepEqual([c.completed, c.requeued], [1, 0]);
+  const fin = complete.ops.find((o) => o.op === "update" && (o.payload as { status?: string }).status === "sent");
+  const meta = (fin!.payload as { meta: Record<string, unknown> }).meta;
+  assert.equal(meta.tracking_id, "trk-1", "the completion restores the receipt join key");
+  assert.equal(meta.recovered_from_stale_claim, true);
+  assert.equal((fin!.payload as { sent_at?: string }).sent_at, "2026-07-30T08:00:31Z");
+
+  const requeue = fakeDb({ outreach_log: [sendingRow], messages: [] });
+  const r = await recoverStaleClaims(requeue.client as never);
+  assert.deepEqual([r.completed, r.requeued], [0, 1]);
+  const back = requeue.ops.find((o) => o.op === "update" && (o.payload as { status?: string }).status === "approved");
+  assert.equal((back!.payload as { meta: { sending_at?: unknown } }).meta.sending_at, null, "the requeue clears the claim marker");
+});
+
+test("L5: the reconcile filter value refuses PostgREST-grammar characters", () => {
+  assert.equal(reconcileFilterValue("JRekFgKASkenrTYuB-Myog"), "JRekFgKASkenrTYuB-Myog");
+  assert.equal(reconcileFilterValue("id,(injected"), null, "a comma breaks the .or() parse — skip, never 500");
+  assert.equal(reconcileFilterValue('quo"te'), null);
+  assert.equal(reconcileFilterValue(""), null);
+});
+
+test("H1: two overlapping workers — the claim admits exactly ONE send, with tracking_options pinned end-to-end", async () => {
+  process.env.UNIPILE_API_KEY = "k";
+  process.env.UNIPILE_DSN = "https://dsn.test/api/v1";
+  process.env.R2_ACCOUNT_ID = "acct";
+  process.env.R2_ACCESS_KEY_ID = "key";
+  process.env.R2_SECRET_ACCESS_KEY = "secret";
+  const approvedRow = {
+    id: "o-1", tenant_id: "t-1", counterparty_id: "co-1", contact_id: "ct-1", imo: 9876543,
+    cargo_order_id: null, approved_by: "u-1", wave: 1, status: "approved", sent_at: null,
+    meta: { draft: { subject: "MV ALPHA — firm", text: "body" } },
+  };
+  const tables = {
+    outreach_log: [approvedRow],
+    contacts: [{ id: "ct-1", channel_ids: { email: [{ v: "ops@owner.com" }] } }],
+    channel_accounts: [{ provider_account_id: "acc-1", channel: "email", status: "active" }],
+    tenants: [{ tracking_enabled: true }],
+    messages: [] as Record<string, unknown>[],
+  };
+
+  const emailCalls: { url: string; body: Record<string, unknown> }[] = [];
+  globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
+    const u = String(url instanceof Request ? url.url : url);
+    if (u.endsWith("/emails")) {
+      emailCalls.push({ url: u, body: JSON.parse(init?.body ?? "{}") as Record<string, unknown> });
+      return new Response(JSON.stringify({ object: "EmailSent", tracking_id: "trk-1", provider_id: "prv-1" }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 }); // R2 PUTs
+  }) as typeof fetch;
+
+  // Worker A: the claim lands (update → the row back) → exactly one send.
+  const a = fakeDb(tables);
+  const statsA = await runOutreachSend(10, a.client as never);
+  assert.equal(statsA.sent, 1, `worker A sends: ${statsA.errors.join("; ")}`);
+  assert.equal(emailCalls.length, 1);
+  assert.deepEqual(
+    emailCalls[0].body.tracking_options,
+    { opens: true, links: false, label: "o-1" },
+    "X25.2.2 pinned end-to-end: tracking armed per send, label = the outreach id, links off (X25.6)",
+  );
+  const claim = a.ops.find((o) => o.op === "update" && (o.payload as { status?: string }).status === "sending");
+  const cf = claim!.filters.map(([m, c, v]) => `${m}:${c}=${String(v)}`);
+  assert.ok(cf.includes("eq:status=approved") && cf.includes("is:sent_at=null"), `the claim is atomic (H1): ${cf.join(", ")}`);
+  const sent = a.ops.find((o) => o.op === "update" && (o.payload as { status?: string }).status === "sent");
+  assert.ok(sent!.filters.map(([m, c, v]) => `${m}:${c}=${String(v)}`).includes("eq:status=sending"), "the completion runs under the claim");
+
+  // Worker B, concurrent: the claim updates 0 rows — no provider call, no send.
+  const b = fakeDb(tables, { updateData: { outreach_log: [] } });
+  const emailsBefore = emailCalls.length;
+  const statsB = await runOutreachSend(10, b.client as never);
+  assert.equal(statsB.sent, 0, "a contested claim is a skip, never a second send (H1)");
+  assert.equal(emailCalls.length, emailsBefore, "no provider call from the losing worker");
+  assert.equal(b.ops.filter((o) => o.op === "update" && (o.payload as { status?: string }).status === "sent").length, 0);
 });

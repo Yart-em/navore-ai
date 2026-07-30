@@ -118,6 +118,19 @@ export async function handleTracking(
   });
   if (insErr) {
     if (insErr.code === "23505") {
+      // A replay. The LEDGER already has the row — but a previous delivery may
+      // have died between the insert and the rollup (bounty L1: insert ok →
+      // rollup 500 → retry deduped → the fast path missed the event forever).
+      // Reapply: applyTracking's seen-array makes a true replay a no-op, so
+      // this heals the gap and never double-counts.
+      if (outreach) {
+        const { error: upErr } = await db
+          .from("outreach_log")
+          .update({ meta: applyTracking(outreach.meta as Record<string, unknown> | null, ev) })
+          .eq("id", outreach.id)
+          .eq("tenant_id", outreach.tenant_id);
+        if (upErr) return NextResponse.json({ error: "rollup failed" }, { status: 500 });
+      }
       return NextResponse.json({ ok: true, recorded: true, dedup: true, kind: ev.kind });
     }
     return NextResponse.json({ error: "receipt write failed" }, { status: 500 });
@@ -135,7 +148,9 @@ export async function handleTracking(
 
   // X25.5/#6 — the bounce loop closes the X24.1 quality circle: a dead
   // address stops being re-picked. Only ever on bounced/failed, only ever the
-  // address the outreach actually went to.
+  // address the outreach actually went to, and ONLY inside the receipt's own
+  // tenant (service role bypasses RLS — the tenant filter IS the boundary,
+  // bounty L3).
   let undeliverableMarked = false;
   if ((ev.kind === "bounced" || ev.kind === "failed") && outreach) {
     const to = (outreach.meta as { to?: string } | null)?.to;
@@ -145,6 +160,7 @@ export async function handleTracking(
         .from("contacts")
         .select("id, channel_ids")
         .eq("company_id", companyId)
+        .eq("tenant_id", outreach.tenant_id)
         .limit(50);
       if (cErr) return NextResponse.json({ error: "contact read failed" }, { status: 500 });
       for (const c of contacts ?? []) {

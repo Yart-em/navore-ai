@@ -3,7 +3,7 @@ import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { recordOutboundMessage, draftGeneratedBy } from "@/lib/outreach/record";
+import { recordOutboundMessage, draftGeneratedBy, decideApprovalEdit } from "@/lib/outreach/record";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -100,9 +100,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ status: "ok", outreach: data[0], message_id, note: "rejected — terminal, recorded with its draft" });
   }
 
-  // approve — with the optional human edit captured (X25.3)
+  // approve — with the optional human edit captured (X25.3, bounty M2: the
+  // decision is per-field and the final draft MERGES, so a subject-only edit
+  // lands and a text-only edit keeps the crafted subject)
   const editedDraft = edited as { subject?: string; text?: string } | undefined;
-  const wasEdited = typeof editedDraft?.text === "string" && editedDraft.text !== draft?.text;
+  const { wasEdited, finalDraft } = decideApprovalEdit(draft, editedDraft);
   const { data, error } = await db
     .from("outreach_log")
     // 0064: approved_at is what the flows funnel dates stage 7 from — the
@@ -113,7 +115,7 @@ export async function POST(req: NextRequest) {
       approved_at: new Date().toISOString(),
       meta: {
         ...meta,
-        ...(wasEdited ? { final_draft: editedDraft, edited_by_human: true } : {}),
+        ...(wasEdited ? { final_draft: finalDraft, edited_by_human: true } : {}),
       },
     })
     .eq("id", outreach_id)

@@ -149,14 +149,21 @@ export function parseReceipt(body: unknown): ReceiptEvent | null {
   // ── mail_tracking ──
   // Documented spellings are mail_opened / mail_link_clicked; pre-X25 payloads
   // in our own tests used link_clicked/opened — mapped by shape, while a bare
-  // "delivered" (not a documented event name) stays unrecognised.
+  // "delivered" (not a documented event name) stays unrecognised. The gate is
+  // deliberately tight: message_-prefixed events belong to the MESSAGING
+  // branch (a "message_failed" hitting the mail gate is silently undeliverable
+  // — bounty L2a), and "open" only counts as the documented families
+  // ("open_rate_report"/"conversation_reopened" are not receipts — L2c).
   const s = rawEvent.toLowerCase();
-  const isMail = s.startsWith("mail_") || s.includes("click") || s.includes("bounce") || s.includes("fail") || s.includes("open");
+  const isMail = !s.startsWith("message_") && (
+    s.startsWith("mail_") || s.includes("click") || s.includes("bounce") || s.includes("fail") ||
+    s === "opened" || s.startsWith("mail_open")
+  );
   if (isMail) {
     const kind: ReceiptKind | null = s.includes("click") ? "clicked"
       : s.includes("bounce") ? "bounced"
       : s.includes("fail") ? "failed"
-      : s.includes("open") ? "opened"
+      : (s === "opened" || s.includes("open")) ? "opened"
       : null;
     if (!kind) return null;
     // tracking_id is THE join key (X25.2.3); the rest are pre-X25 payload tolerance
@@ -164,10 +171,10 @@ export function parseReceipt(body: unknown): ReceiptEvent | null {
     if (typeof joinId !== "string" || !joinId) return null;
     const at = parseEventTime(b.date ?? b.timestamp);
     // The fallback dedup key must be REPEAT-STABLE: key on the raw timestamp
-    // string a retry echoes verbatim, never on the parsed time — an
-    // unparseable one falls back to now() and a retry would mint a fresh key
-    // (and a duplicate receipt) every delivery.
-    const rawTs = typeof (b.date ?? b.timestamp) === "string" ? String(b.date ?? b.timestamp) : "no-ts";
+    // a retry echoes verbatim, never on the parsed time — an unparseable one
+    // falls back to now() and a retry would mint a fresh key (and a duplicate
+    // receipt) every delivery.
+    const rawTs = rawScalar(b.date ?? b.timestamp);
     const eventId = typeof b.event_id === "string" && b.event_id
       ? b.event_id
       : `mail:${joinId}:${rawEvent}:${rawTs}`;
@@ -184,18 +191,18 @@ export function parseReceipt(body: unknown): ReceiptEvent | null {
 
   // ── messaging ──
   const msg = rawEvent.toLowerCase();
-  if (msg === "message_read" || msg === "message_delivered") {
+  if (msg === "message_read" || msg === "message_delivered" || msg === "message_failed") {
     const messageId = b.message_id;
     if (typeof messageId !== "string" || !messageId) return null;
     const at = parseEventTime(b.timestamp ?? b.date);
     // No event_id exists in messaging payloads (docs-verified) — the key is
-    // what a retry repeats: message, event, and the RAW timestamp string
-    // (the parsed time falls back to now() on garbage, which would mint a
-    // fresh key per delivery; "no-ts" degrades to one row per message+event,
-    // the honest granularity for at-least-once delivery without an event id).
-    const rawTs = typeof (b.timestamp ?? b.date) === "string" ? String(b.timestamp ?? b.date) : "no-ts";
+    // what a retry repeats: message, event, and the RAW timestamp (the parsed
+    // time falls back to now() on garbage, which would mint a fresh key per
+    // delivery; "no-ts" degrades to one row per message+event, the honest
+    // granularity for at-least-once delivery without an event id).
+    const rawTs = rawScalar(b.timestamp ?? b.date);
     return {
-      kind: msg === "message_read" ? "read" : "delivered",
+      kind: msg === "message_read" ? "read" : msg === "message_delivered" ? "delivered" : "failed",
       joinId: messageId, source: "messaging", messageId,
       providerEventId: `msg:${messageId}:${msg}:${rawTs}`,
       at,
@@ -205,6 +212,16 @@ export function parseReceipt(body: unknown): ReceiptEvent | null {
   }
 
   return null; // message_received (the ingest route's), reactions, edits, deletes
+}
+
+/** The dedup key's timestamp segment: strings verbatim; finite numbers
+ *  stringified (a retry repeats the same number — occurred_at still falls
+ *  back to now() for non-strings, named, because epoch units are a guess);
+ *  anything else is the documented "no-ts" degradation. */
+function rawScalar(raw: unknown): string {
+  if (typeof raw === "string" && raw) return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  return "no-ts";
 }
 
 function parseEventTime(raw: unknown): string {

@@ -574,7 +574,8 @@ export function ConnectView() {
             Mail Navore sends on your behalf carries open tracking (a one-pixel
             image that tells us the message was opened) — never link rewriting on
             negotiation mail, and never any pixel in mail you read or forward.
-            You can turn this off for your desk; untracked sends stay possible either way.
+            The switch is per-desk: ask us and we turn it off for yours —
+            untracked sends stay possible either way.
           </li>
           <li>
             {/* The canonical sentence, imported rather than paraphrased. This page

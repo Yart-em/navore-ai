@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectSendChannel } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
 import { unipileBase } from "@/lib/unipile-connect";
@@ -217,6 +218,9 @@ export interface SendStats {
   skipped_whatsapp_gated?: number;
   /** X25.3: proposals expired this run (terminal state, draft recorded). */
   expired?: number;
+  /** H1: stale 'sending' claims recovered — bookkeeping completed vs requeued. */
+  claims_completed?: number;
+  claims_requeued?: number;
   errors: string[];
   not_configured: boolean;
 }
@@ -228,53 +232,159 @@ const COOLDOWN_HOURS = 72;
  *  with no number is how the X21.7 budget book got written. */
 export const PROPOSAL_TTL_DAYS = 14;
 
-export async function runOutreachSend(limit = 10): Promise<SendStats> {
-  const db = supabaseAdmin();
-  const stats: SendStats = { scanned: 0, sent: 0, skipped_no_target: 0, already_sent: 0, errors: [], not_configured: false };
-
-  /*
-   * X25.3 — the expiry pass, BEFORE the send scan. A proposal is a message
-   * A-Navore generated; left unapproved past its TTL it reaches the terminal
-   * state `expired`, and its draft is recorded (R2 + messages) like a sent
-   * one — the folder shows what was never said, and why.
-   */
+/*
+ * X25.3 — the expiry pass, extracted so tests can EXECUTE it (and because the
+ * bounty M1 cascade lived here: the conditional flip matched 0 rows on a
+ * concurrent approval and the record landed anyway — poisoning the
+ * idempotency check the real send's record then hit, and starving the echo
+ * reconcile of ids. The flip now selects, and 0 rows means NO record).
+ */
+export async function expireStaleProposals(
+  db: SupabaseClient,
+  limit = 50,
+): Promise<{ count: number; errors: string[] }> {
+  const out = { count: 0, errors: [] as string[] };
   const expireBefore = new Date(Date.now() - PROPOSAL_TTL_DAYS * 86_400_000).toISOString();
   const { data: stale, error: staleErr } = await db
     .from("outreach_log")
     .select("id, tenant_id, counterparty_id, contact_id, meta, created_at")
     .eq("status", "proposed")
     .lt("created_at", expireBefore)
-    .limit(50);
+    .limit(limit);
   if (staleErr) throw new Error(`expiry scan: ${staleErr.message}`);
   for (const p of stale ?? []) {
     const meta = (p.meta as Record<string, unknown> | null) ?? {};
     const draft = meta.draft as { subject?: string; text?: string } | undefined;
     const now = new Date().toISOString();
-    const { error: expErr } = await db
+    const { data: flipped, error: expErr } = await db
       .from("outreach_log")
       .update({
         status: "expired",
         meta: { ...meta, expired_at: now, expired_reason: `no approval within ${PROPOSAL_TTL_DAYS}d` },
       })
       .eq("id", p.id)
-      .eq("status", "proposed"); // a concurrent approval wins; the flip is conditional
-    if (expErr) { stats.errors.push(`${p.id}: expire failed — ${expErr.message}`); continue; }
+      .eq("status", "proposed") // a concurrent approval wins; the flip is conditional
+      .select("id");
+    if (expErr) { out.errors.push(`${p.id}: expire failed — ${expErr.message}`); continue; }
+    if (!flipped?.length) continue; // M1: the approval won — NO record, NO count
     if (draft?.text) {
       try {
         await recordOutboundMessage(db, {
           tenantId: p.tenant_id as string, outreachId: p.id as string,
           contactId: (p.contact_id as string | null) ?? null,
-          channel: "email",
+          channel: "email", // proposals are email-first while WhatsApp outbound is off — named, revisited when it flips
           proposed: { subject: draft.subject, text: draft.text },
           sent: null, providerIds: null,
           generatedBy: draftGeneratedBy(draft),
           editedByHuman: meta.edited_by_human === true,
           terminal: "expired", at: now,
         });
-      } catch (e) { stats.errors.push(`${p.id}: expired but the record failed — ${(e as Error).message}`); }
+      } catch (e) { out.errors.push(`${p.id}: expired but the record failed — ${(e as Error).message}`); }
     }
-    stats.expired = (stats.expired ?? 0) + 1;
+    out.count++;
   }
+  return out;
+}
+
+/** The id fields the outreach meta carries, picked from a provider-ids bundle
+ *  (mail and chat keys differ — X25.2.3). */
+function idMeta(ids: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (ids.message_id) out.provider_message_id = ids.message_id;
+  if (ids.tracking_id) out.tracking_id = ids.tracking_id;
+  if (ids.provider_id) out.provider_id = ids.provider_id;
+  if (ids.provider_immutable_id) out.provider_immutable_id = ids.provider_immutable_id;
+  return out;
+}
+
+/** A claim goes stale after an hour: a healthy send takes seconds (the
+ *  provider call has a 30 s timeout), so a claim older than this is a crashed
+ *  worker, never a slow one. */
+export const CLAIM_STALE_MS = 3_600_000;
+
+/*
+ * H1 recovery — rows wedged in 'sending' by a worker that died mid-flight.
+ *
+ * The record decides: if the provider took it AND recordOutboundMessage
+ * landed before the crash, the messages row carries the provider ids and only
+ * the bookkeeping is missing — COMPLETE it, never re-send. No record means
+ * the provider response never reached the recorder; the row requeues to
+ * 'approved'.
+ *
+ * The irreducible window, named: the provider took the mail and the process
+ * died before its own DB write — no vendor idempotency key exists to close
+ * it, so a requeue MAY re-send once. The window is milliseconds and this
+ * recovery is what bounds it; sending without a claim (the old code) was the
+ * same window held open for a whole failure plus an hour.
+ */
+export async function recoverStaleClaims(
+  db: SupabaseClient,
+  limit = 50,
+): Promise<{ completed: number; requeued: number; errors: string[] }> {
+  const out = { completed: 0, requeued: 0, errors: [] as string[] };
+  const staleBefore = new Date(Date.now() - CLAIM_STALE_MS).toISOString();
+  const { data: stale, error } = await db
+    .from("outreach_log")
+    .select("id, tenant_id, meta")
+    .eq("status", "sending")
+    .lt("meta->>sending_at", staleBefore)
+    .limit(limit);
+  if (error) throw new Error(`stale-claim scan: ${error.message}`);
+  for (const row of stale ?? []) {
+    const meta = (row.meta as Record<string, unknown> | null) ?? {};
+    const { data: rec, error: recErr } = await db
+      .from("messages")
+      .select("id, provider_ids, received_at")
+      .eq("outreach_id", row.id)
+      .eq("direction", "outbound")
+      .not("provider_ids", "is", null)
+      .limit(1)
+      .maybeSingle();
+    if (recErr) { out.errors.push(`${row.id}: stale-claim record read: ${recErr.message}`); continue; }
+    if (rec) {
+      const ids = (rec.provider_ids ?? {}) as Record<string, string>;
+      const { error: upErr } = await db
+        .from("outreach_log")
+        .update({
+          status: "sent",
+          sent_at: rec.received_at as string,
+          meta: { ...meta, ...idMeta(ids), message_id: rec.id, recovered_from_stale_claim: true },
+        })
+        .eq("id", row.id)
+        .eq("status", "sending");
+      if (upErr) out.errors.push(`${row.id}: stale-claim completion: ${upErr.message}`);
+      else out.completed++;
+    } else {
+      const { error: upErr } = await db
+        .from("outreach_log")
+        .update({
+          status: "approved",
+          meta: { ...meta, sending_at: null, claim_requeued_at: new Date().toISOString() },
+        })
+        .eq("id", row.id)
+        .eq("status", "sending");
+      if (upErr) out.errors.push(`${row.id}: stale-claim requeue: ${upErr.message}`);
+      else out.requeued++;
+    }
+  }
+  return out;
+}
+
+export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): Promise<SendStats> {
+  const db = dbOverride ?? supabaseAdmin();
+  const stats: SendStats = { scanned: 0, sent: 0, skipped_no_target: 0, already_sent: 0, errors: [], not_configured: false };
+
+  // H1: recover claims a crashed worker left behind, THEN expire stale
+  // proposals, THEN send. Order matters — a recovered-to-approved row is a
+  // normal send candidate this same run.
+  const recovered = await recoverStaleClaims(db);
+  stats.claims_completed = recovered.completed;
+  stats.claims_requeued = recovered.requeued;
+  stats.errors.push(...recovered.errors);
+
+  const expired = await expireStaleProposals(db);
+  stats.expired = expired.count;
+  stats.errors.push(...expired.errors);
 
   // X16.6: waves order the queue — wave 1 (rings 0–1 + mailbox-known) first,
   // then wave 2, then 3. A later wave unlocks when no earlier-wave row is due
@@ -362,6 +472,41 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
     }
 
     /*
+     * H1 — claim the row BEFORE the provider call. The old flow sent first
+     * and wrote the guard keys last: any transient failure in between (the
+     * record's R2 write, the mark-sent update, a process death) left the row
+     * 'approved' with no ids, and the next hourly run re-sent the mail — and
+     * two overlapping workers (the cron GET and the POST route) both passed
+     * the read-then-send guard. The claim is atomic: a contested row updates
+     * 0 rows and is skipped. What the claim cannot close — the provider took
+     * it and the worker died before its own DB write — is bounded by the
+     * hourly stale-claim recovery above and named there.
+     */
+    const { data: claimed, error: claimErr } = await db
+      .from("outreach_log")
+      .update({ status: "sending", meta: { ...freshMeta, sending_at: new Date().toISOString() } })
+      .eq("id", row.id)
+      .eq("status", "approved")
+      .is("sent_at", null)
+      .select("id");
+    if (claimErr) {
+      stats.errors.push(`${row.id}: claim failed, refusing to send — ${claimErr.message}`);
+      continue;
+    }
+    if (!claimed?.length) continue; // another worker owns this row now
+    /** Back to 'approved' on every path that did not send — a claim must
+     *  never wedge a row that has work left (the 1 h stale recovery is the
+     *  backstop, not the mechanism). */
+    const unclaim = async (why: string) => {
+      const { error: unErr } = await db
+        .from("outreach_log")
+        .update({ status: "approved", meta: { ...freshMeta, sending_at: null, unclaimed_reason: why } })
+        .eq("id", row.id)
+        .eq("status", "sending");
+      if (unErr) stats.errors.push(`${row.id}: UNCLAIM FAILED — the row sits in 'sending' until the stale recovery (${CLAIM_STALE_MS / 60000} min): ${unErr.message}`);
+    };
+
+    /*
      * X25.3: the proposal's ADDRESSEE first (0069 — propose accepted
      * contact_id forever and never stored it); the company-first fallback is
      * the pre-X25 behaviour for rows that predate the column.
@@ -382,6 +527,7 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
       const waOnly = !contact?.channel_ids?.email?.[0] && Boolean(contact?.channel_ids?.wa?.[0]);
       stats.skipped_no_target++;
       if (waOnly) stats.skipped_whatsapp_gated = (stats.skipped_whatsapp_gated ?? 0) + 1;
+      await unclaim("no_target");
       continue;
     }
     attempted++;
@@ -449,10 +595,11 @@ export async function runOutreachSend(limit = 10): Promise<SendStats> {
           },
         })
         .eq("id", row.id)
-        .eq("status", "approved"); // a concurrent approver/sender must not race this row
+        .eq("status", "sending"); // we own the claim — a contested row never reaches here
       if (upErr) throw new Error(`mark sent: ${upErr.message}`);
       stats.sent++;
     } catch (e) {
+      await unclaim(`send_failed: ${(e as Error).message.slice(0, 120)}`);
       if (e instanceof SendNotConfigured) {
         stats.not_configured = true;
         break;
