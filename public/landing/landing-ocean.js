@@ -263,6 +263,16 @@ function status(msg) {
 }
 
 async function init() {
+  // fast capability probe — on Apple platforms requestAdapter either fails,
+  // returns null, or hands us an adapter three.js can't actually drive.
+  // Fail fast to the 2D sea instead of hanging in renderer init.
+  status('probing WebGPU…');
+  const adapter = await Promise.race([
+    navigator.gpu.requestAdapter(),
+    new Promise((res) => setTimeout(() => res(null), 6000))
+  ]).catch(() => null);
+  if (!adapter) throw new Error('no usable WebGPU adapter');
+
   status('creating renderer…');
   renderer = new THREE.WebGPURenderer({
     antialias: true,
@@ -365,7 +375,7 @@ function frame(nowMs) {
 
   if (!revealed) {
     revealed = true;
-    if (sea2d) sea2d.stop(); // WebGPU came through after a watchdog fallback
+    if (window.Sea2D) window.Sea2D.stop(); // WebGPU came through after a watchdog fallback
     document.body.classList.remove('fallback');
     if (loaderEl.isConnected) loaderEl.classList.add('hidden');
     document.body.classList.add('loaded');
@@ -398,140 +408,12 @@ function showError(title, message) {
   loaderStatusEl.textContent = message;
 }
 
-/* ============================================================
-   2D-canvas midnight sea — the no-WebGPU path (iOS Safari etc).
-   Moon glow at the horizon, glitter path, slow swell lines.
-   ============================================================ */
-let sea2d = null;
-
-function startFallbackSea() {
-  if (sea2d) return;
-  const canvas = document.createElement('canvas');
-  canvas.className = 'sea2d';
-  canvas.setAttribute('aria-hidden', 'true');
-  document.body.prepend(canvas);
-  const ctx = canvas.getContext('2d');
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  const HORIZON = 0.59;   // fraction of height
-  const MOON_X = 0.62;    // fraction of width — matches the WebGPU scene
-  let W, H, dpr, sparks;
-
-  function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = window.innerWidth;
-    H = window.innerHeight;
-    canvas.width = Math.round(W * dpr);
-    canvas.height = Math.round(H * dpr);
-    canvas.style.width = W + 'px';
-    canvas.style.height = H + 'px';
-    // glitter particles, clustered around the moon path
-    const n = Math.min(520, Math.round((W * H) / 2600));
-    sparks = [];
-    for (let i = 0; i < n; i++) {
-      const gx = (Math.random() + Math.random() + Math.random()) / 3; // gaussian-ish
-      const depth = Math.pow(Math.random(), 0.75);                    // denser near horizon
-      sparks.push({
-        x: (MOON_X + (gx - 0.5) * 0.85) * W,
-        y: (HORIZON + 0.015 + depth * (1 - HORIZON - 0.02)) * H,
-        r: (0.5 + Math.random() * 1.1) * (0.55 + depth * 0.75),
-        phase: Math.random() * Math.PI * 2,
-        speed: 0.5 + Math.random() * 1.4,
-        glow: 0.25 + (1 - Math.abs(gx - 0.5) * 2) * 0.55
-      });
-    }
-  }
-
-  function paint(t) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const horizonY = HORIZON * H;
-
-    // sky
-    const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
-    sky.addColorStop(0, '#040406');
-    sky.addColorStop(0.75, '#05070e');
-    sky.addColorStop(1, '#0a1424');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, W, horizonY + 1);
-
-    // sea body
-    const sea = ctx.createLinearGradient(0, horizonY, 0, H);
-    sea.addColorStop(0, '#0a1322');
-    sea.addColorStop(0.35, '#060b14');
-    sea.addColorStop(1, '#04060b');
-    ctx.fillStyle = sea;
-    ctx.fillRect(0, horizonY, W, H - horizonY);
-
-    // moon glow at the horizon
-    const glow = ctx.createRadialGradient(MOON_X * W, horizonY, 0, MOON_X * W, horizonY, H * 0.34);
-    glow.addColorStop(0, 'rgba(200,215,240,0.20)');
-    glow.addColorStop(0.35, 'rgba(170,190,225,0.08)');
-    glow.addColorStop(1, 'rgba(170,190,225,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, W, H);
-
-    // slow swell lines just under the horizon
-    ctx.lineWidth = 1;
-    for (let band = 0; band < 3; band++) {
-      const yBase = horizonY + H * (0.015 + band * 0.035);
-      const amp = 1.2 + band * 1.4;
-      ctx.strokeStyle = `rgba(158,178,216,${0.10 - band * 0.028})`;
-      ctx.beginPath();
-      for (let x = 0; x <= W; x += 6) {
-        const y = yBase + Math.sin(x * 0.011 + t * (0.35 + band * 0.14) + band * 2.1) * amp;
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-
-    // glitter path
-    for (const s of sparks) {
-      const tw = 0.30 + 0.70 * Math.abs(Math.sin(t * s.speed + s.phase));
-      const a = s.glow * tw;
-      if (a < 0.03) continue;
-      ctx.fillStyle = `rgba(205,220,245,${a.toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y + Math.sin(t * 0.6 + s.phase) * 1.2, s.r, 0, 6.2832);
-      ctx.fill();
-    }
-  }
-
-  let raf = 0;
-  let running = false;
-  const t0 = performance.now();
-  function loop(now) {
-    paint((now - t0) / 1000);
-    if (running) raf = requestAnimationFrame(loop);
-  }
-  function setRunning(on) {
-    if (on === running) return;
-    running = on;
-    if (on) raf = requestAnimationFrame(loop);
-    else cancelAnimationFrame(raf);
-  }
-
-  resize();
-  window.addEventListener('resize', () => { resize(); if (!running) paint(0); });
-  document.addEventListener('visibilitychange', () => setRunning(!document.hidden));
-  if (reduceMotion) paint(0);
-  else setRunning(true);
-
-  sea2d = {
-    stop() {
-      setRunning(false);
-      window.removeEventListener('resize', resize);
-      canvas.remove();
-      sea2d = null;
-    }
-  };
-}
-
 /* graceful degradation: static midnight gradient, content always wins */
 function fallback(reason) {
   console.warn('[landing] static fallback:', reason);
   document.body.classList.add('fallback', 'loaded');
   if (loaderEl.isConnected) loaderEl.classList.add('hidden');
-  startFallbackSea();
+  if (window.Sea2D) window.Sea2D.start();
 }
 
 const qs = new URLSearchParams(location.search);

@@ -11,12 +11,14 @@
 <script>
 /* last-resort watchdog — lives OUTSIDE the ES module so a module/CDN/script
    failure can never strand the loader. The module's own logic normally beats
-   this; if body.loaded is already set this is a no-op. */
+   this; if body.loaded is already set this is a no-op. Starts the 2D sea
+   directly so Safari/Apple failures still get water. */
 window.__landingWatchdog = setTimeout(function () {
   if (!document.body.classList.contains('loaded')) {
     document.body.classList.add('fallback', 'loaded');
     var l = document.getElementById('loader');
     if (l) l.classList.add('hidden');
+    if (window.Sea2D) window.Sea2D.start();
   }
 }, 15000);
 </script>
@@ -209,8 +211,9 @@ h1 em{
   <p class="loader-status" id="loaderStatus">Initializing renderer…</p>
 </div>
 
+<script src="/landing/landing-sea2d.js" defer></script>
 <script type="module" src="/landing/landing-ocean.js"
-        onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden')"></script>
+        onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden');if(window.Sea2D)window.Sea2D.start()"></script>
 
 </body>
 </html>
