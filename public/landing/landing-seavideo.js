@@ -43,9 +43,26 @@
     video.poster = '/landing/media/ocean_poster.jpg';
     video.autoplay = true;
     // hidden until genuinely playing — otherwise iOS/macOS Safari paint a
-    // play button over the stalled element
+    // play button over the stalled element. While it waits (autoplay blocked),
+    // a still frame of the video stands in, so the page is never black.
     video.style.opacity = '0';
     video.style.transition = 'opacity .8s ease';
+
+    var still = null;
+    function showStill() {
+      if (still) return;
+      still = document.createElement('img');
+      still.className = 'seastill seavideo';
+      still.src = '/landing/media/ocean_poster.jpg';
+      still.alt = '';
+      still.setAttribute('aria-hidden', 'true');
+      document.body.prepend(still);
+    }
+    function dropStill() {
+      if (!still) return;
+      still.remove();
+      still = null;
+    }
 
     var s720 = document.createElement('source');
     s720.src = '/landing/media/ocean_loop_720.mp4';
@@ -68,6 +85,7 @@
     var autoplayBlocked = false;
     video.addEventListener('playing', function () {
       revealed = true;
+      dropStill(); // the still hands over to the moving picture
       video.style.opacity = '1';
     });
     // Degrade on a genuine load hang only. If play() was policy-blocked the
@@ -85,6 +103,7 @@
         p.catch(function () {
           if (autoplayBlocked) return;
           autoplayBlocked = true;
+          showStill(); // the stand-in frame until the user taps
           // keep a long backstop: a silent load hang must not strand the page
           // on the gradient — gesture-resume still wins if the user taps first
           clearTimeout(stallTimer);
@@ -101,7 +120,22 @@
         });
       }
     }
-    tryPlay();
+    // debug: ?videostill forces the autoplay-blocked path (still + tap-to-play)
+    if (new URLSearchParams(location.search).has('videostill')) {
+      autoplayBlocked = true;
+      video.removeAttribute('autoplay');
+      showStill();
+      clearTimeout(stallTimer);
+      var resume0 = function () {
+        video.play().catch(function () {});
+        document.removeEventListener('touchend', resume0);
+        document.removeEventListener('click', resume0);
+      };
+      document.addEventListener('touchend', resume0, { once: true });
+      document.addEventListener('click', resume0, { once: true });
+    } else {
+      tryPlay();
+    }
     // a play() rejected for racing the load often succeeds on canplay
     video.addEventListener('canplay', function () {
       if (!revealed && !autoplayBlocked) tryPlay();
@@ -116,6 +150,7 @@
     active = {
       stop: function () {
         clearTimeout(stallTimer);
+        dropStill();
         document.removeEventListener('visibilitychange', onVisibility);
         video.pause();
         video.removeAttribute('src');
