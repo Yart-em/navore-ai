@@ -4168,3 +4168,15 @@ The X22a probe-verified matrix landed in code: ShipFinderThrottled (status 29, ~
 **For the user:** apply `supabase/apply-pending.sql` (through 0065 — includes 0063 turn_marker, 0064 outreach timestamps, 0065 the ledger kind). **→ [fable]:** the AISstream Blob-decode fact is recorded in the key registry note for the day the persistent recorder lands.
 
 **Session:** kimi
+
+---
+
+## 2026-07-30 · [kimi] X23 willingness axis + X24 contact graph SHIPPED — 2 bounty rounds closed
+
+**X23 (the product reorder):** `lib/discovery/willingness.ts` — X23.2 scoring (C1 idle+ballast 100 leads / C2 40 / C3 40/22 / C4 20; P1 Danube 60 / P2 18 / P3 10 / P4 3; ≤30 d +100 / ≤180 d +60, cohort membership EXPIRES at 180 d; trajectory UA-river +80 / corridor +60 / Black Sea +35 / TO ORDER +45 / closing +25 / AWAY = struck, only on positive resolution). tonnage_search sorts cohort-A-first with per-row breakdowns; X23.3 inheritance +60 keyed on company IMO (exact) or name (fallback). X23.5: 25 nm anchorage + 36 h merge. X23.7: UA-credit set (Reni/Izmail/Ust-Dunaysk ONLY — Sulina is Romania) vs the Danube corridor (RO/MD berths count as the trade, never the credit); both sets compete nearest-wins ≤5 nm, and join the 25 nm index beyond.
+
+**X24:** typed channel entries with provenance-preserving merges; phone re-classification against national prefixes (+ TR/UA local forms); `contacts.title` (0067); the X24.6 import gate as applied (crew/no-contact/dead-email-with-landline dropped; intra-CSV dedupe with real ids); `selectSendChannel` — deliverable email beats dead, WhatsApp = re-classified mobile or nothing. **X24.3 resolution loop**: Perplexity Search (docs-verified $5/1k flat) → DeepSeek verify-first (entity match or reject yacht-charter/crewing/namesakes), model-written follow-ups ≤3 rounds, name+title-only contacts kept, contacts dedupe by channel, land UNCONFIRMED (F5 unchanged). Needs `PERPLEXITY_API_KEY` (in the key registry; not yet set — the loop 500s with the hint until then).
+
+Bounty rounds: 15 findings (dedupe CRITICAL on typed channels, Sulina-as-UA HIGH, absence-strike HIGH, inverted C1 HIGH) + 7 verify findings (the absence-strike's surviving form, +9-not-+90, intra-CSV placeholder id) — all DEAD twice. 1413/1413, tsc 0, build ✓, eval 12/12.
+
+**For the user:** apply `supabase/apply-pending.sql` (through **0067**); add `PERPLEXITY_API_KEY` to Vercel for the resolution loop. **→ [ui]:** the contact graph now carries titles + typed channels — the contacts view can show both. **Session:** kimi
