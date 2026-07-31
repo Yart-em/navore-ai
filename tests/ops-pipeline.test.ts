@@ -84,6 +84,22 @@ test("every vercel.json cron points at a worker route that exists", () => {
   }
 });
 
+test("every cron-scheduled route EXPORTS the GET the cron calls (the X35 lesson)", () => {
+  // vessel-find shipped POST-only: vercel.json fired :51 hourly and the route
+  // answered 405 forever — the entire lane dead while route-exists, heartbeat
+  // and queue-mapping tests were all green. Existence is not reachability:
+  // Vercel Cron issues GET with a CRON_SECRET bearer, so the handler must
+  // exist and be gated on that secret.
+  const shaped = new Set(cronShapedWorkers());
+  const unshaped = crons().map((c) => stem(c.path)).filter((w) => !shaped.has(w));
+  assert.deepEqual(
+    unshaped,
+    [],
+    `vercel.json schedules these, but their routes export no CRON_SECRET-gated GET: ${unshaped.join(", ")} — ` +
+      `every tick is a 405 and the tab reads it as silence`,
+  );
+});
+
 test("every cron-scheduled worker writes a heartbeat under its own cron path stem", () => {
   // The join between the scheduler and `worker_runs` is a bare string. A worker
   // that never calls withHeartbeat, or calls it with a different name, is

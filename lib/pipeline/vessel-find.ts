@@ -385,7 +385,9 @@ export async function findByParams(
 
 const WebIdentity = z.object({
   correctedName: z.string().nullable(),
-  claimedImo: z.number().nullable(),
+  // IMOs are exactly 7 digits (bounty #9: a bare z.number() accepted
+  // 952375, -1, and 9523756.7 — all of which then rode to the vendor)
+  claimedImo: z.number().int().min(1_000_000).max(9_999_999).nullable(),
   reason: z.string(),
 });
 
@@ -500,9 +502,21 @@ export async function confirmByImo(
   let body: unknown;
   try { body = JSON.parse(text); } catch { throw new Error(`/vessel: non-JSON (${text.slice(0, 120)})`); }
   const data = (body as { data?: unknown }).data ?? body;
-  const v = toCandidate((Array.isArray(data) ? data[0] : data) as Record<string, unknown>);
+  // bounty #4: an EMPTY array is "the vendor knows no such IMO", not a crash
+  const rawRow = Array.isArray(data) ? data[0] : data;
+  if (!rawRow || typeof rawRow !== "object") {
+    return { confirm: false, note: `/vessel knows no IMO ${claimedImo} — the web claim dies at the vendor`, candidate: null, modelCalls };
+  }
+  const v = toCandidate(rawRow as Record<string, unknown>);
   if (!v.name && !v.imo) {
     return { confirm: false, note: `/vessel knows no IMO ${claimedImo} — the web claim dies at the vendor`, candidate: null, modelCalls };
+  }
+  // bounty #5: the row must BE the claim. With no stated DWT layer 3 never
+  // runs, and nothing else asserted v.imo === claimedImo — a mismatched row
+  // would have passed the name/type layers and written the CLAIMED number
+  // with a different row's particulars
+  if (v.imo != null && v.imo !== claimedImo) {
+    return { confirm: false, note: `/vessel answered with IMO ${v.imo}, not the claimed ${claimedImo} — a claim this lane does not trust is rejected, not reconciled`, candidate: v, modelCalls };
   }
 
   // layer 1 — name agreement (model-judged, never string equality)
@@ -624,11 +638,14 @@ export async function runVesselFind(
   };
 
   // X35.0: the queue is every unresolved alias PAST ITS BACKOFF — per-row
-  // arithmetic in JS, never an over-broad query
+  // arithmetic in JS, never an over-broad query. OLDEST ATTEMPT FIRST (bounty
+  // #2: unordered, the fetch kept returning the same in-backoff head and the
+  // due tail was never reached — deterministic starvation, self-reinforcing)
   const { data: queue, error: pErr } = await db
     .from("vessel_aliases")
     .select("id, alias, confidence, find_attempted_at, find_attempts")
     .is("imo", null)
+    .order("find_attempted_at", { ascending: true, nullsFirst: true })
     .limit(limit * 4);
   if (pErr) throw new Error(`pending alias scan: ${pErr.message}`);
   const now = Date.now();
@@ -637,7 +654,18 @@ export async function runVesselFind(
   ).slice(0, limit);
   stats.pending = pending.length;
 
+  // bounty #10: the route's ceiling is 300s — stop CLAIMING new aliases
+  // inside it; completed work is already stamped, and the cron drains the
+  // rest next hour. find_note is capped per write (a full journey, bounded).
+  const deadline = Date.now() + 240_000;
+  const capNote = (s: string) => (s.length > 2000 ? `${s.slice(0, 2000)}…` : s);
+  let processed = 0;
   for (const a of pending) {
+    if (Date.now() > deadline) {
+      stats.errors.push(`soft deadline — ${pending.length - processed} due alias(es) left for the next run`);
+      break;
+    }
+    processed++;
     const alias = a.alias as string;
     const attempts = ((a.find_attempts as number | null) ?? 0) + 1;
     const notes: string[] = [];
@@ -683,14 +711,27 @@ export async function runVesselFind(
         }
       }
 
-      // ── rung 2: up to 2 constrained rewrites, then the ladder keeps climbing ──
-      for (let correction = 1; verdict.decision !== "merge" && !found.candidates.length && correction <= 2; correction++) {
+      // ── rung 2: up to 2 constrained rewrites, then the ladder keeps climbing.
+      // The climb runs on a miss AND on a dead non-empty result (bounty #7:
+      // a namesake inside the vendor band but outside the decision band is a
+      // dead end that must climb, or the wrong-band case never retries).
+      // "ambiguous with a shortlist" stays terminal — the queue entry is the
+      // honest answer there.
+      for (let correction = 1; verdict.decision !== "merge" && verdict.decision !== "ambiguous" && correction <= 2; correction++) {
         try {
           stats.model_calls++;
           stats.rewrites++;
           const rewrite = await rewriteQuery(alias, statedDwt, notes, "registry");
           notes.push(`rewrite ${correction}: ${rewrite.note}`);
-          const params = { fuzzy: "1", ...rewrite.params }; // the ladder is past exact by definition
+          // the ladder is past exact by definition (bounty #8: a rewrite
+          // proposing fuzzy:"0" replayed rung-1 exactly) — and the band rides
+          // unless the rewrite EXPLICITLY shifts it (bounty #3: an unbanded
+          // fuzzy name search bills per vessel found)
+          const params: Record<string, string> = { ...rewrite.params, fuzzy: "1" };
+          if (statedDwt != null && statedDwt > 0 && params.deadweight_min == null && params.deadweight_max == null) {
+            params.deadweight_min = String(Math.floor(statedDwt * 0.85));
+            params.deadweight_max = String(Math.ceil(statedDwt * 1.15));
+          }
           const rows = await findByParams(params, { fetchImpl: opts?.fetchImpl });
           stats.credits_spent += rows.length;
           if (!rows.length) continue;
@@ -757,7 +798,7 @@ export async function runVesselFind(
           stats.gate_vetoed++;
           await db.from("vessel_aliases").update({
             find_attempted_at: stamp, find_attempts: attempts,
-            find_note: `quality gate VETO (${gate.modelId}): ${gate.reason}`,
+            find_note: capNote(`quality gate VETO (${gate.modelId}): ${gate.reason}`),
             find_candidates: verdict.shortlist, find_verified_by: gate.modelId,
           }).eq("id", a.id);
           continue;
@@ -765,14 +806,12 @@ export async function runVesselFind(
         notes.push(`gate confirmed (${gate.modelId}): ${gate.reason}`);
         verifiedBy = gate.modelId;
       } catch (e) {
-        // the gate itself failed — that IS uncertainty, and the default on
-        // uncertainty is veto (X35.5): nothing is written this run
+        // the gate itself failed — default on uncertainty is veto, so nothing
+        // is written THIS RUN. But bounty #6: a model outage is not a
+        // completed attempt — like the vendor-error path, NO stamp and NO
+        // attempts, or a mergeable alias burns vendor credits every 7d/30d
+        // forever just to die at the gate again
         stats.errors.push(`gate "${alias}": ${(e as Error).message}`);
-        await db.from("vessel_aliases").update({
-          find_attempted_at: stamp, find_attempts: attempts,
-          find_note: `quality gate errored, default veto this run: ${(e as Error).message.slice(0, 200)}`,
-          find_candidates: verdict.shortlist,
-        }).eq("id", a.id);
         continue;
       }
 
@@ -798,7 +837,7 @@ export async function runVesselFind(
         .update({ imo: verdict.imo, confidence: verdict.confidence,
                   source: webPath ?? (fuzzyUsed ? "datalastic-find-fuzzy+dwt" : "datalastic-find-name+dwt"),
                   find_attempted_at: stamp, find_attempts: attempts,
-                  find_note: [verdict.reason, ...notes].join(" | "), find_verified_by: verifiedBy })
+                  find_note: capNote([verdict.reason, ...notes].join(" | ")), find_verified_by: verifiedBy })
         .eq("id", a.id);
       if (aErr) { stats.errors.push(`alias link ${alias}: ${aErr.message}`); continue; }
       stats.merged++;
@@ -817,7 +856,7 @@ export async function runVesselFind(
       // refused — never a bare "unknown" (rung 5)
       const { error: uErr } = await db.from("vessel_aliases")
         .update({ find_attempted_at: stamp, find_attempts: attempts,
-                  find_note: [verdict.reason, ...notes].filter(Boolean).join(" | ") || verdict.reason,
+                  find_note: capNote([verdict.reason, ...notes].filter(Boolean).join(" | ") || verdict.reason),
                   find_candidates: verdict.shortlist })
         .eq("id", a.id);
       if (uErr) stats.errors.push(`alias note ${alias}: ${uErr.message}`);

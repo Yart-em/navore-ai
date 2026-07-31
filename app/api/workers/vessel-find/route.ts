@@ -59,3 +59,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
 }
+
+/**
+ * Vercel Cron calls GET with Authorization: Bearer $CRON_SECRET.
+ * (Bounty round-1 CRITICAL: the route shipped POST-only — a 405 every hour
+ * on the :51 schedule, the entire lane dead while every test was green.)
+ */
+export async function GET(req: NextRequest) {
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) return NextResponse.json({ error: "CRON_SECRET not configured" }, { status: 500 });
+  if (secretEquals(req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "", cronSecret) === false) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+  if (!process.env.DATALASTIC_API_KEY) {
+    return NextResponse.json(
+      { error: "DATALASTIC_API_KEY not configured — vessel_find is the only name-search surface" },
+      { status: 500 },
+    );
+  }
+  try {
+    const stats = await withHeartbeat("vessel-find", () => runVesselFind(50), (s) => ({
+      claimed: s.pending, processed: s.merged + s.queued_ambiguous + s.not_found + s.gate_vetoed, errors: s.errors,
+    }));
+    return NextResponse.json({ status: "ok", ...stats });
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}
