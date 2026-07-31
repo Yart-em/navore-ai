@@ -127,9 +127,19 @@ h1 em{
   text-shadow:0 1px 14px rgba(4,4,6,.95),0 0 3px rgba(4,4,6,.8);
 }
 
-/* ---- login pill, top right ---- */
-.login{
+/* ---- top-right actions: pricing text + login pill ---- */
+.topactions{
   position:fixed;top:24px;right:28px;z-index:6;
+  display:flex;align-items:center;gap:22px;
+}
+.pricing{
+  font-size:11px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--mist);text-decoration:none;background:none;border:none;cursor:pointer;
+  font-family:var(--sans);padding:4px 0;
+  transition:color .16s ease;
+}
+@media (hover:hover) and (pointer:fine){.pricing:hover{color:var(--copper)}}
+.login{
   font-size:11px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;
   color:var(--mist);text-decoration:none;
   padding:9px 20px;border:1px solid var(--slate);border-radius:9999px;
@@ -140,6 +150,116 @@ h1 em{
   .login:hover{color:var(--copper);border-color:rgba(204,145,102,.5)}
 }
 .login:active{transform:scale(.96)}
+
+/* ---- pricing popup ---- */
+.p-overlay{
+  position:fixed;inset:0;z-index:20;padding:20px;
+  display:flex;align-items:center;justify-content:center;
+  background:rgba(4,4,6,.72);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  opacity:0;pointer-events:none;transition:opacity .25s ease;
+}
+.p-overlay.open{opacity:1;pointer-events:auto}
+.p-overlay[hidden]{display:none}
+.p-card{
+  position:relative;width:100%;max-width:560px;max-height:calc(100vh - 40px);overflow:auto;
+  background:var(--carbon);border:1px solid var(--graphite);border-radius:14px;
+  padding:30px 30px 26px;
+  transform:translateY(10px);transition:transform .3s var(--out);
+}
+.p-overlay.open .p-card{transform:none}
+.p-eyebrow{
+  font-size:10px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--ash);margin-bottom:8px;
+}
+.p-title{font-family:var(--serif);font-weight:400;font-size:29px;color:var(--white);letter-spacing:-.005em}
+.p-sub{margin-top:8px;font-size:13px;line-height:1.6;color:var(--mist)}
+.p-close{
+  position:absolute;top:16px;right:16px;width:30px;height:30px;
+  background:none;border:1px solid var(--slate);border-radius:50%;
+  color:var(--mist);font-size:14px;line-height:1;cursor:pointer;
+  transition:color .16s ease,border-color .16s ease;
+}
+@media (hover:hover) and (pointer:fine){.p-close:hover{color:var(--copper);border-color:rgba(204,145,102,.5)}}
+
+.p-plans{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:24px}
+.plan{
+  position:relative;text-align:left;cursor:pointer;font:inherit;color:inherit;
+  background:rgba(255,255,255,.02);border:1px solid var(--slate);border-radius:10px;
+  padding:20px 18px 18px;
+  transition:border-color .16s ease,transform .14s var(--out);
+}
+.plan:active{transform:scale(.98)}
+@media (hover:hover) and (pointer:fine){.plan:hover{border-color:rgba(204,145,102,.55)}}
+.plan.best{border-color:rgba(204,145,102,.6)}
+.plan .tag{
+  position:absolute;top:-9px;right:12px;
+  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));color:var(--onyx);
+  font-size:9px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+  padding:3px 9px;border-radius:9999px;
+}
+.plan .p-name{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--fog)}
+.plan .p-price{margin-top:8px;font-family:var(--serif);font-size:34px;color:var(--white)}
+.plan .p-per{font-size:11.5px;color:var(--ash)}
+.plan .p-note{margin:12px 0 16px;font-size:12.5px;line-height:1.55;color:var(--mist);min-height:38px}
+.plan .p-cta{
+  display:block;width:100%;text-align:center;
+  font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--onyx);background:var(--white);border:none;border-radius:9999px;
+  padding:10px 0;cursor:pointer;transition:background-color .16s ease;
+}
+@media (hover:hover) and (pointer:fine){.plan .p-cta:hover{background:var(--bone)}}
+
+.p-recap{margin-top:22px;font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--copper)}
+.p-back{
+  background:none;border:none;cursor:pointer;font:inherit;
+  font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ash);
+  padding:0;margin-top:6px;transition:color .16s ease;
+}
+@media (hover:hover) and (pointer:fine){.p-back:hover{color:var(--copper)}}
+
+.p-form{margin-top:18px;display:grid;gap:14px}
+.p-field label{
+  display:block;margin-bottom:6px;
+  font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--ash);
+}
+.p-field input,.p-field select{
+  width:100%;font:inherit;font-size:14px;color:var(--bone);
+  background:var(--obsidian);border:1px solid var(--slate);border-radius:8px;
+  padding:10px 12px;outline:none;
+  transition:border-color .16s ease;
+}
+.p-field input:focus,.p-field select:focus{border-color:rgba(204,145,102,.55)}
+.p-field input::placeholder{color:var(--smoke)}
+.p-field select{
+  appearance:none;-webkit-appearance:none;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239194a1' fill='none' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;
+}
+.p-phone{display:grid;grid-template-columns:150px 1fr;gap:10px}
+.p-hp{position:absolute;left:-9999px;top:-9999px;visibility:hidden}
+.p-error{font-size:12.5px;line-height:1.5;color:var(--ember,#b0574d)}
+.p-submit{
+  margin-top:6px;width:100%;
+  font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--onyx);background:var(--white);border:none;border-radius:9999px;
+  padding:13px 0;cursor:pointer;
+  transition:background-color .16s ease,transform .14s var(--out);
+}
+.p-submit:disabled{opacity:.6;cursor:default}
+.p-submit:active{transform:scale(.98)}
+@media (hover:hover) and (pointer:fine){.p-submit:hover:not(:disabled){background:var(--bone)}}
+
+.p-success{text-align:center;padding:26px 0 10px}
+.p-success .p-title{font-size:32px}
+.p-success p{margin-top:12px;font-size:13.5px;line-height:1.65;color:var(--mist)}
+
+@media (max-width:640px){
+  .topactions{top:16px;right:16px;gap:16px}
+  .p-plans{grid-template-columns:1fr}
+  .p-card{padding:24px 20px 22px}
+  .p-phone{grid-template-columns:132px 1fr}
+}
 
 /* ---- footer ---- */
 .legal{
@@ -204,7 +324,10 @@ h1 em{
 
 <div class="vignette" aria-hidden="true"></div>
 
-<a class="login rise d1" href="/app">Log in</a>
+<div class="topactions rise d1">
+  <button class="pricing" id="pricingOpen" type="button">Pricing</button>
+  <a class="login" href="/app">Log in</a>
+</div>
 
 <main class="stage">
   <div class="brand rise d1">Navore<i>.</i></div>
@@ -215,6 +338,74 @@ h1 em{
 
 <footer class="legal rise d4">Navore Limited, Hong Kong</footer>
 
+<!-- pricing popup -->
+<div class="p-overlay" id="pricingOverlay" hidden>
+  <div class="p-card" role="dialog" aria-modal="true" aria-labelledby="pricingTitle">
+    <button class="p-close" id="pricingClose" type="button" aria-label="Close">×</button>
+
+    <div id="pricingPlans">
+      <p class="p-eyebrow">Pricing</p>
+      <h2 class="p-title" id="pricingTitle">One desk. Everything included.</h2>
+      <p class="p-sub">The whole market read for you — position lists, matching, drafted outreach. Pick a plan and we will call you back to set it up.</p>
+      <div class="p-plans">
+        <button class="plan" type="button" data-plan="monthly">
+          <span class="p-name">Monthly</span>
+          <div class="p-price">$990</div>
+          <div class="p-per">per month, cancel anytime</div>
+          <p class="p-note">Full co-pilot for one desk. No setup fee, no long contract.</p>
+          <span class="p-cta">Choose monthly</span>
+        </button>
+        <button class="plan best" type="button" data-plan="yearly">
+          <span class="tag">Save $2,980</span>
+          <span class="p-name">Yearly</span>
+          <div class="p-price">$8,900</div>
+          <div class="p-per">per year — three months free</div>
+          <p class="p-note">Same everything, 25% off. For desks that know they are staying.</p>
+          <span class="p-cta">Choose yearly</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="pricingForm" hidden>
+      <p class="p-eyebrow">Pricing</p>
+      <h2 class="p-title">Where do we call?</h2>
+      <p class="p-recap" id="leadPlanRecap"></p>
+      <button class="p-back" id="leadBack" type="button">← Plans</button>
+      <form class="p-form" id="leadForm" novalidate>
+        <div class="p-field">
+          <label for="leadName">Name</label>
+          <input id="leadName" name="name" type="text" autocomplete="name" placeholder="Oleksandr Borysenko" required>
+        </div>
+        <div class="p-field">
+          <label for="leadCompany">Company name</label>
+          <input id="leadCompany" name="company" type="text" autocomplete="organization" placeholder="Ukrrichflot" required>
+        </div>
+        <div class="p-field">
+          <label for="leadCc">Phone</label>
+          <div class="p-phone">
+            <select id="leadCc" name="cc" aria-label="Country code"></select>
+            <input id="leadPhone" name="phone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="50 386 9900" required>
+          </div>
+        </div>
+        <div class="p-field">
+          <label for="leadEmail">Corporate email</label>
+          <input id="leadEmail" name="email" type="email" autocomplete="email" placeholder="you@yourcompany.com" required>
+        </div>
+        <div class="p-hp" aria-hidden="true">
+          <input name="ref_code" type="text" tabindex="-1" autocomplete="off">
+        </div>
+        <p class="p-error" id="leadError" hidden></p>
+        <button class="p-submit" id="leadSubmit" type="submit">Request a call</button>
+      </form>
+    </div>
+
+    <div class="p-success" id="pricingSuccess" hidden>
+      <h2 class="p-title">Thank you.</h2>
+      <p>Your request is in. We will reach out within one business day — usually faster.</p>
+    </div>
+  </div>
+</div>
+
 <div id="loader" role="status">
   <div class="loader-title" id="loaderTitle">Navore<i>.</i></div>
   <div class="loader-bar" id="loaderBar"><div class="streak"></div></div>
@@ -223,6 +414,7 @@ h1 em{
 
 <script src="/landing/landing-sea2d.js" defer></script>
 <script src="/landing/landing-seavideo.js" defer></script>
+<script src="/landing/landing-pricing.js" defer></script>
 <script type="module" src="/landing/landing-ocean.js"
         onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden');if(window.SeaVideo&&window.SeaVideo.isApple)window.SeaVideo.start();else if(window.Sea2D)window.Sea2D.start()"></script>
 
