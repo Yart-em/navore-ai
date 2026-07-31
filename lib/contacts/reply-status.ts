@@ -155,7 +155,7 @@ export async function applyVerdict(
   db: SupabaseClient,
   input: {
     tenantId: string;
-    contact: { id: string; company_id: string | null; reply_status: string | null; channel_ids: unknown };
+    contact: { id: string; company_id: string | null; reply_status: string | null; channel_ids: unknown; confirmation_evidence?: Record<string, unknown> | null };
     message: { id: string; sender: string; channel: string; at: string };
     judgment: ReplyJudgment & { modelId: string };
   },
@@ -180,9 +180,15 @@ export async function applyVerdict(
         confirmation_evidence: evidence,
       }).eq("id", contact.id);
       if (error) return { action: "none", note: `chip write failed: ${error.message}` };
-      // the relationship is fresh — refresh every link this contact holds
-      await db.from("vessel_contacts").update({ last_seen_at: message.at })
-        .eq("contact_id", contact.id).eq("tenant_id", tenantId);
+      // the relationship is fresh — refresh every link this contact holds.
+      // bounty #11: last_seen_at only ever moves FORWARD (a late-processed
+      // older reply must not rewind a link the graph already refreshed)
+      const { data: links } = await db.from("vessel_contacts").select("id, last_seen_at")
+        .eq("contact_id", contact.id).eq("tenant_id", tenantId).limit(200);
+      for (const link of links ?? []) {
+        if (Date.parse(message.at) <= Date.parse(link.last_seen_at as string)) continue;
+        await db.from("vessel_contacts").update({ last_seen_at: message.at }).eq("id", link.id);
+      }
       return { action: "chipped", note: `${j.verdict} — confirmed on ${message.channel}` };
     }
 
@@ -248,9 +254,16 @@ export async function applyVerdict(
     }
 
     case "counter_question": {
-      // resolves NOTHING — stays pending, flagged: the desk owes the next turn
+      // resolves NOTHING — stays pending, flagged: the desk owes the next turn.
+      // bounty #10: MERGE over the existing evidence — a confirmed contact's
+      // engaged verdict (the chip's quotable basis, X29) must not be erased
+      // by a later question that proves nothing either way.
       const { error } = await db.from("contacts").update({
-        confirmation_evidence: { ...evidence, conversation_open: true },
+        confirmation_evidence: {
+          ...((contact.confirmation_evidence ?? {}) as Record<string, unknown>),
+          last_counter_question: { message_ref: message.id, quoted_line: j.quoted_line, at: message.at },
+          conversation_open: true,
+        },
       }).eq("id", contact.id);
       if (error) return { action: "none", note: `counter_question write failed: ${error.message}` };
       return { action: "conversation_open", note: "the desk owes the next turn" };

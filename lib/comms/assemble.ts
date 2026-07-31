@@ -184,12 +184,14 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
     const company = byCompany.get(cid)!;
     company.messages.push(...msgs, ...inboundHere);
     for (const m of inboundHere) usedInbound.add(m.id);
+    const handTail = [...msgs, ...inboundHere].sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at)).at(-1);
     company.threads.push({
       outreach_id: null,
       thread_ref: key,
       state: "recorded",
       wave: null,
       why_not_sent: null,
+      conversation_open: handTail?.direction === "inbound" && msgs.length > 0, // bounty #12: the hand-run conversations were invisible
       tracked: false, // hand-sent mail is INVISIBLE to tracking (X25.5) — stated, never implied
       last_touch: [...msgs, ...inboundHere].map((m) => m.received_at).sort().at(-1) ?? null,
       receipts_rollup: {
@@ -231,6 +233,9 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
       state: "correspondence",
       wave: null,
       why_not_sent: null,
+      // bounty #12: they wrote to US — the desk owes a reply whether or not an
+      // outbound exists (a cold inbound is a conversation opened, not a record)
+      conversation_open: msgs.slice().sort((a, b) => Date.parse(a.received_at) - Date.parse(b.received_at)).at(-1)?.direction === "inbound",
       tracked: false,
       last_touch: msgs.map((m) => m.received_at).sort().at(-1) ?? null,
       receipts_rollup: { opens: 0, clicks: 0, reads: 0, deliveries: 0 },

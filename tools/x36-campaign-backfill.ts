@@ -22,16 +22,21 @@
 import { createClient } from "@supabase/supabase-js";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   upsertVessels, insertPositions, upsertContacts, insertCargoOrders,
   insertSuppressionSeeds, channelKey,
   type VesselSeed, type PositionSeed, type ContactSeed, type CargoSeed,
 } from "../lib/backfill/x36-writers";
 
-// .env.local, loaded by hand (tools don't get Next's env)
+// .env.local, loaded by hand (tools don't get Next's env) — tolerant of
+// `KEY = value` spacing and whole-value quoting (bounty #13's edges)
 for (const line of readFileSync(new URL("../.env.local", import.meta.url), "utf8").split("\n")) {
-  const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-  if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^"|"$/g, "");
+  const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)$/);
+  if (m && !process.env[m[1]]) {
+    const v = m[2].trim();
+    process.env[m[1]] = v.length >= 2 && v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1) : v;
+  }
 }
 
 const WRITE = process.argv.includes("--write");
@@ -50,9 +55,13 @@ const say = (s: string) => { plan.push(s); };
 async function mapCharteringTenant(): Promise<{ id: string; name: string }> {
   const { data, error } = await db.from("tenants").select("id, name").ilike("name", "%map%");
   if (error) throw new Error(`tenant resolve: ${error.message}`);
-  const hit = (data ?? []).find((t) => /map.?chartering/i.test(t.name as string)) ?? (data ?? [])[0];
-  if (!hit) throw new Error("no Map-chartering tenant found");
-  return { id: hit.id as string, name: hit.name as string };
+  // bounty #9: a fallback to (data)[0] seeds the campaign into an ARBITRARY
+  // desk. Match or throw — nothing less specific than /map.?chartering/i wins.
+  const hits = (data ?? []).filter((t) => /map.?chartering/i.test(t.name as string));
+  if (hits.length !== 1) {
+    throw new Error(`Map-chartering tenant not found unambiguously (got: ${(data ?? []).map((t) => t.name).join(", ") || "none"}) — refusing to guess which desk a campaign belongs to`);
+  }
+  return { id: hits[0].id as string, name: hits[0].name as string };
 }
 
 async function tableExists(table: string): Promise<boolean> {
@@ -92,24 +101,33 @@ async function seedBayraktar(tenantId: string) {
   // BMI EMPEROR, 6,259 dwt, open Constantza 3/6 Aug — a live tonnage offer
   // heard 2026-07-30, speaker Erhan Bayraktar. NO imo known: the evidence is
   // imo-null and the X35 lane owns the resolution — never invent a number.
+  // (vessel_aliases is SHARED-plane, 0001: no tenant_id — bounty #7.)
   if (WRITE) {
-    const { error: aErr } = await db.from("vessel_aliases").insert({
-      tenant_id: tenantId, alias: "BMI EMPEROR", source: "campaign_reply",
-      confidence: 0.6,
-    });
-    if (aErr && aErr.code !== "23505") errors.push(`alias BMI EMPEROR: ${aErr.message}`);
-    const { error: eErr } = await db.from("evidence").insert({
-      tenant_id: tenantId,
-      fact_type: "open_tonnage",
-      payload: { subject: "BMI EMPEROR", dwt: 6259, load_port: "Constantza", laycan_from: "2026-08-03", laycan_to: "2026-08-06", speaker: "Erhan Bayraktar" },
-      imo: null,
-      observed_at: "2026-07-30T12:00:00Z", // the reply's date (X31.1), not insert time
-      source_message_id: null,
-      extractor_version: "x36-campaign-backfill",
-      model_id: "campaign/manual",
-      is_own_origin: false,
-    });
-    if (eErr) errors.push(`evidence BMI EMPEROR: ${eErr.message}`);
+    const { data: aliasHit } = await db.from("vessel_aliases").select("id").eq("alias", "BMI EMPEROR").is("imo", null).limit(1).maybeSingle();
+    if (!aliasHit) {
+      const { error: aErr } = await db.from("vessel_aliases").insert({
+        alias: "BMI EMPEROR", source: "campaign_reply", confidence: 0.6,
+      });
+      if (aErr && aErr.code !== "23505") errors.push(`alias BMI EMPEROR: ${aErr.message}`);
+    }
+    // bounty #7: the evidence is check-then-insert, or every --write run duplicates it
+    const { data: evHit } = await db.from("evidence").select("id")
+      .eq("tenant_id", tenantId).eq("fact_type", "open_tonnage")
+      .contains("payload", { subject: "BMI EMPEROR", dwt: 6259 }).limit(1).maybeSingle();
+    if (!evHit) {
+      const { error: eErr } = await db.from("evidence").insert({
+        tenant_id: tenantId,
+        fact_type: "open_tonnage",
+        payload: { subject: "BMI EMPEROR", dwt: 6259, load_port: "Constantza", laycan_from: "2026-08-03", laycan_to: "2026-08-06", speaker: "Erhan Bayraktar" },
+        imo: null,
+        observed_at: "2026-07-30T12:00:00Z", // the reply's date (X31.1), not insert time
+        source_message_id: null,
+        extractor_version: "x36-campaign-backfill",
+        model_id: "campaign/manual",
+        is_own_origin: false,
+      });
+      if (eErr) errors.push(`evidence BMI EMPEROR: ${eErr.message}`);
+    }
   }
   say("Bayraktar offer: alias + imo-null open_tonnage evidence (X35 owns the resolution)" + (WRITE ? " written" : " (dry)"));
 }
@@ -158,20 +176,31 @@ function readJson(path: string): unknown {
 
 async function izmailOrders(tenantId: string, root: string) {
   const seeds: CargoSeed[] = [];
+  // bounty #5: the FK columns take unlocode or null — free text lives in
+  // terms. Resolve Izmail against the ports table when it's there.
+  let izmailCode: string | null = null;
+  const { data: portHit } = await db.from("ports").select("unlocode").ilike("name", "%zmail%").limit(1).maybeSingle();
+  izmailCode = (portHit?.unlocode as string | undefined) ?? null;
+
   const p1 = join(root, "orders", "izmail_2026-07-30.json");
   if (existsSync(p1)) {
     const doc = readJson(p1) as { source?: { captured_at?: string; speaker?: string }; common_terms?: Record<string, unknown>; orders?: Record<string, unknown>[] };
     const heardAt = doc.source?.captured_at ?? "2026-07-30T09:00:00Z";
     for (const o of doc.orders ?? []) {
+      // honest mapping (bounty #5): qty_mt arrives as text ("5000-7000",
+      // "UPTO FCC") — verbatim into terms, stem_qty stays null rather than a
+      // fabricated number; a per-order laycan wins over common terms;
+      // commodity is null when unstated, never "grain" invented
+      const ownLaycan = typeof o.laycan === "string" ? o.laycan : null;
       seeds.push({
         ref: `izmail-0730-${String(o.ref ?? seeds.length)}`,
-        commodity: String(o.commodity ?? "grain"),
-        quantity_mt: typeof o.quantity_mt === "number" ? o.quantity_mt : (typeof o.qty === "number" ? o.qty : null),
-        laycan_from: String(o.laycan_from ?? doc.common_terms?.laycan_from ?? "") || null,
-        laycan_to: String(o.laycan_to ?? doc.common_terms?.laycan_to ?? "") || null,
-        load_port: "Izmail",
-        disch_port: String(o.disch_port ?? o.discharge ?? "Egypt Med") || null,
-        terms: { ...o, common_terms: doc.common_terms ?? {} },
+        commodity: typeof o.commodity === "string" ? o.commodity : null,
+        quantity_mt: typeof o.quantity_mt === "number" ? o.quantity_mt : null,
+        laycan_from: ownLaycan ? null : String(doc.common_terms?.laycan_from ?? "") || null,
+        laycan_to: ownLaycan ? null : String(doc.common_terms?.laycan_to ?? "") || null,
+        load_port: izmailCode,
+        disch_port: null, // "Egypt Med" is a region, not a unlocode — the text rides terms
+        terms: { ...o, own_laycan_text: ownLaycan, common_terms: doc.common_terms ?? {} },
         heard_at: heardAt,
       });
     }
@@ -182,12 +211,12 @@ async function izmailOrders(tenantId: string, root: string) {
     for (const o of rows) {
       seeds.push({
         ref: `izmail-batch2-${String(o.id ?? seeds.length)}`,
-        commodity: String(o.cargo ?? "grain"),
+        commodity: typeof o.cargo === "string" ? o.cargo : null,
         quantity_mt: null,
         laycan_from: null,
         laycan_to: null,
-        load_port: "Izmail",
-        disch_port: String(o.disch_region ?? "Egypt Med") || null,
+        load_port: izmailCode,
+        disch_port: null,
         terms: { ...o },
         heard_at: "2026-07-30T09:00:00Z",
       });
@@ -328,7 +357,7 @@ async function main() {
   await seedSuppressions(tenant.id);
   await seedBayraktar(tenant.id);
   await seedDeval(tenant.id);
-  await izmailOrders(tenant.id, new URL("../", import.meta.url).pathname);
+  await izmailOrders(tenant.id, fileURLToPath(new URL("../../", import.meta.url))); // bounty #6: orders/ is a sibling of navore-ai/, and .pathname keeps %20 in "Ship Brokerage"
   await mapOutbound(tenant.id);
   if (SCRATCHPAD) await scratchpad(SCRATCHPAD, tenant.id);
   else say("no --scratchpad given: the campaign pool files (UAPOOL/GROUPB/gb_ais/gbres/bcres) were not loaded — re-run with --scratchpad <dir> when they land");

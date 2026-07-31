@@ -270,9 +270,10 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
   if (newest) {
     await db.from("mining_cursor").upsert({
       tenant_id: tenantId,
-      // never rewind the MINING watermark — this row is shared, and an absent
-      // mined_before (fresh tenant) would violate the not-null
-      mined_before: minedBeforeExisting ?? newest,
+      // never rewind the MINING watermark — and a fresh tenant gets EPOCH,
+      // never this run's newest (bounty #3's clobber class: a reply-time
+      // watermark would skip all of history)
+      mined_before: minedBeforeExisting ?? "1970-01-01T00:00:00.000Z",
       graphed_before: newest,
       updated_at: new Date().toISOString(),
     });

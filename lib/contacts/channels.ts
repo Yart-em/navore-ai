@@ -21,6 +21,11 @@ export interface ChannelEntry {
   type?: ChannelType;
   verified_at?: string;
   source?: string;
+  /** X37: a reply-derived verdict on THIS channel. wrong_channel and
+   *  wrong_contact are unpickable by the send path (bounty #4: the tombstone
+   *  stopped ingest, not the send — the very address the counterparty called
+   *  wrong/private went out again on the next wave). */
+  reply_status?: string;
 }
 
 export type ChannelIds = Partial<Record<"email" | "wa" | "tg", (string | ChannelEntry)[]>>;
@@ -80,15 +85,19 @@ export interface SendChannel {
 }
 
 /**
- * The send worker's pick, with the X24.1/X25.5 rules:
+ * The send worker's pick, with the X24.1/X25.5/X37 rules:
  *  - email kind: deliverable/unknown status over undeliverable; when EVERY
  *    address is undeliverable there is NO pick (X25 acceptance #6 — a bounced
- *    address stops the send worker re-picking it; the X24.1 "named last
- *    resort" died with that amendment, because a last resort is exactly the
- *    re-pick the bounce loop exists to prevent).
+ *    address stops the send worker re-picking it).
+ *  - an entry whose reply verdict marked it wrong (X37: wrong_channel —
+ *    "this is my private number"; wrong_contact — "not them") is as
+ *    unpickable as a dead one: the tombstone stops INGEST; this stops SENDING
+ *    (bounty #4 — they are the same failure from two directions).
  *  - wa kind: MOBILE ONLY (WhatsApp requires it); a landline or untyped
  *    number is never picked silently — the caller gets the named reason.
  */
+const UNPICKABLE_REPLY_STATUSES = new Set(["wrong_channel", "wrong_contact"]);
+
 export function selectSendChannel(
   raw: ChannelIds | null | undefined,
   kind: "email" | "wa",
@@ -96,12 +105,12 @@ export function selectSendChannel(
   const ch = normalizeChannelIds(raw);
   if (kind === "email") {
     const emails = ch.email ?? [];
-    const good = emails.find((e) => e.status !== "undeliverable");
+    const good = emails.find((e) => e.status !== "undeliverable" && !UNPICKABLE_REPLY_STATUSES.has(e.reply_status ?? ""));
     if (good) return { kind, value: good.v, why: `email ${good.status ?? "unknown"}` };
     return null; // all dead or none — a bounce is a hard stop, not a last resort
   }
   const was = ch.wa ?? [];
-  const mobile = was.find((e) => (e.type ?? "unknown") === "mobile" || phoneType(e.v) === "mobile");
+  const mobile = was.find((e) => !UNPICKABLE_REPLY_STATUSES.has(e.reply_status ?? "") && ((e.type ?? "unknown") === "mobile" || phoneType(e.v) === "mobile"));
   if (mobile) return { kind, value: mobile.v, why: "mobile (re-classified by prefix, not the source column)" };
   return null; // WhatsApp requires mobile — a landline is not a fallback
 }

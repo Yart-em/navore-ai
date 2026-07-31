@@ -48,13 +48,20 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
     .order("sent_at", { ascending: false })
     .limit(500);
   if (sErr) throw new Error(`outbound scan: ${sErr.message}`);
+  // bounty #1/#8's normalizer, shared: emails lowercase, phones DIGITS
+  const addrKey = (raw: string) => (raw.includes("@") ? raw.toLowerCase() : raw.replace(/[^\d]/g, ""));
   const outboundByAddress = new Map<string, { subject: string; text: string; vessel: string | null; at: string }>();
   const vesselNames = new Map<number, string>();
   for (const o of sent ?? []) {
     const meta = (o.meta ?? {}) as { to?: string; via?: string; draft?: { subject?: string; text?: string }; final_draft?: { subject?: string; text?: string } };
     if (!meta.to) continue;
+    // bounty #1: key outbound like the reply side, or every WhatsApp reply
+    // misses its trigger. bounty #8: rows arrive newest-first; the FIRST set
+    // wins so the reply is judged against our LATEST message
+    const key = addrKey(meta.to);
+    if (outboundByAddress.has(key)) continue;
     const draft = meta.final_draft ?? meta.draft ?? {};
-    outboundByAddress.set(meta.to.trim().toLowerCase(), {
+    outboundByAddress.set(key, {
       subject: draft.subject ?? "", text: draft.text ?? "",
       vessel: null, at: o.sent_at as string,
     });
@@ -67,7 +74,7 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
   for (const o of sent ?? []) {
     const meta = (o.meta ?? {}) as { to?: string };
     if (meta.to && typeof o.imo === "number") {
-      const entry = outboundByAddress.get(meta.to.trim().toLowerCase());
+      const entry = outboundByAddress.get(addrKey(meta.to));
       if (entry) entry.vessel = vesselNames.get(o.imo as number) ?? null;
     }
   }
@@ -167,6 +174,9 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
   // that ends on THEIR message
   for (const c of contacts ?? []) {
     if ((c.reply_status as string | null) !== "pending") continue;
+    // bounty #2: a contact already flagged conversation_open (the Kyra case)
+    // is never demoted — that flag IS the desk-owes-the-turn state
+    if (((c.confirmation_evidence ?? {}) as { conversation_open?: boolean }).conversation_open === true) continue;
     const ids = (c.channel_ids ?? {}) as Record<string, (string | { v: string })[]>;
     const addresses = Object.values(ids).flat().map((e) => (typeof e === "string" ? e : e.v).trim().toLowerCase()).filter(Boolean);
     const lastOutbound = addresses
@@ -175,20 +185,36 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
       .sort()
       .at(-1) ?? null;
     if (!lastOutbound) continue;
-    // the thread's tail: any inbound from this contact AFTER the last outbound
-    const digits = addresses.map((a) => a.replace(/[^\d]/g, ""));
-    const theirLatest = (inbound ?? [])
-      .filter((m) => {
-        const key = m.channel === "email" ? String(m.sender ?? "").toLowerCase() : String(m.sender ?? "").replace(/[^\d]/g, "");
-        return addresses.includes(key) || digits.includes(key);
-      })
-      .map((m) => m.received_at as string)
-      .sort()
-      .at(-1) ?? null;
+    /*
+     * The thread's tail is asked of the DATABASE, never of the batch (bounty
+     * #2: `theirLatest` used to come from the current 40-row window — a reply
+     * judged last run left the window, the thread "ended on ours", and the
+     * Kyra case demoted in direct violation of the one hard rule). Any
+     * inbound from any of the contact's addresses newer than the last
+     * outbound ends the question: theirs, or ours?
+     */
+    const digits = addresses.map((a) => a.replace(/[^\d]/g, "")).filter((d) => d.length >= 7);
+    const orFilter = [
+      ...addresses.filter((a) => a.includes("@")).map((a) => `sender.ilike.${a.replace(/[*%_,()"\\]/g, "")}`),
+      ...digits.map((d) => `sender.ilike.%${d}`),
+    ].join(",");
+    let threadEndsOnTheirMessage = false;
+    if (orFilter) {
+      const { data: tail } = await db
+        .from("messages")
+        .select("received_at")
+        .eq("tenant_id", tenantId)
+        .eq("direction", "inbound")
+        .or(orFilter)
+        .gt("received_at", lastOutbound)
+        .order("received_at", { ascending: false })
+        .limit(1);
+      threadEndsOnTheirMessage = (tail ?? []).length > 0;
+    }
     const decision = decayDecision({
       reply_status: "pending",
       lastOutboundAt: lastOutbound,
-      threadEndsOnTheirMessage: theirLatest != null && theirLatest > lastOutbound,
+      threadEndsOnTheirMessage,
       now,
     });
     if (decision.demote) {
@@ -203,9 +229,13 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
   }
 
   if (newest) {
+    // bounty #3: a fresh tenant's mined_before must NEVER become this run's
+    // newest reply time — that advances the MINING watermark past all of
+    // history. The graph worker carries the same rule (its fresh-tenant
+    // branch used to clobber identically).
     await db.from("mining_cursor").upsert({
       tenant_id: tenantId,
-      mined_before: (cur?.mined_before as string | undefined) ?? newest,
+      mined_before: (cur?.mined_before as string | undefined) ?? "1970-01-01T00:00:00.000Z",
       replied_before: newest,
       updated_at: now,
     });

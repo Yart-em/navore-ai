@@ -215,10 +215,12 @@ export async function upsertContacts(
 
 export interface CargoSeed {
   ref: string;
-  commodity: string;
+  /** null when unstated — never invented (bounty #5: "grain" was). */
+  commodity: string | null;
   quantity_mt: number | null;
   laycan_from: string | null;
   laycan_to: string | null;
+  /** unlocode or null — the columns are FK'd to ports; free text rides terms. */
   load_port: string | null;
   disch_port: string | null;
   terms: Record<string, unknown>;
