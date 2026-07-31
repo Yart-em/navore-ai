@@ -188,6 +188,16 @@ begin
     where adrelid = 'public.vessel_contacts'::regclass
       and pg_get_expr(adbin, adrelid) like '%btrim%'
   ) then raise warning 'vessel_key does not btrim (re-run 0071) — inserts and refreshes disagree on untrimmed subjects'; end if;
+
+  -- 0072: X35 — the name→IMO lane's audit columns
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'vessel_aliases' and column_name = 'find_attempts'
+  ) then raise warning 'MISSING vessel_aliases.find_attempts (re-run 0072) — the X35.0 backoff cannot count, misses are retried never or forever'; end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'vessel_aliases' and column_name = 'find_verified_by'
+  ) then raise warning 'MISSING vessel_aliases.find_verified_by (re-run 0072) — the X35.5 gate has no audit handle'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;

@@ -129,6 +129,9 @@ const WORKERS: readonly WorkerReg[] = [
   // queue is per-tenant state, so worker_dry's heartbeat watch is the guard.
   { worker: "mine-mailbox",    cron: "9 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "graph-update",    cron: "29 * * * *",      intervalMinutes: 60,    queue: null },
+  // X35: the name→IMO lane. Drains the pending-alias queue on the X35.0
+  // backoff — its backlog is countable (vessel_aliases imo null).
+  { worker: "vessel-find",     cron: "51 * * * *",      intervalMinutes: 60,    queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

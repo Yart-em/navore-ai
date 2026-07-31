@@ -642,6 +642,15 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
       "behind extraction; the access-ledger publish rides the same run. Its backlog is evidence newer than the " +
       "cursor — per-tenant state. A cursor stuck behind a growing extraction queue is what worker_dry watches.",
   },
+  "vessel-find": {
+    kind: "claim",
+    note:
+      "Pending aliases awaiting resolution: vessel_aliases rows with imo null — the X35 lane's exact queue " +
+      "(lib/pipeline/vessel-find.ts). The X35.0 backoff (7d, then 30d) throttles re-attempts, so a deep queue " +
+      "with few DUE rows is normal; the depth that matters is the total, stated here.",
+    counter: (db) =>
+      count(() => db.from("vessel_aliases").select("id", { count: "exact", head: true }).is("imo", null)),
+  },
   sanctions: {
     kind: "claim",
     note:

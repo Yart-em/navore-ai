@@ -67,6 +67,10 @@
     {
       "path": "/api/workers/graph-update",
       "schedule": "29 * * * *"
+    },
+    {
+      "path": "/api/workers/vessel-find",
+      "schedule": "51 * * * *"
     }
   ]
 }
