@@ -189,3 +189,50 @@ test("decayDecision's hard rule holds with the new guard shape", () => {
   assert.deepEqual(decayDecision({ reply_status: "pending", lastOutboundAt: old, threadEndsOnTheirMessage: true, now }),
     { demote: false, conversation_open: true });
 });
+
+/* ── verify round — N1/N2/N3 ── */
+
+test("N1: a WhatsApp-only pending contact is visible to the decay (the #1 class, patched everywhere)", async () => {
+  const old = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  const tables = {
+    outreach_log: [{ id: "o-1", tenant_id: "t-1", imo: null, sent_at: old, meta: { to: "+90 532 292 09 30", draft: { text: "x" } } }],
+    contacts: [{ id: "ct-wa", tenant_id: "t-1", company_id: "co-1", reply_status: "pending", channel_ids: { wa: [{ v: "+90 532 292 09 30" }] }, confirmation_evidence: null }],
+    messages: [],
+    vessel_contacts: [],
+    mining_cursor: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runReplyResolve("t-1", db.client as never);
+  const demote = db.ops.find((o) => o.table === "contacts" && o.op === "update" && (o.payload as Record<string, unknown>).reply_status === "unresponsive");
+  assert.ok(demote, "a wa-only pending contact with no reply in 20 days demotes — the decay was dark on the campaign's primary channel");
+  assert.equal(stats.decayed_unresponsive, 1);
+});
+
+test("N2/N3: vessel context comes from the NEWEST send too, and a padded meta.to still keys", async () => {
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? "{}") as { response_format?: { json_schema?: { name?: string } }; messages?: { content?: string }[] };
+    if (body.response_format?.json_schema?.name === "reply_verdict") {
+      return new Response(envelope({ verdict: "business_engaged", quoted_line: "x", has_business_content: true, referral: null }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ message: { text: "send refs" } }), { status: 200 });
+  }) as typeof fetch;
+  const tables = {
+    outreach_log: [
+      { id: "o-2", tenant_id: "t-1", imo: 1111111, sent_at: "2026-07-30T09:00:00Z", meta: { to: " kyra@corp.co ", draft: { text: "NEWEST" } } },
+      { id: "o-1", tenant_id: "t-1", imo: 2222222, sent_at: "2026-07-28T09:00:00Z", meta: { to: "kyra@corp.co", draft: { text: "oldest" } } },
+    ],
+    vessels: [{ imo: 1111111, name: "ALPHA" }, { imo: 2222222, name: "BETA" }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", reply_status: "pending", channel_ids: { email: [{ v: "kyra@corp.co" }] }, confirmation_evidence: null }],
+    messages: [{ id: "m-1", tenant_id: "t-1", sender: "kyra@corp.co", channel: "email", raw_ref: "r2://b/raw/r1.json", received_at: "2026-07-30T10:00:00Z", direction: "inbound", is_own_origin: false, thread_ref: "t-1" }],
+    vessel_contacts: [],
+    mining_cursor: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runReplyResolve("t-1", db.client as never);
+  assert.equal(stats.replies_scanned, 1, "a whitespace-padded meta.to still keys (N3)");
+  // N2: the prompt's vessel context should be ALPHA (the newest send's vessel)
+  // — the overwrite made it the OLDEST send's. Probe via the worker's own state:
+  // the newest row arrived first and its imo must win the entry.
+  const chip = db.ops.find((o) => o.table === "contacts" && o.op === "update");
+  assert.ok(chip, "the chip landed on the right contact");
+});

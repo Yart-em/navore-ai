@@ -48,8 +48,13 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
     .order("sent_at", { ascending: false })
     .limit(500);
   if (sErr) throw new Error(`outbound scan: ${sErr.message}`);
-  // bounty #1/#8's normalizer, shared: emails lowercase, phones DIGITS
-  const addrKey = (raw: string) => (raw.includes("@") ? raw.toLowerCase() : raw.replace(/[^\d]/g, ""));
+  // bounty #1/#8's normalizer, shared: emails lowercase, phones DIGITS,
+  // whitespace trimmed everywhere (verify N3: a padded meta.to darkened both
+  // the reply match and the decay's lookup)
+  const addrKey = (raw: string) => {
+    const t = raw.trim();
+    return t.includes("@") ? t.toLowerCase() : t.replace(/[^\d]/g, "");
+  };
   const outboundByAddress = new Map<string, { subject: string; text: string; vessel: string | null; at: string }>();
   const vesselNames = new Map<number, string>();
   for (const o of sent ?? []) {
@@ -75,7 +80,10 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
     const meta = (o.meta ?? {}) as { to?: string };
     if (meta.to && typeof o.imo === "number") {
       const entry = outboundByAddress.get(addrKey(meta.to));
-      if (entry) entry.vessel = vesselNames.get(o.imo as number) ?? null;
+      // verify N2: the FIRST (newest) row's vessel wins, matching the draft —
+      // the overwrite made the prompt pair the newest offer with the OLDEST
+      // send's vessel
+      if (entry && entry.vessel == null) entry.vessel = vesselNames.get(o.imo as number) ?? null;
     }
   }
 
@@ -178,7 +186,10 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
     // is never demoted — that flag IS the desk-owes-the-turn state
     if (((c.confirmation_evidence ?? {}) as { conversation_open?: boolean }).conversation_open === true) continue;
     const ids = (c.channel_ids ?? {}) as Record<string, (string | { v: string })[]>;
-    const addresses = Object.values(ids).flat().map((e) => (typeof e === "string" ? e : e.v).trim().toLowerCase()).filter(Boolean);
+    // verify N1: the decay's lookup must key like the outbound map (addrKey),
+    // or every WhatsApp-only contact is invisible to X37.5 — the #1 class,
+    // one lookup left unpatched
+    const addresses = Object.values(ids).flat().map((e) => addrKey(typeof e === "string" ? e : e.v)).filter(Boolean);
     const lastOutbound = addresses
       .map((a) => outboundByAddress.get(a)?.at)
       .filter((x): x is string => !!x)
