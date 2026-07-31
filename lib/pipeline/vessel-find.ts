@@ -429,7 +429,13 @@ export async function webIdentity(
     provider: EXTRACTION_PROVIDER,
     trace: { feature: "vessel-find-web", tenantId },
   });
-  return WebIdentity.parse(raw.data);
+  const parsed = WebIdentity.safeParse(raw.data);
+  if (!parsed.success) {
+    // verify N2: a garbage claimedImo (not a 7-digit int) is the web declining,
+    // not an error — recorded as a clean note, never a per-run ZodError
+    return { correctedName: null, claimedImo: null, reason: `web claim failed the IMO shape check — declined` };
+  }
+  return parsed.data;
 }
 
 /* Rung 4 — back to the vendor: /vessel by the claimed IMO, in three layers */
@@ -728,6 +734,10 @@ export async function runVesselFind(
           // unless the rewrite EXPLICITLY shifts it (bounty #3: an unbanded
           // fuzzy name search bills per vessel found)
           const params: Record<string, string> = { ...rewrite.params, fuzzy: "1" };
+          // verify N1: a nameless rewrite is a registry-wide band slice billed
+          // per vessel found, and a single-fit merge on it would skip every
+          // name comparison — the name ALWAYS rides
+          params.name ??= alias;
           if (statedDwt != null && statedDwt > 0 && params.deadweight_min == null && params.deadweight_max == null) {
             params.deadweight_min = String(Math.floor(statedDwt * 0.85));
             params.deadweight_max = String(Math.ceil(statedDwt * 1.15));

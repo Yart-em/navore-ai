@@ -247,3 +247,29 @@ test("X35.0 in the queue: a first-miss alias inside its 7-day backoff is NOT re-
   const stats = await runVesselFind(50, db.client as never);
   assert.equal(stats.pending, 0, "inside the backoff, the queue is empty — a miss is not re-bought next run, it is retried on the decay");
 });
+
+/* ── verify round — N1/N2 ── */
+
+test("N1: a nameless rewrite can never become a registry-wide band slice — the name always rides", async () => {
+  const urls: string[] = [];
+  stubModels({ vessel_query_rewrite: { note: "no better idea" } }, (url) => {
+    urls.push(url);
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  });
+  const tables = {
+    vessel_aliases: [{ id: "va-1", alias: "MISSY", confidence: 0.5, find_attempted_at: null, find_attempts: 0, imo: null }],
+    evidence: [{ id: "ev-1", payload: { subject: "MISSY", dwt: 5200 } }],
+    vessels: [],
+  };
+  await runVesselFind(50, fakeDb(tables).client as never);
+  const rewriteCalls = urls.filter((u) => u.includes("vessel_find"));
+  assert.ok(rewriteCalls.every((u) => u.includes("name=MISSY")), `every call carries the name — a band-only search bills per vessel found and merges without a name check: ${rewriteCalls.join(" | ")}`);
+});
+
+test("N2: a garbage claimedImo is the web declining, not an error — a clean note, no ZodError", async () => {
+  const { webIdentity } = await import("../lib/pipeline/vessel-find");
+  stubModels({ vessel_web_identity: { correctedName: null, claimedImo: 952375, reason: "a page printed a number" } });
+  const out = await webIdentity("MISSY", null, "registry", { search: async () => [{ title: "t", url: "u", snippet: "s", date: null }] });
+  assert.equal(out?.claimedImo, null);
+  assert.match(out?.reason ?? "", /declined/);
+});
