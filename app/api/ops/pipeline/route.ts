@@ -651,6 +651,13 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     counter: (db) =>
       count(() => db.from("vessel_aliases").select("id", { count: "exact", head: true }).is("imo", null)),
   },
+  "reply-resolve": {
+    kind: "none",
+    note:
+      "No global claim queue. The X37.2 worker advances a per-tenant watermark (mining_cursor.replied_before) " +
+      "behind ingest: its backlog is inbound replies newer than that cursor from counterparties we wrote to — " +
+      "per-tenant state. The heartbeat's verdict mix (chips vs noise) is the health signal.",
+  },
   sanctions: {
     kind: "claim",
     note:

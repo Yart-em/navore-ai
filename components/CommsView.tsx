@@ -17,11 +17,11 @@ interface StripStep { step: string; at: string | null; greyed: string | null; co
 interface ThreadMsg { id: string; direction: string; channel: string; at: string; edited_by_human: boolean; strip: StripStep[] | null }
 interface CommsThread {
   outreach_id: string | null; thread_ref?: string; imo: number | null; state: string; wave: number | null;
-  why_not_sent: string | null; tracked: boolean; last_touch: string | null;
+  why_not_sent: string | null; conversation_open?: boolean; tracked: boolean; last_touch: string | null;
   receipts_rollup: { opens: number; clicks: number; reads: number; deliveries: number };
   messages: ThreadMsg[];
 }
-interface Person { id: string; name: string; title: string | null; seniority: string | null; channels: Record<string, number>; dead_channels: { channel: string; value: string }[]; state: string }
+interface Person { id: string; name: string; title: string | null; seniority: string | null; channels: Record<string, number>; dead_channels: { channel: string; value: string }[]; state: string; reply_status: string | null; conversation_open: boolean }
 interface Company {
   id: string; name: string; last_touch: string | null; channel_mix: Record<string, number>;
   persons: Person[]; threads: CommsThread[];
@@ -63,6 +63,7 @@ function ThreadCard({ t }: { t: CommsThread }) {
       <div className="card-t" style={{ cursor: "pointer" }} onClick={() => setOpen(!open)} role="button" aria-expanded={open}>
         <span>
           {t.imo ? `IMO ${t.imo} · ` : ""}{t.state}{t.wave ? ` · wave ${t.wave}` : ""}
+          {t.conversation_open ? <span className="chip" style={{ marginLeft: 6 }} title="The thread ends on THEIR message — the desk owes the next turn">answer owed</span> : null}
           {!t.tracked ? <span className="note" title="Recorded, not tracked — absence of receipts here is not absence of interest (X25.5)"> · recorded, not tracked</span> : null}
         </span>
         <span className="r">
@@ -163,7 +164,19 @@ export function CommsView() {
                     <h3 style={{ marginTop: 10 }}>People</h3>
                     {c.persons.map((p) => (
                       <div className="msg-row" key={p.id}>
-                        <span className="who">{p.name}{p.title ? ` · ${p.title}` : ""}</span>
+                        <span className="who">
+                          {p.name}{p.title ? ` · ${p.title}` : ""}
+                          {p.reply_status ? (
+                            <span className="chip" style={{ marginLeft: 6 }} title={
+                              p.reply_status === "confirmed" ? "Replied with business content — the chip (X37)"
+                              : p.reply_status === "unresponsive" ? "We wrote, nothing came back — never auto-primary again"
+                              : p.reply_status === "wrong_contact" ? "Replied 'wrong contact' — removed, tombstoned"
+                              : p.reply_status === "redirected" ? "Replied with a referral"
+                              : "Contacted, too early to judge"
+                            }>{p.reply_status}</span>
+                          ) : null}
+                          {p.conversation_open ? <span className="chip" style={{ marginLeft: 4 }} title="The desk owes the next turn">answer owed</span> : null}
+                        </span>
                         <span className="body">
                           {Object.entries(p.channels).map(([k, n]) => `${k}×${n}`).join(" ") || "no channels"}
                           {p.dead_channels.length > 0 ? <span style={{ color: "var(--err, #c00)" }}> · {p.dead_channels.map((d) => d.value).join(", ")} undeliverable</span> : null}

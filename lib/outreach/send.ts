@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { selectSendChannel } from "@/lib/contacts/channels";
+import { rankContactsForOutreach } from "@/lib/contacts/reply-status";
 import { appendAuditLog } from "@/lib/audit";
 import { unipileBase } from "@/lib/unipile-connect";
 import { recordOutboundMessage, draftGeneratedBy } from "@/lib/outreach/record";
@@ -391,8 +392,9 @@ export async function recoverStaleClaims(
        */
       const [{ data: contact }, { data: accounts }] = await Promise.all([
         row.contact_id
-          ? db.from("contacts").select("id, channel_ids").eq("id", row.contact_id).limit(1).maybeSingle()
-          : db.from("contacts").select("id, channel_ids").eq("company_id", row.counterparty_id).limit(1).maybeSingle(),
+          ? db.from("contacts").select("id, channel_ids, reply_status").eq("id", row.contact_id).limit(1).maybeSingle()
+          : db.from("contacts").select("id, channel_ids, reply_status").eq("company_id", row.counterparty_id).limit(50)
+              .then((r) => ({ data: (rankContactsForOutreach((r.data ?? []) as { id: string; channel_ids?: never; reply_status: string | null }[])[0] ?? null) as { id: string; channel_ids?: never } | null, error: r.error })),
         db.from("channel_accounts").select("provider_account_id, channel").eq("tenant_id", row.tenant_id).eq("status", "active"),
       ]);
       const target = resolveTarget(contact, accounts);
@@ -599,13 +601,17 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
 
     /*
      * X25.3: the proposal's ADDRESSEE first (0069 — propose accepted
-     * contact_id forever and never stored it); the company-first fallback is
-     * the pre-X25 behaviour for rows that predate the column.
+     * contact_id forever and never stored it); the company fallback is RANKED
+     * (X37.4): our own confirmed contact beats everything, pending is worth
+     * one attempt, unresponsive is LAST and never auto-primary again — an
+     * address that ignored two campaigns is a fallback, never "we have the
+     * contact". wrong_contact rows are never picked.
      */
     const [{ data: contact }, { data: account }] = await Promise.all([
       row.contact_id
-        ? db.from("contacts").select("id, channel_ids").eq("id", row.contact_id).limit(1).maybeSingle()
-        : db.from("contacts").select("id, channel_ids").eq("company_id", row.counterparty_id).limit(1).maybeSingle(),
+        ? db.from("contacts").select("id, channel_ids, reply_status").eq("id", row.contact_id).limit(1).maybeSingle()
+        : db.from("contacts").select("id, channel_ids, reply_status").eq("company_id", row.counterparty_id).limit(50)
+            .then((r) => ({ data: (rankContactsForOutreach((r.data ?? []) as { id: string; channel_ids?: never; reply_status: string | null }[])[0] ?? null) as { id: string; channel_ids?: never } | null, error: r.error })),
       // every active account, not the first one Postgres happens to return:
       // resolveTarget needs the one whose channel matches the target
       db.from("channel_accounts").select("provider_account_id, channel").eq("tenant_id", row.tenant_id).eq("status", "active"),

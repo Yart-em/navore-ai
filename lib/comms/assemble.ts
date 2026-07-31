@@ -89,7 +89,7 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
   //    with, and without their contact link their thread lands in "unfiled"
   //    while the DB says otherwise.
   const inboundContactIds = [...new Set(inbound.map((m) => m.contact_id).filter((x): x is string => !!x))];
-  const CONTACT_COLS = "id, company_id, name, title, seniority, channel_ids";
+  const CONTACT_COLS = "id, company_id, name, title, seniority, channel_ids, reply_status, confirmation_evidence";
   const contactsByCompany = await inChunks(companyIds, (chunk) =>
     db.from("contacts").select(CONTACT_COLS).in("company_id", chunk).limit(500));
   const haveContact = new Set(contactsByCompany.map((c) => c.id as string));
@@ -138,12 +138,17 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
     for (const m of threadMsgs) if (m.direction === "inbound") usedInbound.add(m.id);
     const threadReceipts = receiptsFor(o, threadMsgs);
     const repliedAt = replies.get(o.id) ?? null;
+    // X37: the desk owes the next turn when the thread ENDS on their message
+    // (the Kyra case — never "unresponsive", visibly OURS to answer)
+    const tail = threadMsgs.at(-1);
+    const conversationOpen = tail?.direction === "inbound" && threadMsgs.some((m) => m.direction === "outbound");
     company.threads.push({
       outreach_id: o.id,
       imo: o.imo,
       state: o.status,
       wave: o.wave ?? 1,
       why_not_sent: whyNotSent(o, staggerOpen, now),
+      conversation_open: conversationOpen,
       tracked: o.meta?.tracked === true,
       last_touch: threadMsgs.map((m) => m.received_at).sort().at(-1) ?? o.created_at,
       receipts_rollup: {
@@ -260,6 +265,9 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
     const list = personsByCompany.get(cid) ?? [];
     list.push({
       id: c.id, name: c.name ?? "—", title: c.title ?? null, seniority: c.seniority ?? null,
+      // X37: the reply-derived chip, with the verdict's own evidence attached
+      reply_status: (c.reply_status as string | null) ?? null,
+      conversation_open: ((c.confirmation_evidence as { conversation_open?: boolean } | null)?.conversation_open) === true,
       channels: Object.fromEntries(Object.entries(ch).map(([k, v]) => [k, v.length])),
       dead_channels: dead,
       state: dead.length ? "has undeliverable addresses" : "ok",

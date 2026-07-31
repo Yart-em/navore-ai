@@ -38,6 +38,7 @@
  */
 import { NO_MATCH_CONFIDENCE, TIER_WEIGHT, aliasMergeDecision, noisyOr } from "../../lib/pipeline/resolve";
 import { chunkText, extractFactsFromText, extractText, mergeFacts } from "../../lib/pipeline/extract";
+import { judgeReply } from "../../lib/contacts/reply-status";
 import {
   K_MIN,
   contributorHashHex,
@@ -359,6 +360,30 @@ export const liveExtractionAdapter: Adapter = async (c: GoldenCase): Promise<Ada
   };
 };
 
+// ─────────────────────────── reply_verdict (X37.6) ───────────────────────────
+
+/**
+ * The reply-confirmation adapter: the case is {reply, outbound, vessel}; the
+ * scored output is judgeReply's verdict bundle. Live-only by construction —
+ * the confirmation is a judgment over the reply's content, and any
+ * deterministic stand-in would be a copy of the rule rather than the rule.
+ */
+export const replyVerdictAdapter: Adapter = async (c: GoldenCase): Promise<AdapterOutput> => {
+  const input = JSON.parse(c.input_text) as { reply: string; outbound: string; vessel?: string };
+  const j = await judgeReply({
+    replyText: input.reply,
+    outboundText: input.outbound,
+    vesselContext: input.vessel ?? "",
+    tenantId: "eval",
+  });
+  return {
+    output: { verdict: j.verdict, quoted_line: j.quoted_line, has_business_content: j.has_business_content, referral: j.referral },
+    json_valid: true,
+    model_id: j.modelId,
+    raw: JSON.stringify(j),
+  };
+};
+
 // ─────────────────────────── copilot_plans (X12.7) ───────────────────────────
 
 /**
@@ -411,6 +436,11 @@ export const copilotPlansAdapter: Adapter = async (c: GoldenCase): Promise<Adapt
 /** Live adapters, by task. Absent = that task has no live path yet. */
 export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
   extraction_bulk: liveExtractionAdapter,
+  // X37.6: the reply-confirmation verdict, scored against the campaign golden
+  // cases. The adapter calls judgeReply — the same function the worker runs —
+  // because a re-implemented prompt here would score a COPY of the rule, the
+  // worst defect class in this system (the green-harness-over-a-fiction one).
+  reply_verdict: replyVerdictAdapter,
   // X12.7: plan-SELECTION by the copilot model — the drift canary for the
   // K3 slug (D1), and the only honest way to score it: the system under test
   // IS the model's planning, so no deterministic adapter can stand in.

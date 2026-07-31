@@ -69,6 +69,10 @@
       "schedule": "29 * * * *"
     },
     {
+      "path": "/api/workers/reply-resolve",
+      "schedule": "39 * * * *"
+    },
+    {
       "path": "/api/workers/vessel-find",
       "schedule": "51 * * * *"
     }

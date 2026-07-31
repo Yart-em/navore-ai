@@ -176,6 +176,10 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200): Prom
     // stored pro-tier value, a null would erase it.
     const { error } = await db.from("vessel_positions").upsert({
       imo: fix.imo,
+      // 0074: BOTH shapes — the 0001 columns (ts/geo) and the code's (0074
+      // reconciled the drift that kept this table at 0 rows)
+      ts: fix.observedAt,
+      geo: `(${fix.lon},${fix.lat})`,
       lat: fix.lat,
       lon: fix.lon,
       speed_kn: fix.speedKn ?? null,
@@ -185,7 +189,7 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200): Prom
       ...(fix.destinationText != null ? { destination_text: fix.destinationText } : {}),
       observed_at: fix.observedAt,
       source: fix.source,
-    });
+    }, { onConflict: "imo,ts" });
     if (error) {
       stats.errors.push(`position ${fix.imo}: ${error.message}`);
       continue;

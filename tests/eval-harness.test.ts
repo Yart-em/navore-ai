@@ -1208,6 +1208,9 @@ test("golden sets cannot shrink silently — per-stratum coverage ratchet", () =
     injection_screen: { adversarial: 14, true_negative: 12, random: 3, correction: 3 },
     laytime_tz: { random: 13, adversarial: 12, true_negative: 4 },
     market_embargo: { random: 12, adversarial: 38, true_negative: 5 },
+    // X37.6: the campaign golden cases (harvested verbatim 2026-07-30/31) —
+    // a single stratum by design; the set's traps are the doctrine, not volume
+    reply_verdict: { golden: 6 },
     signals_weighting: { random: 14, adversarial: 16, true_negative: 6 },
     sof_reconcile: { random: 3, adversarial: 12, true_negative: 3 },
     text_chunking: { random: 3, adversarial: 3, true_negative: 2 },

@@ -207,6 +207,9 @@ export async function runAisDiscoverySweep(
         // fields the sweep actually knows are written (round-2 LOW)
         const posRow: Record<string, unknown> = {
           imo: v.imo,
+          // 0074: both shapes (the 0001 columns and the code's)
+          ts: v.observedAt,
+          geo: `(${v.lon},${v.lat})`,
           lat: v.lat, lon: v.lon,
           observed_at: v.observedAt,
           source: `ais_discovered:${provider.source}`,
@@ -215,7 +218,7 @@ export async function runAisDiscoverySweep(
         // upsert never erases a pro-captured draught on the tracked fleet
         if (v.draughtM != null) posRow.draught_m = v.draughtM;
         if (v.destinationText != null) posRow.destination_text = v.destinationText;
-        const { error } = await db.from("vessel_positions").upsert(posRow);
+        const { error } = await db.from("vessel_positions").upsert(posRow, { onConflict: "imo,ts" });
         if (error) stats.errors.push(`position upsert ${v.imo}: ${error.message}`);
         else stats.positions_upserted++;
       }

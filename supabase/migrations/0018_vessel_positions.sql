@@ -1,4 +1,12 @@
 -- 0018: AIS vessel positions (SOW F4/Phase 3).
+--
+-- ⚠ DRIFT NOTE (0074, X36.0): 0001 had ALREADY created vessel_positions as
+-- (imo, ts, geo, nav_status, …) partitioned by ts, so this file's
+-- `create table if not exists` was a NO-OP — lat/lon/course_deg/status/
+-- observed_at never existed until 0074 added them, and every upsert errored
+-- meanwhile (the live table sat at 0 rows). This file is kept as the design
+-- record; 0074_vessel_positions_reconcile.sql is the reconciliation.
+--
 -- Latest known fix per vessel plus the staleness verdict against the ledger's
 -- claimed open position — the "AIS ballast/idle inference" layer: a vessel
 -- claiming "open Santos ppt" while sitting off Cape Town is not open in Santos.

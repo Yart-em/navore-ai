@@ -132,6 +132,10 @@ const WORKERS: readonly WorkerReg[] = [
   // X35: the name→IMO lane. Drains the pending-alias queue on the X35.0
   // backoff — its backlog is countable (vessel_aliases imo null).
   { worker: "vessel-find",     cron: "51 * * * *",      intervalMinutes: 60,    queue: null },
+  // X37.2: the reply-resolution worker — chips, tombstones, referrals, and
+  // the pending→unresponsive decay (never against a thread that ends on
+  // THEIR message).
+  { worker: "reply-resolve",   cron: "39 * * * *",      intervalMinutes: 60,    queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

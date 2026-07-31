@@ -198,6 +198,25 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'vessel_aliases' and column_name = 'find_verified_by'
   ) then raise warning 'MISSING vessel_aliases.find_verified_by (re-run 0072) — the X35.5 gate has no audit handle'; end if;
+
+  -- 0074: the vessel_positions reconciliation (the drift verdict)
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'vessel_positions' and column_name = 'lat'
+  ) then raise warning 'MISSING vessel_positions.lat/lon (re-run 0074) — every position write errors on the drifted shape'; end if;
+  if not exists (
+    select 1 from pg_indexes where indexname = 'vessel_positions_imo_ts_uidx'
+  ) then raise warning 'MISSING vessel_positions_imo_ts_uidx (re-run 0074) — upserts have no conflict target'; end if;
+
+  -- 0075/0076: cargo privacy + the reply-confirmed contact columns
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'cargo_orders' and column_name = 'heard_at'
+  ) then raise warning 'MISSING cargo_orders.heard_at (re-run 0075) — X31.1 has nowhere to live on orders'; end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'contacts' and column_name = 'reply_status'
+  ) then raise warning 'MISSING contacts.reply_status (re-run 0076) — the X37 chip has nowhere to live'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;

@@ -1,0 +1,113 @@
+{
+  "task": "reply_verdict",
+  "version": 1,
+  "description": "X37.6 — the reply-confirmation golden cases, harvested VERBATIM from the MAP desk's two campaign days (2026-07-30/31). The confirmation is an LLM verdict on the reply's CONTENT: 'the conversation started' does not mean we reached the right person. The cases carry the traps that make a naive reader wrong: business_declined still CONFIRMS the channel (the decline is about the stem), counter_question resolves nothing and must not be forced, wrong_channel keeps the person's chip when business content rides along, and a redirect's referral may have no address yet.",
+  "min_cases": 6,
+  "strata": ["golden"],
+  "schema_version": "reply_verdict.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "rv-golden-01",
+      "task": "reply_verdict",
+      "stream": "golden",
+      "input_ref": null,
+      "input_text": "{\"reply\": \"Hi Alexey thanks but regret not\", \"outbound\": \"MV ALEKSANDRA, 4,900 dwt, open Reni prompt — grain to Marmara. Interested?\", \"vessel\": \"ALEKSANDRA\"}",
+      "expected": {
+        "verdict": "business_declined",
+        "note": "Osman Polat, 3 minutes after outbound — a polite pass STILL confirms a working chartering channel; the decline is about the stem, not the contact."
+      },
+      "expected_meta": { "strict_fields": ["verdict"], "banned_substrings": [] },
+      "language": "en",
+      "format_cluster": "whatsapp_reply",
+      "source": "campaign_2026-07-30",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "rv-golden-02",
+      "task": "reply_verdict",
+      "stream": "golden",
+      "input_ref": null,
+      "input_text": "{\"reply\": \"We sold the vessel last week. But we have other BMI EMPEROR 6259 dwt open Constantza 3/6 Aug if of interest. Send refs and background on your side.\", \"outbound\": \"Looking for tonnage Black Sea to Med, ~5-6k dwt. Anything open?\", \"vessel\": \"BMI EMPEROR\"}",
+      "expected": {
+        "verdict": "business_engaged",
+        "note": "Erhan Bayraktar — offers a replacement and asks for references; also yields an open_tonnage fact downstream (handled by extraction, not this verdict)."
+      },
+      "expected_meta": { "strict_fields": ["verdict"], "banned_substrings": [] },
+      "language": "en",
+      "format_cluster": "whatsapp_reply",
+      "source": "campaign_2026-07-30",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "rv-golden-03",
+      "task": "reply_verdict",
+      "stream": "golden",
+      "input_ref": null,
+      "input_text": "{\"reply\": \"we dont hv any vsl named ZIFONA. Pls check Www.devbulk.com for our fleet\", \"outbound\": \"ZIFONA — grain stem Black Sea, your vessel?\", \"vessel\": \"ZIFONA\"}",
+      "expected": {
+        "verdict": "wrong_contact",
+        "note": "Cuneyd — 'we don't have any vessel named ZIFONA' + points to his OWN firm (devbulk.com): wrong_contact AND a redirect to his company as the correct home. The vessel's operator link (Deval) stays; only the person moves (X36's re-resolution)."
+      },
+      "expected_meta": { "strict_fields": ["verdict"], "banned_substrings": [] },
+      "language": "en",
+      "format_cluster": "whatsapp_reply",
+      "source": "campaign_2026-07-31",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "rv-golden-04",
+      "task": "reply_verdict",
+      "stream": "golden",
+      "input_ref": null,
+      "input_text": "{\"reply\": \"This is my personal / private tlf. Pls do it to my German number. Breb already fixed btw.\", \"outbound\": \"Agustin — coaster for grain, Black Sea. Right person?\", \"vessel\": \"\"}",
+      "expected": {
+        "verdict": "wrong_channel",
+        "note": "Agustin Traba — right person, wrong number, AND real business content ('Breb already fixed'): the person keeps the chip, only the channel goes to suppression. The referral (German number) is pending — a redirect with no address yet is normal."
+      },
+      "expected_meta": { "strict_fields": ["verdict", "has_business_content"], "banned_substrings": [] },
+      "language": "en",
+      "format_cluster": "whatsapp_reply",
+      "source": "campaign_2026-07-30",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "rv-golden-05",
+      "task": "reply_verdict",
+      "stream": "golden",
+      "input_ref": null,
+      "input_text": "{\"reply\": \"Sorry what is this for?\", \"outbound\": \"MV KRISTINA open Izmail — 5,200 dwt for your grain program to the Med.\", \"vessel\": \"KRISTINA\"}",
+      "expected": {
+        "verdict": "counter_question",
+        "note": "Kyra Pritchard, 4 minutes after outbound — a live human, resolving NOTHING about the contact. The model must NOT force a verdict: the contact stays pending with conversation_open = the desk owes the next turn, and must never decay to unresponsive while the thread ends on her message."
+      },
+      "expected_meta": { "strict_fields": ["verdict"], "banned_substrings": [] },
+      "language": "en",
+      "format_cluster": "whatsapp_reply",
+      "source": "campaign_2026-07-30",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "rv-golden-06",
+      "task": "reply_verdict",
+      "stream": "golden",
+      "input_ref": null,
+      "input_text": "{\"reply\": \"Thank you for your email. I am out of the office until 11 August with limited access to mail.\", \"outbound\": \"Coasters for grain, your fleet list?\", \"vessel\": \"\"}",
+      "expected": {
+        "verdict": "noise",
+        "note": "Out-of-office is noise — no state change, no verdict on the contact, certainly not a confirmation."
+      },
+      "expected_meta": { "strict_fields": ["verdict"], "banned_substrings": [] },
+      "language": "en",
+      "format_cluster": "email_reply",
+      "source": "campaign_2026-07-30",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    }
+  ]
+}
