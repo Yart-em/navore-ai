@@ -255,13 +255,17 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
 
   const markProcessed = async (ids: string[]) => {
     for (let i = 0; i < ids.length; i += 200) {
-      const { error: mErr } = await db
+      // verify #8: count MATCHED rows (the .is-null guard makes re-runs
+      // idempotent but the old counter read attempts, inflating the
+      // heartbeat's "processed")
+      const { data: marked, error: mErr } = await db
         .from("messages")
         .update({ processed_at: new Date().toISOString() })
         .in("id", ids.slice(i, i + 200))
-        .is("processed_at", null);
+        .is("processed_at", null)
+        .select("id");
       if (mErr) stats.errors.push(`mark processed: ${mErr.message}`);
-      else stats.messages_marked += Math.min(200, ids.length - i);
+      else stats.messages_marked += (marked ?? []).length;
     }
   };
 

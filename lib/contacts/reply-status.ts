@@ -257,10 +257,14 @@ export async function applyVerdict(
       // resolves NOTHING — stays pending, flagged: the desk owes the next turn.
       // bounty #10: MERGE over the existing evidence — a confirmed contact's
       // engaged verdict (the chip's quotable basis, X29) must not be erased
-      // by a later question that proves nothing either way.
+      // by a later question that proves nothing either way. And verify #6:
+      // the merge base is RE-READ, not the caller's snapshot — a chip written
+      // for this same contact in this same batch is newer than any preload.
+      const { data: current } = await db.from("contacts").select("confirmation_evidence").eq("id", contact.id).maybeSingle();
+      const base = ((current?.confirmation_evidence ?? contact.confirmation_evidence ?? {}) as Record<string, unknown>);
       const { error } = await db.from("contacts").update({
         confirmation_evidence: {
-          ...((contact.confirmation_evidence ?? {}) as Record<string, unknown>),
+          ...base,
           last_counter_question: { message_ref: message.id, quoted_line: j.quoted_line, at: message.at },
           conversation_open: true,
         },

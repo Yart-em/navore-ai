@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import { pool, mergeMetrics } from "../lib/concurrency";
 import { runCounterpartyResolve, RESOLVE_POOL } from "../lib/mining/resolve";
 import { runVesselFind, VESSEL_FIND_POOL } from "../lib/pipeline/vessel-find";
+import { runReplyResolve } from "../lib/contacts/reply-resolve";
+import { applyVerdict } from "../lib/contacts/reply-status";
 
 const REAL_FETCH = globalThis.fetch;
 beforeEach(() => { process.env.OPENROUTER_API_KEY = "test"; process.env.DATALASTIC_API_KEY = "test"; process.env.R2_ACCOUNT_ID = "a"; process.env.R2_ACCESS_KEY_ID = "k"; process.env.R2_SECRET_ACCESS_KEY = "s"; });
@@ -164,4 +166,103 @@ test("vessel-find: the R3 claim is atomic per row (losers match 0 rows), claimed
 test("VESSEL_FIND_POOL is the named constant the doctrine demands (R2)", () => {
   assert.equal(VESSEL_FIND_POOL, 16);
   assert.equal(RESOLVE_POOL, 16);
+});
+
+/* ── bounty follow-ups — the fixes, each executed ────────────────────────── */
+
+test("R8 detector: a pooled lane at concurrency < 2 WITH output fires; everything else is correctly silent", async () => {
+  const { detectPoolConcurrency } = await import("../lib/ops/detect");
+  const now = new Date("2026-08-01T12:00:00Z");
+  const events = detectPoolConcurrency([
+    { worker: "vessel-find", observedConcurrency: 1, rowsProcessed: 40 },
+    { worker: "mine-mailbox", observedConcurrency: 16, rowsProcessed: 300 },
+    { worker: "reply-resolve", observedConcurrency: null, rowsProcessed: 12 },
+    { worker: "counterparty-resolve", observedConcurrency: 1, rowsProcessed: 0 },
+    { worker: "extract", observedConcurrency: 1, rowsProcessed: 500 },
+  ], now);
+  assert.equal(events.length, 1, "only the lane doing real work at concurrency 1 fires");
+  assert.equal(events[0].detector, "pool_concurrency");
+  assert.equal(events[0].subject, "vessel-find");
+  assert.equal(events[0].facts.expected_pool, 16);
+  assert.match(events[0].note, /[Rr]uled out by construction/, "the note says what was excluded — never a bare alert");
+});
+
+test("claim rejections drain into stats.errors (no invisible settle) and the deadline summarizes ONCE", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as typeof fetch;
+  const tables = {
+    vessel_aliases: Array.from({ length: 4 }, (_, i) => ({
+      id: `va-${i}`, alias: `SHIP ${i}`, confidence: 0.5, find_attempted_at: null, find_attempts: 0, imo: null,
+    })),
+    evidence: [],
+    vessels: [],
+  };
+  const db = fakeDb(tables);
+  // a fetch-class claim failure: make update THROW synchronously on the second alias
+  const origFrom = db.client.from;
+  let updates = 0;
+  (db.client as { from: (t: string) => unknown }).from = (t: string) => {
+    const b = origFrom.call(db.client, t) as Record<string, unknown>;
+    if (t === "vessel_aliases") {
+      const origUpdate = b.update as (p: unknown) => unknown;
+      b.update = (p: unknown) => {
+        updates++;
+        if (updates === 2) throw new Error("socket hangup");
+        return origUpdate(p);
+      };
+    }
+    return b;
+  };
+  const stats = await runVesselFind(10, db.client as never);
+  assert.ok(stats.errors.some((e) => e.startsWith("claim: socket hangup"), ), `the rejection is named: ${stats.errors.join(" | ")}`);
+});
+
+test("boundStatsBlob bounds array-shaped per-tenant stats (the 253KB footgun)", async () => {
+  const { buildHeartbeatRow } = await import("../lib/ops/heartbeat");
+  const huge = Array.from({ length: 500 }, (_, i) => `error ${i} ${"x".repeat(400)}`);
+  const row = buildHeartbeatRow("mine-mailbox", new Date(), new Date(), [
+    { tenant_id: "t-1", errors: huge },
+    { tenant_id: "t-2", errors: huge },
+  ] as never, false, null, (s) => ({ claimed: 0, processed: 0, errors: [] }));
+  const stats = row.stats as { errors: unknown[] }[];
+  for (const t of stats) {
+    assert.ok(t.errors.length <= 21, `each tenant's errors bounded (got ${t.errors.length}) — the array shape bypassed the bound entirely`);
+  }
+});
+
+test("counter_question merges over a FRESH read — a same-batch chip's verdict survives", async () => {
+  const contact = { id: "ct-1", company_id: "co-1", reply_status: "confirmed" as string | null, channel_ids: { email: [{ v: "a@b.co" }] }, confirmation_evidence: null };
+  const db = fakeDb({
+    contacts: [{ id: "ct-1", confirmation_evidence: { verdict: "business_engaged", message_ref: "m-0", quoted_line: "send refs", at: "2026-07-30T09:00:00Z" } }],
+  });
+  await applyVerdict(db.client as never, {
+    tenantId: "t-1", contact,
+    message: { id: "m-2", sender: "a@b.co", channel: "email", at: "2026-07-31T09:00:00Z" },
+    judgment: { verdict: "counter_question", quoted_line: "what is this for?", has_business_content: false, referral: null, modelId: "t" },
+  });
+  const write = db.ops.find((o) => o.table === "contacts" && o.op === "update")!.payload as Record<string, unknown>;
+  const ev = write.confirmation_evidence as Record<string, unknown>;
+  assert.equal(ev.verdict, "business_engaged", "the merge base is the FRESH row, not the caller's preload");
+  assert.equal(ev.conversation_open, true);
+});
+
+test("the decay pass skips contacts judged this run (their fresh state is never clobbered by a preload)", async () => {
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? "{}") as { response_format?: { json_schema?: { name?: string } } };
+    if (body.response_format?.json_schema?.name === "reply_verdict") {
+      return new Response(envelope({ verdict: "business_engaged", quoted_line: "x", has_business_content: true, referral: null }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ message: { text: "ok" } }), { status: 200 });
+  }) as typeof fetch;
+  const old = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  const tables = {
+    outreach_log: [{ id: "o-1", tenant_id: "t-1", imo: null, sent_at: old, meta: { to: "a@b.co", draft: { text: "x" } } }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", reply_status: "pending", channel_ids: { email: [{ v: "a@b.co" }] }, confirmation_evidence: null }],
+    messages: [{ id: "m-1", tenant_id: "t-1", sender: "a@b.co", channel: "email", raw_ref: "r2://b/raw/x.json", received_at: new Date().toISOString(), direction: "inbound", is_own_origin: false, thread_ref: "t-1" }],
+    vessel_contacts: [],
+    mining_cursor: [],
+  };
+  const db = fakeDb(tables);
+  await runReplyResolve("t-1", db.client as never);
+  const demote = db.ops.find((o) => o.table === "contacts" && o.op === "update" && (o.payload as Record<string, unknown>).reply_status === "unresponsive");
+  assert.ok(!demote, "a contact CHIPPED this run must not be decayed against its own preload");
 });

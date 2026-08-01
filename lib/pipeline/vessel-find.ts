@@ -5,7 +5,7 @@ import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { perplexitySearch } from "@/lib/discovery/operator-resolve";
-import { pool, type PoolMetrics } from "@/lib/concurrency";
+import { pool, mergeMetrics, type PoolMetrics } from "@/lib/concurrency";
 import { z } from "zod";
 
 /**
@@ -696,7 +696,22 @@ export async function runVesselFind(
     if (cErr) { stats.errors.push(`${a.id}: claim failed — ${cErr.message}`); return; }
     if ((won ?? []).length) claimed.push(a);
   });
-  void claimPool; // claims settle individually; losers simply don't land in `claimed`
+  // verify #2: a fetch-class claim rejection settles as a pool rejection —
+  // drain it like every other pool (it was silently swallowed), and the
+  // claim's own latency rides the lane's metrics
+  for (const r of claimPool.results) {
+    if (r.status === "rejected") stats.errors.push(`claim: ${(r.reason as Error).message}`);
+  }
+  // verify #5: claim completion order is not queue order — restore the
+  // oldest-first invariant the queue established
+  claimed.sort((a, b) => {
+    const ta = a.find_attempted_at as string | null;
+    const tb = b.find_attempted_at as string | null;
+    if (ta == null && tb == null) return 0;
+    if (ta == null) return -1;
+    if (tb == null) return 1;
+    return ta < tb ? -1 : ta > tb ? 1 : 0;
+  });
   if (!claimed.length && stats.pending > 0 && !stats.errors.length) {
     stats.errors.push("0 aliases claimed — another invocation owns the page (R3's claim did its job)");
   }
@@ -704,9 +719,13 @@ export async function runVesselFind(
   // X38: one alias = one item, 16-wide; the LADDER stays serial within an
   // alias (X38.3: rung N+1's input depends on rung N's output) — the fan-out
   // is across vessels, never across rungs of one vessel
+  // X38 R2/R3: claimed aliases process 16-wide; per-alias failures settle
+  // into stats.errors, never stalling the lane. verify #3: the deadline skip
+  // is COUNTED and summarized once, never one identical line per alias
+  let deferred = 0;
   const processAlias = async (a: (typeof pending)[number]): Promise<void> => {
     if (Date.now() > deadline) {
-      stats.errors.push(`soft deadline — due alias(es) left for the next run`);
+      deferred++;
       return;
     }
     const alias = a.alias as string;
@@ -915,9 +934,12 @@ export async function runVesselFind(
   // X38 R2/R3: claimed aliases process 16-wide; per-alias failures settle
   // into stats.errors, never stalling the lane
   const pooled = await pool(claimed, VESSEL_FIND_POOL, processAlias);
-  stats.latency = pooled.metrics;
+  stats.latency = mergeMetrics([claimPool.metrics, pooled.metrics]);
   for (const r of pooled.results) {
     if (r.status === "rejected") stats.errors.push(`alias: ${(r.reason as Error).message}`);
+  }
+  if (deferred > 0) {
+    stats.errors.push(`soft deadline — ${deferred} due alias(es) left for the next run (counted once, not per alias)`);
   }
 
   await appendAuditLog(db, "worker:vessel-find", { stats });

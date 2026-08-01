@@ -186,8 +186,12 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
   stats.latency = judgePool.metrics;
 
   for (const m of inbound ?? []) newest = m.received_at as string;
+  // contacts whose state this run already wrote — the decay pass must not
+  // touch them (verify #6: their snapshot predates this run's writes)
+  const judgedContactIds = new Set<string>();
   for (const j of judged) {
     if (!j) continue;
+    judgedContactIds.add(j.contact.id as string);
     const m = j.m;
     try {
       const outcome = await applyVerdict(db, {
@@ -210,8 +214,12 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
   }
 
   // X37.5 — the decay pass: pending → unresponsive, never against a thread
-  // that ends on THEIR message
+  // that ends on THEIR message. verify #6: contacts JUDGED this run are
+  // skipped — their state was just written by applyVerdict (fresh, possibly
+  // conversation_open); the decay's preload snapshot predates it and must
+  // not clobber it.
   for (const c of contacts ?? []) {
+    if (judgedContactIds.has(c.id as string)) continue;
     if ((c.reply_status as string | null) !== "pending") continue;
     // bounty #2: a contact already flagged conversation_open (the Kyra case)
     // is never demoted — that flag IS the desk-owes-the-turn state

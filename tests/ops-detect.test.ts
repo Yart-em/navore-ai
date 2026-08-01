@@ -578,7 +578,11 @@ test("thresholds: pinned — changing one of these is a decision, not a refactor
 
 test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22.3's key_grant_lost, so an unbuilt detector is visible rather than missing", () => {
   assert.deepEqual([...OPS_DETECTORS], [
-    "worker_silent", "worker_dry", "extraction_failure_spike", "quarantine_spike",
+    "worker_silent", "worker_dry",
+    // X38 R8: a pooled lane reporting observed_concurrency < 2 WITH output —
+    // tab-only (sev 1, thin evidence): the doctrine's own anomaly, named.
+    "pool_concurrency",
+    "extraction_failure_spike", "quarantine_spike",
     "ingest_silence", "release_lag", "auth_anomaly", "outreach_anomaly",
     "canary_red", "flow_stall",
     // X12.6: the copilot's memory-only-fallback rate spike. Tab-only — NOT in

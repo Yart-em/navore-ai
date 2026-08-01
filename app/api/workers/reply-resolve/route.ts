@@ -29,6 +29,7 @@ function summarize(runs: ReplyResolveStats[]) {
     conversation_open: runs.reduce((s, r) => s + r.conversation_open, 0),
     decayed_unresponsive: runs.reduce((s, r) => s + r.decayed_unresponsive, 0),
     model_calls: runs.reduce((s, r) => s + r.model_calls, 0),
+    latency: runs.map((r) => r.latency ?? null).filter(Boolean).at(-1) ?? null, // X38 R8: p50/p95 + observed concurrency, on the response
     errors: runs.flatMap((r) => r.errors.map((e) => `${r.tenant_id.slice(0, 8)}: ${e}`)).slice(0, 30),
   };
 }

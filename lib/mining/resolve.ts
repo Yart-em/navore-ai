@@ -220,12 +220,17 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         .eq("counterparty_id", co.id)
         .maybeSingle();
       if (existing) {
-        await db.from("relationship_notes")
+        // verify #7: the note write's error is checked like every other —
+        // the verdict's evidence is the quotable record, and losing it
+        // silently is the failure X29 exists to prevent
+        const { error: nErr } = await db.from("relationship_notes")
           .update({ derivation, recomputed_at: new Date().toISOString() })
           .eq("id", existing.id);
+        if (nErr) stats.errors.push(`${co.name}: relationship_notes update — ${nErr.message}`);
       } else {
-        await db.from("relationship_notes")
+        const { error: nErr } = await db.from("relationship_notes")
           .insert({ tenant_id: tenantId, counterparty_id: co.id, derivation, recomputed_at: new Date().toISOString() });
+        if (nErr) stats.errors.push(`${co.name}: relationship_notes insert — ${nErr.message}`);
       }
 
       stats.resolved++;

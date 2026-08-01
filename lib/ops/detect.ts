@@ -111,6 +111,7 @@ import {
 export const OPS_DETECTORS = [
   "worker_silent",              // implemented — no heartbeat in 2× cron interval
   "worker_dry",                 // implemented — heartbeat with 0 processed, queue > 0
+  "pool_concurrency",           // implemented — an X38-pooled lane reporting observed_concurrency < 2 (R8)
   "extraction_failure_spike",   // implemented — per-tenant failure rate vs trailing baseline
   "quarantine_spike",           // implemented — injection-screen rate jump (SECURITY)
   "ingest_silence",             // implemented — connected account, 0 messages in N h
@@ -1299,6 +1300,69 @@ export function detectKeyGrantLost(rows: KeyHealthInput[], now: Date): OpsEvent[
         sourceRefs: { registry: "lib/vendors/keys.ts" },
       }));
     }
+  }
+  return out;
+}
+
+/* ───────────────────────── X38 R8 — the pool-concurrency detector ───────────────────────── */
+
+/** The X38-pooled lanes and their NAMED pool sizes (lib/concurrency.ts is the
+ *  primitive; these constants live in the lanes and are repeated here once,
+ *  on purpose: a second copy that drifts gets caught by the route test that
+ *  pins the /ops notes to the same numbers). */
+export const POOLED_LANES: Record<string, number> = {
+  "mine-mailbox": 16,
+  "counterparty-resolve": 16,
+  "reply-resolve": 16,
+  "vessel-find": 16,
+};
+
+export interface PoolConcurrencyInput {
+  worker: string;
+  /** latest worker_runs.stats.latency.observed_concurrency for this lane,
+   *  or null when the run did not report one (an under-instrumented lane is
+   *  NOT the anomaly — it predates the pool or the run pooled nothing). */
+  observedConcurrency: number | null;
+  /** latest rows_processed — the anomaly only exists when work WAS done. */
+  rowsProcessed: number | null;
+}
+
+/**
+ * X38 R8: "a lane running at concurrency 1 is an /ops anomaly, not a
+ * feeling." Wall-clock is the only cost that scales with serialization, so a
+ * lane that pooled nothing (observed < 2) while processing rows is either
+ * mis-wired or silently serialized — and under the doctrine, serialization
+ * must be justified, never the default. Fires ONLY with evidence (rows
+ * processed + a reported number); an unreported lane is undetermined, never
+ * green.
+ */
+export function detectPoolConcurrency(inputs: PoolConcurrencyInput[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  for (const w of inputs) {
+    const expected = POOLED_LANES[w.worker];
+    if (expected == null) continue;
+    if (w.observedConcurrency == null || (w.rowsProcessed ?? 0) === 0) continue;
+    if (w.observedConcurrency >= 2) continue;
+    out.push(opsEvent({
+      detector: "pool_concurrency",
+      subject: w.worker,
+      kind: "operational",
+      severity: 1, // thin evidence: one run's number — a streak belongs to worker_dry
+      title: `Worker ${w.worker} processed ${w.rowsProcessed} rows at observed concurrency ${w.observedConcurrency} (pool ${expected})`,
+      note:
+        `X38's whole premise is that wall-clock is the only cost that scales with serialization — a lane that fans out ` +
+        `${expected}-way by design just ran serially WITH output, so either the pool is bypassed or it silently ` +
+        `degraded to one worker. Ruled out by construction: an empty queue (rows_processed is ${w.rowsProcessed}) ` +
+        `and an unreported run (observed_concurrency is present, not null).`,
+      observedAt: now.toISOString(),
+      facts: {
+        worker: w.worker,
+        observed_concurrency: w.observedConcurrency,
+        expected_pool: expected,
+        rows_processed: w.rowsProcessed ?? 0,
+      },
+      sourceRefs: { worker_runs: w.worker, stats_field: "latency.observed_concurrency" },
+    }));
   }
   return out;
 }

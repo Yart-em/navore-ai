@@ -8,6 +8,8 @@ import { numberParam } from "@/lib/http-query";
 import {
   detectWorkerSilent,
   detectWorkerDry,
+  detectPoolConcurrency,
+  POOLED_LANES,
   detectExtractionFailureSpike,
   detectQuarantineSpike,
   detectIngestSilence,
@@ -201,6 +203,8 @@ const MINUTE_MS = 60_000;
  */
 const WIRED_DETECTORS: readonly OpsDetector[] = [
   "worker_silent", "worker_dry", "extraction_failure_spike",
+  // X38 R8: the pooled lanes' observed_concurrency — a lane at 1 is an anomaly
+  "pool_concurrency",
   "quarantine_spike", "ingest_silence", "release_lag",
   // X12.6: reads the chat-turn heartbeats written since the wrap landed.
   "copilot_degraded",
@@ -289,7 +293,7 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
   const heartbeatRes = await Promise.all(
     WORKERS.map((w) =>
       db.from("worker_runs")
-        .select("worker, started_at, finished_at, rows_claimed, rows_processed, rows_failed")
+        .select("worker, started_at, finished_at, rows_claimed, rows_processed, rows_failed, stats")
         .eq("worker", w.worker)
         .order("started_at", { ascending: false })
         .limit(RUNS_PER_WORKER),
@@ -524,6 +528,20 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       dryInputs.push({ worker: w.worker, runs: runsByWorker.get(w.worker) ?? [], queueDepth: depth });
     }
     events.push(...detectWorkerDry(dryInputs, now));
+
+    // X38 R8 — the pooled lanes report observed_concurrency in their stats;
+    // a lane doing real work at concurrency 1 is the anomaly the doctrine
+    // names. Reads the LATEST run per lane (the tail), thin evidence (sev 1).
+    const poolInputs = Object.keys(POOLED_LANES).map((worker) => {
+      const latest = (runsByWorker.get(worker) ?? []).at(-1) as (WorkerRunRow & { stats?: { latency?: { observed_concurrency?: number } } }) | undefined;
+      return {
+        worker,
+        observedConcurrency: latest?.stats?.latency?.observed_concurrency ?? null,
+        rowsProcessed: latest?.rows_processed ?? null,
+      };
+    });
+    events.push(...detectPoolConcurrency(poolInputs, now));
+    determined.add("pool_concurrency");
     // `worker_dry` is only ever determined for the workers it could measure. A
     // worker whose queue is uncountable keeps whatever incident it already has:
     // clearing it would be asserting a queue we did not read.

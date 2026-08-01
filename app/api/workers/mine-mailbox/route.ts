@@ -40,6 +40,7 @@ function summarize(runs: MineStats[]) {
     stage4_documents: runs.reduce((s, r) => s + r.stage4_documents, 0),
     vcards_written: runs.reduce((s, r) => s + r.vcards_written, 0),
     model_calls: runs.reduce((s, r) => s + r.model_calls, 0),
+    latency: runs.map((r) => r.latency ?? null).filter(Boolean).at(-1) ?? null, // X38 R8: p50/p95 + observed concurrency, on the response
     errors: runs.flatMap((r) => r.errors.map((e) => `${r.tenant_id.slice(0, 8)}: ${e}`)).slice(0, 30),
   };
 }

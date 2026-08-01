@@ -70,9 +70,21 @@ function boundErrors(raw: string[]): string[] {
 
 /** The persisted stats blob gets the same bound as the typed errors column:
  *  a poisoned batch can push THOUSANDS of entries into stats.errors, and the
- *  pathological worker is precisely the one whose row must still insert. */
+ *  pathological worker is precisely the one whose row must still insert.
+ *  verify #4: array-shaped stats (the *All lanes returning one stats object
+ *  PER TENANT) carried each tenant's errors unbounded — the same footgun one
+ *  level down. Bound each element's errors, identically. */
 function boundStatsBlob<T>(stats: T | null): unknown {
   if (!stats || typeof stats !== "object") return stats ?? null;
+  if (Array.isArray(stats)) {
+    return stats.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const errs = (entry as Record<string, unknown>).errors;
+      if (!Array.isArray(errs) || errs.length <= MAX_ERRORS) return entry;
+      const strings = errs.filter((s): s is string => typeof s === "string");
+      return { ...(entry as Record<string, unknown>), errors: boundErrors(strings) };
+    });
+  }
   const errs = (stats as Record<string, unknown>).errors;
   if (!Array.isArray(errs) || errs.length <= MAX_ERRORS) return stats;
   const strings = errs.filter((s): s is string => typeof s === "string");

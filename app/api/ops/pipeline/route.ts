@@ -359,7 +359,7 @@ async function buildWorker(db: SupabaseClient, w: CronWorker, now: Date, runs: n
   const [runsRes, queue] = await Promise.all([
     db
       .from("worker_runs")
-      .select("started_at, finished_at, ok, rows_claimed, rows_processed, rows_failed, errors")
+      .select("started_at, finished_at, ok, rows_claimed, rows_processed, rows_failed, errors, stats")
       .eq("worker", w.worker)
       .order("started_at", { ascending: false })
       .limit(runs),
@@ -482,6 +482,9 @@ async function buildWorker(db: SupabaseClient, w: CronWorker, now: Date, runs: n
           rows_claimed: latest.rows_claimed,
           rows_processed: latest.rows_processed,
           rows_failed: latest.rows_failed,
+          // X38 R8: the pooled lanes' latency + observed concurrency, ON the
+          // cockpit surface — "slow" is a number here, not a feeling
+          latency: (latest as { stats?: { latency?: unknown } }).stats?.latency ?? null,
         }
       : null,
     overdue_by_minutes: overdueBy,
