@@ -171,7 +171,7 @@ test("X35.5: a gate VETO writes nothing — the alias queues with the reason and
   assert.equal(stats.gate_vetoed, 1);
   assert.equal(stats.merged, 0, "nothing enters vessels on arithmetic alone (X35.5)");
   assert.equal(db.ops.filter((o) => o.table === "vessels" && o.op === "upsert").length, 0);
-  const aliasWrite = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update")!.payload as Record<string, unknown>;
+  const aliasWrite = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update" && ((o.payload as Record<string, unknown>).find_note ?? (o.payload as Record<string, unknown>).imo))!.payload as Record<string, unknown>;
   assert.match(String(aliasWrite.find_note), /VETO/);
   assert.match(String(aliasWrite.find_note), /modern/);
   assert.equal(aliasWrite.find_verified_by, "deepseek/deepseek-v4-flash", "a bad gate is auditable");
@@ -200,7 +200,7 @@ test("X35.6 the full climb: rung-1 miss → rewrite finds her → gate confirms 
   assert.equal(stats.merged, 1);
   const vessel = db.ops.find((o) => o.table === "vessels" && o.op === "upsert")!.payload as Record<string, unknown>;
   assert.equal(vessel.imo, 9523756);
-  const aliasWrite = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update")!.payload as Record<string, unknown>;
+  const aliasWrite = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update" && ((o.payload as Record<string, unknown>).find_note ?? (o.payload as Record<string, unknown>).imo))!.payload as Record<string, unknown>;
   assert.equal(aliasWrite.imo, 9523756);
   assert.equal(aliasWrite.confidence, FIND_MERGE_CONFIDENCE);
   assert.match(String(aliasWrite.find_note), /strip the MV prefix/, "every rung is quotable");
@@ -229,7 +229,7 @@ test("X35.6 rungs 3+4: the web asserts, the vendor confirms in layers — inject
   const search = async () => [{ title: "LADY ANNA — IMO 9523756", url: "https://example.test/ship", snippet: "General cargo ship LADY ANNA, IMO 9523756", date: null }];
   const stats = await runVesselFind(50, db.client as never, { search });
   assert.equal(stats.web_resolved, 1);
-  const aliasWrite = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update")!.payload as Record<string, unknown>;
+  const aliasWrite = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update" && ((o.payload as Record<string, unknown>).find_note ?? (o.payload as Record<string, unknown>).imo))!.payload as Record<string, unknown>;
   assert.equal(aliasWrite.source, "perplexity-verified", "a route that leaned on the web stays distinguishable");
   assert.ok((aliasWrite.confidence as number) < FIND_MERGE_CONFIDENCE, "web-sourced lands BELOW the vendor-registry confidence");
   const vessel = db.ops.find((o) => o.table === "vessels" && o.op === "upsert")!.payload as Record<string, unknown>;

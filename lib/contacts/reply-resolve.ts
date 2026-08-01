@@ -4,6 +4,7 @@ import { appendAuditLog } from "@/lib/audit";
 import { getRawObject } from "@/lib/r2";
 import { extractText } from "@/lib/pipeline/extract";
 import { judgeReply, applyVerdict, decayDecision, PENDING_DECAY_DAYS } from "@/lib/contacts/reply-status";
+import { pool, type PoolMetrics } from "@/lib/concurrency";
 
 /**
  * X37.2/X37.5 — the reply-resolution worker. Event-shaped, not polling: every
@@ -25,8 +26,13 @@ export interface ReplyResolveStats {
   conversation_open: number;
   decayed_unresponsive: number;
   model_calls: number;
+  /** R8: judge-pool latency + observed concurrency (X38 — measurable). */
+  latency?: PoolMetrics;
   errors: string[];
 }
+
+/** X38 R2: the reply-judgment pool — NAMED, surfaced in /ops. */
+export const REPLY_POOL = 16;
 
 const BATCH = 40;
 
@@ -124,31 +130,44 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
   if (mErr) throw new Error(`reply scan: ${mErr.message}`);
 
   let newest: string | null = null;
-  for (const m of inbound ?? []) {
-    newest = m.received_at as string;
+  /*
+   * X38: the slow part (raw read + model judgment) fans out 16-wide, one
+   * reply = one item. The graph ACTIONS then apply SERIALLY in received_at
+   * order — two replies for the SAME contact in one batch share that
+   * contact's row, and per-contact state is never raced (the pool is for the
+   * judgment, the write is for the state; R1's unit honored both ways).
+   */
+  interface Judged {
+    m: Record<string, unknown>;
+    senderRaw: string;
+    contact: Record<string, unknown>;
+    outbound: { subject: string; text: string; vessel: string | null; at: string };
+    replyText: string;
+    judgment: Awaited<ReturnType<typeof judgeReply>>;
+  }
+  const judged: (Judged | null)[] = new Array((inbound ?? []).length).fill(null);
+
+  const judgePool = await pool(inbound ?? [], REPLY_POOL, async (m, i) => {
     const senderRaw = (m.sender as string | null) ?? "";
     const senderKey = m.channel === "email"
       ? senderRaw.trim().toLowerCase()
       : senderRaw.replace(/[^\d]/g, "");
     const contact = contactByAddress.get(senderKey);
-    if (!contact) continue;
-    // trigger: we wrote to THIS address (X37.2) — the outbound may be on any
-    // of the contact's channels
+    if (!contact) return;
     const outbound = outboundByAddress.get(senderKey) ??
       [...outboundByAddress.entries()].find(([addr]) => addr === senderKey)?.[1];
-    if (!outbound) continue;
-    // each reply judged once
+    if (!outbound) return;
     const evidence = (contact.confirmation_evidence ?? {}) as { message_ref?: string };
-    if (evidence.message_ref === m.id) continue;
+    if (evidence.message_ref === m.id) return;
 
     stats.replies_scanned++;
-    if (!m.raw_ref) { stats.errors.push(`${m.id}: no raw_ref`); continue; }
+    if (!m.raw_ref) { stats.errors.push(`${m.id}: no raw_ref`); return; }
     let replyText: string;
     try {
       replyText = extractText(await getRawObject(m.raw_ref as string));
     } catch (e) {
       stats.errors.push(`${m.id}: raw read — ${(e as Error).message}`);
-      continue;
+      return;
     }
     try {
       stats.model_calls++;
@@ -159,18 +178,30 @@ export async function runReplyResolve(tenantId: string, dbOverride?: SupabaseCli
         tenantId,
       });
       stats.verdicts[judgment.verdict] = (stats.verdicts[judgment.verdict] ?? 0) + 1;
+      judged[i] = { m, senderRaw, contact, outbound, replyText, judgment };
+    } catch (e) {
+      stats.errors.push(`${m.id}: verdict — ${(e as Error).message}`);
+    }
+  });
+  stats.latency = judgePool.metrics;
+
+  for (const m of inbound ?? []) newest = m.received_at as string;
+  for (const j of judged) {
+    if (!j) continue;
+    const m = j.m;
+    try {
       const outcome = await applyVerdict(db, {
         tenantId,
-        contact: contact as { id: string; company_id: string | null; reply_status: string | null; channel_ids: unknown },
-        message: { id: m.id as string, sender: senderRaw, channel: m.channel as string, at: m.received_at as string },
-        judgment,
+        contact: j.contact as { id: string; company_id: string | null; reply_status: string | null; channel_ids: unknown },
+        message: { id: m.id as string, sender: j.senderRaw, channel: m.channel as string, at: m.received_at as string },
+        judgment: j.judgment,
       });
       if (outcome.action === "chipped") stats.chipped++;
       else if (outcome.action === "tombstoned") stats.tombstoned++;
       else if (outcome.action === "referred") stats.referrals++;
       else if (outcome.action === "channel_suppressed") stats.channels_suppressed++;
       else if (outcome.action === "conversation_open") stats.conversation_open++;
-      if (outcome.action === "none" && judgment.verdict !== "noise") {
+      if (outcome.action === "none" && j.judgment.verdict !== "noise") {
         stats.errors.push(`${m.id}: ${outcome.note}`);
       }
     } catch (e) {

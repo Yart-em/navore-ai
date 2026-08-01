@@ -73,6 +73,10 @@
       "schedule": "39 * * * *"
     },
     {
+      "path": "/api/workers/counterparty-resolve",
+      "schedule": "45 * * * *"
+    },
+    {
       "path": "/api/workers/vessel-find",
       "schedule": "51 * * * *"
     }

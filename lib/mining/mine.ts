@@ -11,6 +11,7 @@ import {
   isReadableDocument, normalizeChannelId, type ChatMessage,
 } from "@/lib/mining/cascade";
 import { phoneType } from "@/lib/contacts/channels";
+import { pool, mergeMetrics, type PoolMetrics } from "@/lib/concurrency";
 
 /**
  * X34.1 — the historical-mining pass. Per tenant, from the cursor forward:
@@ -40,12 +41,17 @@ export interface MineStats {
   vcards_written: number;
   messages_marked: number;
   model_calls: number;
+  /** R8: scan+judge latency and observed concurrency (X38 — measurable). */
+  latency?: PoolMetrics;
   cursor_advanced_to: string | null;
   errors: string[];
 }
 
 const RAW_READ_CAP = 300;        // raws per tenant per run (one R2 GET each)
 const SAMPLE_SIZE = 12;          // the counterparty judgment sample (spread, X27.2)
+/** X38 R2: the lane's pools, NAMED and surfaced in /ops via the heartbeat. */
+export const RAW_SCAN_POOL = 16;
+export const JUDGE_POOL = 16;
 
 const CounterpartyVerdict = z.object({
   maritime: z.boolean(),
@@ -206,8 +212,12 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     .limit(RAW_READ_CAP);
   if (error) throw new Error(`mining fetch: ${error.message}`);
 
-  // scan: one raw read per message, grouped for the cascade
+  // scan: one raw read per message, POOLED 16-wide (X38 — a 300-raw scan
+  // was ~20s serial; the wall-clock is the only cost that scales). vCards
+  // are COLLECTED here and written serially after (their find-or-create
+  // shares one map — a pool there races itself)
   const scanned: ScannedMessage[] = [];
+  const vcards: { display_name: string; phones: string[] }[] = [];
   const existingPhones = new Map<string, string>();
   {
     const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(500);
@@ -220,25 +230,28 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     }
   }
 
-  for (const row of rows ?? []) {
+  const scannedList: (ScannedMessage | null)[] = new Array((rows ?? []).length).fill(null);
+  const scanPool = await pool(rows ?? [], RAW_SCAN_POOL, async (row, i) => {
     stats.messages_scanned++;
-    if (!row.raw_ref) continue;
-    try {
-      const raw = await getRawObject(row.raw_ref as string);
-      const m = scanRaw(raw, row.id as string, row.channel as string, (row.thread_ref ?? null) as string | null, row.received_at as string);
-      scanned.push(m);
-      if (m.vcard && m.vcard.phones.length) {
-        stats.vcards_written += await writeVcard(db, tenantId, m.vcard, existingPhones);
-      }
-      if ((m.channel === "whatsapp" || m.channel === "telegram") && m.attachments.length) {
-        // X27.4: every documented Unipile route to chat media 404s — a KNOWN,
-        // LOGGED gap, surfaced as a counter, never silently skipped
-        stats.unread_media += m.attachments.length;
-      }
-    } catch (e) {
-      stats.errors.push(`${row.id}: raw read — ${(e as Error).message}`);
+    if (!row.raw_ref) return;
+    const raw = await getRawObject(row.raw_ref as string);
+    const m = scanRaw(raw, row.id as string, row.channel as string, (row.thread_ref ?? null) as string | null, row.received_at as string);
+    scannedList[i] = m;
+    if (m.vcard && m.vcard.phones.length) vcards.push(m.vcard);
+    if ((m.channel === "whatsapp" || m.channel === "telegram") && m.attachments.length) {
+      // X27.4: every documented Unipile route to chat media 404s — a KNOWN,
+      // LOGGED gap, surfaced as a counter, never silently skipped
+      stats.unread_media += m.attachments.length;
     }
+  });
+  for (const r of scanPool.results) {
+    if (r.status === "rejected") stats.errors.push(`raw read: ${(r.reason as Error).message}`);
   }
+  for (const m of scannedList) if (m) scanned.push(m);
+  for (const card of vcards) {
+    stats.vcards_written += await writeVcard(db, tenantId, card, existingPhones);
+  }
+  const scanMetrics = [scanPool.metrics];
 
   const markProcessed = async (ids: string[]) => {
     for (let i = 0; i < ids.length; i += 200) {
@@ -261,7 +274,10 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   }
   stats.senders_seen = emailBySender.size;
 
-  for (const [sender, msgs] of emailBySender) {
+  // X38 R5: the cascade fans out at EVERY stage — one sender = one item,
+  // 16-wide; the cheap stages stay deterministic inside the item, the model
+  // call is what pools
+  const emailPool = await pool([...emailBySender.entries()], JUDGE_POOL, async ([sender, msgs]) => {
     // stage 1 — domain (X28.1 free-mail never dropped, inside domainKill)
     const d = domainKill(sender);
     if (d.kill) {
@@ -269,7 +285,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       kill(d.reason);
       await suppress(db, tenantId, sender, "contact", `cascade stage 1 — ${d.reason}`, msgs[0]?.text ?? "");
       await markProcessed(msgs.map((m) => m.id));
-      continue;
+      return;
     }
     // stage 2 — subject (per message; the sender lives)
     const subjectSurvivors = msgs.filter((m) => {
@@ -283,7 +299,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     });
     const stage2Dropped = msgs.filter((m) => !subjectSurvivors.includes(m));
     if (stage2Dropped.length) await markProcessed(stage2Dropped.map((m) => m.id));
-    if (!subjectSurvivors.length) continue;
+    if (!subjectSurvivors.length) return;
 
     // stage 3 — body: the model judges what the cheap stages could not, over
     // a spread, vocabulary-ranked sample (X27.2: never the most recent N)
@@ -303,7 +319,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         kill(`body judgment: ${verdict.evidence.slice(0, 80)}`);
         await suppress(db, tenantId, sender, "contact", `cascade stage 3 — not maritime (${verdict.evidence.slice(0, 200)})`, sample[0] ?? "");
         await markProcessed(subjectSurvivors.map((m) => m.id));
-        continue;
+        return;
       }
       stats.survivors++;
       // stage 4 inherits (X28.3): document attachments on the surviving
@@ -316,7 +332,8 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       stats.errors.push(`${sender}: body judgment — ${(e as Error).message}`);
       stats.kept_doubtful++; // X27.3: when in doubt, KEEP
     }
-  }
+  });
+  scanMetrics.push(emailPool.metrics);
 
   // ── chat: the two-day rule (X27.1) ──
   const chatByThread = new Map<string, ScannedMessage[]>();
@@ -327,16 +344,16 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   }
   stats.chats_seen = chatByThread.size;
 
-  for (const [thread, msgs] of chatByThread) {
+  const chatPool = await pool([...chatByThread.entries()], JUDGE_POOL, async ([thread, msgs]) => {
     const windows = twoDayWindows(msgs.map((m): ChatMessage => ({ at: m.at, text: m.text, outbound: false })));
     if (!isBlacklistCandidate(windows)) {
       stats.survivors++;
-      continue; // everything else is resolved (X27.1)
+      return; // everything else is resolved (X27.1)
     }
     // a blacklist CANDIDATE, never a verdict — the model confirms over a
     // spread sample (X27.2), and doubt keeps (X27.3)
     const counterparty = counterpartyOf(msgs);
-    if (!counterparty) continue;
+    if (!counterparty) return;
     const sample = spreadSample(msgs.map((m) => ({ at: m.at, text: m.text })), SAMPLE_SIZE).map((m) => m.text);
     try {
       stats.model_calls++;
@@ -354,7 +371,9 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       stats.errors.push(`${thread}: blacklist confirm — ${(e as Error).message}`);
       stats.kept_doubtful++;
     }
-  }
+  });
+  scanMetrics.push(chatPool.metrics);
+  stats.latency = mergeMetrics(scanMetrics);
 
   /*
    * The cursor advances only over rows whose raw was actually READ (bounty

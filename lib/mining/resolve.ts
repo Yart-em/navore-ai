@@ -6,6 +6,7 @@ import { z } from "zod";
 import { spreadSample } from "@/lib/mining/cascade";
 import { getRawObject } from "@/lib/r2";
 import { extractText } from "@/lib/pipeline/extract";
+import { pool, type PoolMetrics } from "@/lib/concurrency";
 
 /**
  * X29 — counterparty resolution: what they ARE, and what that permits.
@@ -86,6 +87,23 @@ async function resolveOne(
   return Verdict.parse(raw.data);
 }
 
+export interface ResolveStats {
+  tenant_id: string;
+  candidates: number;
+  resolved: number;
+  no_history: number;
+  suppliers: number;
+  roles: Record<string, number>;
+  model_calls: number;
+  /** R8: the lane's latency + observed concurrency (X38 — measurable, never a feeling). */
+  latency?: PoolMetrics;
+  errors: string[];
+}
+
+/** X38 R2: the lane's pool — a NAMED constant, surfaced in /ops via the
+ *  heartbeat stats. 16-way per invocation: hours → minutes. */
+export const RESOLVE_POOL = 16;
+
 export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOverride?: SupabaseClient): Promise<ResolveStats> {
   const db = dbOverride ?? supabaseAdmin();
   const stats: ResolveStats = {
@@ -103,7 +121,9 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
     .limit(limit);
   if (cErr) throw new Error(`company scan: ${cErr.message}`);
 
-  for (const co of companies ?? []) {
+  // X38: one company = one item; the pool fans out 16-wide, and a single
+  // company's failure settles WITHOUT stalling the rest (per-item semantics)
+  const processCompany = async (co: Record<string, unknown>): Promise<void> => {
     stats.candidates++;
     // the company's addresses — resolution reads only the counterparty's OWN
     // messages (X29.2 speaker: our outbound in their thread says nothing
@@ -143,7 +163,7 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         }
       }
     }
-    if (!addresses.size) { stats.no_history++; continue; }
+    if (!addresses.size) { stats.no_history++; return; }
 
     // their messages: desk INBOUND from those senders (their outbound)
     const orFilter = clauses.join(",");
@@ -156,8 +176,8 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
       .or(orFilter)
       .order("received_at", { ascending: false })
       .limit(200);
-    if (mErr) { stats.errors.push(`${co.name}: history read — ${mErr.message}`); continue; }
-    if (!(msgs ?? []).length) { stats.no_history++; continue; }
+    if (mErr) { stats.errors.push(`: history read — `); return; }
+    if (!(msgs ?? []).length) { stats.no_history++; return; }
 
     // spread sample over the WHOLE range (X27.2), text from the raw
     const texts: { at: string; text: string }[] = [];
@@ -171,7 +191,7 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         texts.push({ at: m.at, text: extractText(await getRawObject(m.raw_ref)) });
       } catch { /* an unreadable raw is skipped, never fatal */ }
     }
-    if (texts.length < 2) { stats.no_history++; continue; }
+    if (texts.length < 2) { stats.no_history++; return; }
 
     try {
       stats.model_calls++;
@@ -181,7 +201,7 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         .update({ role: verdict.role, can_supply_tonnage: verdict.can_supply_tonnage })
         .eq("id", co.id)
         .is("can_supply_tonnage", null); // a concurrent resolve (or human edit) wins
-      if (upErr) { stats.errors.push(`${co.name}: write — ${upErr.message}`); continue; }
+      if (upErr) { stats.errors.push(`: write — `); return; }
 
       // the evidence is quotable — relationship_notes.derivation (X29)
       const derivation = {
@@ -214,6 +234,15 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
     } catch (e) {
       stats.errors.push(`${co.name}: verdict — ${(e as Error).message}`);
     }
+  };
+
+  // X38 R2/R5: the lane fans out per company; per-item failures settle into
+  // stats.errors, never stalling the lane (R4's per-item state is the
+  // can_supply_tonnage guard itself)
+  const pooled = await pool(companies ?? [], RESOLVE_POOL, (co) => processCompany(co as Record<string, unknown>));
+  stats.latency = pooled.metrics;
+  for (const r of pooled.results) {
+    if (r.status === "rejected") stats.errors.push(`company: ${(r.reason as Error).message}`);
   }
 
   await appendAuditLog(db, "worker:counterparty-resolve", { tenant_id: tenantId, stats });

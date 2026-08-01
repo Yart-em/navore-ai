@@ -1,0 +1,167 @@
+/**
+ * X38 — the latency doctrine: the pool primitive (bounded, ordered, settled,
+ * measured) and the lanes' fan-out, each executed against the shape that
+ * used to serialize.
+ */
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { pool, mergeMetrics } from "../lib/concurrency";
+import { runCounterpartyResolve, RESOLVE_POOL } from "../lib/mining/resolve";
+import { runVesselFind, VESSEL_FIND_POOL } from "../lib/pipeline/vessel-find";
+
+const REAL_FETCH = globalThis.fetch;
+beforeEach(() => { process.env.OPENROUTER_API_KEY = "test"; process.env.DATALASTIC_API_KEY = "test"; process.env.R2_ACCOUNT_ID = "a"; process.env.R2_ACCESS_KEY_ID = "k"; process.env.R2_SECRET_ACCESS_KEY = "s"; });
+afterEach(() => { globalThis.fetch = REAL_FETCH; });
+
+test("pool: bounded concurrency, order preserved, failures settled (never a batch-kill), metrics honest", async () => {
+  let inFlight = 0;
+  let observed = 0;
+  const items = Array.from({ length: 24 }, (_, i) => i);
+  const { results, metrics } = await pool(items, 8, async (n) => {
+    inFlight++;
+    if (inFlight > observed) observed = inFlight;
+    await new Promise((r) => setTimeout(r, n % 3 ? 5 : 20));
+    inFlight--;
+    if (n === 13) throw new Error("item 13 dies alone");
+    return n * 2;
+  });
+  assert.equal(results.length, 24);
+  assert.equal(observed, 8, "the pool ran at its bound — never 1, never unbounded");
+  assert.equal(metrics.observed_concurrency, 8);
+  assert.equal(metrics.failed, 1);
+  assert.equal(results[13].status, "rejected", "one item's failure is its own");
+  assert.equal(results[12].status, "fulfilled");
+  assert.equal(results[14].status, "fulfilled", "the batch continues past the failure");
+  assert.deepEqual(results.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<number>).value).slice(0, 3), [0, 2, 4], "order preserved across settle order");
+  assert.ok(metrics.p50_ms > 0 && metrics.p95_ms >= metrics.p50_ms, "R8: latency is measured, not felt");
+});
+
+test("pool of 1: the degenerate case is still correct (and measurable as the anomaly it is)", async () => {
+  const { metrics } = await pool([1, 2, 3], 1, async (n) => n);
+  assert.equal(metrics.observed_concurrency, 1, "concurrency 1 is REPORTED — the /ops anomaly has its number");
+});
+
+test("mergeMetrics merges pools across stages (R5)", () => {
+  const m = mergeMetrics([
+    { items: 10, failed: 1, observed_concurrency: 8, p50_ms: 10, p95_ms: 50 },
+    { items: 5, failed: 0, observed_concurrency: 16, p50_ms: 20, p95_ms: 90 },
+  ]);
+  assert.equal(m.items, 15);
+  assert.equal(m.failed, 1);
+  assert.equal(m.observed_concurrency, 16);
+});
+
+/* ── the lanes, executed ── */
+
+type Op = { op: string; table: string; payload?: unknown; filters: [string, string, unknown][] };
+function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
+  const ops: Op[] = [];
+  const client = {
+    from(table: string) {
+      const rec: Op = { op: "select", table, filters: [] };
+      ops.push(rec);
+      const rows = tables[table] ?? [];
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      for (const m of ["eq", "neq", "is", "in", "not", "order", "limit", "select", "or", "gt", "gte", "lt", "lte", "ilike", "contains"]) {
+        b[m] = (a?: unknown, c?: unknown) => { if (m !== "order" && m !== "limit" && m !== "select") rec.filters.push([m, String(a), c]); return chain(); };
+      }
+      const filtered = () => rows.filter((r) => rec.filters.every(([m, c, v]) => {
+        if (m === "eq") return String(r[c]) === String(v);
+        if (m === "is") return r[c] == null;
+        if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[c])) : true;
+        return true;
+      }));
+      b.maybeSingle = () => Promise.resolve({ data: filtered()[0] ?? null, error: null });
+      b.single = () => Promise.resolve(rec.op === "insert" && rec.payload ? { data: rec.payload, error: null } : { data: filtered()[0] ?? null, error: null });
+      b.insert = (p: unknown) => { rec.op = "insert"; rec.payload = p; return chain(); };
+      b.update = (p: unknown) => { rec.op = "update"; rec.payload = p; return chain(); };
+      b.upsert = (p: unknown) => { rec.op = "upsert"; rec.payload = p; return chain(); };
+      b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: filtered(), error: null }).then(ok);
+      return b;
+    },
+  };
+  return { client, ops };
+}
+
+const envelope = (content: unknown) => JSON.stringify({
+  model: "deepseek/deepseek-v4-flash",
+  choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+});
+
+test("resolve: the lane fans out per company (X38 R2), latency reported (R8)", async () => {
+  let inFlight = 0;
+  let observed = 0;
+  globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
+    const u = String(url instanceof Request ? url.url : url);
+    if (init?.body) {
+      const body = JSON.parse(init.body) as { response_format?: { json_schema?: { name?: string } } };
+      if (body.response_format?.json_schema?.name === "counterparty_role") {
+        inFlight++;
+        if (inFlight > observed) observed = inFlight;
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight--;
+        return new Response(envelope({ role: "cargo_broker", can_supply_tonnage: false, evidence: "asks", artifact_note: "x" }), { status: 200 });
+      }
+    }
+    if (u.includes("cloudflarestorage")) return new Response(JSON.stringify({ message: { text: "wheat 40k" } }), { status: 200 });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+
+  const companies = Array.from({ length: 8 }, (_, i) => ({ id: `co-${i}`, tenant_id: "t-1", name: `C${i}`, role: null, can_supply_tonnage: null }));
+  const tables = {
+    companies,
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-0", channel_ids: { email: [{ v: "a@b.co" }] } },
+      ...companies.slice(1).map((c, i) => ({ id: `ct-${i + 1}`, tenant_id: "t-1", company_id: c.id, channel_ids: { email: [{ v: `c${i}@x.co` }] } }))],
+    messages: [
+      { id: "m-1", tenant_id: "t-1", received_at: "2026-07-20T09:00:00Z", raw_ref: "r2://b/raw/x.json", direction: "inbound", is_own_origin: false, sender: "a@b.co" },
+      { id: "m-2", tenant_id: "t-1", received_at: "2026-07-21T09:00:00Z", raw_ref: "r2://b/raw/x.json", direction: "inbound", is_own_origin: false, sender: "a@b.co" },
+    ],
+    relationship_notes: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runCounterpartyResolve("t-1", 25, db.client as never);
+  assert.ok(observed > 1, `the lane fanned out (observed ${observed} in flight) — serialization must be justified, never the default`);
+  assert.ok(stats.latency, "R8: latency rides the stats");
+  assert.equal(stats.latency!.observed_concurrency, Math.min(RESOLVE_POOL, Math.max(1, observed)), "the pool hit its named bound");
+});
+
+test("vessel-find: the R3 claim is atomic per row (losers match 0 rows), claimed aliases pool 16-wide", async () => {
+  globalThis.fetch = (async (url: unknown) => {
+    const u = String(url instanceof Request ? url.url : url);
+    if (u.includes("vessel_find")) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  }) as typeof fetch;
+  const DUE_8 = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  const tables = {
+    vessel_aliases: Array.from({ length: 6 }, (_, i) => ({
+      id: `va-${i}`, alias: `SHIP ${i}`, confidence: 0.5,
+      find_attempted_at: i < 3 ? null : DUE_8, find_attempts: i < 3 ? 0 : 1, imo: null,
+    })),
+    evidence: [],
+    vessels: [],
+  };
+  const db = fakeDb(tables);
+  const stats = await runVesselFind(10, db.client as never);
+
+  // the CLAIM is the update whose filters carry find_attempted_at as a
+  // CONDITION (is-null or eq-the-read-value); outcome writes don't condition
+  const claims = db.ops.filter((o) => o.table === "vessel_aliases" && o.op === "update"
+    && (o.payload as { find_attempts?: number }).find_attempts != null
+    && o.filters.some(([m, c]) => (m === "is" || m === "eq") && c === "find_attempted_at"));
+  assert.equal(claims.length, 6, "every due alias is claimed before work (R3)");
+  // never-attempted rows claim with .is(find_attempted_at, null); attempted ones
+  // with .eq on the READ value — the loser's conditional matches 0 rows
+  const nullClaim = claims.find((o) => (o.payload as { find_attempts: number }).find_attempts === 1);
+  assert.ok(nullClaim!.filters.some(([m, c, v]) => m === "is" && c === "find_attempted_at" && v === null), "the null-attempt claim is conditional on null");
+  const oldClaim = claims.find((o) => (o.payload as { find_attempts: number }).find_attempts === 2);
+  assert.ok(oldClaim!.filters.some(([m, c, v]) => m === "eq" && c === "find_attempted_at" && v === DUE_8), "the attempted claim is conditional on the READ value — a race updates 0 rows");
+  assert.ok(stats.latency, "R8: latency rides");
+  assert.equal(stats.searched, 6, "claimed aliases searched (the ladder ran serially within each)");
+});
+
+test("VESSEL_FIND_POOL is the named constant the doctrine demands (R2)", () => {
+  assert.equal(VESSEL_FIND_POOL, 16);
+  assert.equal(RESOLVE_POOL, 16);
+});

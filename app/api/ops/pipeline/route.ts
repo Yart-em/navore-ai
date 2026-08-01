@@ -632,8 +632,17 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     note:
       "No global claim queue. The X34.1 mining pass advances a PER-TENANT watermark (mining_cursor.mined_before): " +
       "its backlog is inbound history newer than that cursor, which is per-tenant state, not a count this tab can " +
-      "honestly total. Watch the heartbeat's stage_kills/unread_media instead — a cursor that stops advancing " +
-      "while ingest continues is the anomaly, and worker_dry sees it.",
+      "honestly total. X38: the lane pools RAW_SCAN_POOL=16 (raw reads) + JUDGE_POOL=16 (cascade judgments); " +
+      "p50/p95 latency and observed concurrency ride the heartbeat stats (R8 — a lane at concurrency 1 is the anomaly to watch).",
+  },
+  "counterparty-resolve": {
+    kind: "claim",
+    note:
+      "Unresolved companies: role/can_supply_tonnage null — the X29 resolver's exact claim filter " +
+      "(lib/mining/resolve.ts). X38: RESOLVE_POOL=16 per invocation (hours → minutes); latency + observed " +
+      "concurrency ride the heartbeat stats (R8).",
+    counter: (db) =>
+      count(() => db.from("companies").select("id", { count: "exact", head: true }).is("can_supply_tonnage", null)),
   },
   "graph-update": {
     kind: "none",
@@ -647,7 +656,8 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     note:
       "Pending aliases awaiting resolution: vessel_aliases rows with imo null — the X35 lane's exact queue " +
       "(lib/pipeline/vessel-find.ts). The X35.0 backoff (7d, then 30d) throttles re-attempts, so a deep queue " +
-      "with few DUE rows is normal; the depth that matters is the total, stated here.",
+      "with few DUE rows is normal; the depth that matters is the total, stated here. X38: VESSEL_FIND_POOL=16 " +
+      "(aliases pooled, the ladder serial within each) with latency + observed concurrency in the heartbeat (R8).",
     counter: (db) =>
       count(() => db.from("vessel_aliases").select("id", { count: "exact", head: true }).is("imo", null)),
   },
@@ -656,7 +666,8 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     note:
       "No global claim queue. The X37.2 worker advances a per-tenant watermark (mining_cursor.replied_before) " +
       "behind ingest: its backlog is inbound replies newer than that cursor from counterparties we wrote to — " +
-      "per-tenant state. The heartbeat's verdict mix (chips vs noise) is the health signal.",
+      "per-tenant state. X38: REPLY_POOL=16 for judgments (verdicts then apply serially per contact); latency " +
+      "in the heartbeat stats (R8). The verdict mix (chips vs noise) is the health signal.",
   },
   sanctions: {
     kind: "claim",

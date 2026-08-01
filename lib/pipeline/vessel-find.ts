@@ -5,6 +5,7 @@ import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { perplexitySearch } from "@/lib/discovery/operator-resolve";
+import { pool, type PoolMetrics } from "@/lib/concurrency";
 import { z } from "zod";
 
 /**
@@ -611,6 +612,8 @@ export interface FindStats {
   web_resolved: number;
   model_calls: number;
   credits_spent: number;
+  /** R8: the lane's latency + observed concurrency (X38 — measurable). */
+  latency?: PoolMetrics;
   errors: string[];
 }
 
@@ -618,6 +621,10 @@ export interface FindStats {
  *  30 after the next, so the queue keeps draining as the vendor's registry
  *  grows. A VENDOR ERROR leaves the stamp null for immediate retry. */
 export const FIND_BACKOFF_DAYS = [7, 30] as const;
+
+/** X38 R2: the lane's pool — NAMED, surfaced in /ops. The ladder stays
+ *  serial WITHIN an alias (X38.3); the fan-out is across vessels. */
+export const VESSEL_FIND_POOL = 16;
 
 export function findBackoffDue(attempts: number, attemptedAt: string | null, nowMs: number): boolean {
   if (!attemptedAt) return true;
@@ -665,13 +672,43 @@ export async function runVesselFind(
   // rest next hour. find_note is capped per write (a full journey, bounded).
   const deadline = Date.now() + 240_000;
   const capNote = (s: string) => (s.length > 2000 ? `${s.slice(0, 2000)}…` : s);
-  let processed = 0;
-  for (const a of pending) {
+
+  /*
+   * X38 R3 — the claim BEFORE the work, atomic per row: an alias is claimed
+   * by stamping its attempt under the values WE READ, so two invocations of
+   * this worker (the cron GET and a manual POST, or two crons a minute
+   * apart) can never process the same alias — the loser's conditional update
+   * matches 0 rows. The queue's per-item state row (find_attempts /
+   * find_attempted_at, R4) is the claim itself.
+   */
+  const claimed: typeof pending = [];
+  const claimPool = await pool(pending, VESSEL_FIND_POOL, async (a) => {
+    const attempts = ((a.find_attempts as number | null) ?? 0) + 1;
+    const claimQuery = db
+      .from("vessel_aliases")
+      .update({ find_attempted_at: new Date(now).toISOString(), find_attempts: attempts })
+      .eq("id", a.id)
+      .is("imo", null);
+    const { data: won, error: cErr } = await (a.find_attempted_at == null
+      ? claimQuery.is("find_attempted_at", null)
+      : claimQuery.eq("find_attempted_at", a.find_attempted_at)
+    ).select("id");
+    if (cErr) { stats.errors.push(`${a.id}: claim failed — ${cErr.message}`); return; }
+    if ((won ?? []).length) claimed.push(a);
+  });
+  void claimPool; // claims settle individually; losers simply don't land in `claimed`
+  if (!claimed.length && stats.pending > 0 && !stats.errors.length) {
+    stats.errors.push("0 aliases claimed — another invocation owns the page (R3's claim did its job)");
+  }
+
+  // X38: one alias = one item, 16-wide; the LADDER stays serial within an
+  // alias (X38.3: rung N+1's input depends on rung N's output) — the fan-out
+  // is across vessels, never across rungs of one vessel
+  const processAlias = async (a: (typeof pending)[number]): Promise<void> => {
     if (Date.now() > deadline) {
-      stats.errors.push(`soft deadline — ${pending.length - processed} due alias(es) left for the next run`);
-      break;
+      stats.errors.push(`soft deadline — due alias(es) left for the next run`);
+      return;
     }
-    processed++;
     const alias = a.alias as string;
     const attempts = ((a.find_attempts as number | null) ?? 0) + 1;
     const notes: string[] = [];
@@ -784,7 +821,7 @@ export async function runVesselFind(
     } catch (e) {
       // a vendor outage is retried, not recorded as "no such ship" — NO stamp
       stats.errors.push(`find "${alias}": ${(e as Error).message}`);
-      continue;
+      return;
     }
 
     const stamp = new Date().toISOString();
@@ -811,7 +848,7 @@ export async function runVesselFind(
             find_note: capNote(`quality gate VETO (${gate.modelId}): ${gate.reason}`),
             find_candidates: verdict.shortlist, find_verified_by: gate.modelId,
           }).eq("id", a.id);
-          continue;
+          return;
         }
         notes.push(`gate confirmed (${gate.modelId}): ${gate.reason}`);
         verifiedBy = gate.modelId;
@@ -822,7 +859,7 @@ export async function runVesselFind(
         // attempts, or a mergeable alias burns vendor credits every 7d/30d
         // forever just to die at the gate again
         stats.errors.push(`gate "${alias}": ${(e as Error).message}`);
-        continue;
+        return;
       }
 
       // registry stub first — vessel_aliases.imo references vessels(imo), so
@@ -840,7 +877,7 @@ export async function runVesselFind(
           identity_confidence: webPath ? "web_sourced" : "inbox_corroborated",
           updated_at: stamp,
         }, { onConflict: "imo", ignoreDuplicates: true });
-        if (vErr) { stats.errors.push(`registry insert ${verdict.imo}: ${vErr.message}`); continue; }
+        if (vErr) { stats.errors.push(`registry insert : `); return; }
         stats.registry_inserted++;
       }
       const { error: aErr } = await db.from("vessel_aliases")
@@ -849,7 +886,7 @@ export async function runVesselFind(
                   find_attempted_at: stamp, find_attempts: attempts,
                   find_note: capNote([verdict.reason, ...notes].join(" | ")), find_verified_by: verifiedBy })
         .eq("id", a.id);
-      if (aErr) { stats.errors.push(`alias link ${alias}: ${aErr.message}`); continue; }
+      if (aErr) { stats.errors.push(`alias link : `); return; }
       stats.merged++;
       if (webPath) stats.web_resolved++;
 
@@ -873,6 +910,14 @@ export async function runVesselFind(
       if (verdict.decision === "ambiguous") stats.queued_ambiguous++;
       else stats.not_found++;
     }
+  };
+
+  // X38 R2/R3: claimed aliases process 16-wide; per-alias failures settle
+  // into stats.errors, never stalling the lane
+  const pooled = await pool(claimed, VESSEL_FIND_POOL, processAlias);
+  stats.latency = pooled.metrics;
+  for (const r of pooled.results) {
+    if (r.status === "rejected") stats.errors.push(`alias: ${(r.reason as Error).message}`);
   }
 
   await appendAuditLog(db, "worker:vessel-find", { stats });

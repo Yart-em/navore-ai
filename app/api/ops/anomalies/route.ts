@@ -136,6 +136,8 @@ const WORKERS: readonly WorkerReg[] = [
   // the pending→unresponsive decay (never against a thread that ends on
   // THEIR message).
   { worker: "reply-resolve",   cron: "39 * * * *",      intervalMinutes: 60,    queue: null },
+  // X29: counterparty role resolution (X38-pooled at RESOLVE_POOL=16).
+  { worker: "counterparty-resolve", cron: "45 * * * *", intervalMinutes: 60,    queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
