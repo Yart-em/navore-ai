@@ -266,3 +266,57 @@ test("the decay pass skips contacts judged this run (their fresh state is never 
   const demote = db.ops.find((o) => o.table === "contacts" && o.op === "update" && (o.payload as Record<string, unknown>).reply_status === "unresponsive");
   assert.ok(!demote, "a contact CHIPPED this run must not be decayed against its own preload");
 });
+
+/* ── verify round — NEW-1/2/3/4 ── */
+
+test("NEW-1: a healthy one-item run does NOT fire the pool detector (a batch of one is not serialization)", async () => {
+  const { detectPoolConcurrency } = await import("../lib/ops/detect");
+  const now = new Date("2026-08-01T12:00:00Z");
+  const events = detectPoolConcurrency([
+    { worker: "vessel-find", observedConcurrency: 1, rowsProcessed: 1 },
+    { worker: "vessel-find", observedConcurrency: 1, rowsProcessed: 3 },
+  ], now);
+  assert.equal(events.length, 1, "only a multi-row serial run fires");
+  assert.equal(events[0].facts.rows_processed, 3);
+});
+
+test("NEW-3: the /ops notes' pool numbers, POOLED_LANES, and the lane constants can never drift apart", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { POOLED_LANES } = await import("../lib/ops/detect");
+  const { RESOLVE_POOL } = await import("../lib/mining/resolve");
+  const { RAW_SCAN_POOL, JUDGE_POOL } = await import("../lib/mining/mine");
+  const { REPLY_POOL } = await import("../lib/contacts/reply-resolve");
+  const { VESSEL_FIND_POOL } = await import("../lib/pipeline/vessel-find");
+  const notes = readFileSync(new URL("../app/api/ops/pipeline/route.ts", import.meta.url), "utf8");
+
+  const expected: Record<string, string[]> = {
+    "mine-mailbox": [`RAW_SCAN_POOL=${RAW_SCAN_POOL}`, `JUDGE_POOL=${JUDGE_POOL}`],
+    "counterparty-resolve": [`RESOLVE_POOL=${RESOLVE_POOL}`],
+    "reply-resolve": [`REPLY_POOL=${REPLY_POOL}`],
+    "vessel-find": [`VESSEL_FIND_POOL=${VESSEL_FIND_POOL}`],
+  };
+  for (const [worker, names] of Object.entries(expected)) {
+    assert.equal(POOLED_LANES[worker], 16, `${worker}: the detector's expected pool`);
+    for (const name of names) {
+      assert.ok(notes.includes(name), `the /ops notes name ${name} — three copies of one number, joined by this test`);
+    }
+    // and the detector's number IS the lane's number
+    const laneValue = names[0].split("=")[1];
+    assert.equal(String(POOLED_LANES[worker]), laneValue, `${worker}: POOLED_LANES and the lane constant agree`);
+  }
+});
+
+test("NEW-4: the deadline path executes — deferred aliases are counted and summarized ONCE", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as typeof fetch;
+  const tables = {
+    vessel_aliases: Array.from({ length: 4 }, (_, i) => ({
+      id: `va-${i}`, alias: `SHIP ${i}`, confidence: 0.5, find_attempted_at: null, find_attempts: 0, imo: null,
+    })),
+    evidence: [],
+    vessels: [],
+  };
+  const stats = await runVesselFind(10, fakeDb(tables).client as never, { deadlineMs: 0 });
+  const summaries = stats.errors.filter((e) => e.includes("soft deadline"));
+  assert.equal(summaries.length, 1, `one summarized line, not one per alias: ${summaries.join(" | ")}`);
+  assert.match(summaries[0], /4 due alias/, "the count rides the summary");
+});

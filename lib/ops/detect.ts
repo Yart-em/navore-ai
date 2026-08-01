@@ -1342,6 +1342,10 @@ export function detectPoolConcurrency(inputs: PoolConcurrencyInput[], now: Date)
     const expected = POOLED_LANES[w.worker];
     if (expected == null) continue;
     if (w.observedConcurrency == null || (w.rowsProcessed ?? 0) === 0) continue;
+    // verify NEW-1: a batch of ONE is not serialization — the pool cannot fan
+    // out a single item, so firing on rowsProcessed 1 is the alert-fatigue
+    // class the ops doctrine calls the most expensive false alarm
+    if ((w.rowsProcessed ?? 0) < 2) continue;
     if (w.observedConcurrency >= 2) continue;
     out.push(opsEvent({
       detector: "pool_concurrency",

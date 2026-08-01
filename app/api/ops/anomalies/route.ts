@@ -304,6 +304,9 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     if (res.error) {
       heartbeatsOk = false;
       miss("worker_silent", `worker_runs read failed for ${w.worker}: ${res.error.message}`);
+      // verify NEW-2: the X38 detector must not vanish silently with the
+      // read — an unread heartbeat is undetermined, never green
+      miss("pool_concurrency", `worker_runs read failed for ${w.worker}: ${res.error.message}`);
       return;
     }
     const rows = (res.data ?? []) as (WorkerRunRow & { finished_at: string | null })[];

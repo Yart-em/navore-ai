@@ -641,7 +641,7 @@ export function findBackoffDue(attempts: number, attemptedAt: string | null, now
 export async function runVesselFind(
   limit = 200,
   dbOverride?: SupabaseClient,
-  opts?: { fetchImpl?: typeof fetch; search?: typeof perplexitySearch },
+  opts?: { fetchImpl?: typeof fetch; search?: typeof perplexitySearch; deadlineMs?: number },
 ): Promise<FindStats> {
   const db = dbOverride ?? supabaseAdmin();
   const stats: FindStats = {
@@ -670,7 +670,8 @@ export async function runVesselFind(
   // bounty #10: the route's ceiling is 300s — stop CLAIMING new aliases
   // inside it; completed work is already stamped, and the cron drains the
   // rest next hour. find_note is capped per write (a full journey, bounded).
-  const deadline = Date.now() + 240_000;
+  // (opts.deadlineMs: test injection only — production always computes it)
+  const deadline = opts?.deadlineMs ?? (Date.now() + 240_000);
   const capNote = (s: string) => (s.length > 2000 ? `${s.slice(0, 2000)}…` : s);
 
   /*
