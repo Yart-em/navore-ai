@@ -58,12 +58,21 @@ export async function putRawObject(tenantScope: string, msg: RawStorable): Promi
   // that is only safe while three separate callers stay well-behaved is not safe.
   const key = `raw/${safeSegment(tenantScope)}/${safeSegment(msg.channel)}/${month}/${safeSegment(msg.providerEventId)}.json`;
 
+  const body = JSON.stringify(msg.raw);
   const res = await r2Client().fetch(
     `https://${accountId}.r2.cloudflarestorage.com/${bucket}/${key}`,
     {
       method: "PUT",
-      body: JSON.stringify(msg.raw),
-      headers: { "content-type": "application/json" },
+      body,
+      headers: {
+        "content-type": "application/json",
+        // S3 REQUIRES Content-Length on a PUT (411 MissingContentLength) and
+        // the runtime does not guarantee it (a string body can go out chunked).
+        // Set it explicitly — the class is dead, not avoided. (Production
+        // incident 2026-08-02: a heredoc-newline in R2_ACCESS_KEY_ID masked
+        // this entirely — the header was invalid before length ever mattered.)
+        "content-length": String(Buffer.byteLength(body)),
+      },
     },
   );
   if (!res.ok) {
