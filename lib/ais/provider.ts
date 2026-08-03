@@ -49,6 +49,9 @@ export interface PositionFix {
   draughtM?: number;
   /** AIS destination as broadcast (basic) — on pro, dest_port_unlocode preferred. Never a guess. */
   destinationText?: string;
+  /** the vendor's ETA at the destination (vessel_pro only — X40.4 times laden
+   *  ships through discharge on it when present, never computed backward) */
+  etaUtc?: string;
   observedAt: string;
   source: string;
 }
@@ -149,6 +152,15 @@ function positionTime(d: Record<string, unknown>): string | null {
   return epoch != null && epoch > 946_684_800 ? new Date(epoch * 1000).toISOString() : null;
 }
 
+/** the pro-tier ETA pair: eta_UTC (ISO Z) else eta_epoch (int) — same zero
+ *  discipline as positionTime; the vendor's unknown is never a 1970 date. */
+function etaTime(d: Record<string, unknown>): string | null {
+  const utc = d.eta_UTC;
+  if (typeof utc === "string" && utc.length >= 16) return utc;
+  const epoch = num(d.eta_epoch);
+  return epoch != null && epoch > 946_684_800 ? new Date(epoch * 1000).toISOString() : null;
+}
+
 /**
  * Datalastic REST polling (X5.2, X14): watched-fleet positions via /vessel
  * (basic) or /vessel_pro (draught + last voyage, 3× credits — the worker
@@ -201,6 +213,7 @@ export class DatalasticProvider implements AisProvider {
               courseDeg: num(d.course) ?? undefined,
               draughtM: draught ?? undefined,
               destinationText: destText ?? undefined,
+              etaUtc: etaTime(d) ?? undefined, // pro-only; absent on basic
               status: (speed != null && speed < 1 ? "anchored" : "underway") as PositionFix["status"],
               observedAt,
               source: this.source,

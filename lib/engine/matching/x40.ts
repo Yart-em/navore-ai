@@ -1,0 +1,423 @@
+/**
+ * X40 — the tonnage lane's pure rules. Every rule here is a lesson from the
+ * 3 August orders (Kamsar bauxite, Qasim/Saleef clinker), where a human
+ * overrode the pipeline at four separate points; each override is reducible
+ * to a rule, and this module is those rules. Deterministic, no LLM, every
+ * assumption returned as a note — the desk must be able to re-derive the call
+ * from the list alone (X40.6 floor rule 3).
+ */
+import {
+  TRIM_BANDS, x40Config, type X40Config,
+} from "./x40-config";
+
+const DAYS = 86_400_000;
+
+/* ───────────────────────── X40.1 — the deadweight band ───────────────────────── */
+
+export type OptionDirection = "owners" | "charterers" | null;
+
+export interface DeadweightBand {
+  min_dwt: number;
+  max_dwt: number;
+  constants_mt: number;
+  regime: "deadweight" | "cubic" | "unconfirmed";
+  option_direction: OptionDirection;
+  widened_down: boolean;
+  notes: string[];
+}
+
+/**
+ * The band is derived, never asked for. required = quantity + constants;
+ * 10% MOLOO is OWNERS' option (the ship may declare −10%) so the band widens
+ * DOWNWARD; MOLCHOPT does not. Reading this backwards discards half the
+ * eligible fleet before the search starts — that was the 3 Aug failure.
+ */
+export function deadweightBand(
+  order: {
+    qty_mt: number;
+    tolerance?: number | null;        // 0.1 = 10% MOLOO/MOLCHOPT
+    option_direction?: OptionDirection;
+    stowage_factor?: number | null;   // m³/mt
+    laden_nm?: number | null;         // load → discharge, when both ports resolve
+  },
+  cfg: X40Config = x40Config(),
+): DeadweightBand {
+  const notes: string[] = [];
+  // constants: regional vs ocean on the LADEN leg; unknown leg → ocean, the
+  // conservative side, and said
+  let constants: number;
+  if (order.laden_nm != null && Number.isFinite(order.laden_nm)) {
+    constants = order.laden_nm > cfg.ocean_voyage_nm ? cfg.constants_ocean_mt : cfg.constants_regional_mt;
+    notes.push(`constants ${constants} mt — ${order.laden_nm > cfg.ocean_voyage_nm ? "ocean" : "regional"} voyage (${Math.round(order.laden_nm)} nm laden)`);
+  } else {
+    constants = cfg.constants_ocean_mt;
+    notes.push(`constants ${constants} mt — voyage distance unknown, ocean assumed (conservative; the band widens, it never quietly narrows)`);
+  }
+
+  // the stowage regime: SF × qty ≤ cubic → volume binds; the heavy cargoes
+  // this desk runs never cube out in a bulker, so intake is pure deadweight
+  let regime: DeadweightBand["regime"];
+  if (order.stowage_factor == null) {
+    regime = "unconfirmed";
+    notes.push("no stowage factor on the order — regime UNCONFIRMED, deadweight band applied with the caveat stated");
+  } else if (order.stowage_factor <= cfg.sf_deadweight_max_m3mt) {
+    regime = "deadweight";
+    notes.push(`SF ${order.stowage_factor} m³/mt ≤ ${cfg.sf_deadweight_max_m3mt} — the cargo never cubes out in a bulker: intake is pure deadweight, hold volume irrelevant`);
+  } else {
+    regime = "cubic";
+    notes.push(`SF ${order.stowage_factor} m³/mt > ${cfg.sf_deadweight_max_m3mt} — VOLUME binds: hold cubic is an explicit unknown the lane cannot see (ask, never assume)`);
+  }
+
+  const required = order.qty_mt + constants;
+  const tol = order.tolerance ?? 0;
+  let min = required;
+  let widened = false;
+  if (tol > 0) {
+    if (order.option_direction === "owners") {
+      min = order.qty_mt * (1 - tol) + constants;
+      widened = true;
+      notes.push(`${Math.round(tol * 100)}% MOLOO is OWNERS' option — the ship may declare −${Math.round(tol * 100)}%, so the band widens DOWNWARD to ${Math.round(min)} dwt`);
+    } else if (order.option_direction === "charterers") {
+      notes.push(`${Math.round(tol * 100)}% MOLCHOPT is charterers' option — the band does NOT widen (reading this backwards discards half the eligible fleet)`);
+    } else {
+      notes.push(`${Math.round(tol * 100)}% tolerance with the OPTION DIRECTION UNCONFIRMED — the band does not widen on an unconfirmed read; confirm MOLOO vs MOLCHOPT`);
+    }
+  }
+  const max = Math.round(required * cfg.upper_cap_mult);
+  notes.push(`upper bound ${max} dwt = ${cfg.upper_cap_mult}× required — commercial, not physical: a stem far below a ship's capacity is a part cargo the owner refuses`);
+
+  return {
+    min_dwt: Math.round(min),
+    max_dwt: max,
+    constants_mt: constants,
+    regime,
+    option_direction: order.option_direction ?? null,
+    widened_down: widened,
+    notes,
+  };
+}
+
+/* ───────────────────────── X40.2 — the vendor page cap ───────────────────────── */
+
+/**
+ * Every capped or fanned-out vendor call compares returned-count against the
+ * page cap. A slice at the cap is TRUNCATED, not complete — and biased
+ * (fastest queries return first, skews small). Re-slice finer and recurse;
+ * the reslices are logged; a window still at cap at the finest slice is a
+ * loud residual, never a silent one. (3 Aug: one 500-dwt slice hid five
+ * ships; X38: 600 of 1,726 returned with no error.)
+ */
+export async function fetchDwtWindowReconciled<T>(
+  minDwt: number,
+  maxDwt: number,
+  fetchWindow: (lo: number, hi: number) => Promise<T[]>,
+  opts: {
+    pageCap: number;
+    minWindowMt: number;
+    onReslice?: (note: string) => void;
+  },
+): Promise<{ rows: T[]; reslices: string[] }> {
+  const reslices: string[] = [];
+  const go = async (lo: number, hi: number): Promise<T[]> => {
+    const rows = await fetchWindow(lo, hi);
+    if (rows.length < opts.pageCap) return rows;
+    if (hi - lo <= opts.minWindowMt) {
+      const note = `dwt window ${lo}–${hi} STILL at the ${opts.pageCap}-row page cap at the finest slice — RESIDUAL TRUNCATION, loud`;
+      reslices.push(note);
+      opts.onReslice?.(note);
+      return rows;
+    }
+    const mid = Math.floor((lo + hi) / 2);
+    const note = `dwt window ${lo}–${hi} returned the ${opts.pageCap}-row page cap — truncated, re-slicing ${lo}–${mid} + ${mid}–${hi}`;
+    reslices.push(note);
+    opts.onReslice?.(note);
+    const [a, b] = await Promise.all([go(lo, mid), go(mid, hi)]);
+    return [...a, ...b];
+  };
+  return { rows: await go(minDwt, maxDwt), reslices };
+}
+
+/* ───────────────────────── X40.3 — trim, absolutely ───────────────────────── */
+
+export type TrimClass = "laden" | "ballast" | "unknown";
+
+/**
+ * draught_max from the vendor is NOT the summer draft — 103 of 213 ships
+ * reported current above "maximum" on 3 Aug (MAESTRO 13.4 vs 7.2, DIXON 13.0
+ * vs 6.7). Ratios above 1.0 are physically impossible, so the field is some
+ * other measure and is unusable as a denominator. Trim reads from ABSOLUTE
+ * draught, banded by size class; between the bands the lane claims NOTHING.
+ */
+export function trimClass(draught_m: number | null | undefined, dwt: number | null | undefined): TrimClass {
+  if (draught_m == null || dwt == null) return "unknown";
+  const band = TRIM_BANDS.find((b) => dwt >= b.min_dwt && dwt < b.max_dwt);
+  if (!band) return "unknown"; // outside the banded classes: claim nothing
+  if (draught_m >= band.laden_ge_m) return "laden";
+  if (draught_m <= band.ballast_le_m) return "ballast";
+  return "unknown"; // between the bands: claim nothing — the coaster doctrine
+}
+
+/** The guard: current draught above the "maximum" marks the field unusable —
+ *  no ratio may ever be computed against it. */
+export function draughtMaxUsable(current_draught_m: number | null | undefined, draught_max_m: number | null | undefined): boolean {
+  if (current_draught_m == null || draught_max_m == null) return false;
+  return current_draught_m <= draught_max_m;
+}
+
+/* ───────────────────────── X40.5 — money weights, computed ───────────────────────── */
+
+export interface DayRates {
+  ballast_day_usd: number;
+  idle_day_usd: number;
+  /** ballast ÷ idle — the ratio emerges; it was 1.9:1 on both 3 Aug orders
+   *  against a desk intuition of 3:1 that over-penalised ballast by ~70%. */
+  ratio: number;
+  basis: string;
+}
+
+/**
+ * Never a hand-set weighting: ballast_day = hire + sea consumption × bunker;
+ * idle_day = hire + aux consumption × bunker. The ratio EMERGES per run from
+ * the class hire and the bunker hub, it is never constant in code.
+ */
+export function dayRates(input: {
+  hire_usd_day: number;
+  consumption_ballast_mt_d: number; // sea-going, ballast passage
+  consumption_idle_mt_d: number;    // aux at anchor/idle
+  bunker_price_usd: number;
+  basis: string;                    // where hire/bunker came from — quotable
+}): DayRates {
+  const ballast = input.hire_usd_day + input.consumption_ballast_mt_d * input.bunker_price_usd;
+  const idle = input.hire_usd_day + input.consumption_idle_mt_d * input.bunker_price_usd;
+  return {
+    ballast_day_usd: Math.round(ballast),
+    idle_day_usd: Math.round(idle),
+    ratio: Math.round((ballast / idle) * 100) / 100,
+    basis: input.basis,
+  };
+}
+
+/* ───────────────────────── X40.6 — the laycan well ───────────────────────── */
+
+export type Readiness =
+  | "open"
+  | "discharging_at_load_port"
+  | "inbound_laden"
+  | "discharge_elsewhere_then_ballast"
+  | "unknown";
+
+/** Pending operations per readiness class, as defined in X40.6. An UNKNOWN
+ *  readiness carries the maximum — never the benefit of the doubt. */
+export const PENDING_OPS: Record<Readiness, number> = {
+  open: 0,
+  discharging_at_load_port: 1,
+  inbound_laden: 2,
+  discharge_elsewhere_then_ballast: 3,
+  unknown: 3,
+};
+
+export interface WellVerdict {
+  slack_d: number;
+  idle_d: number;
+  pending_ops: number;
+  /** slack < k × pending_ops — flagged, never silently dropped, never a sole candidate */
+  laycan_risk: boolean;
+  /** forward laycan + open now — she fixes an intermediate and is gone */
+  bridge_or_gone: boolean;
+  /** idle_d > 2τ — ranks below ships whose free_at lands inside [open−2d, cut] */
+  will_not_wait: boolean;
+  /** prompt laycan + OPEN — certainty dominates: outranks equal-cost pending-op ships */
+  prompt_open_advantage: boolean;
+  tau_d: number;
+  regime: "prompt" | "forward";
+  notes: string[];
+}
+
+/**
+ * The well, floor-rule form (the probabilistic terms land with the desk's
+ * quantified miss/relist costs — until then these rules are the ranking, and
+ * every candidate shows readiness, slack and idle_d so the human can always
+ * re-derive the call).
+ */
+export function laycanWell(input: {
+  readiness: Readiness;
+  free_at_ms: number;       // ready to load at the load port (after discharge + ballast for laden ships)
+  laycan_from_ms: number;
+  laycan_to_ms: number;     // cancelling
+  now_ms: number;
+  tau_d?: number;           // ship-specific τ (τ_market × distress factor); default τ_market
+}, cfg: X40Config = x40Config()): WellVerdict {
+  const tau = input.tau_d ?? cfg.tau_market_d;
+  const pending = PENDING_OPS[input.readiness];
+  const slack = (input.laycan_to_ms - input.free_at_ms) / DAYS;
+  const idle = Math.max(0, (input.laycan_from_ms - input.free_at_ms) / DAYS);
+  const daysOut = (input.laycan_from_ms - input.now_ms) / DAYS;
+  const prompt = daysOut <= cfg.prompt_laycan_d;
+  const forward = daysOut > cfg.forward_laycan_d;
+  const laycanRisk = slack < cfg.k_slack_per_op_d * pending;
+  // "idle-now" tolerates the funnel's ETA buffer: free within ~2 days is
+  // effectively open now, and against a forward laycan her realistic path
+  // back is an intermediate fixture that re-times her into the well
+  const openNow = input.free_at_ms - input.now_ms <= 2 * DAYS;
+  const bridgeOrGone = forward && openNow && idle > 0;
+  const willNotWait = idle > 2 * tau;
+  const notes: string[] = [];
+  if (laycanRisk) notes.push(`slack ${slack.toFixed(1)} d < ${cfg.k_slack_per_op_d} × ${pending} pending ops — laycan_risk: flagged, never silently dropped, never offered alone`);
+  if (bridgeOrGone) notes.push(`open now against a laycan ${daysOut.toFixed(0)} d out — bridge_or_gone: her realistic path back is an intermediate fixture; the list re-sweeps rather than trusting this snapshot`);
+  if (willNotWait) notes.push(`idle ${idle.toFixed(1)} d > 2τ (${(2 * tau).toFixed(1)} d, τ ${tau.toFixed(1)}) — will_not_wait: ranks below ships whose free_at lands inside the window`);
+  return {
+    slack_d: Math.round(slack * 10) / 10,
+    idle_d: Math.round(idle * 10) / 10,
+    pending_ops: pending,
+    laycan_risk: laycanRisk,
+    bridge_or_gone: bridgeOrGone,
+    will_not_wait: willNotWait,
+    prompt_open_advantage: prompt && input.readiness === "open",
+    tau_d: Math.round(tau * 100) / 100,
+    regime: prompt ? "prompt" : "forward",
+    notes,
+  };
+}
+
+/* ───────────────────────── X40.10 — fixability ───────────────────────── */
+
+export interface MotivationDiscount {
+  signal: string;
+  amount_usd_day: number;
+  source: string;
+  as_of: string;
+}
+
+export interface Motivation {
+  discounts: MotivationDiscount[];
+  total_usd_day: number;
+  /** τ multiplier: the reservation's relative drop, floored. Distress is
+   *  urgency, not loyalty — it lowers the reservation AND shortens τ. */
+  distress_factor: number;
+}
+
+/**
+ * The motivation signals, each a dated claim: stopped + ballast trim near a
+ * load area (−$400/day per observed day, cap 7), destination FOR ORDERS /
+ * blank (−$1,000), scaled by index direction (falling widens, firming
+ * shrinks). Returns the sum and the distress factor for τ_ship.
+ */
+export function motivationDiscounts(input: {
+  days_stopped_ballast?: number | null;
+  destination_text?: string | null;
+  index_direction?: "falling" | "firming" | "flat" | null;
+  index_tce_usd_day: number;   // for the distress factor's relative drop
+  age_factor: number;
+  now: Date;
+}, cfg: X40Config = x40Config()): Motivation {
+  const mult = input.index_direction === "falling" ? cfg.index_falling_discount_mult
+    : input.index_direction === "firming" ? cfg.index_firming_discount_mult
+    : 1;
+  const discounts: MotivationDiscount[] = [];
+  const stoppedDays = input.days_stopped_ballast != null
+    ? Math.min(input.days_stopped_ballast, cfg.distress_idle_cap_d)
+    : 0;
+  if (stoppedDays > 0) {
+    discounts.push({
+      signal: `stopped + ballast trim at/near a load area, ${stoppedDays} observed day(s)`,
+      amount_usd_day: Math.round(cfg.distress_idle_per_d_usd * stoppedDays * mult),
+      source: "ais trim + nav status (X40.3)",
+      as_of: input.now.toISOString().slice(0, 10),
+    });
+  }
+  const dest = (input.destination_text ?? "").trim();
+  if (dest === "" || /^for orders\b/i.test(dest)) {
+    discounts.push({
+      signal: dest === "" ? "destination blank — an advertisement of openness" : `destination "${dest}" — an advertisement of openness`,
+      amount_usd_day: Math.round(cfg.for_orders_discount_usd * mult),
+      source: "ais destination field",
+      as_of: input.now.toISOString().slice(0, 10),
+    });
+  }
+  const total = discounts.reduce((s, d) => s + d.amount_usd_day, 0);
+  const reservationBefore = input.index_tce_usd_day * input.age_factor;
+  const factor = reservationBefore > 0
+    ? Math.max(cfg.distress_factor_floor, (reservationBefore - total) / reservationBefore)
+    : 1;
+  return { discounts, total_usd_day: total, distress_factor: Math.round(factor * 1000) / 1000 };
+}
+
+export function ageFactor(built_year: number | null | undefined): number {
+  if (built_year == null) return 1.0; // an unverified age claims no discount
+  if (built_year >= 2015) return 1.0;
+  if (built_year >= 2005) return 0.9;
+  return 0.78;
+}
+
+/** The single intake computation — min(stem after the option direction, dwt
+ *  − constants). Charterers' option can raise the ask; OWNERS' (MOLOO) never
+ *  raises what she'll load. Shared by the lane's bunker math and the
+ *  fixability score so the two can never drift. */
+export function intakeFor(
+  dwt: number,
+  order: { qty_mt: number; tolerance?: number | null; option_direction?: OptionDirection },
+  constants_mt: number,
+): number {
+  const qtyAdj = order.qty_mt * (1 + (order.option_direction === "charterers" ? (order.tolerance ?? 0) : 0));
+  return Math.max(0, Math.min(qtyAdj, dwt - constants_mt));
+}
+
+export interface FixabilityScore {
+  intake_mt: number;
+  voyage_days: number;
+  implied_tce_usd_day: number;
+  reservation_tce_usd_day: number;
+  /** implied − reservation: the rank. Positive = she should take it. */
+  fixability_usd_day: number;
+  clears: boolean;
+  /** the freight idea at which implied = reservation — the desk's counter-number */
+  clearing_freight_usd_mt: number;
+  motivation: Motivation;
+  basis: string[];
+}
+
+/**
+ * Rank by P(fix), not by the owner's cost. implied_TCE at the charterer's
+ * idea F against the owner's reservation (index × age − motivation). Idle
+ * enters BOTH sides with the correct sign — it lengthens voyage_days (why
+ * open-now ships sink on forward laycans) and lowers reservation (why they
+ * rise on prompt ones). The X40.6 tension resolves without a regime switch.
+ */
+export function fixabilityScore(input: {
+  dwt: number;
+  built_year?: number | null;
+  order: { qty_mt: number; tolerance?: number | null; option_direction?: OptionDirection; freight_idea_usd_mt: number };
+  constants_mt: number;
+  voyage: {
+    idle_d: number; ballast_d: number; laden_d: number;
+    bunkers_usd: number; port_costs_usd: number; war_risk_usd: number;
+    basis: string[];
+  };
+  index_tce_usd_day: number;
+  motivation: Motivation;
+}, cfg: X40Config = x40Config()): FixabilityScore {
+  const intake = intakeFor(input.dwt, input.order, input.constants_mt);
+  const v = input.voyage;
+  const portDays = (intake / cfg.handling_rate_mt_d) * 2; // load + discharge, fshex
+  const voyageDays = v.idle_d + v.ballast_d + v.laden_d + portDays;
+  const comm = cfg.desk_comm_pct;
+  const F = input.order.freight_idea_usd_mt;
+  const implied = voyageDays > 0
+    ? (F * intake * (1 - comm) - v.bunkers_usd - v.port_costs_usd - v.war_risk_usd) / voyageDays
+    : 0;
+  const reservation = input.index_tce_usd_day * ageFactor(input.built_year) - input.motivation.total_usd_day;
+  const clearing = intake > 0
+    ? (reservation * voyageDays + v.bunkers_usd + v.port_costs_usd + v.war_risk_usd) / (intake * (1 - comm))
+    : Infinity;
+  return {
+    intake_mt: Math.round(intake),
+    voyage_days: Math.round(voyageDays * 10) / 10,
+    implied_tce_usd_day: Math.round(implied),
+    reservation_tce_usd_day: Math.round(reservation),
+    fixability_usd_day: Math.round(implied - reservation),
+    clears: implied >= reservation,
+    clearing_freight_usd_mt: Math.round(clearing * 100) / 100,
+    motivation: input.motivation,
+    basis: v.basis,
+  };
+}

@@ -1,0 +1,330 @@
+import { NextRequest, NextResponse } from "next/server";
+import { secretEquals } from "@/lib/secret-compare";
+import { z } from "zod";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
+import { withHeartbeat } from "@/lib/ops/heartbeat";
+import { routeBetween, type PortRef } from "@/lib/engine/routing";
+import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { buildTonnagePool } from "@/lib/engine/matching/pool";
+import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
+import { deadweightBand, fetchDwtWindowReconciled } from "@/lib/engine/matching/x40";
+import { runTonnageLane, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
+import { x40Config } from "@/lib/engine/matching/x40-config";
+import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
+import { DatalasticProvider, AisNotConfigured } from "@/lib/ais/provider";
+import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
+import { nearestPort } from "@/lib/ais/port-calls";
+
+export const runtime = "nodejs";
+export const maxDuration = 300;
+
+const Body = z.object({
+  tenant_id: z.string().uuid(),
+  cargo_order_id: z.string().uuid(),
+  /** the charterer's freight idea ($/mt) — overrides the order's terms copy */
+  freight_idea_usd_mt: z.number().positive().optional(),
+  /** false → compute and return without persisting matching_runs (dry run) */
+  persist: z.boolean().default(true),
+});
+
+/** The vendor sweep costs 3 credits per pro position — the cap is a budget
+ *  guard, and hitting it is a loud note, never a silent truncation. */
+const PRO_POSITION_CAP = 400;
+/** The dwt fan-out slice width; each slice is page-cap reconciled (X40.2). */
+const DWT_SLICE_MT = 5000;
+
+/**
+ * POST /api/workers/tonnage-lane — X40 end to end: a cargo order → the
+ * derived deadweight band → the market-wide vendor sweep (page-cap
+ * reconciled, every re-slice logged) ∪ the desk's own tonnage pool → trim +
+ * discharge-timed enrichment → the funnel → the well + fixability ranking.
+ * The list reaches the desk's conclusion: readiness/slack/idle_d on every
+ * candidate, implied TCE and fixability at the freight idea, the clearing
+ * freight per ship, and the risk-zone/gear unknowns surfaced WITH the list.
+ */
+export async function POST(req: NextRequest) {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+  if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  const parsed = Body.safeParse(await req.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: "invalid input", issues: parsed.error.issues.slice(0, 8) }, { status: 400 });
+  }
+  const { tenant_id, cargo_order_id, persist } = parsed.data;
+  const db = supabaseAdmin();
+
+  try {
+    return await withHeartbeat("tonnage-lane", async () => {
+      // ---- the order
+      const { data: co, error: coErr } = await db
+        .from("cargo_orders")
+        .select("id, stem_qty, tolerance, sf, laycan_from, laycan_to, load_port, disch_port, terms")
+        .eq("id", cargo_order_id)
+        .eq("tenant_id", tenant_id)
+        .maybeSingle();
+      if (coErr) throw new Error(`cargo_order read: ${coErr.message}`);
+      if (!co) return NextResponse.json({ error: "no such cargo order for this tenant" }, { status: 404 });
+      const terms = (co.terms ?? {}) as Record<string, unknown>;
+      const optionRaw = `${terms.option_direction ?? terms.option ?? ""}`.toLowerCase();
+      const optionDirection = /molchopt|charterer/.test(optionRaw) ? "charterers"
+        : /moloo|owner/.test(optionRaw) ? "owners"
+        : null;
+      const order: LaneOrder = {
+        qty_mt: co.stem_qty as number,
+        tolerance: (co.tolerance as number | null) ?? null,
+        option_direction: optionDirection,
+        stowage_factor: (co.sf as number | null) ?? null,
+        commodity: (terms.commodity as string | null) ?? null,
+        load_port: co.load_port as string,
+        disch_port: (co.disch_port as string | null) ?? undefined,
+        laycan_from: co.laycan_from as string,
+        laycan_to: co.laycan_to as string,
+        needs_geared: terms.needs_geared === true ? true : undefined,
+        freight_idea_usd_mt: parsed.data.freight_idea_usd_mt ?? (terms.freight_idea_usd_mt as number | null) ?? null,
+      };
+
+      const cfg = x40Config();
+      const routeNm = (from: PortRef, to: PortRef) => routeBetween(from, to).distance_nm;
+
+      // ---- the band first (it decides the sweep windows)
+      let ladenNm: number | null = null;
+      if (order.disch_port) {
+        try { ladenNm = routeNm(order.load_port, order.disch_port); } catch { ladenNm = null; }
+      }
+      const band = deadweightBand(
+        { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm },
+        cfg,
+      );
+
+      // ---- the market-wide vendor sweep, page-cap reconciled (X40.2)
+      if (!process.env.DATALASTIC_API_KEY) {
+        return NextResponse.json({ error: "DATALASTIC_API_KEY not configured — the market-wide sweep cannot run" }, { status: 500 });
+      }
+      const resliceLog: string[] = [];
+      const vendorRows = new Map<number, FindCandidate>();
+      for (let lo = band.min_dwt; lo < band.max_dwt; lo += DWT_SLICE_MT) {
+        const hi = Math.min(lo + DWT_SLICE_MT, band.max_dwt);
+        const { rows, reslices } = await fetchDwtWindowReconciled(
+          lo,
+          hi,
+          (a, b) => findByParams({ deadweight_min: String(a), deadweight_max: String(b) }),
+          { pageCap: cfg.vendor_page_cap, minWindowMt: cfg.min_dwt_window_mt, onReslice: (n) => resliceLog.push(n) },
+        );
+        for (const r of rows) {
+          if (r.imo == null) continue;
+          if (!keepsForDryCargo({ typeText: r.type, typeSpecific: r.type_specific })) continue;
+          vendorRows.set(r.imo, r);
+        }
+      }
+
+      // ---- registry particulars (built year, summer draft) for the swept fleet
+      const imos = [...vendorRows.keys()];
+      const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null }>();
+      for (let i = 0; i < imos.length; i += 200) {
+        const { data: vs } = await db.from("vessels").select("imo, name, dwt, built_year, summer_draft_m").in("imo", imos.slice(i, i + 200));
+        for (const v of vs ?? []) registryByImo.set(v.imo as number, v as never);
+      }
+
+      // ---- pro positions for the swept fleet (3 credits each — capped, loud)
+      const provider = new DatalasticProvider();
+      let fixes: Awaited<ReturnType<typeof provider.latestPositions>>["fixes"] = [];
+      let positionErrors: string[] = [];
+      let positionNote: string | null = null;
+      const positionImos = imos.slice(0, PRO_POSITION_CAP);
+      if (imos.length > PRO_POSITION_CAP) {
+        positionNote = `fleet ${imos.length} exceeds the pro-position budget cap ${PRO_POSITION_CAP} — the tail keeps registry particulars without a live fix (loud, never silently truncated)`;
+      }
+      try {
+        const batch = await provider.latestPositions(positionImos, { pro: true });
+        fixes = batch.fixes;
+        positionErrors = batch.errors;
+      } catch (e) {
+        if (!(e instanceof AisNotConfigured)) throw e;
+        positionNote = e.message;
+      }
+      const fixByImo = new Map(fixes.map((f) => [f.imo, f]));
+
+      // ---- the desk's own tonnage pool rides the same list (heard beats vendor on a shared imo)
+      const { pool: ownPool } = await buildTonnagePool(db, tenant_id);
+      const ownImos = new Set(ownPool.map((c) => c.imo).filter((x): x is number => x != null));
+
+      const fleet: LaneFleetRow[] = [];
+      for (const [imo, v] of vendorRows) {
+        if (ownImos.has(imo)) continue; // the heard position outranks the vendor snapshot
+        const reg = registryByImo.get(imo) ?? null;
+        const fix = fixByImo.get(imo) ?? null;
+        fleet.push({
+          imo,
+          name: v.name ?? reg?.name ?? `IMO ${imo}`,
+          dwt: v.deadweight ?? reg?.dwt ?? null,
+          built_year: v.year_built ?? reg?.built_year ?? null,
+          draft_m: reg?.summer_draft_m ?? null,
+          position: fix
+            ? {
+                lat: fix.lat,
+                lon: fix.lon,
+                status: fix.status ?? null,
+                draught_m: fix.draughtM ?? null,
+                destination_text: fix.destinationText ?? null,
+                eta_utc: fix.etaUtc ?? null,
+                at_load_area: (() => {
+                  const np = nearestPort(fix.lat, fix.lon);
+                  return np != null && np.code === order.load_port && np.nm <= 25;
+                })(),
+              }
+            : null,
+          confidence: 0.7, // vendor AIS snapshot — seen, not heard
+        });
+      }
+      for (const c of ownPool) {
+        fleet.push({
+          imo: c.imo,
+          name: c.name,
+          dwt: c.dwt,
+          vessel_class: c.vessel_class ?? null,
+          built_year: c.built_year ?? null,
+          draft_m: c.draft_m ?? null,
+          position: null, // heard, not AIS-backed — the lane says so on the row
+          open_date: c.open_date ?? null,
+          open_date_source: c.open_date_source ?? "assumed",
+          open_port_code: c.open_port ?? c.open_ports?.[0] ?? null,
+          confidence: c.confidence,
+        });
+      }
+
+      // ---- the environment, every number with its basis
+      const portCodes = [order.load_port, order.disch_port].filter((x): x is string => !!x);
+      const { data: pctx } = await db
+        .from("port_context")
+        .select("port_unlocode, as_of, war_risk_level, congestion_days, da_estimate_usd")
+        .in("port_unlocode", portCodes);
+      const ctxByPort = new Map((pctx ?? []).map((p) => [p.port_unlocode as string, p]));
+      const maxRisk = portCodes.reduce((acc, code) => {
+        const lvl = ctxByPort.get(code)?.war_risk_level as number | null | undefined;
+        return lvl != null && lvl > (acc ?? -1) ? lvl : acc;
+      }, null as number | null);
+      const riskNote = maxRisk == null
+        ? "no war_risk_level on the itinerary's ports in port_context — unrated, not rated-safe"
+        : `itinerary war_risk_level ${maxRisk} per port_context (${portCodes
+            .map((c) => `${c}: ${(ctxByPort.get(c)?.war_risk_level as number | null) ?? "—"} @ ${(ctxByPort.get(c)?.as_of as string | null) ?? "no date"}`)
+            .join(", ")})`;
+
+      const env: LaneEnv = {
+        now: new Date(),
+        routeNm,
+        resolvePort: (text) => matchPortCode(text),
+        classHire: (cls) => {
+          const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
+          return { hire_usd_day: preset.t.altTce, basis: `the ${cls} preset's altTce (assumed — no live TC index feed; a procurement item)` };
+        },
+        indexTce: (cls) => {
+          const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
+          return { tce_usd_day: preset.t.altTce, basis: `the ${cls} preset's altTce (assumed — no live TC index feed)` };
+        },
+        bunkerPrice: () => ({
+          usd: Number(process.env.BUNKER_PRICE_USD ?? cfg.bunker_price_fallback_usd),
+          basis: process.env.BUNKER_PRICE_USD ? "env BUNKER_PRICE_USD" : `fallback $${cfg.bunker_price_fallback_usd} (the voyage.ts convention; the hub feed is a procurement item)`,
+        }),
+        indexDirection: () => null, // not wired — the Baltic feeds are a procurement item (market-feeds header)
+        warRisk: () =>
+          maxRisk != null && maxRisk >= 2
+            ? { usd: cfg.war_risk_allowance_usd, basis: `fallback allowance $${cfg.war_risk_allowance_usd} (risk level ${maxRisk}; the insurance_context quote is not joined yet — surfaced, never silently embedded)` }
+            : { usd: 0, basis: "no war-risk zone on the itinerary per port_context" },
+        portCosts: () => {
+          const loadDa = ctxByPort.get(order.load_port)?.da_estimate_usd as number | null | undefined;
+          const dischDa = order.disch_port ? (ctxByPort.get(order.disch_port)?.da_estimate_usd as number | null | undefined) : 0;
+          if (loadDa != null && (!order.disch_port || dischDa != null)) {
+            return { usd: loadDa + (dischDa ?? 0), basis: `port_context da_estimate_usd (${portCodes.join(" + ")})` };
+          }
+          return { usd: cfg.port_costs_fallback_usd, basis: `fallback $${cfg.port_costs_fallback_usd} flat (the cargo-funnel convention; da_estimate_usd missing for ${portCodes.filter((c) => ctxByPort.get(c)?.da_estimate_usd == null).join(", ") || "none"})` };
+        },
+        riskZone: () => ({ level: maxRisk, note: riskNote }),
+      };
+
+      // ---- the lane
+      const lane = await runTonnageLane(order, fleet, env);
+      const notes = [positionNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+
+      // ---- persist (matching_runs/candidates — the X2 tables, X40 detail in enrichment)
+      let runId: string | null = null;
+      if (persist) {
+        const { data: run, error: runErr } = await db
+          .from("matching_runs")
+          .insert({
+            tenant_id,
+            cargo_order_id,
+            requirement: { ...order, lane: "x40" },
+            stages: {
+              ...lane.stages,
+              band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, widened_down: band.widened_down },
+              headlines: lane.headlines,
+              unresolved: lane.unresolved,
+              reslices: resliceLog,
+              notes,
+            },
+            graph_version: "navore-tonnage-lane/x40",
+          })
+          .select("id")
+          .single();
+        if (runErr) throw new Error(`run insert: ${runErr.message}`);
+        runId = run.id as string;
+        if (lane.candidates.length) {
+          const { error: candErr } = await db.from("matching_candidates").insert(
+            lane.candidates.map((c) => ({
+              run_id: runId,
+              tenant_id,
+              imo: c.imo ?? null,
+              name: c.name,
+              score: c.fixability?.fixability_usd_day ?? null,
+              eta_date: c.eta_date ?? null,
+              ballast_nm: c.ballast_nm != null ? Math.round(c.ballast_nm) : null,
+              flags: c.flags,
+              enrichment: {
+                lane: "x40",
+                dwt: c.dwt, built_year: c.built_year, trim: c.trim,
+                readiness: c.readiness, pending_ops: c.pending_ops,
+                free_at: c.free_at, slack_d: c.slack_d, idle_d: c.idle_d,
+                fixability: c.fixability, clearing_freight_usd_mt: c.clearing_freight_usd_mt,
+                be_freight_usd_mt: c.be_freight_usd_mt ?? null, cost_rank: c.cost_rank,
+                motivation: c.motivation, well: c.well,
+              },
+            })),
+          );
+          if (candErr) throw new Error(`candidates insert: ${candErr.message}`);
+        }
+      }
+
+      await appendAuditLog(db, "worker:tonnage-lane", {
+        tenant_id, cargo_order_id, run_id: runId,
+        fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length,
+        reslices: resliceLog.length, candidates: lane.candidates.length, unresolved: lane.unresolved.length,
+      });
+
+      return NextResponse.json({
+        run_id: runId,
+        band: lane.band,
+        regime: lane.regime,
+        headlines: lane.headlines,
+        day_rates: lane.day_rates,
+        risk: lane.risk,
+        gear: lane.gear,
+        resweep_dates: lane.resweep_dates,
+        candidates: lane.candidates,
+        unresolved: lane.unresolved,
+        dropped: lane.dropped,
+        stages: lane.stages,
+        verdict: lane.verdict ?? null,
+        fleet: { vendor_rows: vendorRows.size, own_pool: ownPool.length, positions: fixes.length, pro_position_cap: PRO_POSITION_CAP },
+        reslices: resliceLog,
+        notes,
+        config: lane.config, // echoed — the tunables are quotable per run (X40.10 "calibration, not constants")
+      });
+    }, (o) => ({ claimed: 1, processed: 1, errors: [] as string[] }));
+  } catch (e) {
+    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
+  }
+}

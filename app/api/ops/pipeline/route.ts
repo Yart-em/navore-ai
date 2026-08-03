@@ -12,6 +12,7 @@ import {
   EXTRACTION_SPIKE_MIN_SAMPLE,
 } from "@/lib/ops/thresholds";
 import vercelConfig from "@/vercel.json";
+import { x40Config } from "@/lib/engine/matching/x40-config";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -340,6 +341,10 @@ export async function GET(req: NextRequest) {
       signals_hit_rate: signalsHitRate.value,
       position_checks: positionChecks.value,
       graph_links: graphLinks.value,
+      // X40.10 "calibration, not constants": the tonnage lane's tunables are
+      // config, surfaced here verbatim — miss/relist economics, the war-risk
+      // allowance, the motivation discounts and τ defaults, never buried in code
+      tonnage_lane_config: x40Config(),
       ...envelope(),
     });
   } catch (e) {
