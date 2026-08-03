@@ -303,14 +303,15 @@ export async function GET(req: NextRequest) {
     const workers = await Promise.all(FLEET.map((w) => buildWorker(db, w, now, runs)));
     for (const w of workers) for (const d of w.degraded) degraded.push(`${w.worker}: ${d}`);
 
-    const [orphans, releaseLag, evalCanary, signalsHitRate, positionChecks] = await Promise.all([
+    const [orphans, releaseLag, evalCanary, signalsHitRate, positionChecks, graphLinks] = await Promise.all([
       loadOrphanHeartbeats(db),
       loadReleaseLag(db, now),
       loadEvalCanary(db),
       loadSignalsHitRate(db, now),
       loadPositionChecks(db, now),
+      loadGraphLinks(db, now),
     ]);
-    for (const d of [orphans.error, releaseLag.error, evalCanary.error, signalsHitRate.error, positionChecks.error]) {
+    for (const d of [orphans.error, releaseLag.error, evalCanary.error, signalsHitRate.error, positionChecks.error, graphLinks.error]) {
       if (d) degraded.push(d);
     }
 
@@ -338,6 +339,7 @@ export async function GET(req: NextRequest) {
       eval_canary: evalCanary.value,
       signals_hit_rate: signalsHitRate.value,
       position_checks: positionChecks.value,
+      graph_links: graphLinks.value,
       ...envelope(),
     });
   } catch (e) {
@@ -1080,6 +1082,63 @@ async function loadPositionChecks(db: SupabaseClient, now: Date) {
         "stale = the ledger's claimed position is over 21 days old regardless of the fix; contradicts = the vessel is " +
         "over 300nm from where it claims to be. Reported apart as well as together because they are different " +
         "problems: one is our data aging, the other is a counterparty claim that does not hold.",
+    },
+    error: null as string | null,
+  };
+}
+
+/**
+ * graph_links — the X39.8(2) panel: every vessel⇄company link carries a
+ * source tier, an `as_of` and a sign, and this tab must be able to SHOW that,
+ * quotable. Counts only — the per-row display lives tenant-side; what the
+ * operator needs is whether the graph's provenance discipline is holding:
+ * negative links accumulating (denials being recorded, X39.5), disputes
+ * surfacing rather than being merged away (X39.9.5), and the freshness
+ * profile of `as_of` (a graph whose links all predate the compose gate's
+ * 365-day window will block every proposal at X39.4).
+ */
+async function loadGraphLinks(db: SupabaseClient, now: Date) {
+  const base = () => db.from("vessel_contacts").select("id", { count: "exact", head: true });
+  const d30 = new Date(now.getTime() - 30 * DAY_MS).toISOString();
+  const d90 = new Date(now.getTime() - 90 * DAY_MS).toISOString();
+  const d365 = new Date(now.getTime() - 365 * DAY_MS).toISOString();
+  const [total, counterparty, marketCorr, registry, web, negative, disputed, aisWitness, commOp, f30, f90, f365] =
+    await Promise.all([
+      count(() => base()),
+      count(() => base().eq("source_tier", "counterparty_said")),
+      count(() => base().eq("source_tier", "market_corroborated")),
+      count(() => base().eq("source_tier", "registry")),
+      count(() => base().eq("source_tier", "web_resolution")),
+      count(() => base().lt("sign", 0)),
+      count(() => base().eq("disputed", true)),
+      count(() => base().eq("ais_witness", true)),
+      count(() => base().eq("relation", "commercial_operator")),
+      count(() => base().gte("as_of", d30)),
+      count(() => base().gte("as_of", d90)),
+      count(() => base().gte("as_of", d365)),
+    ]);
+  const all = [total, counterparty, marketCorr, registry, web, negative, disputed, aisWitness, commOp, f30, f90, f365];
+  const errs = all.filter((r) => r.error).map((r) => r.error!);
+  if (errs.length) return { value: null, error: `graph_links: ${errs.join("; ")}` };
+  return {
+    value: {
+      total: total.depth,
+      by_source_tier: {
+        counterparty_said: counterparty.depth,
+        market_corroborated: marketCorr.depth,
+        registry: registry.depth,
+        web_resolution: web.depth,
+      },
+      negative: negative.depth,
+      disputed: disputed.depth,
+      ais_witness: aisWitness.depth,
+      commercial_operator: commOp.depth,
+      as_of_freshness: { within_30d: f30.depth, within_90d: f90.depth, within_365d: f365.depth },
+      note:
+        "X39: every link is a claim with a source tier, an as_of and a sign — never a bare fact. negative = a " +
+        "counterparty's own denial on record (supersedes every tier); disputed = two first-person claimants inside " +
+        "the decay window, both kept; within_365d is the share the X39.4 compose gate can still read without a " +
+        "live registry re-check.",
     },
     error: null as string | null,
   };

@@ -9,6 +9,12 @@
  *      silent clear).
  *   2. Unconfirmed contact: confirmed_by_user=false → block until a human
  *      confirms the contact is who we think they are (F5 contact resolution).
+ *   2b. X39.4 compose gate: when the proposal names a vessel, the graph must
+ *      already hold a sufficient link for THIS vessel⇄company pair — compose
+ *      reads links, it never derives them. No link → block (resolve first).
+ *      A negative link (the counterparty's own denial) → hard block. A link
+ *      older than LINK_FRESH_DAYS → block unless a live registry re-check is
+ *      fresh. A disputed link passes with a flag, never silently.
  *   3. Cooldown: the counterparty was contacted within the cooldown window —
  *      org-wide, across users and threads.
  *   4. Duplicate-contact blocking: an open proposal or sent message already
@@ -28,6 +34,18 @@ export interface GuardrailContext {
   company?: { sanctions_status?: string | null } | null;
   contact?: { sanctions_status?: string | null; confirmed_by_user?: boolean | null } | null;
   vessel?: { sanctions_status?: string | null } | null;
+  /** X39.4's compose gate input: the graph's vessel⇄company link for THIS
+   *  pair, or null when the graph has never heard of it. Compose only READS
+   *  links — a pair the graph cannot show at sufficient tier/freshness is
+   *  refused, never derived on the spot (the Kamer-"marine" near-miss is
+   *  structurally impossible, not caught-by-luck). */
+  vesselLink?: {
+    relation: string; access_kind: string; source_tier: string | null;
+    as_of: string | null; sign: number; disputed: boolean;
+  } | null;
+  /** The one live re-check allowed for a stale link (X39.4): a registry
+   *  ownership record with a fresh fetched_at. */
+  registryRecheck?: { fetched_at: string } | null;
   /** outreach_log rows for this counterparty, newest first. */
   recentOutreach: {
     status: string;
@@ -53,6 +71,9 @@ export interface GuardrailVerdict {
 const ACTIVE_NEGOTIATION_STATES = new Set(["open", "quoted", "countered", "firm", "subjects"]);
 const HOURS = 3600_000;
 const DAYS = 86400_000;
+/** X39.4: a graph link older than this needs a live registry re-check before
+ *  compose may rely on it. Mirrors the access-publish freshness window. */
+const LINK_FRESH_DAYS = 365;
 
 export function evaluateGuardrails(p: GuardrailProposal, ctx: GuardrailContext): GuardrailVerdict {
   const now = ctx.now ?? new Date();
@@ -71,6 +92,37 @@ export function evaluateGuardrails(p: GuardrailProposal, ctx: GuardrailContext):
   // 2. unconfirmed contact
   if (p.contact_id && ctx.contact && ctx.contact.confirmed_by_user !== true) {
     reasons.push("contact is not user-confirmed (F5: confirmation required before first outreach)");
+  }
+
+  // 2b. X39.4 compose gate — the graph must vouch for this vessel⇄company pair
+  if (p.imo != null && ctx.vesselLink !== undefined) {
+    const link = ctx.vesselLink;
+    if (link == null) {
+      reasons.push(
+        "no graph link for this vessel⇄company pair — resolve the link before composing (X39.4: compose reads links, it never derives them)",
+      );
+    } else {
+      if (link.sign < 0) {
+        reasons.push(
+          "the counterparty's own denial is on record for this vessel⇄company pair (negative link) — do not compose on it",
+        );
+      } else {
+        const freshCutoff = now.getTime() - LINK_FRESH_DAYS * DAYS;
+        const linkFresh = link.as_of != null && Date.parse(link.as_of) > freshCutoff;
+        if (!linkFresh) {
+          const recheckFresh =
+            ctx.registryRecheck != null && Date.parse(ctx.registryRecheck.fetched_at) > freshCutoff;
+          if (!recheckFresh) {
+            reasons.push(
+              `graph link is stale (as_of ${link.as_of ?? "unknown"} > ${LINK_FRESH_DAYS} d) and no live registry re-check is fresh — re-verify before composing`,
+            );
+          }
+        }
+        if (link.disputed) {
+          flags.push("graph link is disputed (two operators claim this vessel) — verify before sending");
+        }
+      }
+    }
   }
 
   // 3. cooldown (org-wide)

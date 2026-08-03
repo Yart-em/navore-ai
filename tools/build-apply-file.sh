@@ -217,6 +217,24 @@ begin
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'contacts' and column_name = 'reply_status'
   ) then raise warning 'MISSING contacts.reply_status (re-run 0076) — the X37 chip has nowhere to live'; end if;
+
+  -- 0077: company identity — the link claims + the alias mirror (X39)
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'vessel_contacts' and column_name = 'source_tier'
+  ) then raise warning 'MISSING vessel_contacts.source_tier (re-run 0077) — links are claims with provenance, the column is the claim'; end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'vessel_contacts' and column_name = 'sign'
+  ) then raise warning 'MISSING vessel_contacts.sign (re-run 0077) — negative links (denials) have nowhere to live'; end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'companies' and column_name = 'company_imo'
+  ) then raise warning 'MISSING companies.company_imo (re-run 0077) — companyKey rung 1 has no column'; end if;
+  if not exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'company_aliases'
+  ) then raise warning 'MISSING company_aliases (re-run 0077) — the spelling mirror (Carkiroglu/Cakiroglu) does not exist'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;

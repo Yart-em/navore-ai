@@ -1,0 +1,155 @@
+{
+  "task": "company_links",
+  "version": 1,
+  "description": "X39.7 — the company-identity golden cases, harvested from the campaign weeks' attribution failures. Each case scores a SHIPPED decision through the real exports: the compose gate (evaluateGuardrails, X39.4) refuses a vessel⇄company pair the graph cannot vouch for (the Kamer-\"marine\" near-miss is structurally impossible, not caught-by-luck), companyKey keeps one group's distinct entities apart (the Wilson split), a counterparty's own denial hard-blocks (ZIFONA), churnDecision supersedes an aged-out operator claim but flags two live ones disputed (LADY ANNA / OCEAN LEGEND), the normalizer folds encoding variants but never transliterations (Carkiroglu/Cakiroglu), and first-person own-voice inventory is commercial_operator while third-party circulation is brokers forever (BMI EMPEROR). Every scored rule is an import — there is no arithmetic in the adapter.",
+  "min_cases": 2,
+  "strata": ["random", "correction", "adversarial"],
+  "schema_version": "company_links.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "cl-adv-01",
+      "task": "company_links",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"compose_gate\", \"now\": \"2026-07-30T00:00:00.000Z\", \"vessel_link\": null, \"registry_recheck\": null}",
+      "expected": {
+        "verdict": "block",
+        "no_link_block": true,
+        "denial_block": false,
+        "stale_block": false
+      },
+      "expected_meta": {
+        "strict_fields": ["verdict", "no_link_block", "denial_block", "stale_block"],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "compose_gate",
+      "source": "kamer-marine near-miss: name similarity to 'KAMER MARINE' is not evidence — with no graph link for the pair, compose refuses loudly (X39.4)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "cl-adv-02",
+      "task": "company_links",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"company_key\", \"a\": {\"name\": \"Wilson Ship Management AS\", \"country\": \"NO\"}, \"b\": {\"name\": \"Wilson Shipowning AS\", \"country\": \"NO\"}}",
+      "expected": {
+        "kind_a": "co:name",
+        "kind_b": "co:name",
+        "same_key": false
+      },
+      "expected_meta": {
+        "strict_fields": ["kind_a", "kind_b", "same_key"],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "key_ladder",
+      "source": "the Wilson split: two entities of one group, same country — distinct keys, never merged by name (X39.3: parent_group is a separate claim, not a join)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "cl-cor-01",
+      "task": "company_links",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"compose_gate\", \"now\": \"2026-07-30T00:00:00.000Z\", \"vessel_link\": {\"relation\": \"commercial_operator\", \"access_kind\": \"via_broker\", \"source_tier\": \"counterparty_said\", \"as_of\": \"2026-07-28T00:00:00.000Z\", \"sign\": -1, \"disputed\": false}, \"registry_recheck\": null}",
+      "expected": {
+        "verdict": "block",
+        "no_link_block": false,
+        "denial_block": true,
+        "stale_block": false
+      },
+      "expected_meta": {
+        "strict_fields": ["verdict", "no_link_block", "denial_block", "stale_block"],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "compose_gate",
+      "source": "ZIFONA: the counterparty's own denial ('we do not operate her') is a first-class negative link — compose on that pair is hard-blocked, not cautioned (X39.2/X39.5)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "cl-cor-02",
+      "task": "company_links",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"normalize\", \"a\": \"ÇARKİROĞLU DENİZCİLİK\\tSANAYİ\", \"b\": \"Carkiroglu Denizcilik Sanayi\", \"c\": \"Cakiroglu Denizcilik Sanayi\"}",
+      "expected": {
+        "a": "carkiroglu",
+        "equal_b": true,
+        "equal_c": false
+      },
+      "expected_meta": {
+        "strict_fields": ["a", "equal_b", "equal_c"],
+        "banned_substrings": []
+      },
+      "language": "tr",
+      "format_cluster": "normalizer",
+      "source": "Carkiroglu/Cakiroglu: diacritics, tabs and legal forms fold (encoding variants of one name join); a different romanization does NOT — it goes to the merge queue, never to a silent join (X39.6)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "cl-rnd-01",
+      "task": "company_links",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"churn\", \"existing\": {\"contact_id\": \"ct-A\", \"last_seen_at\": \"2026-07-01T00:00:00.000Z\", \"relation\": \"commercial_operator\"}, \"incoming\": {\"contact_id\": \"ct-B\", \"seen_at\": \"2026-07-20T00:00:00.000Z\", \"firstPerson\": true}}",
+      "expected": {
+        "action": "dispute"
+      },
+      "expected_meta": {
+        "strict_fields": ["action"],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "churn",
+      "source": "OCEAN LEGEND: two first-person operatorship claims 19 days apart — inside the decay window, both kept and flagged disputed, never silently merged (X39.9.5)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "cl-rnd-02",
+      "task": "company_links",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"churn_pair\", \"existing\": {\"contact_id\": \"ct-A\", \"last_seen_at\": \"2026-03-01T00:00:00.000Z\", \"relation\": \"commercial_operator\"}, \"first_person\": {\"contact_id\": \"ct-B\", \"seen_at\": \"2026-07-20T00:00:00.000Z\", \"firstPerson\": true}, \"third_party\": {\"contact_id\": \"ct-C\", \"seen_at\": \"2026-07-20T00:00:00.000Z\", \"firstPerson\": false}}",
+      "expected": {
+        "first_person_action": "supersede",
+        "third_party_action": "ignore"
+      },
+      "expected_meta": {
+        "strict_fields": ["first_person_action", "third_party_action"],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "churn",
+      "source": "LADY ANNA: the prior claim is 141 days stale — the newer first-person voice supersedes it; a third party circulating her inside the same window moves nothing (X39.9.5)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    },
+    {
+      "id": "cl-rnd-03",
+      "task": "company_links",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"fn\": \"claim_relation\", \"claims\": [{\"firstPerson\": true, \"claimKind\": \"ownership_offer\"}, {\"firstPerson\": false, \"claimKind\": \"ownership_offer\"}, {\"firstPerson\": true, \"claimKind\": \"vessel_mention\"}]}",
+      "expected": {
+        "relations": ["commercial_operator", "brokers", "mentioned"]
+      },
+      "expected_meta": {
+        "strict_fields": ["relations"],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "claim_relation",
+      "source": "BMI EMPEROR: 'WE have her opening Constantza' in the counterparty's own voice is first-person inventory — commercial_operator; anyone else circulating her is a broker however often they repeat it (X39.9.1)",
+      "label_quality": { "labeled_by": "artem", "double_labeled": false, "iaa_adjudicated": null },
+      "tenant_id": null
+    }
+  ]
+}

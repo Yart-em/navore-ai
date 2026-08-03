@@ -3,8 +3,9 @@ import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { dedupeContact, normName, parseCsv, rowsToContacts } from "@/lib/contacts/import";
+import { dedupeContact, parseCsv, rowsToContacts } from "@/lib/contacts/import";
 import { normalizeChannelIds, passesImportGate, phoneType } from "@/lib/contacts/channels";
+import { normalizeCompanyName } from "@/lib/companies/identity";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -61,11 +62,13 @@ export async function POST(req: NextRequest) {
         }
 
         const d = dedupeContact(c, existing as never);
-        // company get-or-create by normalized name
+        // company get-or-create by THE one normalizer (X39.6: joins never
+        // meet a raw string — the local normName mangled Turkish diacritics,
+        // "Çarkiroğlu" → "arkiro lu", and died with X39)
         let companyId: string | null = null;
         if (c.company) {
           const { data: co } = await db.from("companies").select("id, name").eq("tenant_id", tenant_id);
-          const hit = (co ?? []).find((x) => normName(x.name as string) === normName(c.company));
+          const hit = (co ?? []).find((x) => normalizeCompanyName(x.name as string) === normalizeCompanyName(c.company));
           if (hit) {
             companyId = hit.id as string;
           } else {

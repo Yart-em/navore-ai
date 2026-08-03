@@ -615,6 +615,9 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   funnel_v2: exactOutputScorer("funnel_v2"),
   cargo_funnel: exactOutputScorer("cargo_funnel"),
   copilot_plans: exactOutputScorer("copilot_plans"),
+  // X39.7: the company-identity decisions are pure exported functions — any
+  // miss is a regression, same standing as the other reference tasks.
+  company_links: exactOutputScorer("company_links"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

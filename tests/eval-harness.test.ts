@@ -1199,6 +1199,9 @@ test("golden sets cannot shrink silently — per-stratum coverage ratchet", () =
   const FLOORS: Record<string, Record<string, number>> = {
     anonymizer: { random: 3, correction: 3, true_negative: 3, adversarial: 4 },
     cargo_funnel: { random: 3, true_negative: 3, adversarial: 14 },
+    // X39.7: the campaign weeks' attribution failures, one case each —
+    // Kamer-marine, Wilson, ZIFONA, Carkiroglu, OCEAN LEGEND, LADY ANNA, BMI EMPEROR
+    company_links: { random: 3, correction: 2, adversarial: 2 },
     copilot_plans: { random: 6, adversarial: 4, true_negative: 4 },
     entity_resolution: { random: 3, correction: 3, true_negative: 3, adversarial: 3 },
     extraction_bulk: { random: 3, correction: 3, true_negative: 5, adversarial: 7 },

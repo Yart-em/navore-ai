@@ -58,7 +58,10 @@ export function parseCsv(text: string): string[][] {
 
 export const normEmail = (s: string): string => s.trim().toLowerCase();
 export const normPhone = (s: string): string => s.replace(/[^\d+]/g, "").replace(/^00/, "+");
-export const normName = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// X39.6: company strings normalize through lib/companies/identity's
+// normalizeCompanyName — the one normalizer. The local normName that used to
+// live here lowercased ASCII only and MANGLED Turkish diacritics ("Çarkiroğlu"
+// → "arkiro lu"); it died with X39.
 
 /** Header-tolerant row mapping: name/company/email/phone/role columns by name or position. */
 export function rowsToContacts(rows: string[][]): CsvContact[] {

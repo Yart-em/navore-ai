@@ -193,17 +193,41 @@ export async function applyVerdict(
     }
 
     case "wrong_contact": {
-      // the link dies AND the fact is tombstoned, or the next enrichment run
-      // re-buys the same wrong contact (X37.3)
+      // X39.5 supersedes X37.3's deletion: the link is NOT deleted, it is
+      // written NEGATIVE — "company X does NOT operate vessel Y", evidence
+      // quoted, dated — so the next resolution run cannot silently re-create
+      // the wrong link (the X37 tombstone logic, applied to operatorship).
+      // A counterparty's denial about their own fleet supersedes every tier.
       await tombstone(db, tenantId, message.sender, `wrong_contact verdict: "${j.quoted_line.slice(0, 200)}"`, message.id);
-      await db.from("vessel_contacts").delete().eq("contact_id", contact.id).eq("tenant_id", tenantId);
+      const { data: links } = await db
+        .from("vessel_contacts")
+        .select("id, imo")
+        .eq("contact_id", contact.id)
+        .eq("tenant_id", tenantId)
+        .limit(100);
+      for (const link of links ?? []) {
+        const { error: nErr } = await db
+          .from("vessel_contacts")
+          .update({ sign: -1, source_tier: "counterparty_said", as_of: message.at })
+          .eq("id", link.id);
+        if (nErr) return { action: "none", note: `negative link failed: ${nErr.message}` };
+        // X39.5: a denial enqueues the vessel for re-resolution through the
+        // X35 ladder — the manual ZIFONA investigation becomes the automated
+        // path. The alias's find state resets so the :51 cron re-runs it.
+        if (link.imo != null) {
+          await db.from("vessel_aliases")
+            .update({ imo: null, find_attempts: 0, find_attempted_at: null,
+                      find_note: `re-resolution enqueued by a wrong_contact reply (${message.id})` })
+            .eq("imo", link.imo);
+        }
+      }
       const { error } = await db.from("contacts").update({
         reply_status: "wrong_contact",
         company_id: null, // removed from the company — the PERSON stays, tombstoned, never re-bought
         confirmation_evidence: evidence,
       }).eq("id", contact.id);
       if (error) return { action: "none", note: `wrong_contact write failed: ${error.message}` };
-      return { action: "tombstoned", note: "links deleted, tombstone kept" };
+      return { action: "tombstoned", note: `${(links ?? []).length} negative link(s), re-resolution enqueued, tombstone kept` };
     }
 
     case "redirect": {

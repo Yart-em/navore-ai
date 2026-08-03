@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
   const db = supabaseAdmin();
 
   try {
-    const [company, contact, vessel, outreach, negotiations] = await Promise.all([
+    const [company, contact, vessel, outreach, negotiations, vesselLink, ownership] = await Promise.all([
       db.from("companies").select("sanctions_status").eq("id", counterparty_id).maybeSingle(),
       contact_id ? db.from("contacts").select("sanctions_status, confirmed_by_user").eq("id", contact_id).maybeSingle() : Promise.resolve({ data: null }),
       imo != null ? db.from("vessels").select("sanctions_status").eq("imo", imo).maybeSingle() : Promise.resolve({ data: null }),
@@ -56,6 +56,24 @@ export async function POST(req: NextRequest) {
         .select("id, imo, cargo_order_id, state")
         .eq("tenant_id", tenant_id)
         .limit(200),
+      // X39.4: the graph's link for THIS vessel⇄company pair — the strongest
+      // one (positive over negative, freshest first). Compose reads links,
+      // it never derives them.
+      imo != null
+        ? db.from("vessel_contacts")
+            .select("relation, access_kind, source_tier, as_of, sign, disputed")
+            .eq("tenant_id", tenant_id)
+            .eq("imo", imo)
+            .eq("company_id", counterparty_id)
+            .order("sign", { ascending: false })
+            .order("as_of", { ascending: false, nullsFirst: false })
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      // the one live re-check a stale link may lean on (X39.4)
+      imo != null
+        ? db.from("vessel_ownership").select("fetched_at").eq("imo", imo).maybeSingle()
+        : Promise.resolve({ data: null }),
     ]);
 
     const verdict = evaluateGuardrails(
@@ -64,6 +82,8 @@ export async function POST(req: NextRequest) {
         company: company.data,
         contact: contact.data ?? null,
         vessel: vessel.data ?? null,
+        vesselLink: imo != null ? (vesselLink.data ?? null) : undefined,
+        registryRecheck: ownership.data ?? null,
         recentOutreach: (outreach.data ?? []).map((o) => ({ ...o, created_at: o.sent_at })),
         activeNegotiations: negotiations.data ?? [],
       },

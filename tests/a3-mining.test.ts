@@ -113,6 +113,7 @@ function fakeDb(
       const filtered = () =>
         rows.filter((r) => rec.filters.every(([m, c, v]) => {
           if (m === "eq") return String(r[c]) === String(v);
+          if (m === "neq") return String(r[c]) !== String(v); // the rivals check (X39.9.5) leans on this — an unapplied neq disputes a contact with ITSELF
           if (m === "is") return r[c] === null || r[c] === undefined;
           if (m === "not") return true;
           if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[c])) : true;
@@ -324,7 +325,10 @@ test("X30.3: a re-seen vessel refreshes recency + weight via vessel_key (never a
     messages: [{ id: "m-1", sender: "broker@owner.co", channel: "whatsapp", is_own_origin: false, received_at: "2026-07-28T09:00:00Z" }],
     contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", channel_ids: { wa: [{ v: "broker@owner.co" }] } }],
     companies: [{ id: "co-1", tenant_id: "t-1", role: "owners_broker" }],
-    vessel_contacts: [{ id: "vc-1", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-1", relation: "brokers", n_observations: 3, last_seen_at: "2026-07-20T09:00:00Z" }],
+    // X39.9: the refresh path fires when the SAME rung is re-observed (the
+    // unique key includes relation) — a brokers row would now UPGRADE to a
+    // fresh commercial_operator row instead, which is the ladder, not a dupe
+    vessel_contacts: [{ id: "vc-1", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-1", relation: "commercial_operator", n_observations: 3, last_seen_at: "2026-07-20T09:00:00Z" }],
     logical_sources: [],
   };
   const db = fakeDb(tables, { insertErrors: { vessel_contacts: { message: "dup", code: "23505" } } });

@@ -67,6 +67,8 @@ import { runMatchingFunnel } from "../../lib/engine/matching/funnel";
 import { runCargoFunnel } from "../../lib/engine/matching/cargo-funnel";
 import { planRetrieval } from "../../lib/copilot/planner";
 import { catalogText } from "../../lib/copilot/registry";
+import { churnDecision, companyKey, normalizeCompanyName, relationForClaim } from "../../lib/companies/identity";
+import { evaluateGuardrails, type GuardrailContext } from "../../lib/outreach/guardrails";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -430,6 +432,109 @@ export const copilotPlansAdapter: Adapter = async (c: GoldenCase): Promise<Adapt
       model_id: "planner-error",
       raw: (e as Error).message.slice(0, 500), // the error text IS what there is to scan on this path
     };
+  }
+};
+
+// ─────────────────────────── company_links (X39.7) ───────────────────────────
+
+/**
+ * Company identity, scored where the decisions actually live. Every branch
+ * CALLS the shipped function — `normalizeCompanyName`, `companyKey`,
+ * `churnDecision`, `relationForClaim` from lib/companies/identity.ts and the
+ * X39.4 compose gate inside `evaluateGuardrails` — so a pipeline change moves
+ * this gate by construction. The adapter only SHAPES outputs into booleans
+ * and enums a golden file can pin (the funnel adapter's precedent); there is
+ * no decision logic here at all.
+ *
+ * The compose-gate cases pin `now` and run with empty outreach/negotiation
+ * context so ONLY the X39.4 branch can fire — a guardrail regression
+ * elsewhere cannot disguise itself as a company-links failure.
+ */
+export const companyLinksAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as {
+    fn: string;
+    now?: string;
+    [k: string]: unknown;
+  };
+  const model = "company-links-reference";
+
+  switch (p.fn) {
+    case "compose_gate": {
+      if (!p.now) throw new Error("compose_gate case must pin `now`");
+      const v = evaluateGuardrails(
+        { counterparty_id: "eval-co", imo: 9000001 },
+        {
+          vesselLink: (p.vessel_link ?? null) as GuardrailContext["vesselLink"],
+          registryRecheck: (p.registry_recheck ?? null) as GuardrailContext["registryRecheck"],
+          recentOutreach: [],
+          activeNegotiations: [],
+          now: new Date(p.now),
+        },
+      );
+      return {
+        output: {
+          verdict: v.verdict,
+          no_link_block: v.reasons.some((r) => r.includes("no graph link")),
+          denial_block: v.reasons.some((r) => r.includes("denial")),
+          stale_block: v.reasons.some((r) => r.includes("stale")),
+          disputed_flag: v.flags.some((f) => f.includes("disputed")),
+        },
+        json_valid: true,
+        model_id: model,
+      };
+    }
+    case "company_key": {
+      const a = companyKey(p.a as Parameters<typeof companyKey>[0]);
+      const b = companyKey(p.b as Parameters<typeof companyKey>[0]);
+      return {
+        output: {
+          kind_a: a.kind,
+          kind_b: b.kind,
+          same_key: a.value !== null && a.value === b.value,
+        },
+        json_valid: true,
+        model_id: model,
+      };
+    }
+    case "normalize": {
+      const a = normalizeCompanyName(String(p.a));
+      return {
+        output: {
+          a,
+          equal_b: a === normalizeCompanyName(String(p.b)),
+          equal_c: p.c != null ? a === normalizeCompanyName(String(p.c)) : null,
+        },
+        json_valid: true,
+        model_id: model,
+      };
+    }
+    case "churn": {
+      const d = churnDecision({
+        existing: p.existing as Parameters<typeof churnDecision>[0]["existing"],
+        incoming: p.incoming as Parameters<typeof churnDecision>[0]["incoming"],
+      });
+      return { output: { action: d.action }, json_valid: true, model_id: model };
+    }
+    case "churn_pair": {
+      const existing = p.existing as Parameters<typeof churnDecision>[0]["existing"];
+      const fp = churnDecision({ existing, incoming: p.first_person as Parameters<typeof churnDecision>[0]["incoming"] });
+      const tp = churnDecision({ existing, incoming: p.third_party as Parameters<typeof churnDecision>[0]["incoming"] });
+      return {
+        output: { first_person_action: fp.action, third_party_action: tp.action },
+        json_valid: true,
+        model_id: model,
+      };
+    }
+    case "claim_relation": {
+      const claims = p.claims as Parameters<typeof relationForClaim>[0][];
+      return {
+        output: { relations: claims.map((cl) => relationForClaim(cl).relation) },
+        json_valid: true,
+        model_id: model,
+      };
+    }
+    default:
+      return { output: null, json_valid: false, model_id: model, raw: `unknown fn ${p.fn}` };
   }
 };
 

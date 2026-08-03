@@ -58,14 +58,22 @@ test("business_declined still CONFIRMS — the chip on contact AND channel, link
   assert.ok(db.ops.some((o) => o.table === "vessel_contacts" && o.op === "update"), "last_seen refreshed on the links");
 });
 
-test("wrong_contact: the link dies AND the fact is tombstoned — deletion without the tombstone is self-defeating", async () => {
-  const db = fakeDb({});
+test("wrong_contact: the link is written NEGATIVE + re-resolution enqueued + tombstone kept (X39.5 supersedes X37.3 deletion)", async () => {
+  const db = fakeDb({ vessel_contacts: [{ id: "vc-1", imo: 1234567 }] });
   const out = await applyVerdict(db.client as never, { tenantId: "t-1", contact: CONTACT, message: MSG, judgment: J("wrong_contact") });
   assert.equal(out.action, "tombstoned");
   const tomb = db.ops.find((o) => o.table === "contact_suppression" && o.op === "insert")!.payload as Record<string, unknown>;
   assert.equal(tomb.channel_id, "osman@polat.co");
   assert.match(String(tomb.reason), /wrong_contact/);
-  assert.ok(db.ops.some((o) => o.table === "vessel_contacts" && o.op === "delete"), "the vessel⇄contact link is deleted");
+  assert.ok(!db.ops.some((o) => o.table === "vessel_contacts" && o.op === "delete"), "the link is NOT deleted — a denial is evidence, kept quotable");
+  const neg = db.ops.find((o) => o.table === "vessel_contacts" && o.op === "update")!.payload as Record<string, unknown>;
+  assert.equal(neg.sign, -1, "the counterparty's own denial supersedes every tier — the link goes negative");
+  assert.equal(neg.source_tier, "counterparty_said");
+  assert.equal(neg.as_of, MSG.at, "dated when the denial was true — the reply date");
+  const reset = db.ops.find((o) => o.table === "vessel_aliases" && o.op === "update")!.payload as Record<string, unknown>;
+  assert.equal(reset.imo, null, "the vessel is enqueued for re-resolution through the X35 ladder");
+  assert.equal(reset.find_attempts, 0);
+  assert.match(String(reset.find_note), /re-resolution enqueued/);
   const write = db.ops.find((o) => o.table === "contacts" && o.op === "update")!.payload as Record<string, unknown>;
   assert.equal(write.company_id, null, "removed from the company — the person stays, tombstoned, never re-bought");
 });

@@ -247,6 +247,9 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   // power rule (~32/stream detects a 15% drop), not at 1: model variance is
   // real, and a 100% floor would flake green↔red on the same code.
   copilot_plans: { min_accuracy: 0.85 },
+  // X39.7: company identity is the same discipline as vessel identity — pure
+  // exported decisions, so the floor is every case.
+  company_links: { min_accuracy: 1 },
 };
 
 export interface GateOptions {

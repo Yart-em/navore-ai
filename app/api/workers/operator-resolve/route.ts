@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { runResolutionLoop, PerplexityNotConfigured } from "@/lib/discovery/operator-resolve";
+import { normalizeCompanyName } from "@/lib/companies/identity";
 import { phoneType } from "@/lib/contacts/channels";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
@@ -47,14 +48,58 @@ export async function POST(req: NextRequest) {
     if (outcome.status === "resolved" && outcome.company) {
       // company get-or-create by name (+ country when the loop found one —
       // X16.2a's lesson: same-name shipping companies are the industry norm)
-      const { data: co } = await db.from("companies").select("id, name").eq("tenant_id", tenantId).limit(500);
+      const { data: co } = await db.from("companies").select("id, name, company_imo, country").eq("tenant_id", tenantId).limit(500);
       const wanted = outcome.company.name.trim().toLowerCase();
-      const hit = (co ?? []).find((x) => (x.name as string).trim().toLowerCase() === wanted);
+      // X39.1 rung 1 first: a company_imo the verify loop confirmed is HARD
+      // evidence — it outranks the name string, and a name that differs under
+      // the same company_imo is an ALIAS (Carkiroglu/Cakiroglu), recorded in
+      // company_aliases with its source, never a fuzzy join and never a
+      // duplicate entity.
+      const imoHit = outcome.company.company_imo != null
+        ? (co ?? []).find((x) => x.company_imo != null && x.company_imo === outcome.company!.company_imo)
+        : undefined;
+      const nameHit = (co ?? []).find((x) => (x.name as string).trim().toLowerCase() === wanted);
+      const hit = imoHit ?? nameHit;
       if (hit) {
         companyId = hit.id as string;
+        // X39.1: stamp the identity fields the resolution loop verified —
+        // fill-in only, an existing value is never overwritten by a later run
+        const fill: Record<string, unknown> = {};
+        if (hit.company_imo == null && outcome.company.company_imo != null) fill.company_imo = outcome.company.company_imo;
+        if (hit.country == null && outcome.company.country != null) fill.country = outcome.company.country;
+        if (Object.keys(fill).length > 0) {
+          await db.from("companies").update(fill).eq("id", companyId);
+        }
+        // the alias: same hard identity, different spelling — quotable,
+        // sourced, and the ONLY way a spelling variant attaches (X39.1: the
+        // model adjudicates language among candidates that already share
+        // hard evidence, never the reverse)
+        if (imoHit && !nameHit) {
+          await db.from("company_aliases").insert({
+            tenant_id: tenantId,
+            company_id: companyId,
+            // normalized at write time (X39.6) — the alias is a LOOKUP KEY:
+            // the read side normalizes the incoming string the same way, so
+            // the join never meets a raw string
+            alias: normalizeCompanyName(outcome.company.name),
+            confidence: 0.9,
+            source: `operator_resolve: same company_imo, different spelling ("${outcome.company.name}")`,
+          }).then(({ error: aErr }) => {
+            // 23505 = we already hold this exact spelling — the desired state
+            if (aErr && aErr.code !== "23505") console.error(`[operator-resolve] alias write failed: ${aErr.message}`);
+          });
+        }
       } else {
         const { data: created, error: coErr } = await db.from("companies")
-          .insert({ tenant_id: tenantId, name: outcome.company.name, sanctions_status: "unknown" })
+          .insert({
+            tenant_id: tenantId,
+            name: outcome.company.name,
+            sanctions_status: "unknown",
+            // X39.1: the resolution loop verified these — the company is born
+            // with its identity, not backfilled someday
+            company_imo: outcome.company.company_imo ?? null,
+            country: outcome.company.country ?? null,
+          })
           .select("id").single();
         if (coErr) throw new Error(`company insert: ${coErr.message}`);
         companyId = created.id as string;

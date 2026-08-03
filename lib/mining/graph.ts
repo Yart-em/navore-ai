@@ -54,16 +54,9 @@ interface EvidenceRow {
   extracted_at: string;
 }
 
-function relationFor(factType: string, companyRole: string | null): string {
-  if (factType === "cargo_order") return "seeks_cargo_for"; // a target, not inventory (X29.2)
-  if (factType === "open_tonnage") {
-    return companyRole === "shipowner" || companyRole === "operator" ? "operates" : "brokers";
-  }
-  return "mentioned"; // quote/fixture/sale context
-}
-
 function accessFor(relation: string): "direct_owner" | "via_broker" | "registry_only" {
   if (relation === "operates") return "direct_owner"; // role shipowner/operator was required upstream
+  if (relation === "commercial_operator") return "via_broker"; // X39.9: they operate, not own — the route is through them
   if (relation === "brokers") return "via_broker";
   return "registry_only"; // seeks_cargo_for / mentioned — never a route (X32.4)
 }
@@ -170,17 +163,54 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
     const contact = contactByAddress.get(senderKey);
     if (!contact) { stats.unattributed++; continue; }
     const role = contact.company_id ? (roleByCompany.get(contact.company_id) ?? null) : null;
-    const relation = relationFor(ev.fact_type, role);
-    const access = accessFor(relation);
+
+    /*
+     * X39.9 — first-person versus third-party is the entire game. The graph
+     * only ever links messages the counterparty SENT (X29.2), so an
+     * open_tonnage/quote here is the counterparty's OWN offer in their OWN
+     * voice — first-person inventory. Two lanes, kept distinct:
+     *   - a company whose role resolved shipowner/operator gets X29's
+     *     ownership-grade link: `operates` → direct_owner (the registry of
+     *     record CAN know them — the role resolution already did);
+     *   - everyone else climbs X39.9's behavioural ladder: the SECOND
+     *     observation upgrades brokers → commercial_operator (no registry
+     *     will ever know a TC operator; the market IS the registry — but one
+     *     message never confers operatorship).
+     * Third-party circulation would earn brokers and NEVER operatorship —
+     * and a cargo-order vessel stays a target, not inventory (X29.2).
+     */
+    const firstPersonOffer = ev.fact_type === "open_tonnage" || ev.fact_type === "quote";
     const vesselName = typeof ev.payload.subject === "string" ? ev.payload.subject : null;
     if (ev.imo == null && !vesselName) { stats.unattributed++; continue; }
+    const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.trim().toLowerCase()}`;
+
+    // the ladder needs the prior observation count before deciding
+    const { data: prior } = firstPersonOffer
+      ? await db
+          .from("vessel_contacts")
+          .select("id, relation, n_observations, last_seen_at, contact_id")
+          .eq("tenant_id", tenantId)
+          .eq("vessel_key", vesselKey)
+          .eq("contact_id", contact.id)
+          .in("relation", ["brokers", "commercial_operator", "operates"])
+          .limit(1)
+          .maybeSingle()
+      : { data: null };
+
+    let relation: string;
+    if (ev.fact_type === "cargo_order") {
+      relation = "seeks_cargo_for"; // a target, not inventory (X29.2)
+    } else if (firstPersonOffer) {
+      const priorObs = (prior?.n_observations as number | undefined) ?? 0;
+      const ownerRole = role === "shipowner" || role === "operator";
+      relation = ownerRole ? "operates" : priorObs >= 1 ? "commercial_operator" : "brokers";
+    } else {
+      relation = "mentioned"; // fixture/sale context
+    }
+    const access = accessFor(relation);
+    const sourceTier = "counterparty_said"; // the graph only writes what the counterparty SAID (X29.2)
 
     const seenAt = msg.received_at ?? ev.observed_at; // the MESSAGE date (X31.1), never ingest time
-    // the generated vessel_key, computed identically here for the refresh path
-    // (bounty #14: an untrimmed LLM subject forked the key — 'name:mv alpha '
-    // ≠ 'name:mv alpha'. Non-ASCII lower() can still diverge from the DB's
-    // collation — bounded, and vessel names are overwhelmingly ASCII.)
-    const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.trim().toLowerCase()}`;
     const row = {
       tenant_id: tenantId,
       imo: ev.imo,
@@ -189,6 +219,8 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
       company_id: contact.company_id,
       relation,
       access_kind: access,
+      source_tier: sourceTier,
+      as_of: seenAt, // X39.2: the date the claim was TRUE — the message date
       evidence_source: msg.channel === "email" ? "desk_email" : "desk_chat",
       first_seen_at: seenAt,
       last_seen_at: seenAt,
@@ -197,6 +229,27 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
       speaker: msg.sender,
       artifact_kind: artifactFor(ev.fact_type),
     };
+
+    // X39.9.5 churn: a SECOND first-person claimant for this vessel inside
+    // the decay window — both kept, flagged disputed, never silently merged
+    if (relation === "commercial_operator") {
+      const { data: rivals } = await db
+        .from("vessel_contacts")
+        .select("id, contact_id, last_seen_at")
+        .eq("tenant_id", tenantId)
+        .eq("vessel_key", vesselKey)
+        .eq("relation", "commercial_operator")
+        .neq("contact_id", contact.id)
+        .limit(5);
+      for (const rival of rivals ?? []) {
+        const ageMs = Date.parse(seenAt) - Date.parse(rival.last_seen_at as string);
+        if (ageMs < 90 * 86_400_000) {
+          await db.from("vessel_contacts").update({ disputed: true }).eq("id", rival.id);
+          (row as Record<string, unknown>).disputed = true;
+        }
+      }
+    }
+
     const { error: insErr } = await db.from("vessel_contacts").insert(row);
     if (insErr && insErr.code === "23505") {
       // seen before: refresh recency + weight (X30.3 the living graph) —
@@ -215,7 +268,10 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
           .from("vessel_contacts")
           .update({
             last_seen_at: Date.parse(seenAt) > Date.parse(existing.last_seen_at as string) ? seenAt : existing.last_seen_at,
+            as_of: Date.parse(seenAt) > Date.parse(existing.last_seen_at as string) ? seenAt : existing.last_seen_at,
             n_observations: (existing.n_observations as number) + 1,
+            // the ladder upgrades a second observation IN PLACE
+            ...(relation === "commercial_operator" ? { relation: "commercial_operator" } : {}),
           })
           .eq("id", existing.id);
         if (upErr) { stats.errors.push(`refresh ${ev.id}: ${upErr.message}`); continue; }
@@ -227,6 +283,27 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
     } else {
       stats.links_written++;
     }
+
+    // X39.9.6 — the AIS witness: the claimed operator's stated intention
+    // matched subsequently observed movement. Free evidence the counterparty
+    // cannot fake retroactively.
+    const loadPort = typeof ev.payload.load_port === "string" ? ev.payload.load_port : null;
+    if (ev.imo != null && loadPort) {
+      const { data: fix } = await db
+        .from("vessel_positions")
+        .select("destination_text, ts")
+        .eq("imo", ev.imo)
+        .gte("ts", new Date(Date.parse(seenAt) - 2 * 86_400_000).toISOString())
+        .order("ts", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const dest = (fix?.destination_text as string | undefined) ?? "";
+      if (dest && dest.toLowerCase().includes(loadPort.toLowerCase().slice(0, 6))) {
+        await db.from("vessel_contacts").update({ ais_witness: true })
+          .eq("tenant_id", tenantId).eq("vessel_key", vesselKey).eq("contact_id", contact.id).eq("relation", relation);
+      }
+    }
+
     if (access === "direct_owner") stats.direct_owner++;
     else if (access === "via_broker") stats.via_broker++;
     else stats.registry_only++;
