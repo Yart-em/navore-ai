@@ -304,15 +304,16 @@ export async function GET(req: NextRequest) {
     const workers = await Promise.all(FLEET.map((w) => buildWorker(db, w, now, runs)));
     for (const w of workers) for (const d of w.degraded) degraded.push(`${w.worker}: ${d}`);
 
-    const [orphans, releaseLag, evalCanary, signalsHitRate, positionChecks, graphLinks] = await Promise.all([
+    const [orphans, releaseLag, evalCanary, signalsHitRate, positionChecks, graphLinks, adjudication] = await Promise.all([
       loadOrphanHeartbeats(db),
       loadReleaseLag(db, now),
       loadEvalCanary(db),
       loadSignalsHitRate(db, now),
       loadPositionChecks(db, now),
       loadGraphLinks(db, now),
+      loadAdjudication(db),
     ]);
-    for (const d of [orphans.error, releaseLag.error, evalCanary.error, signalsHitRate.error, positionChecks.error, graphLinks.error]) {
+    for (const d of [orphans.error, releaseLag.error, evalCanary.error, signalsHitRate.error, positionChecks.error, graphLinks.error, adjudication.error]) {
       if (d) degraded.push(d);
     }
 
@@ -341,6 +342,7 @@ export async function GET(req: NextRequest) {
       signals_hit_rate: signalsHitRate.value,
       position_checks: positionChecks.value,
       graph_links: graphLinks.value,
+      adjudication: adjudication.value,
       // X40.10 "calibration, not constants": the tonnage lane's tunables are
       // config, surfaced here verbatim — miss/relist economics, the war-risk
       // allowance, the motivation discounts and τ defaults, never buried in code
@@ -1144,6 +1146,54 @@ async function loadGraphLinks(db: SupabaseClient, now: Date) {
         "counterparty's own denial on record (supersedes every tier); disputed = two first-person claimants inside " +
         "the decay window, both kept; within_365d is the share the X39.4 compose gate can still read without a " +
         "live registry re-check.",
+    },
+    error: null as string | null,
+  };
+}
+
+/**
+ * adjudication — the X40.11f.2/X40.11c panel: no batch reaches ingestion
+ * without a per-record verdict, and the ratchet's queue is visible. Counts
+ * and the LATEST batch only — record-level detail stays tenant-side.
+ */
+async function loadAdjudication(db: SupabaseClient) {
+  const [batches, rulesPending, rulesEscalated, latest] = await Promise.all([
+    count(() => db.from("adjudication_batches").select("id", { count: "exact", head: true })),
+    count(() => db.from("rule_review_queue").select("id", { count: "exact", head: true }).eq("status", "pending")),
+    count(() => db.from("rule_review_queue").select("id", { count: "exact", head: true }).eq("escalated", true)),
+    db.from("adjudication_batches")
+      .select("id, tenant_id, created_at, state, spend, stats")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+  const errs = [batches, rulesPending, rulesEscalated].filter((r) => r.error).map((r) => r.error!);
+  if (latest.error) errs.push(latest.error.message);
+  if (errs.length) return { value: null, error: `adjudication: ${errs.join("; ")}` };
+  const spend = (latest.data?.spend ?? {}) as Record<string, unknown>;
+  const submitted = typeof spend.requests_submitted === "number" ? spend.requests_submitted : null;
+  const screened = typeof spend.requests_screened_out === "number" ? spend.requests_screened_out : null;
+  return {
+    value: {
+      batches: batches.depth,
+      rules_pending: rulesPending.depth,
+      rules_escalated: rulesEscalated.depth,
+      latest: latest.data
+        ? {
+            at: latest.data.created_at,
+            state: latest.data.state,
+            requests_submitted: submitted,
+            requests_screened_out: screened,
+            screened_out_share:
+              submitted != null && screened != null && submitted + screened > 0
+                ? Math.round((screened / (submitted + screened)) * 1000) / 1000
+                : null,
+          }
+        : null,
+      note:
+        "X40.11: every enrichment batch is screened per record (DeepSeek, zero-spend holds) and adjudicated as a " +
+        "whole (K3) before ingestion; a proposed rule lands in the review queue with its seed case, and twice-" +
+        "proposed undecided escalates. screened_out_share is the pre-submission gate's saving, measured.",
     },
     error: null as string | null,
   };

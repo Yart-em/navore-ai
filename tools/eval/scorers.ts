@@ -618,6 +618,9 @@ const RAW_SCORERS: Record<Task, Scorer> = {
   // X39.7: the company-identity decisions are pure exported functions — any
   // miss is a regression, same standing as the other reference tasks.
   company_links: exactOutputScorer("company_links"),
+  // X40.11a: the deterministic enrichment gates — code owns the learned
+  // classes, and any miss is a paid lesson forgotten.
+  contact_gates: exactOutputScorer("contact_gates"),
 };
 
 /** Every scorer is wrapped so a leaked identifier fails the case on any task. */

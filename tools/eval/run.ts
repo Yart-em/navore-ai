@@ -19,7 +19,7 @@ import { SCORERS } from "./scorers";
 import {
   LIVE_ADAPTERS,
   anonymizerAdapter, corroborationAdapter, factMergeAdapter, replayAdapter,
-  cargoFunnelAdapter, companyLinksAdapter, funnelAdapter, laytimeTzAdapter, marketEmbargoAdapter, resolutionAdapter, sofReconcileAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter, copilotPlansAdapter,
+  cargoFunnelAdapter, companyLinksAdapter, contactGatesAdapter, funnelAdapter, laytimeTzAdapter, marketEmbargoAdapter, resolutionAdapter, sofReconcileAdapter, signalsWeightingAdapter, textChunkingAdapter, textExtractionAdapter, copilotPlansAdapter,
 } from "./adapters";
 import { persistRun } from "./store";
 import { mcnemar } from "./metrics";
@@ -46,6 +46,7 @@ const REFERENCE_ADAPTERS = {
   funnel_v2: funnelAdapter,
   cargo_funnel: cargoFunnelAdapter,
   company_links: companyLinksAdapter,
+  contact_gates: contactGatesAdapter,
 } satisfies Partial<Record<Task, Adapter>>;
 
 export const REFERENCE_TASKS = Object.keys(REFERENCE_ADAPTERS) as Task[];

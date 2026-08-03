@@ -1,0 +1,551 @@
+{
+  "task": "contact_gates",
+  "version": 1,
+  "description": "X40.11a/X40.12.3 — the deterministic enrichment gates, scored against the REAL functions (deterministicGate + roleFilter from lib/contacts/quality.ts). The classes are the desk's paid lessons: masked addresses, single-token names, ISP/relay domains, wrong-function mailboxes, tanker-only desks on a dry lane (and the dual-fleet pass), the no-anchor rule, the third-party-listing domain (the field dies, the record survives), the company-page-as-person LinkedIn field, the vendor returning a different company on a plausible domain, the wrong-industry demote, and the sanctions re-fire after operator resolution. The adapter only shapes outputs — there is no decision logic in it.",
+  "min_cases": 3,
+  "strata": [
+    "random",
+    "correction",
+    "adversarial"
+  ],
+  "schema_version": "contact_gates.v1",
+  "frozen": false,
+  "cases": [
+    {
+      "id": "cg-adv-01",
+      "task": "contact_gates",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"email\": \"k**@drylog.com\", \"name\": \"Kostas D.\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R1"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "address_quality",
+      "source": "X40.11a: the masked address is a privacy facade, not a desk",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-adv-02",
+      "task": "contact_gates",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Chartering\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R2"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "name_quality",
+      "source": "X40.11a: a single-token 'name' is not a person",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-adv-03",
+      "task": "contact_gates",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"email\": \"ops@otenet.gr\", \"name\": \"Nikos Papas\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R3"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "domain_quality",
+      "source": "seed case 3: otenet.gr is a Greek ISP — infrastructure, not a desk",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-adv-04",
+      "task": "contact_gates",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"email\": \"manning@oldendorff.com\", \"name\": \"Crew Desk\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R4"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "address_quality",
+      "source": "X40.11a: manning@ is never a chartering desk",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-adv-05",
+      "task": "contact_gates",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Principal Officer\", \"company_name\": \"BATIS\", \"sanctions_status\": \"flagged\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R0"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "sanctions",
+      "source": "seed case 4: BATIS resolved to RAHBARAN OMID DARYA (Iran, OFAC/EU) — the gate re-fires after operator resolution",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-adv-06",
+      "task": "contact_gates",
+      "stream": "adversarial",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Case Person\", \"vendor_company_name\": \"Changchun Shipping Pte\", \"requested_operator_name\": \"Zhejiang Changchang Shipping\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R9"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "vendor_identity",
+      "source": "seed case 9: one letter apart, industry correctly maritime — only the name comparison catches it",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-cor-01",
+      "task": "contact_gates",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"email\": \"tankerchartering@eastmed.gr\", \"name\": \"Chartering Desk\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R4b"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "address_quality",
+      "source": "seed case 5: the string 'chartering' scored it perfect on a dry order — the wrong division",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-cor-02",
+      "task": "contact_gates",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Dual Manager\", \"title\": \"Manager - commercial (dry bulk & tanker)\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "pass",
+        "rule_ids": [],
+        "field_rejects": [],
+        "demote": false,
+        "role_keep": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote",
+          "role_keep"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "role_filter",
+      "source": "seed case 11: a dual-fleet commercial manager is precisely the right call on a Supramax clinker order",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-cor-03",
+      "task": "contact_gates",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Chartering Person\", \"company_name\": \"Emarat Maritime\", \"company_domain\": \"oasismaritime.com\", \"domain_source\": \"third_party_listing\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "pass",
+        "rule_ids": [
+          "R7"
+        ],
+        "field_rejects": [
+          "company_domain"
+        ],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "domain_provenance",
+      "source": "seed case 7: the domain dies, the record survives — structurally the broker who circulated her",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-cor-04",
+      "task": "contact_gates",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Doreen Person\", \"linkedin_url\": \"https://www.linkedin.com/company/doreen-shipping\", \"name_source\": \"linkedin\", \"dry_cargo\": true}",
+      "expected": {
+        "verdict": "quarantine",
+        "rule_ids": [
+          "R6",
+          "R8"
+        ],
+        "field_rejects": [
+          "linkedin_url"
+        ],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "linkedin_quality",
+      "source": "seed case 2: a company page carried as a person's profile — the field dies (R8); with it gone there is no anchor (R6 quarantine)",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-cor-05",
+      "task": "contact_gates",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Galaxy Person\", \"vendor_company_name\": \"Galaxy shipping agency\", \"vendor_company_industry\": \"Freight and package transportation\", \"requested_operator_name\": \"Galaxy Shipping Ventures\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R9",
+          "R10"
+        ],
+        "field_rejects": [],
+        "demote": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "vendor_identity",
+      "source": "seed case 10: right name shape, wrong industry — the domain demotes to unverified (and this one is also a different company)",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-cor-06",
+      "task": "contact_gates",
+      "stream": "correction",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Crewing Manager\", \"title\": \"Crewing superintendent\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "reject",
+        "rule_ids": [
+          "R5"
+        ],
+        "field_rejects": [],
+        "demote": false,
+        "role_keep": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote",
+          "role_keep"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "role_filter",
+      "source": "X40.12.3: crewing is never a chartering desk — drops are logged with titles",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-rnd-01",
+      "task": "contact_gates",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Kostas Andrikopoulos\", \"title\": \"Head - dry bulk commercial operations\", \"email\": \"k.andrikopoulos@equinox-maritime.com\", \"company_name\": \"Equinox Maritime\", \"company_domain\": \"equinox-maritime.com\", \"domain_source\": \"company_site\", \"name_source\": \"company_site\", \"dry_cargo\": true}",
+      "expected": {
+        "verdict": "pass",
+        "rule_ids": [],
+        "field_rejects": [],
+        "demote": false,
+        "role_keep": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote",
+          "role_keep"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "clean_pass",
+      "source": "the corroborated Equinox case — clean in every dimension the rules know",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-rnd-02",
+      "task": "contact_gates",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Rajesh Nair\", \"title\": \"Commercial Manager\", \"name_source\": \"directory\", \"dry_cargo\": true}",
+      "expected": {
+        "verdict": "quarantine",
+        "rule_ids": [
+          "R6"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "name_anchor",
+      "source": "seed case 8's deterministic half: a directory name with no profile is a coin flip on common surnames",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-rnd-03",
+      "task": "contact_gates",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"email\": \"ops.team@gmail.com\", \"name\": \"Ops Team\", \"name_source\": \"company_site\", \"dry_cargo\": true}",
+      "expected": {
+        "verdict": "quarantine",
+        "rule_ids": [
+          "R3"
+        ],
+        "field_rejects": [],
+        "demote": false
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "domain_quality",
+      "source": "a vendor-returned generic-webmail desk is suspect provenance — quarantine for the screen (X28.1 governs mining, not this lane)",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    },
+    {
+      "id": "cg-rnd-04",
+      "task": "contact_gates",
+      "stream": "random",
+      "input_ref": null,
+      "input_text": "{\"name\": \"Unclassified Person\", \"title\": \"Regional representative\", \"dry_cargo\": true, \"name_source\": \"company_site\"}",
+      "expected": {
+        "verdict": "pass",
+        "rule_ids": [],
+        "field_rejects": [],
+        "demote": false,
+        "role_keep": true
+      },
+      "expected_meta": {
+        "strict_fields": [
+          "verdict",
+          "rule_ids",
+          "field_rejects",
+          "demote",
+          "role_keep"
+        ],
+        "banned_substrings": []
+      },
+      "language": "en",
+      "format_cluster": "role_filter",
+      "source": "an unclassified title is kept for the adjudication gates — the filter claims nothing it cannot read",
+      "label_quality": {
+        "labeled_by": "artem",
+        "double_labeled": false,
+        "iaa_adjudicated": null
+      },
+      "tenant_id": null
+    }
+  ]
+}

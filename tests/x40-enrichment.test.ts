@@ -1,0 +1,349 @@
+/**
+ * X40.11/X40.12 — the enrichment adjudication lane, executed. The
+ * deterministic gates and the vendor client's SOW-measured traps are probed
+ * directly; the pipeline runs end to end against a fake db, a fake vendor and
+ * fake gates — the whole decision path without a vendor or a model.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  deterministicGate, roleFilter, companyNameSimilarity, COMPANY_NAME_SIMILARITY_FLOOR,
+} from "../lib/contacts/quality";
+import { BetterContactClient, type EnrichmentVendor } from "../lib/contacts/enrichment-vendor";
+import { runEnrichmentPipeline } from "../lib/contacts/enrich-pipeline";
+import type { screenRecord, adjudicateBatch } from "../lib/contacts/adjudicate";
+
+/* ── the deterministic gates (X40.11a) ── */
+
+test("the gate's own classes: masked address, single-token name, ISP domain, wrong-function mailbox, sanctions re-fire", () => {
+  assert.equal(deterministicGate({ email: "k**@drylog.com", name: "Kostas D.", name_source: "company_site" }).verdict, "reject");
+  assert.equal(deterministicGate({ name: "Chartering", name_source: "company_site" }).verdict, "reject");
+  assert.equal(deterministicGate({ email: "ops@otenet.gr", name: "Nikos Papas", name_source: "company_site" }).verdict, "reject");
+  assert.equal(deterministicGate({ email: "manning@oldendorff.com", name: "Crew Desk", name_source: "company_site" }).verdict, "reject");
+  const r0 = deterministicGate({ name: "Principal Officer", sanctions_status: "flagged", name_source: "company_site" });
+  assert.equal(r0.verdict, "reject");
+  assert.ok(r0.reasons[0].startsWith("R0"), "case 4: the gate re-fires after operator resolution");
+});
+
+test("R7: the third-party-listing domain dies, the record survives (case 7)", () => {
+  const v = deterministicGate({
+    name: "Chartering Person", company_name: "Emarat Maritime",
+    company_domain: "oasismaritime.com", domain_source: "third_party_listing", name_source: "company_site",
+  });
+  assert.deepEqual(v.field_rejects, ["company_domain"]);
+  assert.equal(v.verdict, "pass", "the field dies, the record survives — submit WITHOUT domain");
+});
+
+test("R8 + R6: a company page as a person's profile — the field dies, then no anchor remains (case 2)", () => {
+  const v = deterministicGate({ name: "Doreen Person", linkedin_url: "https://www.linkedin.com/company/doreen-shipping", name_source: "linkedin" });
+  assert.deepEqual(v.field_rejects, ["linkedin_url"]);
+  assert.equal(v.verdict, "quarantine", "with the page gone there is no anchor — the screen judges");
+});
+
+test("R9/R10: the vendor's returned identity is checked, not trusted (cases 9/10)", () => {
+  assert.ok(companyNameSimilarity("Changchun Shipping Pte", "Zhejiang Changchang Shipping") < COMPANY_NAME_SIMILARITY_FLOOR);
+  const r9 = deterministicGate({ name: "Someone", name_source: "company_site", vendor_company_name: "Changchun Shipping Pte", requested_operator_name: "Zhejiang Changchang Shipping" });
+  assert.equal(r9.verdict, "reject");
+  const r10 = deterministicGate({ name: "Galaxy Person", name_source: "company_site", vendor_company_name: "Galaxy Shipping Ventures", requested_operator_name: "Galaxy Shipping Ventures", vendor_company_industry: "Freight and package transportation" });
+  assert.equal(r10.demote_domain_unverified, true);
+  assert.equal(r10.verdict, "pass", "demote is not reject — the domain drops to unverified");
+  const r10b = deterministicGate({ name: "X Y", name_source: "company_site", vendor_company_industry: "Maritime transportation" });
+  assert.equal(r10b.demote_domain_unverified, false);
+});
+
+test("roleFilter: tanker-only excluded on dry, dual-fleet passes, wrong function out, unclassified kept with the claim named", () => {
+  assert.equal(roleFilter("tankerchartering", { dry_cargo: true }).keep, false);
+  assert.equal(roleFilter("Manager - commercial (dry bulk & tanker)", { dry_cargo: true }).keep, true, "case 11: precisely the right call on a clinker order");
+  assert.equal(roleFilter("Crewing superintendent", { dry_cargo: true }).keep, false);
+  assert.equal(roleFilter("Head - dry bulk commercial operations", { dry_cargo: true }).keep, true);
+  const un = roleFilter("Regional representative", { dry_cargo: true });
+  assert.equal(un.keep, true);
+  assert.ok(un.reason.includes("claims nothing"), "never silently dropped, never confidently misread");
+  assert.equal(roleFilter(null).keep, true, "no title is unfiltered, not excluded");
+});
+
+/* ── the vendor client (X40.12a's measured traps) ── */
+
+function fakeFetch(handlers: Record<string, (init?: RequestInit) => Response | Promise<Response>>) {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const fn = (async (url: unknown, init?: RequestInit) => {
+    const u = String(url instanceof Request ? url.url : url);
+    calls.push({ url: u, init });
+    for (const [k, h] of Object.entries(handlers)) if (u.includes(k)) return h(init);
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  return { fn, calls };
+}
+
+test("the client sends a browser UA on EVERY call (the Cloudflare 1010 trap), and Lead Finder 404 is a loud unavailable", async () => {
+  const { fn, calls } = fakeFetch({});
+  const c = new BetterContactClient({ apiKey: "k", fetchImpl: fn });
+  const lf = await c.leadFinder({ name: "X", domain: "x.com" });
+  assert.equal(lf.status, "unavailable", "the SOW-measured state: no public v2 endpoint — loud, never a silent zero");
+  assert.match(String((calls[0].init?.headers as Record<string, string>)["user-agent"] ?? ""), /Mozilla/, "a bare client is 403'd — the browser UA rides");
+});
+
+test("enrichBulk submits ONE batch with a data[] array (per-record submission is a defect); poll: pending is never a zero", async () => {
+  let polls = 0;
+  const { fn, calls } = fakeFetch({
+    "/api/v2/async": (init) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { data: unknown[] };
+        assert.equal(body.data.length, 59, "59 contacts in ONE request — the X40.12a measurement");
+        return new Response(JSON.stringify({ id: "batch-1" }), { status: 200 });
+      }
+      polls++;
+      return new Response(JSON.stringify({ status: polls < 2 ? "running" : "done", data: [] }), { status: 200 });
+    },
+  });
+  const c = new BetterContactClient({ apiKey: "k", fetchImpl: fn });
+  const { batchId } = await c.enrichBulk(Array.from({ length: 59 }, () => ({ name: "x y" })));
+  assert.equal(batchId, "batch-1");
+  const p1 = await c.pollBatch(batchId);
+  assert.equal(p1.state, "pending");
+  assert.match(p1.note, /NOT an empty result/, "a slow poll is never recorded as zero (X40.12c.5)");
+  const p2 = await c.pollBatch(batchId);
+  assert.equal(p2.state, "done");
+  assert.equal(calls.filter((x) => x.init?.method === "POST").length, 1, "one bulk call — never per-record");
+});
+
+/* ── the pipeline, end to end (fake db + fake vendor + fake gates) ── */
+
+type Op = { op: string; table: string; payload?: unknown; filters: [string, string, unknown][] };
+function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
+  const ops: Op[] = [];
+  const client = {
+    from(table: string) {
+      const rec: Op = { op: "select", table, filters: [] };
+      ops.push(rec);
+      const rows = tables[table] ?? [];
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      for (const m of ["eq", "neq", "is", "in", "not", "order", "limit", "select", "or", "gt", "gte", "lt", "lte"]) {
+        b[m] = (a?: unknown, c?: unknown) => { if (!["order", "limit", "select"].includes(m)) rec.filters.push([m, String(a), c]); return chain(); };
+      }
+      const filtered = () =>
+        rows.filter((r) => rec.filters.every(([m, col, v]) => {
+          if (m === "eq") return String(r[col]) === String(v);
+          if (m === "neq") return String(r[col]) !== String(v);
+          if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[col])) : true;
+          if (m === "not") return v === "is" ? r[col] != null : true;
+          return true;
+        }));
+      b.maybeSingle = () => Promise.resolve({ data: filtered()[0] ?? null, error: null });
+      b.single = () => Promise.resolve(rec.op === "insert" && rec.payload
+        ? { data: { ...(rec.payload as Record<string, unknown>), id: "new-id-1" }, error: null }
+        : { data: filtered()[0] ?? null, error: null });
+      // stateful: an insert LANDS in the table — the ratchet's repeat-proposal
+      // path (find existing → escalate) cannot be tested against a void
+      b.insert = (p: unknown) => { rec.op = "insert"; rec.payload = p; rows.push(p as never); return chain(); };
+      b.update = (p: unknown) => {
+        rec.op = "update"; rec.payload = p;
+        for (const r of filtered()) Object.assign(r, p as Record<string, unknown>);
+        return chain();
+      };
+      b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: filtered(), error: null }).then(ok);
+      return b;
+    },
+  };
+  return { client, ops };
+}
+
+const COMPANIES = [
+  { id: "co-1", name: "Equinox Maritime", domain: "equinox-maritime.com", domain_source: "company_site" as const, sanctions_status: "clear" },
+  { id: "co-2", name: "Nodomain Shipping", domain: null, domain_source: null, sanctions_status: "unknown" },
+];
+
+function fakeVendor() {
+  const calls: { method: string; args: unknown[] }[] = [];
+  const client: EnrichmentVendor = {
+      leadFinder: async (co: { name: string; domain: string }) => {
+        calls.push({ method: "leadFinder", args: [co] });
+        return {
+          status: "ok" as const,
+          people: [
+            { name: "Kostas Andrikopoulos", title: "Head - dry bulk commercial operations", linkedin_url: "https://www.linkedin.com/in/kostas-a" },
+            { name: "Crew Person", title: "Crewing superintendent", linkedin_url: null },
+          ],
+          note: "2 people",
+        };
+      },
+      enrichBulk: async (records: unknown[]) => {
+        calls.push({ method: "enrichBulk", args: [records] });
+        return { batchId: "b-1", note: "1 batch" };
+      },
+      pollBatch: async () => ({
+        state: "done" as const,
+        results: [{ input: {}, enriched: true, email: "k.andrikopoulos@equinox-maritime.com", phone: null, vendor_company_name: "Equinox Maritime", vendor_company_industry: "Maritime transportation" }],
+        note: "done",
+      }),
+  };
+  return { calls, client };
+}
+
+test("the pipeline: discover → merge (corroboration) → filter (titled drops) → gates → screen → ONE bulk → adjudicate → ingest with provenance tier", async () => {
+  const vendor = fakeVendor();
+  const tables: Record<string, Record<string, unknown>[]> = {
+    contacts: [
+      { id: "ct-old", tenant_id: "t-1", company_id: "co-1", name: "Kostas Andrikopoulos", title: "Commercial", channel_ids: { email: [] } },
+    ],
+    rule_review_queue: [],
+  };
+  const db = fakeDb(tables);
+  const screens: unknown[] = [];
+  const screenImpl: typeof screenRecord = (async (input: never) => {
+    screens.push(input);
+    return { verdict: "submit" as const, reason: "well-formed", modelId: "test-screen" };
+  }) as never;
+  const adjudicateImpl: typeof adjudicateBatch = (async (records: { idx: number }[]) => ({
+    verdicts: records.map((r) => ({ idx: r.idx, verdict: "accept" as const, reason: "coherent", proposed_rule: null })),
+    batchNote: null,
+    modelId: "test-k3",
+  })) as never;
+
+  const out = await runEnrichmentPipeline(db.client as never, "t-1", {
+    companies: COMPANIES,
+    client: vendor.client,
+    screenImpl,
+    adjudicateImpl,
+    pollAttempts: 1,
+  });
+
+  // DISCOVER: Lead Finder ran on the domain company; the no-domain company is
+  // covered and marked (X40.12c.2 — a domain with no attempt is a defect)
+  assert.equal(vendor.calls.filter((c) => c.method === "leadFinder").length, 1);
+  assert.equal(out.coverage.length, 2);
+  assert.equal(out.coverage.find((c) => c.name === "Nodomain Shipping")!.lead_finder, "skipped_no_domain");
+
+  // MERGE: the same person from both sources is ONE candidate, corroborated
+  const kostasInserts = db.ops.filter((o) => o.table === "contacts" && o.op === "insert" && JSON.stringify(o.payload).includes("Kostas"));
+  assert.equal(kostasInserts.length, 1, "merge, never duplicate — two sources named him, the confirmation is earned free");
+
+  // FILTER: the crewing superintendent dropped WITH the title logged (X40.12c.3)
+  assert.ok(out.role_drops.some((d) => d.title === "Crewing superintendent"));
+
+  // ONE bulk call for the survivors (X40.12.4)
+  assert.equal(vendor.calls.filter((c) => c.method === "enrichBulk").length, 1);
+
+  // the screen ran before the spend (X40.11f.4 — deterministic first, verdicts in the input)
+  assert.ok(screens.length >= 1);
+
+  // ingest: provenance tier only (X40.11d by construction)
+  const insert = kostasInserts[0].payload as Record<string, unknown>;
+  assert.equal(insert.confirmation_tier, null, "no verdict ever upgrades a tier");
+  assert.equal(insert.source, "enrichment_lane");
+  assert.equal(insert.confirmed_by_user, false);
+
+  // the trail: batch row with coverage + spend + stats; records per record
+  const batch = db.ops.find((o) => o.table === "adjudication_batches" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(batch.state, "adjudicated");
+  assert.ok((batch.spend as { requests_submitted: number }).requests_submitted >= 1);
+  assert.ok(db.ops.some((o) => o.table === "adjudication_records" && o.op === "insert"), "every record has its verdict trail (X40.11f.2)");
+  assert.equal(out.state, "adjudicated");
+  assert.equal(out.ingested, 1);
+});
+
+test("the screen's hold spends NOTHING (case 8 at zero cost); deterministic rejects never reach the vendor", async () => {
+  const vendor = fakeVendor();
+  const tables: Record<string, Record<string, unknown>[]> = {
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", name: "Rajesh Nair", title: "Commercial Manager", channel_ids: { email: [] } }],
+    rule_review_queue: [],
+  };
+  const db = fakeDb(tables);
+  // the operator_resolve lane's person: directory-grade, no anchor → R6 quarantine → screen
+  const screenImpl: typeof screenRecord = (async () => ({ verdict: "hold" as const, reason: "common surname, no anchor, wrong domain", modelId: "test" })) as never;
+  const adjudicateImpl: typeof adjudicateBatch = (async (records: { idx: number }[]) => ({
+    verdicts: records.map((r) => ({ idx: r.idx, verdict: "quarantine" as const, reason: "unverifiable identity", proposed_rule: "directory-sourced names with no anchor are held" })),
+    batchNote: null,
+    modelId: "test-k3",
+  })) as never;
+  const out = await runEnrichmentPipeline(db.client as never, "t-1", {
+    companies: [COMPANIES[0]],
+    client: vendor.client,
+    screenImpl,
+    adjudicateImpl,
+    pollAttempts: 1,
+  });
+  assert.equal(vendor.calls.filter((c) => c.method === "enrichBulk").length, 0, "a hold spends nothing — the screen's saving, measurable");
+  assert.equal(out.ingested, 0);
+  // the ratchet: the proposed rule lands in the review queue with its seed
+  // case (X40.11c) — and proposed TWICE undecided, it escalates rather than
+  // duplicating (both quarantined records carried the same rule)
+  const ruleInserts = db.ops.filter((o) => o.table === "rule_review_queue" && o.op === "insert");
+  assert.equal(ruleInserts.length, 1, "one rule, one row");
+  assert.equal((ruleInserts[0].payload as Record<string, unknown>).status, "pending");
+  assert.ok((ruleInserts[0].payload as Record<string, unknown>).seed_case != null);
+  const ruleUpdate = db.ops.find((o) => o.table === "rule_review_queue" && o.op === "update");
+  assert.ok(ruleUpdate, "the second proposal finds the existing row");
+  assert.equal((ruleUpdate!.payload as Record<string, unknown>).escalated, true, "proposed twice without a human decision → escalated (X40.11c)");
+  assert.equal(out.rules_proposed, 2);
+});
+
+test("a deterministic reject is FINAL — the sentinel's accept cannot resurrect it (X40.11's bound)", async () => {
+  const vendor = fakeVendor();
+  // no Lead Finder people — the ONLY candidate is the tanker-desk contact
+  vendor.client = {
+    ...vendor.client,
+    leadFinder: async () => ({ status: "ok" as const, people: [], note: "0 people" }),
+  } as typeof vendor.client;
+  const tables: Record<string, Record<string, unknown>[]> = {
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", name: "Desk Person", title: "Chartering", channel_ids: { email: [{ v: "tankerchartering@eastmed.gr" }] } }],
+    rule_review_queue: [],
+  };
+  const db = fakeDb(tables);
+  const screenImpl: typeof screenRecord = (async () => ({ verdict: "submit" as const, reason: "looks fine", modelId: "t" })) as never;
+  const adjudicateImpl: typeof adjudicateBatch = (async (records: { idx: number }[]) => ({
+    verdicts: records.map((r) => ({ idx: r.idx, verdict: "accept" as const, reason: "the string says chartering", proposed_rule: null })),
+    batchNote: null,
+    modelId: "t",
+  })) as never;
+  const out = await runEnrichmentPipeline(db.client as never, "t-1", {
+    companies: [COMPANIES[0]],
+    client: vendor.client,
+    screenImpl,
+    adjudicateImpl,
+    pollAttempts: 1,
+  });
+  assert.equal(out.ingested, 0, "case 5: R4b rejected it — no model un-rejects code's own class");
+  assert.equal(vendor.calls.filter((c) => c.method === "enrichBulk").length, 0, "and it never reached the vendor either");
+  const rec = db.ops.filter((o) => o.table === "adjudication_records" && o.op === "insert");
+  assert.ok(rec.some((o) => (o.payload as { final: string }).final === "rejected"));
+});
+
+test("a missing K3 verdict is never an accept; a vendor batch that has not terminated is NOT a zero result", async () => {
+  const vendor = fakeVendor();
+  vendor.client = {
+    ...vendor.client,
+    pollBatch: async () => ({ state: "pending" as const, results: [], note: "still running — NOT an empty result" }),
+  } as typeof vendor.client;
+  const tables: Record<string, Record<string, unknown>[]> = {
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", name: "New Person", title: "Chartering manager", channel_ids: { email: [] } }],
+    rule_review_queue: [],
+  };
+  const db = fakeDb(tables);
+  const screenImpl: typeof screenRecord = (async () => ({ verdict: "submit" as const, reason: "ok", modelId: "t" })) as never;
+  const adjudicateImpl: typeof adjudicateBatch = (async () => { throw new Error("should not reach K3 while the vendor is pending"); }) as never;
+  const out = await runEnrichmentPipeline(db.client as never, "t-1", {
+    companies: [COMPANIES[0]],
+    client: vendor.client,
+    screenImpl,
+    adjudicateImpl,
+    pollAttempts: 1,
+  });
+  assert.equal(out.state, "vendor_pending", "X40.12c.5: a slow poll is not an empty batch");  assert.equal(out.ingested, 0);
+  const batch = db.ops.find((o) => o.table === "adjudication_batches" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(batch.state, "vendor_pending", "the trail records the pending state with the resume id — never a zero");
+});
+
+test("the eight seed fixtures exist and the deterministic set validates (X40.11f.1)", () => {
+  const live = JSON.parse(readFileSync("tools/eval/golden/contact_adjudication.v1.json", "utf8")) as { cases: { id: string; input_text: string }[] };
+  assert.equal(live.cases.length, 8);
+  const gates = JSON.parse(readFileSync("tools/eval/golden/contact_gates.v1.json", "utf8")) as { cases: { id: string; input_text: string }[] };
+  assert.ok(gates.cases.length >= 16, "every learned class pinned deterministically");
+  // every deterministic case parses and produces a legal verdict through the REAL gate
+  for (const c of gates.cases) {
+    const v = deterministicGate(JSON.parse(c.input_text));
+    assert.ok(["pass", "quarantine", "reject"].includes(v.verdict), `${c.id}: legal verdict`);
+  }
+});

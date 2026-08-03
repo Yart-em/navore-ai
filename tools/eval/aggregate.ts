@@ -250,6 +250,9 @@ export const DEFAULT_THRESHOLDS: Record<Task, Thresholds> = {
   // X39.7: company identity is the same discipline as vessel identity — pure
   // exported decisions, so the floor is every case.
   company_links: { min_accuracy: 1 },
+  // X40.11a: deterministic quality gates over paid lessons — the floor is
+  // every case, same as the other reference tasks.
+  contact_gates: { min_accuracy: 1 },
 };
 
 export interface GateOptions {

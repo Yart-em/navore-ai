@@ -69,6 +69,8 @@ import { planRetrieval } from "../../lib/copilot/planner";
 import { catalogText } from "../../lib/copilot/registry";
 import { churnDecision, companyKey, normalizeCompanyName, relationForClaim } from "../../lib/companies/identity";
 import { evaluateGuardrails, type GuardrailContext } from "../../lib/outreach/guardrails";
+import { deterministicGate, roleFilter } from "../../lib/contacts/quality";
+import { screenRecord, adjudicateBatch } from "../../lib/contacts/adjudicate";
 import type { Adapter, AdapterOutput, GoldenCase } from "./types";
 
 /** Replay recorded outputs — the CI path: no network, fully deterministic. */
@@ -538,6 +540,73 @@ export const companyLinksAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
   }
 };
 
+// ─────────────────────────── contact_gates (X40.11a) ───────────────────────────
+
+/**
+ * The deterministic enrichment gates, scored against the REAL functions —
+ * `deterministicGate` + `roleFilter` from lib/contacts/quality.ts. The
+ * adapter only SHAPES the output (verdict, rule ids, field rejects, demote,
+ * role_keep); there is no decision logic here. A pipeline change moves this
+ * gate by construction, which is the file's one rule.
+ */
+export const contactGatesAdapter: Adapter = (c: GoldenCase): AdapterOutput => {
+  const p = JSON.parse(c.input_text) as Parameters<typeof deterministicGate>[0];
+  const g = deterministicGate(p);
+  const rf = roleFilter(p.title, { dry_cargo: p.dry_cargo });
+  return {
+    output: {
+      verdict: g.verdict,
+      rule_ids: g.reasons.map((r) => r.split(" ")[0]),
+      field_rejects: g.field_rejects,
+      demote: g.demote_domain_unverified,
+      role_keep: rf.keep,
+    },
+    json_valid: true,
+    model_id: "contact-gates-reference",
+  };
+};
+
+// ─────────────────────── contact_adjudication (X40.11f, live) ───────────────────────
+
+/**
+ * The two model gates, LIVE-only by construction: the screen's three
+ * questions and the sentinel's batch contradictions are judgments no
+ * deterministic stand-in can hold. The adapter calls the SHIPPED
+ * screenRecord / adjudicateBatch — the same functions the pipeline runs —
+ * because a re-implemented prompt here would score a copy of the rule (the
+ * green-harness-over-a-fiction class, documented at the top of this file).
+ */
+export const contactAdjudicationAdapter: Adapter = async (c: GoldenCase): Promise<AdapterOutput> => {
+  const p = JSON.parse(c.input_text) as {
+    fn: string;
+    record?: Parameters<typeof screenRecord>[0]["record"];
+    deterministic?: Parameters<typeof screenRecord>[0]["deterministic"];
+    records?: Parameters<typeof adjudicateBatch>[0];
+  };
+  if (p.fn === "screen") {
+    const v = await screenRecord({ record: p.record!, deterministic: p.deterministic! });
+    return {
+      output: { verdict: v.verdict, submits: v.verdict === "submit" },
+      json_valid: true,
+      model_id: v.modelId,
+      raw: JSON.stringify(v),
+    };
+  }
+  if (p.fn === "k3_batch") {
+    const out = await adjudicateBatch(p.records!);
+    return {
+      output: {
+        verdicts_by_idx: Object.fromEntries(out.verdicts.map((v) => [String(v.idx), v.verdict])),
+        no_accept: out.verdicts.every((v) => v.verdict !== "accept"),
+      },
+      json_valid: true,
+      model_id: out.modelId,
+      raw: JSON.stringify(out),
+    };
+  }
+  return { output: null, json_valid: false, model_id: "contact-adjudication", raw: `unknown fn ${p.fn}` };
+};
+
 /** Live adapters, by task. Absent = that task has no live path yet. */
 export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
   extraction_bulk: liveExtractionAdapter,
@@ -546,6 +615,9 @@ export const LIVE_ADAPTERS: Partial<Record<string, Adapter>> = {
   // because a re-implemented prompt here would score a COPY of the rule, the
   // worst defect class in this system (the green-harness-over-a-fiction one).
   reply_verdict: replyVerdictAdapter,
+  // X40.11f: the eight seed cases at the two gates, live-only — the screen's
+  // and the sentinel's judgments are the system under test
+  contact_adjudication: contactAdjudicationAdapter,
   // X12.7: plan-SELECTION by the copilot model — the drift canary for the
   // K3 slug (D1), and the only honest way to score it: the system under test
   // IS the model's planning, so no deterministic adapter can stand in.

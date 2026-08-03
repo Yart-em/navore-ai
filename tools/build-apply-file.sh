@@ -235,6 +235,16 @@ begin
     select 1 from information_schema.tables
     where table_schema = 'public' and table_name = 'company_aliases'
   ) then raise warning 'MISSING company_aliases (re-run 0077) — the spelling mirror (Carkiroglu/Cakiroglu) does not exist'; end if;
+
+  -- 0078: the enrichment adjudication plane (X40.11/X40.12)
+  if not exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'adjudication_batches'
+  ) then raise warning 'MISSING adjudication_batches (re-run 0078) — batches reach ingestion with no trail'; end if;
+  if not exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'rule_review_queue'
+  ) then raise warning 'MISSING rule_review_queue (re-run 0078) — the ratchet has nowhere to land proposed rules'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;
