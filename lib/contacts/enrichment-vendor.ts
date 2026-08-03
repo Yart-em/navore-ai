@@ -68,10 +68,6 @@ export class EnrichmentNotConfigured extends Error {
   }
 }
 
-const num = (x: unknown): number | null => {
-  const n = Number(x);
-  return Number.isFinite(n) ? n : null;
-};
 const str = (x: unknown): string | null => (typeof x === "string" && x.trim() !== "" ? x.trim() : null);
 
 export class BetterContactClient implements EnrichmentVendor {
@@ -174,6 +170,12 @@ export class BetterContactClient implements EnrichmentVendor {
     if (status >= 400) return { state: "failed", results: [], note: `poll ${batchId} ${status}: ${JSON.stringify(body).slice(0, 200)}` };
     const b = body as Record<string, unknown>;
     const stateText = `${str(b?.status) ?? str(b?.state) ?? ""}`.toLowerCase();
+    // a vendor-side FAILURE is its own state, never a done (bounty: "failed"
+    // with a data array read as a complete batch — the silent-zero sibling
+    // of the class X40.12c.5 exists to kill)
+    if (["failed", "error", "cancelled", "canceled", "expired"].includes(stateText)) {
+      return { state: "failed", results: [], note: `batch ${batchId} vendor-failed ("${stateText}") — not a result set` };
+    }
     const rows = (Array.isArray(b?.data) ? b.data : Array.isArray(b?.results) ? b.results : null) as Record<string, unknown>[] | null;
     const done = ["done", "complete", "completed", "finished", "success"].includes(stateText) || (rows != null && !["pending", "running", "processing", "queued"].includes(stateText));
     if (!done) {

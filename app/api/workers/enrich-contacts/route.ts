@@ -12,11 +12,15 @@ export const maxDuration = 300;
 
 const Body = z.object({
   tenant_id: z.string().uuid(),
-  /** explicit companies; absent → every company holding a verified domain
-   *  (X40.12: domain resolution is a hard prerequisite for discovery) */
+  /** explicit companies; absent → domain-holding companies, least-recently
+   *  covered FIRST (bounty #7: created_at-oldest re-bought the same 25
+   *  forever and starved the tail) */
   company_ids: z.array(z.string().uuid()).max(25).optional(),
   dry_cargo: z.boolean().default(true),
   poll_attempts: z.number().int().min(1).max(20).default(3),
+  /** resume a vendor-pending batch by its vendor id (the pending row's
+   *  spend.vendor_batch_id) — no new spend */
+  resume_batch_id: z.string().min(1).optional(),
 });
 
 /** A run's company ceiling — the pipeline is a batch gate, and a batch the
@@ -42,23 +46,45 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: "invalid input", issues: parsed.error.issues.slice(0, 8) }, { status: 400 });
   }
-  const { tenant_id, company_ids, dry_cargo, poll_attempts } = parsed.data;
+  const { tenant_id, company_ids, dry_cargo, poll_attempts, resume_batch_id } = parsed.data;
   const db = supabaseAdmin();
 
   try {
     let result: (PipelineStats & { batch_id: string | null; state: string }) | null = null;
     return await withHeartbeat("enrich-contacts", async () => {
+      // the rotation: companies a recent batch already covered wait their
+      // turn — the tail is reached, and re-runs don't re-buy the oldest 25
+      const coveredRecently = new Set<string>();
+      if (!company_ids?.length && !resume_batch_id) {
+        const { data: recentBatches } = await db
+          .from("adjudication_batches")
+          .select("coverage")
+          .eq("tenant_id", tenant_id)
+          .order("created_at", { ascending: false })
+          .limit(20);
+        for (const b of recentBatches ?? []) {
+          for (const c of (b.coverage as { company_id?: string }[] | null) ?? []) {
+            if (c.company_id) coveredRecently.add(c.company_id);
+          }
+        }
+      }
       let q = db
         .from("companies")
-        .select("id, name, domain, sanctions_status")
+        .select("id, name, domain, sanctions_status, created_at")
         .eq("tenant_id", tenant_id)
         .order("created_at", { ascending: true })
-        .limit(COMPANY_LIMIT);
+        .limit(500);
       if (company_ids?.length) q = q.in("id", company_ids);
       else q = q.not("domain", "is", null); // no domain, no discovery (X40.12.1)
       const { data: rows, error } = await q;
       if (error) throw new Error(`companies read: ${error.message}`);
-      const companies: PipelineCompany[] = (rows ?? []).map((c) => ({
+      const ordered = (rows ?? []).sort((a, b) => {
+        const ac = coveredRecently.has(a.id as string) ? 1 : 0;
+        const bc = coveredRecently.has(b.id as string) ? 1 : 0;
+        return ac - bc || String(a.created_at).localeCompare(String(b.created_at));
+      });
+      const skippedCovered = ordered.filter((r) => coveredRecently.has(r.id as string)).length;
+      const companies: PipelineCompany[] = ordered.slice(0, COMPANY_LIMIT).map((c) => ({
         id: c.id as string,
         name: c.name as string,
         domain: (c.domain as string | null) ?? null,
@@ -72,8 +98,10 @@ export async function POST(req: NextRequest) {
         companies,
         dryCargo: dry_cargo,
         pollAttempts: poll_attempts,
+        resumeVendorBatchId: resume_batch_id,
       });
       result = out;
+      if (skippedCovered > 0) out.errors.push(`rotation: ${skippedCovered} recently-covered compan(ies) deferred to the tail`);
 
       await appendAuditLog(db, "worker:enrich-contacts", {
         tenant_id,

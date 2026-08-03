@@ -63,8 +63,11 @@ export const GENERIC_WEBMAIL = new Set([
   "gmail.com", "yahoo.com", "yahoo.gr", "hotmail.com", "hotmail.gr", "outlook.com", "aol.com", "mail.ru", "yandex.ru", "icloud.com", "ukr.net", "i.ua",
 ]);
 
-/** local-part function prefixes that are never a chartering desk */
-const WRONG_FUNCTION_LOCAL = /^(ir|info|manning|crew|crewing|tec|technical|hr|jobs|careers|recruitment|accounts|finance|purchasing|procurement|it|ict|admin|office|reception)\b/i;
+/** local-part function prefixes that are never a chartering desk — the
+ *  SOW's classes (ir / manning / tec / hr / crewing + the X40.12.3 excluded
+ *  functions). info@/office@ are NOT here on purpose: at a small owner they
+ *  ARE the desk (the X24.6 import gate keeps them; the lanes must agree). */
+const WRONG_FUNCTION_LOCAL = /^(ir|manning|crew|crewing|tec|technical|hr|jobs|careers|recruitment|accounts|finance|purchasing|procurement|it|ict)\b/i;
 
 /** X40.12.3 — the role filter vocabularies */
 const ROLE_KEEP = /\b(charter(?:ing|er)|commercial|operations?|post[- ]?fixture|fixture|freight|trading|trade|sale and purchase|s&p|sn p|projects?|business development|dry cargo|dry bulk|bulk)\b/i;

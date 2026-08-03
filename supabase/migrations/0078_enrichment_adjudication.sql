@@ -30,8 +30,8 @@ create table if not exists adjudication_records (
   deterministic jsonb not null default '{}',      -- {verdict, reasons[]} — ran FIRST, its verdicts are in the models'' input (X40.11f.4)
   screen        jsonb,                            -- DeepSeek pre-submission: {verdict, reason, model_id} — null when the deterministic layer already rejected
   k3            jsonb,                            -- K3 pre-ingestion: {verdict, reason, proposed_rule?, model_id} — null until adjudicated
-  final         text,                             -- ingested | quarantined | rejected | held — the lane''s disposition
-  contact_id    uuid references contacts(id),     -- set when ingested
+  final         text,                             -- ingested | ingested_duplicate | quarantined | rejected | held_no_channel | error — the lane''s disposition
+  contact_id    uuid references contacts(id) on delete set null, -- the trail outlives the contact (a delete nulls the link, it never blocks)
   created_at    timestamptz not null default now()
 );
 comment on table adjudication_records is 'X40.11f.2: no batch reaches ingestion without an adjudication verdict per record, quotable in /ops. The verdict can only demote — a confirmation tier is NEVER set from it (X40.11d, by construction).';
