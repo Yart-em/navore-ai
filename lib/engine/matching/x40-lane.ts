@@ -72,8 +72,16 @@ export interface LaneFleetRow {
   /** heard open date for ballast ships; null = open now (assumed, flagged) */
   open_date?: string | null;
   open_date_source?: "sourced" | "assumed";
-  /** her heard open port, when the row is not AIS-backed (the desk's own tonnage) */
+  /** her heard open port(s), when the row is not AIS-backed (the desk's own
+   *  tonnage). A RANGE rides whole — the funnel prices the nearest member
+   *  (X2.6); truncating to the first member fabricates ballast (bounty). */
   open_port_code?: string | null;
+  open_ports?: string[];
+  open_position_kind?: "port" | "range";
+  /** true when the row comes from the desk's own heard evidence (own pool) —
+   *  a vendor-swept row with no fix is NOT "heard" and gets no readiness
+   *  benefit (bounty: a market sweep with no data was claimed "open") */
+  heard?: boolean;
   /** observed stopped days in ballast trim at/near the load area (X40.10) */
   days_stopped_ballast?: number | null;
   confidence: number;
@@ -123,6 +131,9 @@ export interface LaneCandidate {
   clearing_freight_usd_mt: number | null;
   /** X40.5's cost ranking, always as a column, never as the order */
   be_freight_usd_mt?: number;
+  /** the be number's assumptions — the funnel's own basis list, carried so
+   *  the column is auditable (bounty: the number returned without its basis) */
+  tce_basis?: string[];
   cost_rank: number | null;
   motivation: MotivationDiscount[];
   well: WellVerdict | null;
@@ -131,7 +142,7 @@ export interface LaneCandidate {
 
 export interface LaneResult {
   band: DeadweightBand;
-  regime: "prompt" | "forward";
+  regime: "prompt" | "forward" | "shoulder";
   candidates: LaneCandidate[];
   /** LOUD, never a silent drop (X40.4): unresolved discharge ports and
    *  laden ships with no timing basis land here */
@@ -150,7 +161,11 @@ export interface LaneResult {
 
 /* ─────────────────────────── the lane ─────────────────────────── */
 
-function sizeClassFor(dwt: number | null | undefined): string {
+/** The dwt-derived size class — exported so the route stamps the SAME class
+ *  on swept fleet rows that the lane's fixability uses (bounty: the funnel's
+ *  mini-estimate defaulted supramax while fixability read the dwt class, and
+ *  one row carried two class assumptions worth ~$1/mt). */
+export function sizeClassFor(dwt: number | null | undefined): string {
   if (dwt == null) return "supramax"; // the desk's modal class, flagged by callers
   if (dwt < 40_000) return "handysize";
   if (dwt < 65_000) return "supramax";
@@ -199,7 +214,15 @@ export async function runTonnageLane(
     let openPort: string | null = null;
     let openDate: string | null = row.open_date ?? null;
 
-    if (pos == null) {
+    if (pos == null && !row.heard) {
+      // a swept MARKET ship with no fix and nothing heard: no data at all —
+      // readiness is UNKNOWN with the maximum pending ops, never the benefit
+      // of the doubt (bounty: she was claimed "open"/0 ops — inverted vs the
+      // unknown-trim case, which gets unknown/3)
+      readiness = "unknown";
+      openPort = row.open_port_code ?? null;
+      flags.push("no AIS fix and nothing heard — readiness unknown (never the benefit of the doubt, X40.6)");
+    } else if (pos == null) {
       // the desk's own heard tonnage: no AIS fix, so readiness rests on the
       // heard open position (counterparty_said — first-class evidence, X29.2),
       // not on observed trim
@@ -229,6 +252,7 @@ export async function runTonnageLane(
           continue;
         }
         let etaDischMs: number | null = pos?.eta_utc ? Date.parse(pos.eta_utc) : null;
+        let timingNote: string | null = null;
         if (etaDischMs == null || !Number.isFinite(etaDischMs)) {
           if (pos?.lat != null && pos?.lon != null) {
             try {
@@ -237,13 +261,16 @@ export async function runTonnageLane(
               flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
             } catch {
               etaDischMs = null;
+              timingNote = "the fix is unroutable to the discharge port (>45 nm from the graph, or outside a baked basin)";
             }
+          } else {
+            timingNote = "no position fix on record";
           }
         }
         if (etaDischMs == null) {
           unresolved.push({
             name: row.name,
-            reason: `laden for ${dest} but neither a vendor ETA nor a position fix — timing unverifiable, loud`,
+            reason: `laden for ${dest} but no vendor ETA and ${timingNote ?? "no position fix"} — timing unverifiable, loud`,
           });
           continue;
         }
@@ -272,6 +299,10 @@ export async function runTonnageLane(
         built_year: row.built_year ?? undefined,
         draft_m: row.draft_m ?? undefined,
         open_port: openPort ?? undefined,
+        // a heard RANGE rides whole — the funnel prices the nearest member
+        // and flags the assumption (X2.6); first-member truncation is dead
+        ...(openPort == null && row.open_ports?.length ? { open_ports: row.open_ports } : {}),
+        open_position_kind: openPort == null ? row.open_position_kind : "port",
         open_date: openDate ?? undefined,
         open_date_source: row.open_date_source ?? (row.open_date ? "sourced" : "assumed"),
         confidence: row.confidence,
@@ -305,7 +336,12 @@ export async function runTonnageLane(
   const laycanFromMs = Date.parse(order.laycan_from);
   const laycanToMs = Date.parse(order.laycan_to) + (order.laycan_to.trim().length <= 10 ? DAYS : 0);
   const daysOut = (laycanFromMs - now.getTime()) / DAYS;
-  const regime = daysOut <= cfg.prompt_laycan_d ? "prompt" : "forward";
+  // three regimes, one definition everywhere (the well's): prompt ≤ 5,
+  // forward > 7, and the shoulder between them fires NEITHER the forward
+  // headline/resweep nor the prompt advantage (bounty: a 6-day laycan used
+  // to get the forward headline with bridge_or_gone definitionally absent)
+  const regime: "prompt" | "forward" | "shoulder" =
+    daysOut <= cfg.prompt_laycan_d ? "prompt" : daysOut > cfg.forward_laycan_d ? "forward" : "shoulder";
   const bunker = env.bunkerPrice();
   const indexDirection = env.indexDirection();
 
@@ -331,13 +367,21 @@ export async function runTonnageLane(
     const row = e?.row;
     const freeAtMs = s.eta_date ? Date.parse(s.eta_date) : null;
 
-    // τ is ship-specific: distress shortens it (urgency, not loyalty)
+    // τ is ship-specific: distress shortens it (urgency, not loyalty).
+    // The destination "openness" signal is trim-gated (bounty): a LADEN ship
+    // with a blank broadcast is not advertising — her destination is wherever
+    // her cargo goes (and we may have resolved it); only an explicit
+    // FOR ORDERS rides for her. A blank/FOR ORDERS on a ballast ship is the
+    // genuine advertisement.
     const cls = sizeClassFor(s.dwt);
     const idx = env.indexTce(cls);
+    const destText = row?.position?.destination_text ?? null;
+    const explicitForOrders = /^for orders\b/i.test((destText ?? "").trim());
+    const motivationDest = e?.trim === "laden" && !explicitForOrders ? "NAMED" : destText;
     const motivation = motivationDiscounts(
       {
         days_stopped_ballast: e?.trim === "ballast" ? (row?.days_stopped_ballast ?? null) : null,
-        destination_text: row?.position?.destination_text ?? null,
+        destination_text: motivationDest,
         index_direction: indexDirection,
         index_tce_usd_day: idx.tce_usd_day,
         age_factor: row?.built_year != null ? (row.built_year >= 2015 ? 1 : row.built_year >= 2005 ? 0.9 : 0.78) : 1,
@@ -361,9 +405,15 @@ export async function runTonnageLane(
         )
       : null;
 
-    // fixability — only with a freight idea; the cost column survives regardless
+    // fixability — only with a freight idea; the cost column survives regardless.
+    // The LADEN leg is not optional: without it the implied TCE is fiction
+    // (bounty #2: a no-discharge or unresolvable-discharge order computed
+    // "clears" on a zeroed main leg) — unpriced, loudly, never guessed.
     let fix: FixabilityScore | null = null;
-    if (order.freight_idea_usd_mt != null && s.dwt != null && s.ballast_nm != null) {
+    const fixFlags: string[] = [];
+    if (order.freight_idea_usd_mt != null && ladenNm == null) {
+      fixFlags.push("no laden leg (discharge absent or unresolvable) — fixability UNPRICED, never computed on a zeroed leg");
+    } else if (order.freight_idea_usd_mt != null && s.dwt != null && s.ballast_nm != null) {
       const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
       const ballastD = s.ballast_nm / (speed * 24);
       const ladenD = ladenNm != null ? ladenNm / (speed * 24) : 0;
@@ -419,10 +469,11 @@ export async function runTonnageLane(
       fixability: fix,
       clearing_freight_usd_mt: fix?.clearing_freight_usd_mt ?? null,
       be_freight_usd_mt: s.be_freight_usd_mt,
+      tce_basis: s.tce_basis,
       cost_rank: null, // set below
       motivation: motivation.discounts,
       well,
-      flags: [...(e?.laneFlags ?? []), ...s.flags],
+      flags: [...(e?.laneFlags ?? []), ...fixFlags, ...s.flags],
     });
   }
 
@@ -468,7 +519,9 @@ export async function runTonnageLane(
       : { required: null as boolean | null, note: "gear not indicated — unasked" };
 
   const headlines: string[] = [];
-  if (hasIdea) {
+  if (hasIdea && ladenNm == null) {
+    headlines.push("fixability UNPRICED — the laden leg is absent or unresolvable (discharge port needed); the cost column leads with the reason on every row");
+  } else if (hasIdea) {
     const clearers = candidates.filter((c) => c.fixability?.clears);
     if (clearers.length === 0) {
       // X40.10a.4 — a freight idea at which NO candidate clears is its own

@@ -9,7 +9,7 @@ import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand, fetchDwtWindowReconciled } from "@/lib/engine/matching/x40";
-import { runTonnageLane, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
+import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { x40Config } from "@/lib/engine/matching/x40-config";
 import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured } from "@/lib/ais/provider";
@@ -121,12 +121,30 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // ---- registry particulars (built year, summer draft) for the swept fleet
+      // ---- registry particulars (built year, summer draft, class) for the swept fleet
       const imos = [...vendorRows.keys()];
-      const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null }>();
+      const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null; vessel_class: string | null }>();
       for (let i = 0; i < imos.length; i += 200) {
-        const { data: vs } = await db.from("vessels").select("imo, name, dwt, built_year, summer_draft_m").in("imo", imos.slice(i, i + 200));
+        const { data: vs } = await db.from("vessels").select("imo, name, dwt, built_year, summer_draft_m, vessel_class").in("imo", imos.slice(i, i + 200));
         for (const v of vs ?? []) registryByImo.set(v.imo as number, v as never);
+      }
+
+      // ---- bounty #1: matching_candidates.imo is FK'd to vessels(imo) — a
+      // swept ship the registry has never seen would fail the WHOLE batch
+      // insert atomically (after the paid sweep, with the run row orphaned).
+      // The registry grows from vendor discovery (the X35 doctrine): minimal
+      // stubs, name from the vendor row, never invented particulars.
+      const stubs = [...vendorRows.values()]
+        .filter((v) => v.imo != null && !registryByImo.has(v.imo))
+        .map((v) => ({
+          imo: v.imo!,
+          name: v.name ?? `IMO ${v.imo}`,
+          ...(v.deadweight != null ? { dwt: v.deadweight } : {}),
+          ...(v.year_built != null ? { built_year: v.year_built } : {}),
+        }));
+      for (let i = 0; i < stubs.length; i += 200) {
+        const { error: sErr } = await db.from("vessels").upsert(stubs.slice(i, i + 200), { onConflict: "imo", ignoreDuplicates: true });
+        if (sErr) throw new Error(`vessel stubs: ${sErr.message} — the candidates insert would fail the FK`);
       }
 
       // ---- pro positions for the swept fleet (3 credits each — capped, loud)
@@ -148,8 +166,13 @@ export async function POST(req: NextRequest) {
       }
       const fixByImo = new Map(fixes.map((f) => [f.imo, f]));
 
-      // ---- the desk's own tonnage pool rides the same list (heard beats vendor on a shared imo)
-      const { pool: ownPool } = await buildTonnagePool(db, tenant_id);
+      // ---- the desk's tonnage pool rides the same list. Bounty #3: only OWN
+      // heard rows override a paid live fix (a heard position outranks the
+      // vendor snapshot); market-released and AIS-inferred pool rows FILL
+      // gaps the sweep did not cover, they never displace a live fix.
+      const { pool: tonnagePool } = await buildTonnagePool(db, tenant_id);
+      const ownPool = tonnagePool.filter((c) => (c.pool_source ?? "own") === "own");
+      const inferredPool = tonnagePool.filter((c) => (c.pool_source ?? "own") !== "own");
       const ownImos = new Set(ownPool.map((c) => c.imo).filter((x): x is number => x != null));
 
       const fleet: LaneFleetRow[] = [];
@@ -157,10 +180,12 @@ export async function POST(req: NextRequest) {
         if (ownImos.has(imo)) continue; // the heard position outranks the vendor snapshot
         const reg = registryByImo.get(imo) ?? null;
         const fix = fixByImo.get(imo) ?? null;
+        const dwt = v.deadweight ?? reg?.dwt ?? null;
         fleet.push({
           imo,
           name: v.name ?? reg?.name ?? `IMO ${imo}`,
-          dwt: v.deadweight ?? reg?.dwt ?? null,
+          dwt,
+          vessel_class: reg?.vessel_class ?? sizeClassFor(dwt), // ONE class per row (bounty #4)
           built_year: v.year_built ?? reg?.built_year ?? null,
           draft_m: reg?.summer_draft_m ?? null,
           position: fix
@@ -180,18 +205,23 @@ export async function POST(req: NextRequest) {
           confidence: 0.7, // vendor AIS snapshot — seen, not heard
         });
       }
-      for (const c of ownPool) {
+      const sweptImos = new Set(vendorRows.keys());
+      for (const c of [...ownPool, ...inferredPool]) {
+        if ((c.pool_source ?? "own") !== "own" && c.imo != null && sweptImos.has(c.imo)) continue; // the live fix already covers her
         fleet.push({
           imo: c.imo,
           name: c.name,
           dwt: c.dwt,
-          vessel_class: c.vessel_class ?? null,
+          vessel_class: c.vessel_class ?? sizeClassFor(c.dwt),
           built_year: c.built_year ?? null,
           draft_m: c.draft_m ?? null,
           position: null, // heard, not AIS-backed — the lane says so on the row
           open_date: c.open_date ?? null,
           open_date_source: c.open_date_source ?? "assumed",
-          open_port_code: c.open_port ?? c.open_ports?.[0] ?? null,
+          open_port_code: c.open_port ?? null,
+          open_ports: c.open_ports,
+          open_position_kind: c.open_position_kind,
+          heard: (c.pool_source ?? "own") === "own", // market/ais_inferred rows are NOT heard (bounty #7)
           confidence: c.confidence,
         });
       }
@@ -289,7 +319,7 @@ export async function POST(req: NextRequest) {
                 readiness: c.readiness, pending_ops: c.pending_ops,
                 free_at: c.free_at, slack_d: c.slack_d, idle_d: c.idle_d,
                 fixability: c.fixability, clearing_freight_usd_mt: c.clearing_freight_usd_mt,
-                be_freight_usd_mt: c.be_freight_usd_mt ?? null, cost_rank: c.cost_rank,
+                be_freight_usd_mt: c.be_freight_usd_mt ?? null, tce_basis: c.tce_basis ?? null, cost_rank: c.cost_rank,
                 motivation: c.motivation, well: c.well,
               },
             })),
@@ -300,7 +330,7 @@ export async function POST(req: NextRequest) {
 
       await appendAuditLog(db, "worker:tonnage-lane", {
         tenant_id, cargo_order_id, run_id: runId,
-        fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length,
+        fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length,
         reslices: resliceLog.length, candidates: lane.candidates.length, unresolved: lane.unresolved.length,
       });
 
@@ -318,7 +348,7 @@ export async function POST(req: NextRequest) {
         dropped: lane.dropped,
         stages: lane.stages,
         verdict: lane.verdict ?? null,
-        fleet: { vendor_rows: vendorRows.size, own_pool: ownPool.length, positions: fixes.length, pro_position_cap: PRO_POSITION_CAP },
+        fleet: { vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length, positions: fixes.length, pro_position_cap: PRO_POSITION_CAP },
         reslices: resliceLog,
         notes,
         config: lane.config, // echoed — the tunables are quotable per run (X40.10 "calibration, not constants")

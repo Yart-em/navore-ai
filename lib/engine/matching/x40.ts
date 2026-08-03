@@ -229,7 +229,7 @@ export interface WellVerdict {
   /** prompt laycan + OPEN — certainty dominates: outranks equal-cost pending-op ships */
   prompt_open_advantage: boolean;
   tau_d: number;
-  regime: "prompt" | "forward";
+  regime: "prompt" | "forward" | "shoulder";
   notes: string[];
 }
 
@@ -272,9 +272,16 @@ export function laycanWell(input: {
     laycan_risk: laycanRisk,
     bridge_or_gone: bridgeOrGone,
     will_not_wait: willNotWait,
-    prompt_open_advantage: prompt && input.readiness === "open",
+    // a ship that will not wait has NO certainty advantage — the two claims
+    // can never ride the same candidate (bounty: the desk re-derives the call
+    // from these flags, and both firing is a contradiction)
+    prompt_open_advantage: prompt && input.readiness === "open" && !willNotWait,
     tau_d: Math.round(tau * 100) / 100,
-    regime: prompt ? "prompt" : "forward",
+    // three regimes, one definition everywhere: prompt ≤ prompt_laycan_d,
+    // forward > forward_laycan_d, and the shoulder between them is neither
+    // (no bridge_or_gone, no re-sweep — the well says so rather than
+    // pretending a 6-day laycan is either)
+    regime: prompt ? "prompt" : forward ? "forward" : "shoulder",
     notes,
   };
 }

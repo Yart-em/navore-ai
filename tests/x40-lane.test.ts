@@ -351,3 +351,82 @@ test("the lane: a laycan_risk ship is never offered as the SOLE candidate (X40.6
   assert.equal(c!.well?.laycan_risk, true, "slack ≈ 1 d < 3 pending ops");
   assert.ok(r.headlines.some((x) => x.includes("never offered as a sole candidate") || x.includes("ONLY candidate is laycan_risk")), "never offered alone");
 });
+
+/* ── the X40 bounty round: regressions pinned ── */
+
+test("bounty #2: no laden leg → fixability UNPRICED, loudly — never 'clears' on a zeroed main leg", async () => {
+  const noDisch: LaneOrder = { ...CLINKER, disch_port: undefined, freight_idea_usd_mt: 22 };
+  const r = await runTonnageLane(noDisch, OPEN_PAIR, testEnv());
+  assert.equal(r.candidates[0].fixability, null, "an implied TCE without the voyage's main leg is fiction");
+  assert.ok(r.candidates[0].flags.some((f) => f.includes("no laden leg")), "the reason rides the row");
+  assert.ok(r.headlines.some((h) => h.includes("UNPRICED")), "and the headline says it — no 'clears' headline without a laden leg");
+});
+
+test("bounty #5: a LADEN ship's blank destination is no openness signal — the discount is trim-gated", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000010, name: "LADEN-BLANK", dwt: 64500, built_year: 2016, confidence: 0.8,
+      position: { lat: -23.0, lon: -44.0, status: "underway", draught_m: 12.4, destination_text: "", dest_port_code: "BRIGI", eta_utc: "2026-08-04T00:00:00.000Z" } },
+    { imo: 9000011, name: "LADEN-FORORDERS", dwt: 64500, built_year: 2016, confidence: 0.8,
+      position: { lat: -23.0, lon: -44.0, status: "underway", draught_m: 12.4, destination_text: "FOR ORDERS", dest_port_code: "BRIGI", eta_utc: "2026-08-04T00:00:00.000Z" } },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv());
+  const blank = r.candidates.find((c) => c.name === "LADEN-BLANK")!;
+  assert.equal(blank.motivation.length, 0, "she is laden — her destination is where her cargo goes, blank broadcast or not");
+  const fo = r.candidates.find((c) => c.name === "LADEN-FORORDERS")!;
+  assert.equal(fo.motivation.length, 1, "an explicit FOR ORDERS on a laden ship is the genuine next-employment advertisement");
+  assert.ok(fo.motivation[0].signal.includes("FOR ORDERS"));
+});
+
+test("bounty #7: a swept market ship with no fix is readiness UNKNOWN — never the benefit of the doubt", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000012, name: "SWEPT-NO-FIX", dwt: 63800, built_year: 2012, confidence: 0.7, position: null },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv());
+  assert.equal(r.candidates[0].readiness, "unknown");
+  assert.equal(r.candidates[0].pending_ops, 3, "the maximum — nothing heard, nothing seen");
+  assert.ok(r.candidates[0].flags.some((f) => f.includes("no AIS fix and nothing heard")));
+});
+
+test("bounty #8: a 6-day laycan is the SHOULDER — no forward headline, no re-sweep dates, no bridge flag", async () => {
+  const shoulder: LaneOrder = { ...CLINKER, laycan_from: "2026-08-09", laycan_to: "2026-08-16" };
+  const r = await runTonnageLane(shoulder, OPEN_PAIR, testEnv());
+  assert.equal(r.regime, "shoulder");
+  assert.deepEqual(r.resweep_dates, [], "re-sweep dates belong to the forward regime alone");
+  assert.ok(!r.headlines.some((h) => h.includes("forward laycan")));
+  assert.equal(r.candidates[0].well?.bridge_or_gone, false);
+  assert.equal(r.candidates[0].well?.regime, "shoulder");
+});
+
+test("bounty #9: a stale heard-open on a prompt cargo is will_not_wait WITHOUT the contradictory certainty claim", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000013, name: "STALE-HEARD", dwt: 63800, built_year: 2012, confidence: 0.8, heard: true,
+      position: null, open_port_code: "BRSSZ", open_date: "2026-07-04T00:00:00.000Z", open_date_source: "assumed" },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv());
+  const c = r.candidates[0];
+  assert.equal(c.well?.will_not_wait, true, "idle ~31 d — she will not wait");
+  assert.equal(c.well?.prompt_open_advantage, false, "a ship that will not wait has NO certainty advantage — the desk re-derives from these flags");
+});
+
+test("bounty #6: a heard RANGE rides whole — the funnel prices the NEAREST member (X2.6), never the first", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000014, name: "RANGED", dwt: 63800, built_year: 2012, confidence: 0.8, heard: true,
+      position: null, open_ports: ["ARBUE", "BRSSZ"], open_position_kind: "range",
+      open_date: "2026-08-02T00:00:00.000Z", open_date_source: "sourced" },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv());
+  const c = r.candidates[0];
+  assert.ok((c.ballast_nm ?? Infinity) < 10, "nearest member is the load port itself — not 987 nm of fabricated ballast");
+  assert.ok(c.flags.some((f) => f.includes("range position")), "the X2.6 assumption flag rides");
+});
+
+test("bounty #4: one class per row — the dwt-derived class rides the candidate and the be number carries its basis", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000015, name: "BIG", dwt: 80000, built_year: 2018, confidence: 0.8, vessel_class: "kamsarmax",
+      position: { lat: -24.0, lon: -46.3, status: "anchored", draught_m: 8.2, destination_text: "FOR ORDERS", at_load_area: true } },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv());
+  const c = r.candidates[0];
+  assert.equal(c.vessel_class, "kamsarmax", "the class the fixability read is the class the row shows");
+  assert.ok(Array.isArray(c.tce_basis), "the cost column's assumptions are carried, auditable");
+});
