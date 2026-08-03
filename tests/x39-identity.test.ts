@@ -36,13 +36,28 @@ function fakeDb(
           return chain();
         };
       }
+      const cmp = (a: unknown, b: unknown): number => {
+        if (typeof a === "number" && typeof b === "number") return a - b;
+        const as = String(a), bs = String(b);
+        const ad = as.includes("-") ? Date.parse(as) : NaN;
+        const bd = bs.includes("-") ? Date.parse(bs) : NaN;
+        if (!Number.isNaN(ad) && !Number.isNaN(bd)) return ad - bd;
+        return as < bs ? -1 : as > bs ? 1 : 0;
+      };
       const filtered = () =>
         rows.filter((r) => rec.filters.every(([m, c, v]) => {
           if (m === "eq") return String(r[c]) === String(v);
           if (m === "neq") return String(r[c]) !== String(v);
           if (m === "is") return v === null ? r[c] === null || r[c] === undefined : r[c] != null;
           if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[c])) : true;
-          return true; // gt/gte/lt/lte/or recorded, not applied — fixtures are the right set
+          // range filters are APPLIED (numbers numerically, ISO strings by
+          // date): the AIS window and the sign guards are range semantics,
+          // and a fake that ignores them tests nothing
+          if (m === "gt") return cmp(r[c], v) > 0;
+          if (m === "gte") return cmp(r[c], v) >= 0;
+          if (m === "lt") return cmp(r[c], v) < 0;
+          if (m === "lte") return cmp(r[c], v) <= 0;
+          return true; // ilike/or recorded, not applied — fixtures are the right set
         }));
       const project = (r: Record<string, unknown>) => {
         if (!rec.columns || rec.columns.includes("*")) return r;
@@ -292,4 +307,117 @@ test("X39.9.6: no matching movement, no witness — the stamp is earned, never d
   });
   await runGraphUpdate("t-1", db.client as never);
   assert.ok(!db.ops.some((o) => o.table === "vessel_contacts" && o.op === "update" && (o.payload as Record<string, unknown>).ais_witness === true));
+});
+
+/* ── the X39 bounty round: regressions pinned ── */
+
+test("bounty #4: a NEGATIVE rival is a denial, not a dispute — never flagged", async () => {
+  const db = fakeDb({
+    ...GRAPH_TABLES,
+    vessel_contacts: [
+      { id: "vc-prior", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-1", relation: "brokers", sign: 1, n_observations: 1, last_seen_at: "2026-07-15T09:00:00.000Z" },
+      { id: "vc-denial", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-2", relation: "commercial_operator", sign: -1, n_observations: 2, last_seen_at: "2026-07-10T09:00:00.000Z" },
+    ],
+    vessel_positions: [],
+  });
+  await runGraphUpdate("t-1", db.client as never);
+  assert.ok(
+    !db.ops.some((o) => o.table === "vessel_contacts" && o.op === "update" && (o.payload as Record<string, unknown>).disputed === true),
+    "a denial on record is not a rival claim — flagging it disputed mislabels the denial and flag-noises the gate",
+  );
+  const link = db.ops.find((o) => o.table === "vessel_contacts" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(link.disputed, undefined, "the fresh claim lands clean when the only 'rival' is a denial");
+});
+
+test("bounty #9: the upgrade carries the earlier sightings forward (n_observations = prior + 1)", async () => {
+  const db = fakeDb({
+    ...GRAPH_TABLES,
+    vessel_contacts: [
+      { id: "vc-prior", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-1", relation: "brokers", n_observations: 4, last_seen_at: "2026-07-15T09:00:00.000Z" },
+    ],
+    vessel_positions: [],
+  });
+  await runGraphUpdate("t-1", db.client as never);
+  const link = db.ops.find((o) => o.table === "vessel_contacts" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(link.relation, "commercial_operator");
+  assert.equal(link.n_observations, 5, "the graph's weight metric does not forget the four pre-upgrade sightings");
+});
+
+test("bounty: a denial is never refreshed back to life — the 23505 path reads sign > 0 only", async () => {
+  const db = fakeDb(
+    {
+      ...GRAPH_TABLES,
+      vessel_contacts: [
+        { id: "vc-denial", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-1", relation: "brokers", sign: -1, n_observations: 1, last_seen_at: "2026-07-01T09:00:00.000Z" },
+      ],
+      vessel_positions: [],
+    },
+    { insertErrors: { vessel_contacts: { message: "dup", code: "23505" } } },
+  );
+  const stats = await runGraphUpdate("t-1", db.client as never);
+  assert.equal(stats.links_refreshed, 0, "the denied row is NOT refreshed — the tombstone stands");
+  assert.ok(
+    !db.ops.some((o) => o.table === "vessel_contacts" && o.op === "update"),
+    "no write touches the denial — it stays exactly as the counterparty dated it",
+  );
+});
+
+test("bounty: after a denial the ladder re-climbs from ZERO — a denied prior is not a sighting", async () => {
+  const db = fakeDb({
+    ...GRAPH_TABLES,
+    vessel_contacts: [
+      { id: "vc-denial", tenant_id: "t-1", vessel_key: "9876543", contact_id: "ct-1", relation: "brokers", sign: -1, n_observations: 5, last_seen_at: "2026-07-01T09:00:00.000Z" },
+    ],
+    vessel_positions: [],
+  });
+  await runGraphUpdate("t-1", db.client as never);
+  const link = db.ops.find((o) => o.table === "vessel_contacts" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(link.relation, "brokers", "five sightings that ended in a denial do not count toward operatorship");
+});
+
+test("bounty #7: a later non-matching fix does not hide the corroborating one", async () => {
+  const db = fakeDb({
+    ...GRAPH_TABLES,
+    vessel_contacts: [],
+    vessel_positions: [
+      { imo: 9876543, destination_text: "AT SEA", ts: "2026-07-29T00:00:00.000Z" },
+      { imo: 9876543, destination_text: "CONSTANTZA", ts: "2026-07-27T12:00:00.000Z" },
+    ],
+  });
+  await runGraphUpdate("t-1", db.client as never);
+  assert.ok(
+    db.ops.some((o) => o.table === "vessel_contacts" && o.op === "update" && (o.payload as Record<string, unknown>).ais_witness === true),
+    "the witness scans the window, not just the latest fix",
+  );
+});
+
+test("bounty #8: a fix outside the window stamps nothing, and a whitespace load_port is noise", async () => {
+  const db = fakeDb({
+    ...GRAPH_TABLES,
+    vessel_contacts: [],
+    vessel_positions: [{ imo: 9876543, destination_text: "CONSTANTZA", ts: "2026-08-20T00:00:00.000Z" }], // 23 days after the claim — outside the fortnight
+  });
+  await runGraphUpdate("t-1", db.client as never);
+  assert.ok(!db.ops.some((o) => o.table === "vessel_contacts" && o.op === "update" && (o.payload as Record<string, unknown>).ais_witness === true));
+
+  const db2 = fakeDb({
+    ...GRAPH_TABLES,
+    evidence: [{ ...GRAPH_TABLES.evidence[0], payload: { subject: "BMI EMPEROR", load_port: "  " } }],
+    vessel_contacts: [],
+    vessel_positions: [{ imo: 9876543, destination_text: "FOR ORDERS", ts: "2026-07-28T00:00:00.000Z" }],
+  });
+  await runGraphUpdate("t-1", db2.client as never);
+  assert.ok(
+    !db2.ops.some((o) => o.table === "vessel_contacts" && o.op === "update" && (o.payload as Record<string, unknown>).ais_witness === true),
+    'a whitespace payload matched every destination containing a space — the witness was a tautology',
+  );
+});
+
+test("bounty #5: an all-legal-form company string normalizes to EMPTY — the merge guard keys on it", () => {
+  assert.equal(normalizeCompanyName("Shipping Co Ltd"), "");
+  assert.equal(normalizeCompanyName("GmbH"), "");
+  assert.equal(normalizeCompanyName("Limited Company"), "");
+  // and the import route's guard: an empty normalized key is NO company —
+  // pinned here so the empty-merge can never come back silently
+  assert.notEqual(normalizeCompanyName("Kamer Marine"), "", "a real name never empties");
 });

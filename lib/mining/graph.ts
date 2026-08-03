@@ -184,7 +184,9 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
     if (ev.imo == null && !vesselName) { stats.unattributed++; continue; }
     const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.trim().toLowerCase()}`;
 
-    // the ladder needs the prior observation count before deciding
+    // the ladder needs the prior observation count before deciding — and only
+    // POSITIVE rows count: a denial (X39.5) is not a sighting to build on, and
+    // the re-climb after a denial starts from zero by design
     const { data: prior } = firstPersonOffer
       ? await db
           .from("vessel_contacts")
@@ -193,6 +195,7 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
           .eq("vessel_key", vesselKey)
           .eq("contact_id", contact.id)
           .in("relation", ["brokers", "commercial_operator", "operates"])
+          .gt("sign", 0)
           .limit(1)
           .maybeSingle()
       : { data: null };
@@ -224,14 +227,20 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
       evidence_source: msg.channel === "email" ? "desk_email" : "desk_chat",
       first_seen_at: seenAt,
       last_seen_at: seenAt,
-      n_observations: 1,
+      // the count is of (vessel, contact) SIGHTINGS, not of this rung — a
+      // brokers→commercial_operator upgrade carries the earlier sightings
+      // forward instead of restarting the graph's own weight metric at 1
+      n_observations: ((prior?.n_observations as number | undefined) ?? 0) + 1,
       source_message_id: ev.source_message_id,
       speaker: msg.sender,
       artifact_kind: artifactFor(ev.fact_type),
     };
 
     // X39.9.5 churn: a SECOND first-person claimant for this vessel inside
-    // the decay window — both kept, flagged disputed, never silently merged
+    // the decay window — both kept, flagged disputed, never silently merged.
+    // sign>0: a NEGATIVE row is a denial on record, not a rival claim —
+    // flagging it "disputed" would mislabel the denial and flag-noise every
+    // legitimate claim made within 90 days of one (bounty)
     if (relation === "commercial_operator") {
       const { data: rivals } = await db
         .from("vessel_contacts")
@@ -240,6 +249,7 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
         .eq("vessel_key", vesselKey)
         .eq("relation", "commercial_operator")
         .neq("contact_id", contact.id)
+        .gt("sign", 0)
         .limit(5);
       for (const rival of rivals ?? []) {
         const ageMs = Date.parse(seenAt) - Date.parse(rival.last_seen_at as string);
@@ -262,6 +272,7 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
         .eq("vessel_key", vesselKey)
         .eq("contact_id", contact.id)
         .eq("relation", relation)
+        .gt("sign", 0) // a NEGATIVE row is a dated denial — the 23505 must not refresh it back to life (bounty)
         .maybeSingle();
       if (existing) {
         const { error: upErr } = await db
@@ -270,8 +281,8 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
             last_seen_at: Date.parse(seenAt) > Date.parse(existing.last_seen_at as string) ? seenAt : existing.last_seen_at,
             as_of: Date.parse(seenAt) > Date.parse(existing.last_seen_at as string) ? seenAt : existing.last_seen_at,
             n_observations: (existing.n_observations as number) + 1,
-            // the ladder upgrades a second observation IN PLACE
-            ...(relation === "commercial_operator" ? { relation: "commercial_operator" } : {}),
+            // never touch sign/source_tier here — a refresh must not soften a
+            // denial, and a denial is never refreshed (its writers date it)
           })
           .eq("id", existing.id);
         if (upErr) { stats.errors.push(`refresh ${ev.id}: ${upErr.message}`); continue; }
@@ -286,19 +297,27 @@ export async function runGraphUpdate(tenantId: string, dbOverride?: SupabaseClie
 
     // X39.9.6 — the AIS witness: the claimed operator's stated intention
     // matched subsequently observed movement. Free evidence the counterparty
-    // cannot fake retroactively.
-    const loadPort = typeof ev.payload.load_port === "string" ? ev.payload.load_port : null;
-    if (ev.imo != null && loadPort) {
-      const { data: fix } = await db
+    // cannot fake retroactively. Bounty fixes: the window is BOUNDED both
+    // ways (destinations are set up to ~2 days ahead of the claim; the
+    // corroborating movement lives in the fortnight after — a fix from
+    // three weeks later says nothing about THIS claim); up to 5 fixes are
+    // scanned, not just the latest (a newer "AT SEA" fix must not hide the
+    // corroborating one); and a load_port under 3 chars is noise, never a
+    // match (a whitespace payload matched every destination with a space).
+    const loadPortRaw = typeof ev.payload.load_port === "string" ? ev.payload.load_port.trim() : null;
+    if (ev.imo != null && loadPortRaw && loadPortRaw.length >= 3) {
+      const { data: fixes } = await db
         .from("vessel_positions")
         .select("destination_text, ts")
         .eq("imo", ev.imo)
         .gte("ts", new Date(Date.parse(seenAt) - 2 * 86_400_000).toISOString())
+        .lte("ts", new Date(Date.parse(seenAt) + 14 * 86_400_000).toISOString())
         .order("ts", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      const dest = (fix?.destination_text as string | undefined) ?? "";
-      if (dest && dest.toLowerCase().includes(loadPort.toLowerCase().slice(0, 6))) {
+        .limit(5);
+      const needle = loadPortRaw.toLowerCase().slice(0, 6);
+      const witnessed = (fixes ?? []).some((f) =>
+        ((f.destination_text as string | null) ?? "").toLowerCase().includes(needle));
+      if (witnessed) {
         await db.from("vessel_contacts").update({ ais_witness: true })
           .eq("tenant_id", tenantId).eq("vessel_key", vesselKey).eq("contact_id", contact.id).eq("relation", relation);
       }

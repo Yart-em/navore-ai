@@ -58,6 +58,7 @@ export async function runAccessPublish(tenantId: string, dbOverride?: SupabaseCl
     .from("vessel_contacts")
     .select("imo, access_kind, first_seen_at, last_seen_at, n_observations")
     .eq("tenant_id", tenantId)
+    .gt("sign", 0) // X39.2: a NEGATIVE link is a denial on record — publishing it as a route would leak "they said NOT theirs" as access (bounty)
     .not("imo", "is", null) // the shared plane keys on IMO — name-only sightings stay private
     .order("last_seen_at", { ascending: false })
     .limit(1000);

@@ -76,6 +76,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         .eq("imo", route.imo)
         .eq("access_kind", route.access_kind)
         .not("contact_id", "is", null)
+        .gt("sign", 0) // X39.2: a denying contact must never be the revealed one (bounty)
         .order("last_seen_at", { ascending: false })
         .limit(1)
         .maybeSingle()

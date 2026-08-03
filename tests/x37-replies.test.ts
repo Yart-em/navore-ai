@@ -20,7 +20,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
       const rows = tables[table] ?? [];
       const b: Record<string, unknown> = {};
       const chain = () => b;
-      for (const m of ["eq", "neq", "is", "in", "not", "order", "limit", "select", "or", "gt", "gte", "lt", "lte"]) {
+      for (const m of ["eq", "neq", "is", "in", "not", "order", "limit", "select", "or", "gt", "gte", "lt", "lte", "ilike"]) {
         b[m] = (a?: unknown, c?: unknown) => { if (m !== "order" && m !== "limit" && m !== "select") rec.filters.push([m, String(a), c]); return chain(); };
       }
       b.maybeSingle = () => Promise.resolve({ data: rows[0] ?? null, error: null });
@@ -59,7 +59,7 @@ test("business_declined still CONFIRMS — the chip on contact AND channel, link
 });
 
 test("wrong_contact: the link is written NEGATIVE + re-resolution enqueued + tombstone kept (X39.5 supersedes X37.3 deletion)", async () => {
-  const db = fakeDb({ vessel_contacts: [{ id: "vc-1", imo: 1234567 }] });
+  const db = fakeDb({ vessel_contacts: [{ id: "vc-1", imo: 1234567, vessel_name: "ZIFONA" }] });
   const out = await applyVerdict(db.client as never, { tenantId: "t-1", contact: CONTACT, message: MSG, judgment: J("wrong_contact") });
   assert.equal(out.action, "tombstoned");
   const tomb = db.ops.find((o) => o.table === "contact_suppression" && o.op === "insert")!.payload as Record<string, unknown>;

@@ -57,6 +57,7 @@ export async function POST(req: NextRequest) {
     .select("tenant_id, last_seen_at")
     .eq("imo", route.imo)
     .eq("access_kind", route.access_kind)
+    .gt("sign", 0) // X39.2: a denial is not a holder — never let a negative link decide an intro (bounty)
     .order("last_seen_at", { ascending: false })
     .limit(50); // verify NEW-3: 10 was a false 410 when the publisher sat behind 10 fresher same-kind holders
   if (hErr) return NextResponse.json({ error: hErr.message }, { status: 500 });

@@ -22,6 +22,10 @@ comment on column vessel_contacts.as_of is 'X39.2 freshness: the date the claim 
 
 alter table vessel_contacts add column if not exists sign smallint not null default 1;
 comment on column vessel_contacts.sign is 'X39.2: +1 a route, −1 a NEGATIVE link — "company X does NOT operate vessel Y", evidence quoted, dated. A counterparty''s denial about their own fleet supersedes every other tier, and the tombstone stops the next resolution run silently re-creating the wrong link.';
+-- the column the denial doctrine keys on admits exactly two values — a 0 or a
+-- 7 would read as positive at the compose gate and invisible at the ops count
+alter table vessel_contacts drop constraint if exists vessel_contacts_sign_check;
+alter table vessel_contacts add constraint vessel_contacts_sign_check check (sign in (-1, 1));
 
 alter table vessel_contacts add column if not exists disputed boolean not null default false;
 comment on column vessel_contacts.disputed is 'X39.9.5: two parties both claim her first-person within the decay window — both kept, outbound routes to the most recent first-person claimant, never silently merged.';

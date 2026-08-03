@@ -66,9 +66,12 @@ export async function POST(req: NextRequest) {
         // meet a raw string — the local normName mangled Turkish diacritics,
         // "Çarkiroğlu" → "arkiro lu", and died with X39)
         let companyId: string | null = null;
-        if (c.company) {
+        // bounty: an all-legal-form cell ("Shipping Co Ltd", "GmbH") normalizes
+        // to "" — and "" === "" would merge every junk company string into the
+        // first one ever imported. An empty key is NO company, reason named.
+        if (c.company && normalizeCompanyName(c.company) !== "") {
           const { data: co } = await db.from("companies").select("id, name").eq("tenant_id", tenant_id);
-          const hit = (co ?? []).find((x) => normalizeCompanyName(x.name as string) === normalizeCompanyName(c.company));
+          const hit = (co ?? []).find((x) => normalizeCompanyName(x.name as string) !== "" && normalizeCompanyName(x.name as string) === normalizeCompanyName(c.company));
           if (hit) {
             companyId = hit.id as string;
           } else {

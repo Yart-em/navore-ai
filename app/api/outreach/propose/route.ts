@@ -56,16 +56,17 @@ export async function POST(req: NextRequest) {
         .select("id, imo, cargo_order_id, state")
         .eq("tenant_id", tenant_id)
         .limit(200),
-      // X39.4: the graph's link for THIS vessel⇄company pair — the strongest
-      // one (positive over negative, freshest first). Compose reads links,
-      // it never derives them.
+      // X39.4: the graph's link for THIS vessel⇄company pair — the FRESHEST
+      // claim wins (bounty: sign DESC let any stale positive mask a fresh
+      // denial). A denial supersedes every TIER; only a NEWER first-person
+      // claim supersedes the denial (X39.9.5's churn rule). Compose reads
+      // links, it never derives them.
       imo != null
         ? db.from("vessel_contacts")
             .select("relation, access_kind, source_tier, as_of, sign, disputed")
             .eq("tenant_id", tenant_id)
             .eq("imo", imo)
             .eq("company_id", counterparty_id)
-            .order("sign", { ascending: false })
             .order("as_of", { ascending: false, nullsFirst: false })
             .limit(1)
             .maybeSingle()

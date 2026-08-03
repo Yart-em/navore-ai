@@ -201,7 +201,7 @@ export async function applyVerdict(
       await tombstone(db, tenantId, message.sender, `wrong_contact verdict: "${j.quoted_line.slice(0, 200)}"`, message.id);
       const { data: links } = await db
         .from("vessel_contacts")
-        .select("id, imo")
+        .select("id, imo, vessel_name")
         .eq("contact_id", contact.id)
         .eq("tenant_id", tenantId)
         .limit(100);
@@ -211,14 +211,22 @@ export async function applyVerdict(
           .update({ sign: -1, source_tier: "counterparty_said", as_of: message.at })
           .eq("id", link.id);
         if (nErr) return { action: "none", note: `negative link failed: ${nErr.message}` };
-        // X39.5: a denial enqueues the vessel for re-resolution through the
-        // X35 ladder — the manual ZIFONA investigation becomes the automated
-        // path. The alias's find state resets so the :51 cron re-runs it.
-        if (link.imo != null) {
-          await db.from("vessel_aliases")
+        // X39.5: a denial enqueues re-resolution of THAT NAME through the X35
+        // find lane — scoped to the alias row(s) for the name the counterparty
+        // denied (the ZIFONA seven-namesake class: "we have no vessel named X"
+        // says the NAME↔IMO mapping is suspect). NEVER a blanket imo reset:
+        // the vessel's other aliases and her vendor-confirmed identity are not
+        // what the reply denied, vessel_aliases is the SHARED plane (one
+        // tenant's verdict must not wipe identity for every tenant), and the
+        // reset re-spends a vendor lookup — spend it on the denied name only.
+        const deniedName = (link.vessel_name as string | null)?.trim();
+        if (link.imo != null && deniedName) {
+          const { error: rErr } = await db.from("vessel_aliases")
             .update({ imo: null, find_attempts: 0, find_attempted_at: null,
-                      find_note: `re-resolution enqueued by a wrong_contact reply (${message.id})` })
-            .eq("imo", link.imo);
+                      find_note: `re-resolution enqueued by a wrong_contact reply (${message.id}): "${deniedName}" denied by the counterparty` })
+            .eq("imo", link.imo)
+            .ilike("alias", deniedName.replace(/([%_\\])/g, "\\$1"));
+          if (rErr) return { action: "none", note: `re-resolution reset failed: ${rErr.message}` };
         }
       }
       const { error } = await db.from("contacts").update({

@@ -1955,24 +1955,43 @@ const propose_outreach: Capability = {
     const wave = a.mailbox_known === true || (a.ring != null && a.ring <= 1) ? 1
       : a.ring === 2 && (a.ua_call_recency === "recent_30" || a.ua_call_recency === "recent_60") ? 2
       : 3;
-    const [companyR, contactR, vesselR, recentR, activeR] = await Promise.all([
+    const [companyR, contactR, vesselR, recentR, activeR, linkR, ownershipR] = await Promise.all([
       ctx.db.from("companies").select("sanctions_status").eq("id", a.counterparty_id).maybeSingle(),
       a.contact_id ? ctx.db.from("contacts").select("sanctions_status, confirmed_by_user").eq("id", a.contact_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
       a.imo ? ctx.db.from("vessels").select("sanctions_status").eq("imo", a.imo).maybeSingle() : Promise.resolve({ data: null, error: null }),
       ctx.db.from("outreach_log").select("status, sent_at, imo, cargo_order_id").eq("counterparty_id", a.counterparty_id).order("sent_at", { ascending: false, nullsFirst: false }).limit(20),
       ctx.db.from("negotiations").select("id, imo, cargo_order_id, state").eq("tenant_id", ctx.tenantId).limit(50),
+      // X39.4: the compose gate reads the graph's link for THIS pair here too —
+      // the freshest claim wins (a denial supersedes every tier; only a NEWER
+      // first-person claim supersedes the denial). The desk-facing surface
+      // must not be the path where the Kamer-marine join stays possible.
+      a.imo
+        ? ctx.db.from("vessel_contacts")
+            .select("relation, access_kind, source_tier, as_of, sign, disputed")
+            .eq("tenant_id", ctx.tenantId)
+            .eq("imo", a.imo)
+            .eq("company_id", a.counterparty_id)
+            .order("as_of", { ascending: false, nullsFirst: false })
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      a.imo ? ctx.db.from("vessel_ownership").select("fetched_at").eq("imo", a.imo).maybeSingle() : Promise.resolve({ data: null, error: null }),
     ]);
     qErr("companies", companyR.error);
     qErr("contacts", contactR.error);
     qErr("vessels", vesselR.error);
     qErr("outreach_log", recentR.error);
     qErr("negotiations", activeR.error);
+    qErr("vessel_contacts", linkR.error);
+    qErr("vessel_ownership", ownershipR.error);
     const verdict = evaluateGuardrails(
       { counterparty_id: a.counterparty_id, contact_id: a.contact_id ?? undefined, imo: a.imo ?? undefined, cargo_order_id: a.cargo_order_id ?? undefined },
       {
         company: companyR.data ?? undefined,
         contact: contactR.data ?? undefined,
         vessel: vesselR.data ?? undefined,
+        vesselLink: a.imo ? ((linkR.data ?? null) as never) : undefined,
+        registryRecheck: (ownershipR.data ?? null) as never,
         recentOutreach: (recentR.data ?? []) as never,
         activeNegotiations: (activeR.data ?? []) as never,
         now: ctx.now,
