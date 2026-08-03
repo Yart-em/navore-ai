@@ -26,6 +26,9 @@ const Body = z.object({
 /** A run's company ceiling — the pipeline is a batch gate, and a batch the
  *  sentinel cannot meaningfully see at once is two batches. */
 const COMPANY_LIMIT = 25;
+/** The rotation's read universe. A tenant past it rotates within the oldest
+ *  2000 — the route says so, it never silently narrows the pool (verify NEW-4). */
+const COMPANY_UNIVERSE = 2000;
 
 /**
  * POST /api/workers/enrich-contacts — X40.12's order of operations, end to
@@ -73,11 +76,14 @@ export async function POST(req: NextRequest) {
         .select("id, name, domain, sanctions_status, created_at")
         .eq("tenant_id", tenant_id)
         .order("created_at", { ascending: true })
-        .limit(500);
+        .limit(COMPANY_UNIVERSE);
       if (company_ids?.length) q = q.in("id", company_ids);
       else q = q.not("domain", "is", null); // no domain, no discovery (X40.12.1)
       const { data: rows, error } = await q;
       if (error) throw new Error(`companies read: ${error.message}`);
+      const universeNote = (rows ?? []).length >= COMPANY_UNIVERSE
+        ? `company universe past ${COMPANY_UNIVERSE} — the rotation sees the oldest slice, stated not silent`
+        : null;
       const ordered = (rows ?? []).sort((a, b) => {
         const ac = coveredRecently.has(a.id as string) ? 1 : 0;
         const bc = coveredRecently.has(b.id as string) ? 1 : 0;
@@ -101,6 +107,7 @@ export async function POST(req: NextRequest) {
         resumeVendorBatchId: resume_batch_id,
       });
       result = out;
+      if (universeNote) out.errors.push(universeNote);
       if (skippedCovered > 0) out.errors.push(`rotation: ${skippedCovered} recently-covered compan(ies) deferred to the tail`);
 
       await appendAuditLog(db, "worker:enrich-contacts", {

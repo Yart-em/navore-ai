@@ -44,7 +44,7 @@ export interface PipelineStats {
   role_drops: { name: string; title: string; reason: string }[];
   deterministic: { pass: number; quarantine: number; reject: number };
   screen: { submit: number; submit_without_domain: number; hold: number; errors: number; skipped_deterministic_reject: number };
-  vendor: { submitted: number; batch_id: string | null; state: string; enriched: number; unmatched_results: number; note: string };
+  vendor: { submitted: number; batch_id: string | null; state: string; enriched: number; unmatched_results: number; unanswered_people: number; note: string };
   k3: { accept: number; quarantine: number; reject: number; missing_verdicts: number };
   ingested: number;
   held_no_channel: number;
@@ -111,7 +111,7 @@ export async function runEnrichmentPipeline(
     role_drops: [],
     deterministic: { pass: 0, quarantine: 0, reject: 0 },
     screen: { submit: 0, submit_without_domain: 0, hold: 0, errors: 0, skipped_deterministic_reject: 0 },
-    vendor: { submitted: 0, batch_id: null, state: "not_started", enriched: 0, unmatched_results: 0, note: "" },
+    vendor: { submitted: 0, batch_id: null, state: "not_started", enriched: 0, unmatched_results: 0, unanswered_people: 0, note: "" },
     k3: { accept: 0, quarantine: 0, reject: 0, missing_verdicts: 0 },
     ingested: 0,
     held_no_channel: 0,
@@ -126,7 +126,7 @@ export async function runEnrichmentPipeline(
 
   /** every failure shape writes its row — an exception with no trail is the defect */
   const failBatch = async (state: string, note: string) => {
-    await db.from("adjudication_batches").insert({
+    const { error: fErr } = await db.from("adjudication_batches").insert({
       tenant_id: tenantId,
       state,
       coverage: stats.coverage,
@@ -139,6 +139,12 @@ export async function runEnrichmentPipeline(
       stats: { deterministic: stats.deterministic, screen: stats.screen, role_drops: stats.role_drops.length, model_calls: stats.model_calls },
       note,
     });
+    // the failure path's own trail is checked too — "failed WITH a row" must
+    // never be claimed when the row does not exist (verify NEW-1)
+    if (fErr) {
+      stats.errors.push(`failure trail: ${fErr.message} — the batch failed AND its row did not land`);
+      return { ...stats, batch_id: null, state: "trail_failed" };
+    }
     return { ...stats, batch_id: null, state };
   };
 
@@ -159,11 +165,15 @@ export async function runEnrichmentPipeline(
 
   // ── 1+2. DISCOVER + MERGE ──
   const people: CandidatePerson[] = [];
+  // person identity on the graph — for channel merges at ingest (the X24.1
+  // doctrine: a new channel on an existing person MERGES into their row,
+  // it never writes a second row)
+  const graphByIdentity = new Map<string, { id: string; channel_ids: Record<string, unknown> }>();
   const byCompany = await Promise.all(
     opts.companies.map(async (co) => {
       const { data: existing } = await db
         .from("contacts")
-        .select("name, title, channel_ids, source")
+        .select("id, name, title, channel_ids, source")
         .eq("tenant_id", tenantId)
         .eq("company_id", co.id)
         .limit(50);
@@ -171,12 +181,19 @@ export async function runEnrichmentPipeline(
     }),
   );
   for (const { co, existing } of byCompany) {
-    const seen = new Set<string>(); // per-company (two companies may each have their John Smith)
+    for (const c of existing) {
+      const key = `${co.id}|${personKey(c.name as string)}`;
+      if (!graphByIdentity.has(key) || !graphByIdentity.get(key)!.id) {
+        graphByIdentity.set(key, { id: c.id as string, channel_ids: (c.channel_ids ?? {}) as Record<string, unknown> });
+      }
+    }
+  }
+  for (const { co, existing } of byCompany) {
+    const seen = new Map<string, CandidatePerson>(); // per-company (two companies may each have their John Smith)
     for (const c of existing) {
       const key = personKey(c.name as string);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      const ch = (c.channel_ids ?? {}) as { email?: (string | { v: string; source?: string })[] };
+      if (!key) continue;
+      const ch = (c.channel_ids ?? {}) as { email?: (string | { v: string; source?: string })[]; wa?: (string | { v: string })[] };
       const firstEntry = (ch.email ?? [])[0];
       const email = firstEntry ? (typeof firstEntry === "string" ? firstEntry : firstEntry.v) : null;
       // the anchor must be EARNED (bounty #3): a channel on the graph is one;
@@ -191,7 +208,23 @@ export async function runEnrichmentPipeline(
         : co.domain && entryHost && (entryHost === co.domain || entryHost.endsWith(`.${co.domain}`))
           ? "company_site"
           : "directory";
-      people.push({
+      const kept = seen.get(key);
+      if (kept) {
+        // duplicate graph rows for one person: merge, never shadow — the
+        // channel a DUPLICATE holds is the same person's anchor and the same
+        // person's pre-spend dedupe evidence (bounty #7 residual: a
+        // channel-less first row shadowed the email-bearing one, and the
+        // lane re-bought the credit)
+        if (!kept.email && email) {
+          kept.email = email;
+          kept.name_source = nameSource; // the email-bearing row's anchor
+        }
+        if (!kept.title && (c.title as string | null)) kept.title = c.title as string;
+        const src = (c.source as string) ?? "operator_resolve";
+        if (!kept.sources.includes(src)) kept.sources.push(src);
+        continue;
+      }
+      const person: CandidatePerson = {
         company: co,
         name: (c.name as string) ?? null,
         title: (c.title as string) ?? null,
@@ -199,7 +232,9 @@ export async function runEnrichmentPipeline(
         email,
         name_source: nameSource,
         sources: [(c.source as string) ?? "operator_resolve"],
-      });
+      };
+      seen.set(key, person);
+      people.push(person);
     }
   }
   // Lead Finder, POOLED across domain companies (X38) — each call is a slow
@@ -371,8 +406,7 @@ export async function runEnrichmentPipeline(
       while (poll.state === "pending" && --attempts > 0) {
         await new Promise((r) => setTimeout(r, opts.pollDelayMs ?? 1000));
         poll = await client.pollBatch(stats.vendor.batch_id!);
-      }
-      if (poll.state !== "done") {
+      }      if (poll.state !== "done") {
         // X40.12c.5 — never recorded as a zero result: the row carries the
         // state and the resume id, and nothing is ingested
         stats.vendor.state = poll.state === "failed" ? "failed" : "vendor_pending";
@@ -409,9 +443,18 @@ export async function runEnrichmentPipeline(
         const r = ks.map((k) => byKey.get(k)).find((x) => x != null);
         if (r) { vendorByPerson.set(sp, r); matched++; }
       }
-      // loud accounting: vendor rows nobody claimed + submitted people the
-      // vendor never answered (both are data-quality signals, never silent)
+      // loud accounting in BOTH directions: vendor rows nobody claimed AND
+      // submitted people the vendor never answered (a partial batch drops a
+      // person — that is data-quality signal, never silent)
       stats.vendor.unmatched_results += Math.max(0, poll.results.length - matched);
+      stats.vendor.unanswered_people = submitted.length - matched;
+      if (opts.resumeVendorBatchId) {
+        // the resumed batch ingested N results — the row must report what it
+        // consumed, not "0 submitted" (verify NEW-3; the spend happened in
+        // the ORIGINAL run, the note says so)
+        stats.vendor.submitted = matched;
+        stats.vendor.note += ` · ${matched} result(s) consumed from the resumed batch — the spend is on the original run's row`;
+      }
     }
   } catch (e) {
     // bounty #4: a vendor exception is a batch outcome with a row — never a
@@ -523,10 +566,44 @@ export async function runEnrichmentPipeline(
     else {
       const email = vendorRow?.email ?? sp.p.email;
       const phone = vendorRow?.phone ?? null;
-      // bounty #8: a channel-less contact is never written — the person's
-      // anchor (linkedin) rides confirmation_evidence, and with no channel
-      // at all the record is HELD, not ingested
-      if (!email && !phone && !sp.p.linkedin_url) {
+      const identity = `${sp.p.company.id}|${personKey(sp.p.name)}`;
+      const graphRow = graphByIdentity.get(identity);
+      if (graphRow) {
+        // the person is already on the graph — a NEW channel MERGES into
+        // their row (X24.1: provenance survives merge; never a second row
+        // for the same person, verify NEW-2); nothing new → duplicate
+        const ch = (graphRow.channel_ids ?? {}) as { email?: (string | { v: string })[]; wa?: (string | { v: string })[] };
+        const haveEmails = new Set((ch.email ?? []).map((x) => (typeof x === "string" ? x : x.v).trim().toLowerCase()));
+        const havePhones = new Set((ch.wa ?? []).map((x) => (typeof x === "string" ? x : x.v).replace(/[^\d+]/g, "")));
+        const newEmail = email && !haveEmails.has(email.trim().toLowerCase()) ? email : null;
+        const newPhone = phone && !havePhones.has(phone.replace(/[^\d+]/g, "")) ? phone : null;
+        const linkedinNote = sp.p.linkedin_url && !(ch as { li?: unknown[] }).li?.length ? sp.p.linkedin_url : null;
+        if (!newEmail && !newPhone && !linkedinNote) {
+          final = "ingested_duplicate";
+          contactId = graphRow.id;
+        } else {
+          const { error: mErr } = await db.from("contacts").update({
+            channel_ids: {
+              ...ch,
+              email: [...(ch.email ?? []), ...(newEmail ? [{ v: newEmail, status: "unknown", source: sp.p.sources.join("+") }] : [])],
+              wa: [...(ch.wa ?? []), ...(newPhone ? [{ v: newPhone, status: "unknown", source: sp.p.sources.join("+") }] : [])],
+            },
+            // the anchor rides evidence — appended, never overwriting what the row knows
+            ...(linkedinNote ? { confirmation_evidence: { linkedin_url: linkedinNote, merged_by: "enrichment_lane" } } : {}),
+          }).eq("id", graphRow.id);
+          if (mErr) {
+            stats.errors.push(`channel merge ${sp.p.name}: ${mErr.message}`);
+            final = "error";
+          } else {
+            final = "merged_channel";
+            contactId = graphRow.id;
+            stats.ingested++;
+            if (newEmail) existingEmails.add(newEmail.trim().toLowerCase());
+            if (newPhone) existingPhones.add(newPhone.replace(/[^\d+]/g, ""));
+          }
+        }
+      } else if (!email && !phone && !sp.p.linkedin_url) {
+        // bounty #8: a channel-less contact is never written — held, named
         final = "held_no_channel";
         stats.held_no_channel++;
       } else {
