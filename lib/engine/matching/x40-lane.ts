@@ -368,16 +368,18 @@ export async function runTonnageLane(
     const freeAtMs = s.eta_date ? Date.parse(s.eta_date) : null;
 
     // τ is ship-specific: distress shortens it (urgency, not loyalty).
-    // The destination "openness" signal is trim-gated (bounty): a LADEN ship
-    // with a blank broadcast is not advertising — her destination is wherever
-    // her cargo goes (and we may have resolved it); only an explicit
-    // FOR ORDERS rides for her. A blank/FOR ORDERS on a ballast ship is the
-    // genuine advertisement.
+    // The destination "openness" signal fires only when she has NO known
+    // destination (bounty #5 + verify N2): a LADEN ship's blank broadcast is
+    // not advertising (her destination is where her cargo goes), and ANY trim
+    // with a vendor-resolved dest_port_code is heading somewhere — only an
+    // explicit FOR ORDERS overrides. A blank/FOR ORDERS with nothing resolved
+    // is the genuine advertisement.
     const cls = sizeClassFor(s.dwt);
     const idx = env.indexTce(cls);
     const destText = row?.position?.destination_text ?? null;
     const explicitForOrders = /^for orders\b/i.test((destText ?? "").trim());
-    const motivationDest = e?.trim === "laden" && !explicitForOrders ? "NAMED" : destText;
+    const destKnown = e?.trim === "laden" || row?.position?.dest_port_code != null;
+    const motivationDest = destKnown && !explicitForOrders ? "NAMED" : destText;
     const motivation = motivationDiscounts(
       {
         days_stopped_ballast: e?.trim === "ballast" ? (row?.days_stopped_ballast ?? null) : null,

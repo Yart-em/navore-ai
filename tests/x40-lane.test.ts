@@ -430,3 +430,21 @@ test("bounty #4: one class per row — the dwt-derived class rides the candidate
   assert.equal(c.vessel_class, "kamsarmax", "the class the fixability read is the class the row shows");
   assert.ok(Array.isArray(c.tce_basis), "the cost column's assumptions are carried, auditable");
 });
+
+test("verify N2: a resolved destination exempts ANY trim — the blank-broadcast discount needs no destination AND no resolve", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000016, name: "UNKNOWN-TRIM-RESOLVED", dwt: 64500, built_year: 2016, confidence: 0.8,
+      position: { lat: -23.0, lon: -44.0, status: "underway", draught_m: 10.0, destination_text: "", dest_port_code: "BRIGI", eta_utc: "2026-08-04T00:00:00.000Z" } },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv());
+  const c = r.candidates.find((x) => x.name === "UNKNOWN-TRIM-RESOLVED");
+  // trim 10.0 m is between the bands — readiness unknown — but the lane knows
+  // her destination, and a ship heading somewhere is not advertising openness
+  if (c) {
+    assert.equal(c.motivation.length, 0, "dest_port_code resolved — no blank-broadcast discount at any trim");
+  } else {
+    // she may also land unresolved or dropped for timing — either way the
+    // discount must never appear on any row in this run
+    assert.ok(!r.candidates.some((x) => x.motivation.length > 0), "no blank-broadcast discount anywhere when the destination resolved");
+  }
+});

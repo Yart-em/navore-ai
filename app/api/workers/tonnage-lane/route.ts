@@ -134,17 +134,20 @@ export async function POST(req: NextRequest) {
       // insert atomically (after the paid sweep, with the run row orphaned).
       // The registry grows from vendor discovery (the X35 doctrine): minimal
       // stubs, name from the vendor row, never invented particulars.
-      const stubs = [...vendorRows.values()]
-        .filter((v) => v.imo != null && !registryByImo.has(v.imo))
-        .map((v) => ({
-          imo: v.imo!,
-          name: v.name ?? `IMO ${v.imo}`,
-          ...(v.deadweight != null ? { dwt: v.deadweight } : {}),
-          ...(v.year_built != null ? { built_year: v.year_built } : {}),
-        }));
-      for (let i = 0; i < stubs.length; i += 200) {
-        const { error: sErr } = await db.from("vessels").upsert(stubs.slice(i, i + 200), { onConflict: "imo", ignoreDuplicates: true });
-        if (sErr) throw new Error(`vessel stubs: ${sErr.message} — the candidates insert would fail the FK`);
+      // persist-gated (verify N1): a DRY RUN must not mutate the registry.
+      if (persist) {
+        const stubs = [...vendorRows.values()]
+          .filter((v) => v.imo != null && !registryByImo.has(v.imo))
+          .map((v) => ({
+            imo: v.imo!,
+            name: v.name ?? `IMO ${v.imo}`,
+            ...(v.deadweight != null ? { dwt: v.deadweight } : {}),
+            ...(v.year_built != null ? { built_year: v.year_built } : {}),
+          }));
+        for (let i = 0; i < stubs.length; i += 200) {
+          const { error: sErr } = await db.from("vessels").upsert(stubs.slice(i, i + 200), { onConflict: "imo", ignoreDuplicates: true });
+          if (sErr) throw new Error(`vessel stubs: ${sErr.message} — the candidates insert would fail the FK`);
+        }
       }
 
       // ---- pro positions for the swept fleet (3 credits each — capped, loud)
