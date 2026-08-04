@@ -67,16 +67,40 @@ export function courseInSector(course: number, [lo, hi]: [number, number]): bool
 
 /* ───────────────── X40.5c — behavioural gates for high-risk areas ───────────────── */
 
+/** Port mentions are TOKEN matches, never substring: "SERENITY" is not
+ *  "reni", "TAMANDARE" is not "taman", "DAMADEN MARU" is not "aden". A
+ *  multi-word port ("st petersburg", "st petersburg") matches as a
+ *  consecutive token sequence; an exact UN/LOCODE matches exactly. This is
+ *  the X39.6 doctrine applied to places: fuzzy strings are never evidence. */
+export function textMentionsPort(text: string, port: string): boolean {
+  const tokens = text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter(Boolean);
+  const needle = port.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter(Boolean);
+  if (needle.length === 0) return false;
+  if (needle.length === 1) {
+    return tokens.includes(needle[0]) || tokens.includes(needle[0].replace(/-/g, "")) ;
+  }
+  outer: for (let i = 0; i + needle.length <= tokens.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (tokens[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
 /** A high-risk call is an OWNER's decision, not a ship's property — insurance,
  *  crew matrix, charterer base are set once, as risk policy. So candidacy for
  *  a risk-touching order is qualified by OBSERVED track (AIS), never by asking.
  *  Areas: port-call sets (presence at port-stay speed) and transit corridors
- *  (any position inside the bbox). */
+ *  (any position inside the bbox). order_codes are exact UN/LOCODEs; order_ports
+ *  are token-matched name fragments. */
 export interface RiskArea {
   key: string;
   type: "call" | "transit";
   /** the order-side trigger: ports that make an order "touch" this area */
   order_ports: string[];
+  /** exact UN/LOCODEs for the code-normalized form of the same ports */
+  order_codes?: string[];
   /** corridor bbox [latMin, latMax, lonMin, lonMax] (transit areas) */
   bbox?: [number, number, number, number];
   /** call-area port boxes for the track scan (name → bbox), coarse on purpose */
@@ -88,6 +112,7 @@ export const RISK_AREAS: Record<string, RiskArea> = {
     key: "russia",
     type: "call",
     order_ports: ["tuapse", "novorossiysk", "novorossiisk", "st petersburg", "ust-luga", "vysotsk", "vladivostok", "taman", "kavkaz"],
+    order_codes: ["RUTUA", "RUNVS", "RULED", "RUULU"],
     port_boxes: {
       tuapse: [43.9, 44.3, 39.0, 39.3],
       novorossiysk: [44.5, 44.9, 37.6, 38.0],
@@ -99,13 +124,18 @@ export const RISK_AREAS: Record<string, RiskArea> = {
   goa: {
     key: "goa",
     type: "transit",
-    order_ports: [], // touched via the itinerary crossing, not a port call
+    // GoA fires via the itinerary crossing (red_sea / gulf_of_aden / bab_el_mandeb
+    // zone flags) AND via a call INSIDE the corridor: Saleef and Hodeidah sit
+    // within it — a Yemen order needs both legs proven (X40.5c)
+    order_ports: ["saleef", "hodeidah", "djibouti"],
+    order_codes: ["YESLF", "YEHOD", "DJJIB"],
     bbox: [11.0, 15.5, 41.5, 52.5], // Gulf of Aden / southern Red Sea corridor
   },
   ukraine: {
     key: "ukraine",
     type: "call",
     order_ports: ["odessa", "chornomorsk", "yuzhny", "pivdennyi", "reni", "izmail", "ust-dunaisk"],
+    order_codes: ["UAODS", "UAILK", "UAIZM", "UAREN", "UAYUZ"],
     port_boxes: {
       odessa: [46.3, 46.7, 30.6, 30.9],
       chornomorsk: [46.2, 46.5, 30.6, 30.8],
@@ -118,6 +148,7 @@ export const RISK_AREAS: Record<string, RiskArea> = {
     key: "yemen",
     type: "call",
     order_ports: ["saleef", "hodeidah", "aden", "mukalla"],
+    order_codes: ["YESLF", "YEHOD", "YEADE"],
     port_boxes: {
       saleef: [15.2, 15.4, 42.6, 42.8],
       hodeidah: [14.7, 14.9, 42.9, 43.1],
@@ -127,7 +158,8 @@ export const RISK_AREAS: Record<string, RiskArea> = {
   libya: {
     key: "libya",
     type: "call",
-    order_ports: ["tripoli", "benghazi", "misurata", "tobruk"],
+    order_ports: ["tripoli libya", "benghazi", "misurata", "tobruk"],
+    order_codes: ["LYTIP", "LYBEN", "LYMRA"],
     port_boxes: {
       tripoli: [32.7, 33.0, 13.1, 13.4],
       benghazi: [32.0, 32.3, 20.0, 20.3],
@@ -150,11 +182,12 @@ export const CONTINUITY_DAYS = 365;
 /** Blockaded ports are graveyards, not destinations: vessels showing them
  *  have been STUCK since 2022. Candidacy AND destination resolution stop at
  *  these — a ship pointed at one has fossil AIS, a ship sitting in one is
- *  not tonnage. Extend as the war moves. */
+ *  not tonnage. Extend as the war moves. NESTED boxes first (Nika Tera sits
+ *  inside Mykolaiv's box) so the audit names the right port. */
 export const BLOCKED_PORTS: Record<string, { aliases: string[]; bbox: [number, number, number, number] }> = {
-  mykolaiv: { aliases: ["mykolaiv", "mykolayiv", "nikolaev"], bbox: [46.7, 47.1, 31.8, 32.2] },
   "nika tera": { aliases: ["nika tera", "nika-tera"], bbox: [46.9, 47.1, 31.9, 32.1] },
-  kherson: { aliases: ["kherson"], bbox: [46.5, 46.8, 32.5, 32.8] },
+  mykolaiv: { aliases: ["mykolaiv", "mykolayiv", "nikolaev", "uamyk"], bbox: [46.7, 47.1, 31.8, 32.2] },
+  kherson: { aliases: ["kherson", "uakhe"], bbox: [46.5, 46.8, 32.5, 32.8] },
 };
 
 /** The static-position quarantine: dwell beyond this at one spot =

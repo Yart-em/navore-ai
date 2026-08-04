@@ -15,6 +15,7 @@
  */
 import { runMatchingFunnel, type TonnageCandidate, type ScoredCandidate } from "./funnel";
 import { CLASS_PRESET } from "./cargo-funnel";
+import { pool } from "@/lib/concurrency";
 import {
   deadweightBand, trimClass, dayRates, laycanWell, motivationDiscounts,
   fixabilityScore, intakeFor, PENDING_OPS,
@@ -118,8 +119,9 @@ export interface LaneEnv {
    *  called when the order touches a defined risk area. */
   trackFor?: (imo: number) => Promise<TrackEvidence | null>;
   /** the CURRENT controller record for inheritance continuity — absent or
-   *  stale downgrades to inheritance_unverified (boundary 1) */
-  operatorFor?: (imo: number) => Promise<{ name: string; as_of: string | null } | null>;
+   *  stale downgrades to inheritance_unverified (boundary 1). company_imo is
+   *  the X16.2a rung-1 key when the record carries it. */
+  operatorFor?: (imo: number) => Promise<{ name: string; company_imo?: number | null; as_of: string | null } | null>;
   /** the itinerary's corridor crossings (routing zone flags, e.g. red_sea) —
    *  decides the transit legs of the behavioural gate */
   zoneFlagsFor?: (from: string, to: string) => string[];
@@ -574,74 +576,12 @@ export async function runTonnageLane(
     });
   }
 
-  // 4a. X40.5c — the behavioural gate for high-risk areas. A high-risk call
-  //    is an OWNER's decision: qualify by OBSERVED track (current-voyage free
-  //    pass first, 12-month history second), then fleet-mates INHERIT through
-  //    the current controller. Unproven hulls are dropped with the leg named;
-  //    a gate with no evidence wired is loud, never a silent pass.
+  // 4a. X40.5c — the behavioural gate stage runs AFTER the free economics
+  //    gate (evidence costs money only on ships that could be approached).
   const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
   const headlines: string[] = [];
   const corridorCrossings = order.disch_port && env.zoneFlagsFor ? env.zoneFlagsFor(order.load_port, order.disch_port) : [];
   const riskLegs = orderRiskLegs({ load_port: order.load_port, disch_port: order.disch_port, corridor_crossings: corridorCrossings });
-  if (riskLegs.length > 0) {
-    if (!env.trackFor && !env.operatorFor) {
-      headlines.push(
-        `RISK GATE UNWIRED: the order touches ${riskLegs.map((a) => a.key).join(" + ")} but no track/operator evidence is injected — ` +
-        `the behavioural gate did NOT run; every candidate carries the caveat, nothing was qualified (X40.5c)`,
-      );
-      for (const c of candidates) {
-        c.flags.push(`risk gate NOT run (no evidence wired) — ${riskLegs.map((a) => a.key).join("+")} willingness unqualified`);
-      }
-    } else {
-      const gateCandidates: (GateCandidate & { laneIdx: number })[] = [];
-      await Promise.all(candidates.map(async (c, laneIdx) => {
-        const [track, operator] = await Promise.all([
-          env.trackFor && c.imo != null ? env.trackFor(c.imo).catch(() => null) : Promise.resolve(null),
-          env.operatorFor && c.imo != null ? env.operatorFor(c.imo).catch(() => null) : Promise.resolve(null),
-        ]);
-        const blocked = c.open_port ? blockedPort({ code: c.open_port }) : null;
-        gateCandidates.push({
-          imo: c.imo ?? -laneIdx - 1,
-          name: c.name,
-          operator: operator?.name ?? null,
-          operator_as_of: operator?.as_of ?? null,
-          track,
-          blocked_presence: blocked,
-          laneIdx,
-        });
-      }));
-      const gate = runRiskGate(riskLegs, gateCandidates, now, cfg);
-      const kept: LaneCandidate[] = [];
-      for (const [i, c] of candidates.entries()) {
-        const v = gate.verdicts.get(gateCandidates[i].imo)!;
-        c.risk_gate = { status: v.status, legs: v.legs, note: v.note };
-        if (v.status === "unproven") {
-          dropped.push({
-            name: c.name,
-            stage: "risk_gate",
-            reason: `behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${v.legs.filter((l) => l.status === "unproven").map((l) => `${l.leg} unproven`).join("; ")} — qualify by observed track, not by asking (X40.5c)`,
-          });
-          continue;
-        }
-        if (v.status === "inherited" || v.status === "inherited_unverified") {
-          c.flags.push(`risk-willingness ${v.status.replace("_", " ")} — ${v.legs[0]?.inherited_via ?? v.note}${v.status === "inherited_unverified" ? " (controller continuity unverified — a sale breaks it)" : ""}`);
-        } else {
-          c.flags.push(`risk-willingness proven by observed track (${riskLegs.map((a) => a.key).join("+")})`);
-        }
-        kept.push(c);
-      }
-      candidates.length = 0;
-      candidates.push(...kept);
-      if (gate.proven_operators.size > 0) {
-        const inherited = candidates.filter((c) => c.risk_gate?.status === "inherited" || c.risk_gate?.status === "inherited_unverified");
-        if (inherited.length > 0) {
-          headlines.push(`${inherited.length} candidate(s) inherit risk-willingness via proven operators (${[...gate.proven_operators.keys()].slice(0, 4).join(", ")}) — the decision sits with the owner, not the hull; sanctions screening is NEVER inherited (X40.5c)`);
-        }
-      }
-      const droppedCount = dropped.filter((d) => d.stage === "risk_gate").length;
-      if (droppedCount > 0) headlines.push(`behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${droppedCount} unproven hull(s) out — observed track or nothing (X40.5c)`);
-    }
-  }
 
   // 4b. X40.6b.2 — gate 2 (economics): the repositioning cost from open
   //    position to load port must clear reposition_cap × gross freight.
@@ -675,6 +615,102 @@ export async function runTonnageLane(
   }
   candidates.length = 0;
   candidates.push(...gated);
+
+  // 4c. X40.5c — the behavioural gate for high-risk areas, spending evidence
+  //    only on gate-2 survivors. A high-risk call is an OWNER's decision:
+  //    qualify by OBSERVED track (current-voyage free pass first, 12-month
+  //    history second), then fleet-mates INHERIT through the current
+  //    controller. An evidence ERROR never feeds the gate nulls — it surfaces,
+  //    and the gate's failure is loud, never a silent pass.
+  if (riskLegs.length > 0) {
+    if (!env.trackFor && !env.operatorFor) {
+      headlines.push(
+        `RISK GATE UNWIRED: the order touches ${riskLegs.map((a) => a.key).join(" + ")} but no track/operator evidence is injected — ` +
+        `the behavioural gate did NOT run; every candidate carries the caveat, nothing was qualified (X40.5c)`,
+      );
+      for (const c of candidates) {
+        c.flags.push(`risk gate NOT run (no evidence wired) — ${riskLegs.map((a) => a.key).join("+")} willingness unqualified`);
+      }
+    } else {
+      if (!env.trackFor || !env.operatorFor) {
+        headlines.push(
+          `risk gate partially wired: ${!env.trackFor ? "NO track evidence (history proofs off)" : "NO operator evidence (inheritance off)"} — the gate runs degraded, stated (X40.5c)`,
+        );
+      }
+      // evidence fetch, POOLED and error-surfaced (X38 — never 700 concurrent
+      // queries; a thrown query never reads as "behaviourally unqualified")
+      const evidenceErrors: string[] = [];
+      const gateCandidates: (GateCandidate & { laneIdx: number })[] = [];
+      const fetched = await pool(candidates, 8, async (c, laneIdx) => {
+        const [trackR, opR] = await Promise.allSettled([
+          env.trackFor && c.imo != null ? env.trackFor(c.imo) : Promise.resolve(null),
+          env.operatorFor && c.imo != null ? env.operatorFor(c.imo) : Promise.resolve(null),
+        ]);
+        const track = trackR.status === "fulfilled" ? trackR.value : null;
+        const operator = opR.status === "fulfilled" ? opR.value : null;
+        if (trackR.status === "rejected") evidenceErrors.push(`${c.name}: track — ${String(trackR.reason).slice(0, 120)}`);
+        if (opR.status === "rejected") evidenceErrors.push(`${c.name}: operator — ${String(opR.reason).slice(0, 120)}`);
+        const blocked = c.open_port ? blockedPort({ code: c.open_port }) : null;
+        return {
+          imo: c.imo ?? -laneIdx - 1,
+          name: c.name,
+          operator: operator?.name ?? null,
+          operator_imo: operator?.company_imo ?? null,
+          operator_as_of: operator?.as_of ?? null,
+          track,
+          blocked_presence: blocked,
+          laneIdx,
+        };
+      });
+      for (const r of fetched.results) {
+        if (r.status === "fulfilled") gateCandidates.push(r.value);
+        else evidenceErrors.push(`evidence fetch: ${String(r.reason).slice(0, 120)}`);
+      }
+      gateCandidates.sort((a, b) => a.laneIdx - b.laneIdx);
+      if (evidenceErrors.length > 0) {
+        headlines.push(
+          `RISK GATE EVIDENCE ERRORS (${evidenceErrors.length}): ${evidenceErrors.slice(0, 3).join(" · ")} — ` +
+          `the affected candidates were NOT dropped on missing evidence; the failures are stated, never swallowed`,
+        );
+      }
+      const erroredNames = new Set(evidenceErrors.map((e) => e.split(":")[0]));
+      const gate = runRiskGate(riskLegs, gateCandidates, now, cfg);
+      const gateByLaneIdx = new Map(gateCandidates.map((g) => [g.laneIdx, g]));
+      const kept: LaneCandidate[] = [];
+      for (const [i, c] of candidates.entries()) {
+        const gc = gateByLaneIdx.get(i)!;
+        const v = gate.verdicts.get(gc.imo)!;
+        c.risk_gate = { status: v.status, legs: v.legs, note: v.note };
+        const evidenceFailed = erroredNames.has(c.name);
+        if (v.status === "unproven" && !evidenceFailed) {
+          dropped.push({
+            name: c.name,
+            stage: "risk_gate",
+            reason: `behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${v.legs.filter((l) => l.status === "unproven").map((l) => `${l.leg} unproven`).join("; ")} — qualify by observed track, not by asking (X40.5c)`,
+          });
+          continue;
+        }
+        if (evidenceFailed) {
+          c.flags.push(`risk gate evidence UNAVAILABLE for this candidate — kept, never dropped on a missing answer (the failure is in the headlines)`);
+        } else if (v.status === "inherited" || v.status === "inherited_unverified") {
+          c.flags.push(`risk-willingness ${v.status.replace("_", " ")} — ${v.legs[0]?.inherited_via ?? v.note}${v.status === "inherited_unverified" ? " (controller continuity unverified — a sale breaks it)" : ""}`);
+        } else {
+          c.flags.push(`risk-willingness proven by observed track (${riskLegs.map((a) => a.key).join("+")})`);
+        }
+        kept.push(c);
+      }
+      candidates.length = 0;
+      candidates.push(...kept);
+      if (gate.proven_operators.size > 0) {
+        const inherited = candidates.filter((c) => c.risk_gate?.status === "inherited" || c.risk_gate?.status === "inherited_unverified");
+        if (inherited.length > 0) {
+          headlines.push(`${inherited.length} candidate(s) inherit risk-willingness via proven operators (${[...gate.proven_operators.values()].map((p) => p.display).slice(0, 4).join(", ")}) — the decision sits with the owner, not the hull; sanctions screening is NEVER inherited (X40.5c)`);
+        }
+      }
+      const droppedCount = dropped.filter((d) => d.stage === "risk_gate").length;
+      if (droppedCount > 0) headlines.push(`behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${droppedCount} unproven hull(s) out — observed track or nothing (X40.5c)`);
+    }
+  }
 
   // 5. the ranking (X40.5a: rank first, derive groups only for a human
   //    summary — never group before ranking)

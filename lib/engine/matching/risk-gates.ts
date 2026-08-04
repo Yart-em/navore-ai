@@ -7,8 +7,9 @@
  * are graveyards: anything showing one is stuck, not trading.
  */
 import {
-  RISK_AREAS, BLOCKED_PORTS, type RiskArea, x40Config, type X40Config,
+  RISK_AREAS, BLOCKED_PORTS, textMentionsPort, type RiskArea, x40Config, type X40Config,
 } from "./x40-config";
+import { normalizeCompanyName } from "@/lib/companies/identity";
 
 /* ── geography helpers ── */
 
@@ -16,19 +17,26 @@ function inBbox(lat: number, lon: number, [latMin, latMax, lonMin, lonMax]: [num
   return lat >= latMin && lat <= latMax && lon >= lonMin && lon <= lonMax;
 }
 
-/** which risk areas an ORDER touches: a port call in an area's order_ports,
- *  or an itinerary crossing a transit corridor (the zone flags ride from the
- *  routing engine — red_sea zone miles > 0 ⇒ the GoA leg). */
+/** An order port matches an area: exact UN/LOCODE, or a token-level name
+ *  match (never substring — "tripoli lebanon" is not Libya's Tripoli and
+ *  "SERENITY" is not Reni). */
+export function portMatches(area: RiskArea, port: string): boolean {
+  const exact = port.trim().toUpperCase();
+  if (area.order_codes?.includes(exact)) return true;
+  return area.order_ports.some((p) => textMentionsPort(port, p));
+}
+
+/** which risk areas an ORDER touches: a port call in an area's ports/codes,
+ *  or an itinerary crossing a transit corridor (zone flags from the routing
+ *  engine — red_sea, gulf_of_aden, bab_el_mandeb ⇒ the GoA leg). */
 export function orderRiskLegs(order: { load_port?: string; disch_port?: string; corridor_crossings?: string[] }): RiskArea[] {
-  const ports = [order.load_port, order.disch_port].filter((x): x is string => !!x).map((x) => x.toLowerCase());
+  const ports = [order.load_port, order.disch_port].filter((x): x is string => !!x);
   const crossings = (order.corridor_crossings ?? []).map((x) => x.toLowerCase());
   return Object.values(RISK_AREAS).filter((area) => {
-    if (area.type === "transit") {
-      // the GoA corridor: red_sea zone miles, or a discharge in Yemen (Saleef/Hodeidah sit inside it)
-      if (area.key === "goa" && crossings.some((c) => c.includes("red_sea") || c.includes("goa"))) return true;
-      return area.order_ports.some((p) => ports.some((op) => op.includes(p)));
+    if (area.type === "transit" && crossings.some((c) => c.includes("red_sea") || c.includes("gulf_of_aden") || c.includes("bab_el_mandeb") || c.includes("goa"))) {
+      return true;
     }
-    return area.order_ports.some((p) => ports.some((op) => op.includes(p)));
+    return ports.some((p) => portMatches(area, p));
   });
 }
 
@@ -36,7 +44,7 @@ export function orderRiskLegs(order: { load_port?: string; disch_port?: string; 
 export function blockedPort(input: { code?: string | null; text?: string | null; lat?: number | null; lon?: number | null }): string | null {
   const text = `${input.code ?? ""} ${input.text ?? ""}`.toLowerCase().trim();
   for (const [name, def] of Object.entries(BLOCKED_PORTS)) {
-    if (text && def.aliases.some((a) => text.includes(a))) return name;
+    if (text && def.aliases.some((a) => a.includes(" ") ? textMentionsPort(text, a) : text.split(/[^\p{L}\p{N}]+/u).includes(a))) return name;
     if (input.lat != null && input.lon != null && inBbox(input.lat, input.lon, def.bbox)) return name;
   }
   return null;
@@ -95,12 +103,14 @@ export function scanTrack(
 }
 
 /** The current-voyage free pass (X40.5c.1): dep/dest in the area, or a live
- *  position in the corridor, passes the leg before any history is spent. */
+ *  position in the corridor, passes the leg before any history is spent.
+ *  Token-matched, never substring — AIS destination_text is free-form
+ *  broadcast garbage ("SERENITY" is not Reni, "DAMADEN MARU" is not Aden). */
 export function currentVoyagePass(area: RiskArea, leg: TrackEvidence["currentLeg"]): boolean {
   if (!leg) return false;
   if (area.type === "transit" && leg.inCorridor === area.key) return true;
-  const fields = [leg.dep, leg.dest].filter((x): x is string => !!x).map((x) => x.toLowerCase());
-  return area.order_ports.some((p) => fields.some((f) => f.includes(p)));
+  const fields = [leg.dep, leg.dest].filter((x): x is string => !!x);
+  return fields.some((f) => portMatches(area, f));
 }
 
 /* ── the gate, with inheritance ── */
@@ -109,6 +119,9 @@ export interface GateCandidate {
   imo: number;
   name: string;
   operator?: string | null;
+  /** the controller's company IMO when the record carries one (X16.2a rung
+   *  1) — inheritance keys on it ahead of the normalized name */
+  operator_imo?: number | null;
   operator_as_of?: string | null; // the controller record's freshness (continuity)
   track?: TrackEvidence | null;
   blocked_presence?: string | null; // set when her current/last position IS a blocked port — evidence of NOTHING (X40.5d.3)
@@ -116,7 +129,7 @@ export interface GateCandidate {
 
 export interface GateResult {
   verdicts: Map<number, { status: RiskGateVerdict["status"] | "not_applicable"; legs: RiskGateVerdict[]; note: string }>;
-  proven_operators: Map<string, { vessel: string; legs: string[] }>;
+  proven_operators: Map<string, { vessel: string; legs: string[]; display: string }>;
 }
 
 /**
@@ -143,7 +156,16 @@ export function runRiskGate(
     return { verdicts, proven_operators: new Map() };
   }
 
-  const provenOps = new Map<string, { vessel: string; legs: string[] }>();
+  const provenOps = new Map<string, { vessel: string; legs: string[]; display: string }>();
+  /** the operator key: company IMO when the record carries one (X16.2a's
+   *  exact entity key), else the X39.6-normalized name — "LDC", "ldc" and
+   *  "LDC Ltd" are one controller; a raw string is never the key (bounty) */
+  const operatorKey = (c: GateCandidate): string | null => {
+    if (c.operator_imo != null && c.operator_imo > 0) return `co:imo:${c.operator_imo}`;
+    if (!c.operator) return null;
+    const n = normalizeCompanyName(c.operator);
+    return n ? `co:name:${n}` : null;
+  };
   // pass 1 — per-hull proofs
   for (const c of candidates) {
     const legVerdicts: RiskGateVerdict[] = [];
@@ -164,7 +186,15 @@ export function runRiskGate(
       if (hit) {
         legVerdicts.push({ leg: area.key, status: "proven", basis: `observed in ${area.key} ${hit.at.slice(0, 10)} (within ${cfg.risk_track_months} months, early stop)` });
       } else {
-        legVerdicts.push({ leg: area.key, status: "unproven", basis: `no track evidence in ${area.key} within ${cfg.risk_track_months} months` });
+        legVerdicts.push({
+          leg: area.key,
+          status: "unproven",
+          // "no data" and "no presence" are different claims — the desk must
+          // tell an unwatched ship from a watched-and-absent one (bounty)
+          basis: c.track == null
+            ? `no position data within ${cfg.risk_track_months} months (unwatched — her track was never in the window)`
+            : `watched, provably absent from ${area.key} within ${cfg.risk_track_months} months`,
+        });
       }
     }
     const allProven = legVerdicts.every((v) => v.status === "proven");
@@ -173,10 +203,13 @@ export function runRiskGate(
       legs: legVerdicts,
       note: allProven ? "behaviourally proven on every leg" : `${legVerdicts.filter((v) => v.status !== "proven").length}/${legVerdicts.length} leg(s) unproven`,
     });
-    if (allProven && c.operator) {
-      const cur = provenOps.get(c.operator) ?? { vessel: c.name, legs: [] };
-      cur.legs.push(...legVerdicts.map((v) => v.leg));
-      provenOps.set(c.operator, cur);
+    if (allProven) {
+      const key = operatorKey(c);
+      if (key) {
+        const cur = provenOps.get(key) ?? { vessel: c.name, legs: [], display: c.operator! };
+        cur.legs.push(...legVerdicts.map((v) => v.leg));
+        provenOps.set(key, cur);
+      }
     }
   }
 
@@ -185,21 +218,22 @@ export function runRiskGate(
   for (const c of candidates) {
     const v = verdicts.get(c.imo)!;
     if (v.status === "proven") continue;
-    if (!c.operator || !provenOps.has(c.operator)) continue;
+    const key = operatorKey(c);
+    if (!key || !provenOps.has(key)) continue;
     if (c.blocked_presence) continue; // presence in a blocked port seeds nothing (X40.5d.3)
-    const proof = provenOps.get(c.operator)!;
+    const proof = provenOps.get(key)!;
     const legs: RiskGateVerdict[] = v.legs.map((l) => {
       const controllerFresh = c.operator_as_of != null && now.getTime() - Date.parse(c.operator_as_of) < cfg.continuity_days * 86_400_000;
       if (!controllerFresh) {
-        return { leg: l.leg, status: "inherited_unverified" as const, basis: `controller record ${c.operator_as_of ? `stale (${c.operator_as_of.slice(0, 10)})` : "absent"} — a sale or manager change breaks inheritance (X40.5c boundary 1)`, inherited_via: `${c.operator} / sister: ${proof.vessel}` };
+        return { leg: l.leg, status: "inherited_unverified" as const, basis: `controller record ${c.operator_as_of ? `stale (${c.operator_as_of.slice(0, 10)})` : "absent"} — a sale or manager change breaks inheritance (X40.5c boundary 1)`, inherited_via: `${proof.display} / sister: ${proof.vessel}` };
       }
-      return { leg: l.leg, status: "inherited" as const, basis: `the decision sits with the owner, not the hull — inherits via ${c.operator} (sister ${proof.vessel} proven ${proof.legs.join("+")}); per-hull sanctions screening is NEVER inherited (boundary 2)`, inherited_via: `${c.operator} / sister: ${proof.vessel}` };
+      return { leg: l.leg, status: "inherited" as const, basis: `the decision sits with the owner, not the hull — inherits via ${proof.display} (sister ${proof.vessel} proven ${proof.legs.join("+")}); per-hull sanctions screening is NEVER inherited (boundary 2)`, inherited_via: `${proof.display} / sister: ${proof.vessel}` };
     });
     const statuses = new Set(legs.map((l) => l.status));
     verdicts.set(c.imo, {
       status: statuses.has("inherited_unverified") ? "inherited_unverified" : "inherited",
       legs,
-      note: `inherits via ${c.operator} / sister: ${proof.vessel}`,
+      note: `inherits via ${proof.display} / sister: ${proof.vessel}`,
     });
   }
 

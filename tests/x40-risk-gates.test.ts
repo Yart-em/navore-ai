@@ -26,7 +26,8 @@ test("orderRiskLegs: a port call triggers its area, a corridor crossing triggers
 test("X40.5d: the blocked list, by name, code and coordinates", () => {
   assert.equal(blockedPort({ text: "discharging MYKOLAIV 2/5" }), "mykolaiv");
   assert.equal(blockedPort({ code: "NIKA TERA" }), "nika tera");
-  assert.equal(blockedPort({ lat: 46.95, lon: 32.0 }), "mykolaiv", "a position inside the box");
+  assert.equal(blockedPort({ lat: 46.95, lon: 32.0 }), "nika tera", "the nested terminal names ITSELF, not the parent port (audit accuracy)");
+  assert.equal(blockedPort({ code: "UAMYK" }), "mykolaiv", "the UN/LOCODE form is blocked too — code-normalized ports can't slip through");
   assert.equal(blockedPort({ text: "novorossiysk" }), null);
   assert.equal(blockedPort({ lat: 44.7, lon: 37.8 }), null);
 });
@@ -71,7 +72,7 @@ test("pass 1: the current-voyage free pass and the 12-month history prove hulls;
   assert.equal(r.verdicts.get(2)!.status, "proven");
   assert.equal(r.verdicts.get(3)!.status, "unproven", "19 months back is outside the evidence window");
   assert.equal(r.verdicts.get(4)!.status, "unproven");
-  assert.deepEqual([...r.proven_operators.keys()].sort(), ["Op A", "Op B"], "only the proven build the operator set");
+  assert.deepEqual([...r.proven_operators.keys()].sort(), ["co:name:op a", "co:name:op b"], "only the proven build the operator set — keyed X39.6-normalized, displayed verbatim");
 });
 
 test("pass 2: fleet-mates INHERIT — current controller only, one area, never silently clean", () => {
@@ -195,4 +196,71 @@ test("the lane: a risk-touching order with NO evidence wired is loud, never a si
   assert.equal(r.candidates.length, 1, "nothing was dropped — but nothing was qualified either");
   assert.ok(r.headlines.some((h) => h.includes("RISK GATE UNWIRED")), "the unwired gate is a headline, never a silent pass");
   assert.ok(r.candidates[0].flags.some((f) => f.includes("NOT run")));
+});
+
+/* ── the X40.5c/5d bounty round: regressions pinned ── */
+
+test("bounty #2: AIS garbage is not evidence — SERENITY is not Reni, TAMANDARE is not Taman, DAMADEN MARU is not Aden", () => {
+  assert.equal(currentVoyagePass(RISK_AREAS.ukraine, { dest: "SERENITY" }), false);
+  assert.equal(currentVoyagePass(RISK_AREAS.russia, { dest: "TAMANDARE" }), false);
+  assert.equal(currentVoyagePass(RISK_AREAS.yemen, { dest: "DAMADEN MARU" }), false);
+  assert.equal(currentVoyagePass(RISK_AREAS.ukraine, { dest: "RENI" }), true, "a real Reni passes, token-exact");
+  assert.equal(currentVoyagePass(RISK_AREAS.russia, { dest: "ST PETERSBURG" }), true, "multi-word ports match as sequences");
+  assert.equal(currentVoyagePass(RISK_AREAS.libya, { dest: "TRIPOLI LEBANON" }), false, "the Lebanon Tripoli is not Libya's — the area's own name is the boundary");
+});
+
+test("bounty #1: the GoA leg fires on a Yemen call, on gulf_of_aden/bab_el_mandeb crossings, and on UN/LOCODE order ports", () => {
+  assert.deepEqual(orderRiskLegs({ load_port: "Santos", disch_port: "Saleef" }).map((a) => a.key).sort(), ["goa", "yemen"], "a Saleef order needs BOTH legs (X40.5c's Tuapse-Ferts shape)");
+  assert.deepEqual(orderRiskLegs({ load_port: "Santos", disch_port: "Djibouti", corridor_crossings: ["gulf_of_aden", "bab_el_mandeb"] }).map((a) => a.key).sort(), ["goa"]);
+  assert.deepEqual(orderRiskLegs({ load_port: "BRSSZ", disch_port: "YESLF" }).map((a) => a.key).sort(), ["goa", "yemen"], "the code-normalized order is not invisible");
+  assert.deepEqual(orderRiskLegs({ load_port: "Santos", disch_port: "TRIPOLI LEBANON" }), [], "Lebanon's Tripoli triggers no Libya gate");
+});
+
+test("bounty #3: an evidence error is a headline and a kept candidate — never a mass drop reading 'observed track or nothing'", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000010, name: "DB-VICTIM", dwt: 45000, built_year: 2012, confidence: 0.8,
+      position: { lat: -23.0, lon: -44.0, status: "anchored", draught_m: 7.6, destination_text: "FOR ORDERS", at_load_area: true } },
+  ];
+  const env = testEnv({
+    trackFor: async () => { throw new Error("db down: connection reset"); },
+    operatorFor: async () => null,
+    zoneFlagsFor: () => ["red_sea"],
+  });
+  const r = await runTonnageLane(RISK_ORDER, fleet, env);
+  assert.equal(r.candidates.length, 1, "kept — an infrastructure failure is not a behavioural verdict");
+  assert.ok(r.headlines.some((h) => h.includes("EVIDENCE ERRORS") && h.includes("connection reset")), "the failure is in the headlines");
+  assert.ok(r.candidates[0].flags.some((f) => f.includes("UNAVAILABLE")));
+  assert.equal(r.dropped.filter((d) => d.stage === "risk_gate").length, 0, "nothing drops on a missing answer");
+});
+
+test("bounty #9: inheritance keys on the normalized controller — 'ldc' inherits from 'LDC', and the company-IMO rung outranks both", () => {
+  const r = runRiskGate(GOA_LEG, [
+    { imo: 1, name: "PROVEN", operator: "LDC", operator_as_of: "2026-06-01", track: { portCalls: [], corridorPresence: [], currentLeg: { inCorridor: "goa" } } },
+    { imo: 2, name: "LOWERCASE", operator: "ldc", operator_as_of: "2026-06-01", track: null },
+    { imo: 3, name: "SUFFIXED", operator: "LDC Ltd", operator_as_of: "2026-06-01", track: null },
+    { imo: 4, name: "IMO-KEYED", operator: "Something Else Entirely", operator_imo: 5555555, operator_as_of: "2026-06-01", track: null },
+    { imo: 5, name: "IMO-PROVEN", operator: "Different Name Co", operator_imo: 5555555, operator_as_of: "2026-06-01", track: { portCalls: [], corridorPresence: [], currentLeg: { inCorridor: "goa" } } },
+  ], NOW);
+  assert.equal(r.verdicts.get(2)!.status, "inherited", "the X39.6 normalizer joins the casing");
+  assert.equal(r.verdicts.get(3)!.status, "inherited", "the legal-form stopword joins the suffix");
+  assert.equal(r.verdicts.get(4)!.status, "inherited", "rung 1 (company IMO) is the identity, the name is decoration");
+});
+
+test("bounty #10: 'unwatched' and 'watched-absent' are different claims on the drop reason", () => {
+  const r = runRiskGate(GOA_LEG, [
+    { imo: 1, name: "UNWATCHED", track: null },
+    { imo: 2, name: "WATCHED-ABSENT", track: { portCalls: [], corridorPresence: [], currentLeg: { dest: "CONSTANTZA" } } },
+  ], NOW);
+  assert.ok(r.verdicts.get(1)!.legs[0].basis.includes("unwatched"), "no data ≠ no presence");
+  assert.ok(r.verdicts.get(2)!.legs[0].basis.includes("provably absent"));
+});
+
+test("bounty #7: a half-wired gate says what is OFF", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000011, name: "PARTIAL", dwt: 45000, built_year: 2012, confidence: 0.8,
+      position: { lat: -23.0, lon: -44.0, status: "anchored", draught_m: 7.6, destination_text: "FOR ORDERS", at_load_area: true } },
+  ];
+  const env = testEnv({ trackFor: async () => null, zoneFlagsFor: () => ["red_sea"] });
+  const r = await runTonnageLane(RISK_ORDER, fleet, env);
+  assert.ok(r.headlines.some((h) => h.includes("partially wired") && h.includes("operator evidence")), "inheritance-off is declared, never silent");
 });

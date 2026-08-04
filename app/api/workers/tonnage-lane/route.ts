@@ -15,8 +15,8 @@ import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured } from "@/lib/ais/provider";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { nearestPort } from "@/lib/ais/port-calls";
-import { scanTrack } from "@/lib/engine/matching/risk-gates";
 import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
+import { pool } from "@/lib/concurrency";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -232,6 +232,38 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      // X40.5d — the static-position check needs dwell days on EVERY
+      // candidate (a check that is never populated is a dead check — bounty).
+      // Pooled per-imo clustering: the newest fix's 0.05 nm cluster, newest
+      // backward; dwell = the cluster's span. Heard rows keep null (no
+      // position evidence — stated, never guessed).
+      let dwellNote: string | null = null;
+      {
+        const dwellErrors: string[] = [];
+        await pool(fleet.filter((f) => f.imo != null && f.position != null), 16, async (row) => {
+          const { data: fixes, error } = await db
+            .from("vessel_positions")
+            .select("ts, lat, lon")
+            .eq("imo", row.imo!)
+            .order("ts", { ascending: false })
+            .limit(30);
+          if (error) { dwellErrors.push(`${row.name}: dwell — ${error.message.slice(0, 100)}`); return; }
+          const rows = fixes ?? [];
+          if (rows.length < 2) return;
+          const anchor = rows[0];
+          let oldest = rows[0];
+          for (const f of rows) {
+            const dLat = Math.abs((f.lat as number) - (anchor.lat as number));
+            const dLon = Math.abs((f.lon as number) - (anchor.lon as number));
+            if (dLat <= 0.05 && dLon <= 0.05) oldest = f;
+            else break; // the cluster is contiguous from the newest fix
+          }
+          const span = (Date.parse(anchor.ts as string) - Date.parse(oldest.ts as string)) / 86_400_000;
+          if (span > 0) row.days_stationary = Math.round(span * 10) / 10;
+        });
+        if (dwellErrors.length > 0) dwellNote = `dwell evidence errors (${dwellErrors.length}): ${dwellErrors.slice(0, 3).join(" · ")}`;
+      }
+
       // ---- the environment, every number with its basis
       const portCodes = [order.load_port, order.disch_port].filter((x): x is string => !!x);
       const { data: pctx } = await db
@@ -281,32 +313,48 @@ export async function POST(req: NextRequest) {
         riskZone: () => ({ level: maxRisk, note: riskNote }),
         // X40.5b.4: the load port's basin for the re-entrant heading check
         basinFor: (code) => knownPorts().find((p) => p.code === code)?.basin ?? null,
-        // X40.5c — the behavioural gate's evidence. Own timeseries first
-        // (vessel_positions, free); the vendor history lane is the backstop.
-        // The current-voyage free pass reads the pro fix's destination.
+        // X40.5c — the behavioural gate's evidence. One TARGETED existence
+        // query per area per ship (bbox + speed in SQL, limit 1, newest first)
+        // — never a fat row pull that truncates the 12-month window to days
+        // (bounty: limit(400) covered ~5.5 days for a watched ship). The
+        // current-voyage free pass reads the pro fix's destination.
         trackFor: async (imo) => {
           const cutoff = new Date(Date.now() - cfg.risk_track_months * 30.5 * 86_400_000).toISOString();
-          const { data: fixes, error: fErr } = await db
-            .from("vessel_positions")
-            .select("ts, lat, lon, speed_kn")
-            .eq("imo", imo)
-            .gte("ts", cutoff)
-            .order("ts", { ascending: false })
-            .limit(400);
-          if (fErr) throw new Error(`track ${imo}: ${fErr.message}`);
-          const stream = (fixes ?? []).map((f) => ({ lat: f.lat as number, lon: f.lon as number, speed: (f.speed_kn as number | null) ?? null, at: f.ts as string }));
           const portCalls: { area: string; at: string }[] = [];
           const corridorPresence: { corridor: string; at: string }[] = [];
+          // "unwatched" vs "watched, provably absent" — one count up front
+          const { count: fixCount } = await db
+            .from("vessel_positions")
+            .select("ts", { count: "exact", head: true })
+            .eq("imo", imo)
+            .gte("ts", cutoff);
           for (const area of Object.values(RISK_AREAS)) {
-            const hit = scanTrack(area, stream, new Date(), cfg);
-            if (hit) {
-              if (area.type === "call") portCalls.push({ area: area.key, at: hit.at });
-              else corridorPresence.push({ corridor: area.key, at: hit.at });
+            const boxes = area.type === "transit" && area.bbox ? { corridor: area.bbox } : (area.port_boxes ?? {});
+            for (const box of Object.values(boxes)) {
+              let q = db
+                .from("vessel_positions")
+                .select("ts, speed_kn")
+                .eq("imo", imo)
+                .gte("ts", cutoff)
+                .gte("lat", box[0]).lte("lat", box[1])
+                .gte("lon", box[2]).lte("lon", box[3])
+                .order("ts", { ascending: false })
+                .limit(1);
+              if (area.type === "call") q = q.lt("speed_kn", cfg.port_stay_speed_kn);
+              const { data, error } = await q.maybeSingle();
+              if (error) throw new Error(`track ${imo}/${area.key}: ${error.message}`);
+              if (data) {
+                if (area.type === "call") { portCalls.push({ area: area.key, at: data.ts as string }); break; }
+                corridorPresence.push({ corridor: area.key, at: data.ts as string });
+              }
             }
           }
           const fix = fixByImo.get(imo) ?? null;
           const goa = RISK_AREAS.goa;
           const inCorridor = fix && goa.bbox && fix.lat >= goa.bbox[0] && fix.lat <= goa.bbox[1] && fix.lon >= goa.bbox[2] && fix.lon <= goa.bbox[3] ? "goa" : null;
+          if ((fixCount ?? 0) === 0 && portCalls.length === 0 && corridorPresence.length === 0) {
+            return null; // unwatched — NOT the same claim as "watched, absent" (bounty)
+          }
           return {
             portCalls,
             corridorPresence,
@@ -316,11 +364,12 @@ export async function POST(req: NextRequest) {
         operatorFor: async (imo) => {
           const { data: rec } = await db
             .from("vessel_ownership")
-            .select("commercial_manager, operator, fetched_at")
+            .select("commercial_manager, commercial_manager_imo, operator, operator_imo, fetched_at")
             .eq("imo", imo)
             .maybeSingle();
           const name = (rec?.commercial_manager as string | null) ?? (rec?.operator as string | null) ?? null;
-          return name ? { name, as_of: (rec?.fetched_at as string | null) ?? null } : null;
+          const companyImo = (rec?.commercial_manager_imo as number | null) ?? (rec?.operator_imo as number | null) ?? null;
+          return name ? { name, company_imo: companyImo, as_of: (rec?.fetched_at as string | null) ?? null } : null;
         },
         zoneFlagsFor: (from, to) => {
           try {
@@ -335,7 +384,7 @@ export async function POST(req: NextRequest) {
 
       // ---- the lane
       const lane = await runTonnageLane(order, fleet, env);
-      const notes = [positionNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+      const notes = [positionNote, dwellNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // ---- persist (matching_runs/candidates — the X2 tables, X40 detail in enrichment)
       let runId: string | null = null;
