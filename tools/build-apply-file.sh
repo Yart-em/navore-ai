@@ -245,6 +245,16 @@ begin
     select 1 from information_schema.tables
     where table_schema = 'public' and table_name = 'rule_review_queue'
   ) then raise warning 'MISSING rule_review_queue (re-run 0078) — the ratchet has nowhere to land proposed rules'; end if;
+
+  -- 0080: the coordinate vault (X41)
+  if not exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'market_benchmarks'
+  ) then raise warning 'MISSING market_benchmarks (re-run 0080) — benchmarks land as scalars and manufacture contradictions'; end if;
+  if not exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'market_spread_relations'
+  ) then raise warning 'MISSING market_spread_relations (re-run 0080) — the danube premium has nowhere to live'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;
