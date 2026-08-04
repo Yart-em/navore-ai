@@ -27,6 +27,44 @@ export const UPPER_CAP_MULT = 1.3;
  *  explicit unknown the lane must name, never assume. */
 export const SF_DEADWEIGHT_MAX_M3MT = 0.75;
 
+/** X40.5b.3 — the dwt FLOOR for a geared stem: stem × ~1.015 (constants +
+ *  minimal bunkers on a short ballast), NOT stem + 1,700. The flat additive
+ *  floor excluded CS FORTUNE — the one ship with ~0% deadfreight, the best
+ *  ship by the desk's own 10% rule. Ungeared stems keep the X40.1 constants. */
+export const GEARED_FLOOR_MULT = 1.015;
+
+/** X40.6b.2 — gate 2 (economics): the repositioning cost from open position
+ *  to load port must clear this share of gross freight. MACAW failed at 44%;
+ *  nothing failing gate 2 is approached, however comfortably it passes gate 1. */
+export const REPOSITION_CAP_PCT = 0.25;
+
+/** X40.5b.2 — canal/strait/bunker-hub destinations are TRANSIT MARKS, never
+ *  voyage ends: looked through, never dropped as "discharge unresolved". */
+export const WAYPOINT_PORTS = new Set([
+  "suez", "suez canal", "gosuez", "egsuz", "gibraltar", "gigib", "las palmas", "eslpa",
+  "singapore", "sgsin", "istanbul", "trist", "canakkale", "dardanelles", "bosphorus",
+]);
+
+/** Basin re-entrants (X40.5b.4): a ship heading BACK toward the load basin —
+ *  coming home empty or freeing, her timing self-aligns, her owner hunts the
+ *  re-entry cargo (low P(gone); ballast priced as DEVIATION from her track).
+ *  Course sectors (degrees): N 315–45, E 45–135, S 135–225. */
+export const RE_ENTRANT_HEADINGS: Record<string, { toward: string[]; courses: [number, number][] }> = {
+  suez: { toward: ["med", "bsea"], courses: [[315, 45]] },          // northbound
+  "suez canal": { toward: ["med", "bsea"], courses: [[315, 45]] },
+  gibraltar: { toward: ["med", "bsea"], courses: [[45, 135]] },     // eastbound
+  bosphorus: { toward: ["bsea"], courses: [[135, 225]] },           // southbound
+  istanbul: { toward: ["bsea"], courses: [[135, 225]] },
+  canakkale: { toward: ["bsea"], courses: [[135, 225]] },
+  dardanelles: { toward: ["bsea"], courses: [[135, 225]] },
+};
+
+/** A course in a sector, wrap-safe (the 315–45 sector crosses north). */
+export function courseInSector(course: number, [lo, hi]: [number, number]): boolean {
+  const c = ((course % 360) + 360) % 360;
+  return lo <= hi ? c >= lo && c <= hi : c >= lo || c <= hi;
+}
+
 /** X40.2 — vessel_find's stated page cap. A slice returning exactly this many
  *  rows is TRUNCATED, not complete, and the truncation is biased (fastest
  *  queries return first, which skews small). Re-slice finer, recurse, log. */
@@ -126,6 +164,7 @@ export interface X40Config {
   desk_comm_pct: number; relist_cost_usd: number; war_risk_allowance_usd: number;
   port_costs_fallback_usd: number; handling_rate_mt_d: number; bunker_price_fallback_usd: number;
   equal_cost_band_usd_day: number;
+  geared_floor_mult: number; reposition_cap_pct: number;
 }
 
 export function x40Config(over: Partial<X40Config> = {}): X40Config {
@@ -156,6 +195,8 @@ export function x40Config(over: Partial<X40Config> = {}): X40Config {
     handling_rate_mt_d: HANDLING_RATE_MT_D,
     bunker_price_fallback_usd: BUNKER_PRICE_FALLBACK_USD,
     equal_cost_band_usd_day: EQUAL_COST_BAND_USD_DAY,
+    geared_floor_mult: GEARED_FLOOR_MULT,
+    reposition_cap_pct: REPOSITION_CAP_PCT,
     ...over,
   };
 }

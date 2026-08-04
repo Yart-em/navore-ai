@@ -21,7 +21,7 @@ import {
   type DeadweightBand, type DayRates, type Readiness, type TrimClass,
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
 } from "./x40";
-import { x40Config, GRAB_HINT_COMMODITIES, type X40Config } from "./x40-config";
+import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config } from "./x40-config";
 
 const DAYS = 86_400_000;
 
@@ -59,6 +59,8 @@ export interface LaneFleetRow {
     status?: string | null;
     /** CURRENT draught, pro-tier — the X40.3 trim input */
     draught_m?: number | null;
+    /** course over ground, degrees — the re-entrant heading check (X40.5b.4) */
+    course_deg?: number | null;
     destination_text?: string | null;
     /** vendor-resolved destination UN/LOCODE when present (vessel_pro) */
     dest_port_code?: string | null;
@@ -105,6 +107,9 @@ export interface LaneEnv {
   portCosts: (load: string, disch?: string) => { usd: number; basis: string };
   /** X40.7 — the voyage risk zone, surfaced WITH the list */
   riskZone: (load: string, disch?: string) => { level: number | null; note: string };
+  /** X40.5b.4 — the load port's basin, for the re-entrant heading check.
+   *  Absent → re-entrancy is unconfirmed (the transit tag still rides). */
+  basinFor?: (code: string) => string | null;
   service_speed_kn?: number;
   cfg?: Partial<X40Config>;
 }
@@ -120,6 +125,9 @@ export interface LaneCandidate {
   trim: TrimClass;
   readiness: Readiness;
   pending_ops: number;
+  /** X40.5b.4 — heading BACK toward the load basin: coming home empty or
+   *  freeing, timing self-aligned, owner hunting the re-entry cargo */
+  re_entrant: boolean;
   free_at: string | null;       // ready at the load port (ISO date)
   slack_d: number | null;
   idle_d: number | null;
@@ -198,6 +206,7 @@ export async function runTonnageLane(
       option_direction: order.option_direction,
       stowage_factor: order.stowage_factor,
       laden_nm: ladenNm,
+      geared: order.needs_geared === true, // X40.5b.3: the geared floor
     },
     cfg,
   );
@@ -205,7 +214,7 @@ export async function runTonnageLane(
   // 2. enrich each fleet row into a funnel candidate (X40.3/X40.4) —
   //    trim from absolute draught; laden ships timed THROUGH discharge
   const unresolved: { name: string; reason: string }[] = [];
-  const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[] }[] = [];
+  const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean }[] = [];
   for (const row of fleet) {
     const pos = row.position ?? null;
     const trim = trimClass(pos?.draught_m ?? null, row.dwt);
@@ -213,15 +222,49 @@ export async function runTonnageLane(
     let readiness: Readiness = "open";
     let openPort: string | null = null;
     let openDate: string | null = row.open_date ?? null;
+    let reEntrant = false;
 
-    if (pos == null && !row.heard) {
-      // a swept MARKET ship with no fix and nothing heard: no data at all —
-      // readiness is UNKNOWN with the maximum pending ops, never the benefit
-      // of the doubt (bounty: she was claimed "open"/0 ops — inverted vs the
-      // unknown-trim case, which gets unknown/3)
-      readiness = "unknown";
-      openPort = row.open_port_code ?? null;
-      flags.push("no AIS fix and nothing heard — readiness unknown (never the benefit of the doubt, X40.6)");
+    // X40.5b.2 — a canal/strait/hub destination is a TRANSIT MARK, never a
+    // voyage end: looked through, never dropped as "discharge unresolved"
+    const destTextRaw = (pos?.dest_port_code ?? pos?.destination_text ?? "").trim().toLowerCase();
+    const isWaypoint = pos != null && destTextRaw !== "" && (WAYPOINT_PORTS.has(destTextRaw) || [...WAYPOINT_PORTS].some((w) => destTextRaw.includes(w)));
+    if (pos != null && isWaypoint) {
+      const re = RE_ENTRANT_HEADINGS[destTextRaw] ?? [...Object.entries(RE_ENTRANT_HEADINGS)].find(([k]) => destTextRaw.includes(k))?.[1];
+      const loadBasin = env.basinFor?.(order.load_port) ?? null;
+      const course = pos.course_deg ?? null;
+      if (trim === "laden") {
+        // laden with a waypoint destination: her discharge is the NEXT
+        // declared dest, which the lane cannot see — the chain ends in
+        // quarantine (waypoint → next declared dest → broker statement →
+        // only then quarantine; rungs 2–3 are not in the data today).
+        // A laden ship is never a re-entrant — she is CARRYING, not coming home
+        unresolved.push({
+          name: row.name,
+          reason: `laden with waypoint destination "${destTextRaw}" — her discharge lies beyond the transit and is not declared (X40.5b.2 chain: quarantine, never the forbidden default)`,
+        });
+        continue;
+      } else if (re && course != null && loadBasin && re.toward.includes(loadBasin) && re.courses.some((sec) => courseInSector(course, sec))) {
+        // X40.5b.4 — heading BACK toward the load basin in ballast: coming
+        // home empty or freeing, timing self-aligned, owner hunting the
+        // re-entry cargo
+        reEntrant = true;
+        readiness = "open";
+        openPort = env.resolvePort(destTextRaw);
+        flags.push(`re_entrant: ${destTextRaw} transit toward ${loadBasin}, course ${Math.round(course)}° — the deviation from her track is the ballast, not the full leg (X40.5b.4)`);
+      } else {
+        readiness = "open";
+        openPort = env.resolvePort(destTextRaw);
+        flags.push(`waypoint transit — "${destTextRaw}" is a transit mark (X40.5b.2), open position taken at the waypoint; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`);
+      }
+    } else if (pos == null && !row.heard) {
+      // X40.6b.1 — no fix and nothing heard: no context to resolve her open
+      // position from. The forbidden default (uncertain = ballast, available
+      // now, current position) is dead — QUARANTINE, loud
+      unresolved.push({
+        name: row.name,
+        reason: "no AIS fix and nothing heard — no context to resolve her open position (X40.6b.1: quarantine, never the ballast-available-now default)",
+      });
+      continue;
     } else if (pos == null) {
       // the desk's own heard tonnage: no AIS fix, so readiness rests on the
       // heard open position (counterparty_said — first-class evidence, X29.2),
@@ -229,6 +272,16 @@ export async function runTonnageLane(
       readiness = "open";
       openPort = row.open_port_code ?? null;
       flags.push("no AIS fix — readiness rests on the heard open position, not on observed trim (X40.3 not applicable)");
+    } else if (trim === "unknown") {
+      // X40.6b.1 — moored or uncertain-trim: resolve from context (dep_port,
+      // days stationary, draught, port type) or QUARANTINE. The context the
+      // lane has cannot resolve her (28 of 95 took the default on 4 Aug;
+      // MACAW was one)
+      unresolved.push({
+        name: row.name,
+        reason: `uncertain trim (draught ${pos.draught_m != null ? `${pos.draught_m} m between the bands` : "absent"}) — no resolution from context (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
+      });
+      continue;
     } else if (trim === "laden") {
       // X40.4 — a laden ship cannot sail to the load port: her open date is
       // ETA(discharge) + allowance + ballast(discharge → load). The funnel
@@ -280,8 +333,9 @@ export async function runTonnageLane(
         flags.push(`laden — timed through discharge at ${dest} (ETA + ${cfg.discharge_allowance_d} d allowance; X40.4)`);
       }
     } else {
-      if (trim === "unknown") flags.push("trim unverified (draught or size band absent) — readiness claimed as unknown, never guessed (X40.3)");
-      readiness = trim === "unknown" ? "unknown" : "open";
+      // trim "ballast" (unknown quarantined above; laden handled above) — she
+      // is where she is, and her ballast leg is the funnel's to price
+      readiness = "open";
       openPort = pos?.at_load_area ? order.load_port : (pos?.open_port_code ?? row.open_port_code ?? null);
     }
 
@@ -291,6 +345,7 @@ export async function runTonnageLane(
       trim,
       readiness,
       laneFlags: flags,
+      reEntrant,
       cand: {
         imo: row.imo,
         name: row.name,
@@ -462,6 +517,7 @@ export async function runTonnageLane(
       trim: e?.trim ?? "unknown",
       readiness,
       pending_ops: PENDING_OPS[readiness],
+      re_entrant: e?.reEntrant ?? false,
       free_at: s.eta_date ?? null,
       slack_d: well?.slack_d ?? null,
       idle_d: well?.idle_d ?? s.idle_days ?? null,
@@ -479,6 +535,40 @@ export async function runTonnageLane(
     });
   }
 
+  // 4b. X40.6b.2 — gate 2 (economics): the repositioning cost from open
+  //    position to load port must clear reposition_cap × gross freight.
+  //    Nothing failing gate 2 is approached, however comfortably it passes
+  //    gate 1 (MACAW: 44% of gross). Gate 1 is the funnel's laycan stage;
+  //    geographic region boxes are retired — gate 1 IS the region filter.
+  const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
+  const gated: LaneCandidate[] = [];
+  let gate2Priced = false;
+  for (const c of candidates) {
+    if (order.freight_idea_usd_mt != null && c.dwt != null && c.ballast_nm != null) {
+      gate2Priced = true;
+      const cls = sizeClassFor(c.dwt);
+      const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
+      const hire = env.classHire(cls);
+      const ballastDay = hire.hire_usd_day + preset.m.balFoE * bunker.usd;
+      const repositionCost = (c.ballast_nm / (speed * 24)) * ballastDay;
+      const intake = intakeFor(c.dwt, order, band.constants_mt);
+      const gross = order.freight_idea_usd_mt * intake;
+      if (gross > 0 && repositionCost > cfg.reposition_cap_pct * gross) {
+        dropped.push({
+          name: c.name,
+          stage: "economics",
+          reason:
+            `repositioning $${Math.round(repositionCost / 1000)}k = ${Math.round((repositionCost / gross) * 100)}% of gross $${Math.round(gross / 1000)}k ` +
+            `> cap ${Math.round(cfg.reposition_cap_pct * 100)}% (X40.6b.2: never approached, however comfortable gate 1 was)`,
+        });
+        continue;
+      }
+    }
+    gated.push(c);
+  }
+  candidates.length = 0;
+  candidates.push(...gated);
+
   // 5. the ranking (X40.5a: rank first, derive groups only for a human
   //    summary — never group before ranking)
   const costOrdered = [...candidates].sort(
@@ -488,17 +578,30 @@ export async function runTonnageLane(
 
   const hasIdea = order.freight_idea_usd_mt != null;
   if (hasIdea) {
+    // X40.6 floor rule 2: on a forward cargo a will_not_wait ship ranks BELOW
+    // any ship whose free_at lands inside [open − 2 d, cut] — a HARD ordering,
+    // not a tiebreak. With idle out of the score (X40.6b.3), P(gone) IS the
+    // too-early mechanism — this is where it bites.
+    const inWindow = (c: LaneCandidate) =>
+      c.free_at != null &&
+      Date.parse(c.free_at) >= laycanFromMs - 2 * DAYS &&
+      Date.parse(c.free_at) <= laycanToMs;
     candidates.sort((a, b) => {
+      if (regime === "forward") {
+        const aw = a.well?.will_not_wait === true;
+        const bw = b.well?.will_not_wait === true;
+        if (aw !== bw) {
+          if (aw && !bw && inWindow(b)) return 1;
+          if (bw && !aw && inWindow(a)) return -1;
+        }
+      }
       const fa = a.fixability?.fixability_usd_day ?? -Infinity;
       const fb = b.fixability?.fixability_usd_day ?? -Infinity;
-      // the well's floor rules ride the comparator: prompt → OPEN outranks
-      // equal-cost pending-op; forward → will_not_wait below in-window ships
+      // the well's other floor rule rides the comparator: prompt → OPEN
+      // outranks equal-cost pending-op
       if (Math.abs(fa - fb) <= cfg.equal_cost_band_usd_day) {
         if (regime === "prompt" && (a.well?.prompt_open_advantage || b.well?.prompt_open_advantage)) {
           return a.well?.prompt_open_advantage ? -1 : 1;
-        }
-        if (regime === "forward" && (a.well?.will_not_wait || b.well?.will_not_wait)) {
-          return a.well?.will_not_wait ? 1 : -1;
         }
       }
       return fb - fa || (a.be_freight_usd_mt ?? Infinity) - (b.be_freight_usd_mt ?? Infinity);
@@ -521,6 +624,13 @@ export async function runTonnageLane(
       : { required: null as boolean | null, note: "gear not indicated — unasked" };
 
   const headlines: string[] = [];
+  if (!gate2Priced) {
+    headlines.push(
+      hasIdea
+        ? "gate 2 (reposition cap) found no priced candidates — every survivor lacked ballast or dwt data; stated, never assumed (X40.6b.2)"
+        : "gate 2 (reposition cap) UNPRICED without a freight idea — the time gate ran; the economics gate needs the idea or the index screen (X40.6b.2)",
+    );
+  }
   if (hasIdea && ladenNm == null) {
     headlines.push("fixability UNPRICED — the laden leg is absent or unresolvable (discharge port needed); the cost column leads with the reason on every row");
   } else if (hasIdea) {
@@ -565,13 +675,17 @@ export async function runTonnageLane(
     headlines.push(`VOYAGE RISK ZONE: ${risk.note} — a material share of owners decline outright; the rest price it into the freight (X40.7)`);
   }
   if (gear.required === null && grabHint) headlines.push(gear.note);
+  const reEntrants = candidates.filter((c) => c.re_entrant);
+  if (reEntrants.length > 0) {
+    headlines.push(`${reEntrants.length} basin re-entrant(s) on the board (${reEntrants.map((c) => c.name).slice(0, 5).join(", ")}${reEntrants.length > 5 ? "…" : ""}) — coming home empty, hunting the re-entry cargo (X40.5b.4)`);
+  }
 
   return {
     band,
     regime,
     candidates,
     unresolved,
-    dropped: funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage, reason: d.reason })),
+    dropped,
     headlines,
     day_rates: dayRatesForRun,
     risk,

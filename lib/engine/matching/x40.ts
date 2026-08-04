@@ -39,6 +39,9 @@ export function deadweightBand(
     option_direction?: OptionDirection;
     stowage_factor?: number | null;   // m³/mt
     laden_nm?: number | null;         // load → discharge, when both ports resolve
+    /** X40.5b.3: a GEARED stem's floor is stem × 1.015, never the additive
+     *  constants (CS FORTUNE — the ~0% deadfreight ship the flat floor excluded) */
+    geared?: boolean;
   },
   cfg: X40Config = x40Config(),
 ): DeadweightBand {
@@ -70,18 +73,31 @@ export function deadweightBand(
 
   const required = order.qty_mt + constants;
   const tol = order.tolerance ?? 0;
-  let min = required;
+  // the option direction decides the QUANTITY base first (X40.1); the floor's
+  // arithmetic then applies (X40.1 additive constants, or X40.5b.3's geared
+  // multiplier) — the two rules compose, never compete
+  let baseQty = order.qty_mt;
   let widened = false;
   if (tol > 0) {
     if (order.option_direction === "owners") {
-      min = order.qty_mt * (1 - tol) + constants;
+      baseQty = order.qty_mt * (1 - tol);
       widened = true;
-      notes.push(`${Math.round(tol * 100)}% MOLOO is OWNERS' option — the ship may declare −${Math.round(tol * 100)}%, so the band widens DOWNWARD to ${Math.round(min)} dwt`);
+      notes.push(`${Math.round(tol * 100)}% MOLOO is OWNERS' option — the ship may declare −${Math.round(tol * 100)}%, so the band widens DOWNWARD`);
     } else if (order.option_direction === "charterers") {
       notes.push(`${Math.round(tol * 100)}% MOLCHOPT is charterers' option — the band does NOT widen (reading this backwards discards half the eligible fleet)`);
     } else {
       notes.push(`${Math.round(tol * 100)}% tolerance with the OPTION DIRECTION UNCONFIRMED — the band does not widen on an unconfirmed read; confirm MOLOO vs MOLCHOPT`);
     }
+  }
+  let min: number;
+  if (order.geared === true) {
+    // X40.5b.3 supersedes the additive floor for a geared stem: stem × ~1.015
+    // — constants + minimal bunkers on a short ballast. The constants still
+    // ride (intake math and the upper cap use them).
+    min = baseQty * cfg.geared_floor_mult;
+    notes.push(`geared stem — the floor is quantity × ${cfg.geared_floor_mult} (X40.5b.3), not + constants: the ~0%-deadfreight ship is IN, not excluded by a flat floor`);
+  } else {
+    min = baseQty + constants;
   }
   const max = Math.round(required * cfg.upper_cap_mult);
   notes.push(`upper bound ${max} dwt = ${cfg.upper_cap_mult}× required — commercial, not physical: a stem far below a ship's capacity is a part cargo the owner refuses`);
@@ -402,11 +418,15 @@ export function fixabilityScore(input: {
   };
   index_tce_usd_day: number;
   motivation: Motivation;
+  /** X40.6b.3: pre-laycan idle is NEVER a charterer cost on a voyage
+   *  candidacy — it feeds P(gone) only. idle_cost belongs to TCT-delivered-
+   *  early math, which is not this lane. Default false (voyage cargoes). */
+  charge_idle?: boolean;
 }, cfg: X40Config = x40Config()): FixabilityScore {
   const intake = intakeFor(input.dwt, input.order, input.constants_mt);
   const v = input.voyage;
   const portDays = (intake / cfg.handling_rate_mt_d) * 2; // load + discharge, fshex
-  const voyageDays = v.idle_d + v.ballast_d + v.laden_d + portDays;
+  const voyageDays = (input.charge_idle === true ? v.idle_d : 0) + v.ballast_d + v.laden_d + portDays;
   const comm = cfg.desk_comm_pct;
   const F = input.order.freight_idea_usd_mt;
   const implied = voyageDays > 0

@@ -377,14 +377,21 @@ test("bounty #5: a LADEN ship's blank destination is no openness signal — the 
   assert.ok(fo.motivation[0].signal.includes("FOR ORDERS"));
 });
 
-test("bounty #7: a swept market ship with no fix is readiness UNKNOWN — never the benefit of the doubt", async () => {
+test("bounty #7 superseded by X40.6b.1: a swept ship with no fix is QUARANTINED — never ranked on the forbidden default", async () => {
   const fleet: LaneFleetRow[] = [
     { imo: 9000012, name: "SWEPT-NO-FIX", dwt: 63800, built_year: 2012, confidence: 0.7, position: null },
   ];
   const r = await runTonnageLane(CLINKER, fleet, testEnv());
-  assert.equal(r.candidates[0].readiness, "unknown");
-  assert.equal(r.candidates[0].pending_ops, 3, "the maximum — nothing heard, nothing seen");
-  assert.ok(r.candidates[0].flags.some((f) => f.includes("no AIS fix and nothing heard")));
+  assert.equal(r.candidates.length, 0, "no context to resolve her open position — she is not a candidate on a default");
+  assert.equal(r.unresolved.length, 1);
+  assert.ok(r.unresolved[0].reason.includes("no context to resolve"), "quarantine, loud (X40.6b.1)");
+  // an uncertain-TRIM ship with a fix is quarantined the same way (the MACAW class)
+  const r2 = await runTonnageLane(CLINKER, [
+    { imo: 9000013, name: "UNCERTAIN", dwt: 60000, built_year: 2010, confidence: 0.8,
+      position: { lat: -24.0, lon: -46.3, status: "moored", draught_m: 10.0, destination_text: "" } },
+  ], testEnv());
+  assert.equal(r2.candidates.length, 0);
+  assert.ok(r2.unresolved[0].reason.includes("uncertain trim"), "resolve from context or quarantine — 28 of 95 took the default on 4 Aug");
 });
 
 test("bounty #8: a 6-day laycan is the SHOULDER — no forward headline, no re-sweep dates, no bridge flag", async () => {
@@ -447,4 +454,79 @@ test("verify N2: a resolved destination exempts ANY trim — the blank-broadcast
     // discount must never appear on any row in this run
     assert.ok(!r.candidates.some((x) => x.motivation.length > 0), "no blank-broadcast discount anywhere when the destination resolved");
   }
+});
+
+/* ── X40.5b / X40.6b (2026-08-04): the CS FORTUNE and MACAW rules ── */
+
+test("X40.5b.3: a GEARED stem's floor is quantity × 1.015 — the ~0%-deadfreight ship is IN (the CS FORTUNE rule)", () => {
+  const b = deadweightBand({ qty_mt: 33000, stowage_factor: 1.2, laden_nm: 900, geared: true });
+  assert.equal(b.min_dwt, Math.round(33000 * 1.015), "33,495 — not 33,000 + 1,700 = 34,700, which excluded the best hull");
+  assert.ok(b.notes.some((n) => n.includes("X40.5b.3")));
+  // ungeared keeps the X40.1 constants
+  const u = deadweightBand({ qty_mt: 33000, stowage_factor: 1.2, laden_nm: 900 });
+  assert.equal(u.min_dwt, 34300, "the additive floor still holds for ungeared stems");
+  // and the geared floor composes with MOLOO
+  const m = deadweightBand({ qty_mt: 33000, tolerance: 0.1, option_direction: "owners", stowage_factor: 1.2, laden_nm: 900, geared: true });
+  assert.equal(m.min_dwt, Math.round(33000 * 0.9 * 1.015), "the option direction and the geared rule compose, never compete");
+});
+
+test("X40.5b.2/4: a ballast ship bound Suez NORTHBOUND for a Black Sea load is a re_entrant — looked through, never dropped", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000020, name: "HOMEWARD", dwt: 63800, built_year: 2012, confidence: 0.8,
+      position: { lat: 29.9, lon: 32.5, status: "underway", draught_m: 7.6, destination_text: "SUEZ", course_deg: 350 } },
+  ];
+  const order: LaneOrder = { ...CLINKER, load_port: "UAIZM", disch_port: "TRISK", laycan_from: "2026-08-20", laycan_to: "2026-08-30" };
+  const env = testEnv({ basinFor: (c) => (c === "UAIZM" ? "bsea" : c === "TRISK" ? "med" : null) });
+  const r = await runTonnageLane(order, fleet, env);
+  assert.equal(r.unresolved.length, 0, "a waypoint destination is looked through, never dropped (the CS FORTUNE inversion)");
+  const c = r.candidates[0];
+  assert.ok(c, "she is a candidate");
+  assert.equal(c.re_entrant, true, "coming home empty, hunting the re-entry cargo");
+  assert.ok(c.flags.some((f) => f.includes("re_entrant")));
+  assert.ok(r.headlines.some((h) => h.includes("re-entrant")));
+});
+
+test("X40.5b.2: a LADEN ship with a waypoint destination quarantines — her discharge lies beyond the transit", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000021, name: "LADEN-CANAL", dwt: 64000, built_year: 2014, confidence: 0.8,
+      position: { lat: 29.9, lon: 32.5, status: "underway", draught_m: 12.2, destination_text: "SUEZ", course_deg: 10 } },
+  ];
+  const r = await runTonnageLane(CLINKER, fleet, testEnv({ basinFor: () => "bsea" }));
+  assert.equal(r.candidates.length, 0);
+  assert.ok(r.unresolved[0].reason.includes("waypoint"), "the chain ends in quarantine — the next declared dest is not in the data");
+});
+
+test("X40.6b.2: gate 2 — a reposition past the cap is never approached, however comfortable gate 1 was (MACAW)", async () => {
+  // MACAW shape: moored at Newport ex-Sagunto — a $295k ballast against $676k gross (44%)
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000022, name: "MACAW", dwt: 63800, built_year: 2010, confidence: 0.8,
+      position: { lat: 51.6, lon: -3.0, status: "moored", draught_m: 7.8, destination_text: "", open_port_code: "NLRTM" } },
+    { imo: 9000023, name: "NEARBY", dwt: 63800, built_year: 2012, confidence: 0.8,
+      position: { lat: -24.0, lon: -46.3, status: "anchored", draught_m: 7.9, destination_text: "FOR ORDERS", at_load_area: true } },
+  ];
+  // load BRSSZ, so NLRTM→BRSSZ is a long reposition; a LOW idea makes the
+  // cap bite ($5/mt → gross $305k, cap $76k) while the laycan is wide enough
+  // that she CLEARS gate 1 first — gate 2 must be what stops her
+  const cheap: LaneOrder = { ...CLINKER, freight_idea_usd_mt: 5, laycan_from: "2026-08-25", laycan_to: "2026-08-30" };
+  const r = await runTonnageLane(cheap, fleet, testEnv());
+  const macaw = r.dropped.find((d) => d.name === "MACAW");
+  assert.ok(macaw, "dropped at the economics gate");
+  assert.equal(macaw!.stage, "economics");
+  assert.ok(macaw!.reason.includes("cap"), "the reason names the cap and the share");
+  assert.ok(r.candidates.some((c) => c.name === "NEARBY"), "the at-load ship passes both gates");
+});
+
+test("X40.6b.3: pre-laycan idle is NEVER a charterer cost on a voyage candidacy — P(gone) only", () => {
+  const base = {
+    dwt: 63500, built_year: 2016, order: { qty_mt: 61000, freight_idea_usd_mt: 10 }, constants_mt: 1680,
+    index_tce_usd_day: 17000, motivation: { discounts: [], total_usd_day: 0, distress_factor: 1 },
+  };
+  const voyage = { ballast_d: 0, laden_d: 8, bunkers_usd: 150_000, port_costs_usd: 50_000, war_risk_usd: 0, basis: ["t"] };
+  const prompt = fixabilityScore({ ...base, voyage: { ...voyage, idle_d: 1 } });
+  const stale = fixabilityScore({ ...base, voyage: { ...voyage, idle_d: 21 } });
+  assert.equal(prompt.implied_tce_usd_day, stale.implied_tce_usd_day,
+    "idle moves NOTHING in the implied TCE on a voyage candidacy — charging it at near-hire is what inverted the 4 Aug ranking");
+  // and the TCT shape (charge_idle) keeps it when the charterer's clock runs
+  const tct = fixabilityScore({ ...base, voyage: { ...voyage, idle_d: 21 }, charge_idle: true });
+  assert.ok(tct.voyage_days > prompt.voyage_days, "delivered-early math still prices it where it belongs");
 });

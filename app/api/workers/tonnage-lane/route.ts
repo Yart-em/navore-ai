@@ -4,7 +4,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
-import { routeBetween, type PortRef } from "@/lib/engine/routing";
+import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
         try { ladenNm = routeNm(order.load_port, order.disch_port); } catch { ladenNm = null; }
       }
       const band = deadweightBand(
-        { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm },
+        { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true },
         cfg,
       );
 
@@ -197,6 +197,7 @@ export async function POST(req: NextRequest) {
                 lon: fix.lon,
                 status: fix.status ?? null,
                 draught_m: fix.draughtM ?? null,
+                course_deg: fix.courseDeg ?? null,
                 destination_text: fix.destinationText ?? null,
                 eta_utc: fix.etaUtc ?? null,
                 at_load_area: (() => {
@@ -276,6 +277,8 @@ export async function POST(req: NextRequest) {
           return { usd: cfg.port_costs_fallback_usd, basis: `fallback $${cfg.port_costs_fallback_usd} flat (the cargo-funnel convention; da_estimate_usd missing for ${portCodes.filter((c) => ctxByPort.get(c)?.da_estimate_usd == null).join(", ") || "none"})` };
         },
         riskZone: () => ({ level: maxRisk, note: riskNote }),
+        // X40.5b.4: the load port's basin for the re-entrant heading check
+        basinFor: (code) => knownPorts().find((p) => p.code === code)?.basin ?? null,
       };
 
       // ---- the lane
