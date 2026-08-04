@@ -15,6 +15,8 @@ import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured } from "@/lib/ais/provider";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { nearestPort } from "@/lib/ais/port-calls";
+import { scanTrack } from "@/lib/engine/matching/risk-gates";
+import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -279,6 +281,56 @@ export async function POST(req: NextRequest) {
         riskZone: () => ({ level: maxRisk, note: riskNote }),
         // X40.5b.4: the load port's basin for the re-entrant heading check
         basinFor: (code) => knownPorts().find((p) => p.code === code)?.basin ?? null,
+        // X40.5c — the behavioural gate's evidence. Own timeseries first
+        // (vessel_positions, free); the vendor history lane is the backstop.
+        // The current-voyage free pass reads the pro fix's destination.
+        trackFor: async (imo) => {
+          const cutoff = new Date(Date.now() - cfg.risk_track_months * 30.5 * 86_400_000).toISOString();
+          const { data: fixes, error: fErr } = await db
+            .from("vessel_positions")
+            .select("ts, lat, lon, speed_kn")
+            .eq("imo", imo)
+            .gte("ts", cutoff)
+            .order("ts", { ascending: false })
+            .limit(400);
+          if (fErr) throw new Error(`track ${imo}: ${fErr.message}`);
+          const stream = (fixes ?? []).map((f) => ({ lat: f.lat as number, lon: f.lon as number, speed: (f.speed_kn as number | null) ?? null, at: f.ts as string }));
+          const portCalls: { area: string; at: string }[] = [];
+          const corridorPresence: { corridor: string; at: string }[] = [];
+          for (const area of Object.values(RISK_AREAS)) {
+            const hit = scanTrack(area, stream, new Date(), cfg);
+            if (hit) {
+              if (area.type === "call") portCalls.push({ area: area.key, at: hit.at });
+              else corridorPresence.push({ corridor: area.key, at: hit.at });
+            }
+          }
+          const fix = fixByImo.get(imo) ?? null;
+          const goa = RISK_AREAS.goa;
+          const inCorridor = fix && goa.bbox && fix.lat >= goa.bbox[0] && fix.lat <= goa.bbox[1] && fix.lon >= goa.bbox[2] && fix.lon <= goa.bbox[3] ? "goa" : null;
+          return {
+            portCalls,
+            corridorPresence,
+            currentLeg: fix ? { dep: null, dest: fix.destinationText ?? null, inCorridor } : null,
+          };
+        },
+        operatorFor: async (imo) => {
+          const { data: rec } = await db
+            .from("vessel_ownership")
+            .select("commercial_manager, operator, fetched_at")
+            .eq("imo", imo)
+            .maybeSingle();
+          const name = (rec?.commercial_manager as string | null) ?? (rec?.operator as string | null) ?? null;
+          return name ? { name, as_of: (rec?.fetched_at as string | null) ?? null } : null;
+        },
+        zoneFlagsFor: (from, to) => {
+          try {
+            const r = routeBetween(from, to);
+            const zm = (r as { zone_miles?: Record<string, number> }).zone_miles ?? {};
+            return Object.entries(zm).filter(([, miles]) => (miles as number) > 0).map(([zone]) => zone);
+          } catch {
+            return [];
+          }
+        },
       };
 
       // ---- the lane

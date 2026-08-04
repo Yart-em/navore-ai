@@ -65,6 +65,102 @@ export function courseInSector(course: number, [lo, hi]: [number, number]): bool
   return lo <= hi ? c >= lo && c <= hi : c >= lo || c <= hi;
 }
 
+/* ───────────────── X40.5c — behavioural gates for high-risk areas ───────────────── */
+
+/** A high-risk call is an OWNER's decision, not a ship's property — insurance,
+ *  crew matrix, charterer base are set once, as risk policy. So candidacy for
+ *  a risk-touching order is qualified by OBSERVED track (AIS), never by asking.
+ *  Areas: port-call sets (presence at port-stay speed) and transit corridors
+ *  (any position inside the bbox). */
+export interface RiskArea {
+  key: string;
+  type: "call" | "transit";
+  /** the order-side trigger: ports that make an order "touch" this area */
+  order_ports: string[];
+  /** corridor bbox [latMin, latMax, lonMin, lonMax] (transit areas) */
+  bbox?: [number, number, number, number];
+  /** call-area port boxes for the track scan (name → bbox), coarse on purpose */
+  port_boxes?: Record<string, [number, number, number, number]>;
+}
+
+export const RISK_AREAS: Record<string, RiskArea> = {
+  russia: {
+    key: "russia",
+    type: "call",
+    order_ports: ["tuapse", "novorossiysk", "novorossiisk", "st petersburg", "ust-luga", "vysotsk", "vladivostok", "taman", "kavkaz"],
+    port_boxes: {
+      tuapse: [43.9, 44.3, 39.0, 39.3],
+      novorossiysk: [44.5, 44.9, 37.6, 38.0],
+      "ust-luga": [59.5, 59.9, 28.1, 28.5],
+      "st petersburg": [59.7, 60.1, 29.9, 30.5],
+      taman: [45.1, 45.4, 36.6, 36.9],
+    },
+  },
+  goa: {
+    key: "goa",
+    type: "transit",
+    order_ports: [], // touched via the itinerary crossing, not a port call
+    bbox: [11.0, 15.5, 41.5, 52.5], // Gulf of Aden / southern Red Sea corridor
+  },
+  ukraine: {
+    key: "ukraine",
+    type: "call",
+    order_ports: ["odessa", "chornomorsk", "yuzhny", "pivdennyi", "reni", "izmail", "ust-dunaisk"],
+    port_boxes: {
+      odessa: [46.3, 46.7, 30.6, 30.9],
+      chornomorsk: [46.2, 46.5, 30.6, 30.8],
+      yuzhny: [46.4, 46.8, 30.9, 31.2],
+      reni: [45.3, 45.5, 28.2, 28.5],
+      izmail: [45.2, 45.5, 28.7, 29.0],
+    },
+  },
+  yemen: {
+    key: "yemen",
+    type: "call",
+    order_ports: ["saleef", "hodeidah", "aden", "mukalla"],
+    port_boxes: {
+      saleef: [15.2, 15.4, 42.6, 42.8],
+      hodeidah: [14.7, 14.9, 42.9, 43.1],
+      aden: [12.7, 12.9, 44.9, 45.1],
+    },
+  },
+  libya: {
+    key: "libya",
+    type: "call",
+    order_ports: ["tripoli", "benghazi", "misurata", "tobruk"],
+    port_boxes: {
+      tripoli: [32.7, 33.0, 13.1, 13.4],
+      benghazi: [32.0, 32.3, 20.0, 20.3],
+      misurata: [32.2, 32.5, 15.0, 15.4],
+    },
+  },
+};
+
+/** The gate's evidence window (X40.5c.1: presence within 12 months). */
+export const RISK_TRACK_MONTHS = 12;
+/** Port-stay speed test: below this she is calling, not passing (kn). */
+export const PORT_STAY_SPEED_KN = 1.5;
+/** Inheritance: ownership continuity reads only a CURRENT controller record —
+ *  a sale or manager change breaks the inheritance (the willingness left
+ *  with the seller). A record older than this downgrades to unverified. */
+export const CONTINUITY_DAYS = 365;
+
+/* ───────────────── X40.5d — the trapped fleet ───────────────── */
+
+/** Blockaded ports are graveyards, not destinations: vessels showing them
+ *  have been STUCK since 2022. Candidacy AND destination resolution stop at
+ *  these — a ship pointed at one has fossil AIS, a ship sitting in one is
+ *  not tonnage. Extend as the war moves. */
+export const BLOCKED_PORTS: Record<string, { aliases: string[]; bbox: [number, number, number, number] }> = {
+  mykolaiv: { aliases: ["mykolaiv", "mykolayiv", "nikolaev"], bbox: [46.7, 47.1, 31.8, 32.2] },
+  "nika tera": { aliases: ["nika tera", "nika-tera"], bbox: [46.9, 47.1, 31.9, 32.1] },
+  kherson: { aliases: ["kherson"], bbox: [46.5, 46.8, 32.5, 32.8] },
+};
+
+/** The static-position quarantine: dwell beyond this at one spot =
+ *  laid-up/trapped/under-arrest, quarantine regardless of any other signal. */
+export const DWELL_QUARANTINE_D = 45;
+
 /** X40.2 — vessel_find's stated page cap. A slice returning exactly this many
  *  rows is TRUNCATED, not complete, and the truncation is biased (fastest
  *  queries return first, which skews small). Re-slice finer, recurse, log. */
@@ -165,6 +261,7 @@ export interface X40Config {
   port_costs_fallback_usd: number; handling_rate_mt_d: number; bunker_price_fallback_usd: number;
   equal_cost_band_usd_day: number;
   geared_floor_mult: number; reposition_cap_pct: number;
+  risk_track_months: number; port_stay_speed_kn: number; continuity_days: number; dwell_quarantine_d: number;
 }
 
 export function x40Config(over: Partial<X40Config> = {}): X40Config {
@@ -197,6 +294,10 @@ export function x40Config(over: Partial<X40Config> = {}): X40Config {
     equal_cost_band_usd_day: EQUAL_COST_BAND_USD_DAY,
     geared_floor_mult: GEARED_FLOOR_MULT,
     reposition_cap_pct: REPOSITION_CAP_PCT,
+    risk_track_months: RISK_TRACK_MONTHS,
+    port_stay_speed_kn: PORT_STAY_SPEED_KN,
+    continuity_days: CONTINUITY_DAYS,
+    dwell_quarantine_d: DWELL_QUARANTINE_D,
     ...over,
   };
 }

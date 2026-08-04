@@ -22,6 +22,7 @@ import {
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
 } from "./x40";
 import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config } from "./x40-config";
+import { orderRiskLegs, runRiskGate, dwellQuarantine, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
 
 const DAYS = 86_400_000;
 
@@ -86,6 +87,9 @@ export interface LaneFleetRow {
   heard?: boolean;
   /** observed stopped days in ballast trim at/near the load area (X40.10) */
   days_stopped_ballast?: number | null;
+  /** X40.5d — days stationary at one spot (history-derived when available);
+   *  ≥45 = laid-up/trapped/under-arrest, quarantine regardless of any signal */
+  days_stationary?: number | null;
   confidence: number;
 }
 
@@ -110,6 +114,15 @@ export interface LaneEnv {
   /** X40.5b.4 — the load port's basin, for the re-entrant heading check.
    *  Absent → re-entrancy is unconfirmed (the transit tag still rides). */
   basinFor?: (code: string) => string | null;
+  /** X40.5c — the behavioural gate's evidence, injected per candidate. Only
+   *  called when the order touches a defined risk area. */
+  trackFor?: (imo: number) => Promise<TrackEvidence | null>;
+  /** the CURRENT controller record for inheritance continuity — absent or
+   *  stale downgrades to inheritance_unverified (boundary 1) */
+  operatorFor?: (imo: number) => Promise<{ name: string; as_of: string | null } | null>;
+  /** the itinerary's corridor crossings (routing zone flags, e.g. red_sea) —
+   *  decides the transit legs of the behavioural gate */
+  zoneFlagsFor?: (from: string, to: string) => string[];
   service_speed_kn?: number;
   cfg?: Partial<X40Config>;
 }
@@ -145,6 +158,9 @@ export interface LaneCandidate {
   cost_rank: number | null;
   motivation: MotivationDiscount[];
   well: WellVerdict | null;
+  /** X40.5c — the behavioural gate's verdict per candidate (null when the
+   *  order touches no defined risk area) */
+  risk_gate?: { status: string; legs: RiskGateVerdict[]; note: string } | null;
   flags: string[];
 }
 
@@ -223,6 +239,29 @@ export async function runTonnageLane(
     let openPort: string | null = null;
     let openDate: string | null = row.open_date ?? null;
     let reEntrant = false;
+
+    // X40.5d — the trapped fleet runs FIRST: blockaded ports are graveyards,
+    // and dwell past the limit is laid-up, regardless of every other signal
+    const dwell = dwellQuarantine(row.days_stationary ?? null, cfg);
+    if (dwell) {
+      unresolved.push({ name: row.name, reason: dwell });
+      continue;
+    }
+    const sittingBlocked = pos?.lat != null && pos?.lon != null ? blockedPort({ lat: pos.lat, lon: pos.lon }) : null;
+    if (sittingBlocked) {
+      unresolved.push({ name: row.name, reason: `position is ${sittingBlocked} (blocked port) — stuck since 2022, not tonnage; the AIS is a fossil (X40.5d)` });
+      continue;
+    }
+    const destBlocked = blockedPort({ code: pos?.dest_port_code ?? null, text: pos?.destination_text ?? null });
+    if (destBlocked) {
+      unresolved.push({ name: row.name, reason: `destination is ${destBlocked} (blocked port) — the transit-time from it is fiction; stale AIS (X40.5d)` });
+      continue;
+    }
+    const openBlocked = blockedPort({ code: pos?.open_port_code ?? row.open_port_code ?? null });
+    if (openBlocked) {
+      unresolved.push({ name: row.name, reason: `open position is ${openBlocked} (blocked port) — she is not tonnage (X40.5d)` });
+      continue;
+    }
 
     // X40.5b.2 — a canal/strait/hub destination is a TRANSIT MARK, never a
     // voyage end: looked through, never dropped as "discharge unresolved"
@@ -535,12 +574,80 @@ export async function runTonnageLane(
     });
   }
 
+  // 4a. X40.5c — the behavioural gate for high-risk areas. A high-risk call
+  //    is an OWNER's decision: qualify by OBSERVED track (current-voyage free
+  //    pass first, 12-month history second), then fleet-mates INHERIT through
+  //    the current controller. Unproven hulls are dropped with the leg named;
+  //    a gate with no evidence wired is loud, never a silent pass.
+  const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
+  const headlines: string[] = [];
+  const corridorCrossings = order.disch_port && env.zoneFlagsFor ? env.zoneFlagsFor(order.load_port, order.disch_port) : [];
+  const riskLegs = orderRiskLegs({ load_port: order.load_port, disch_port: order.disch_port, corridor_crossings: corridorCrossings });
+  if (riskLegs.length > 0) {
+    if (!env.trackFor && !env.operatorFor) {
+      headlines.push(
+        `RISK GATE UNWIRED: the order touches ${riskLegs.map((a) => a.key).join(" + ")} but no track/operator evidence is injected — ` +
+        `the behavioural gate did NOT run; every candidate carries the caveat, nothing was qualified (X40.5c)`,
+      );
+      for (const c of candidates) {
+        c.flags.push(`risk gate NOT run (no evidence wired) — ${riskLegs.map((a) => a.key).join("+")} willingness unqualified`);
+      }
+    } else {
+      const gateCandidates: (GateCandidate & { laneIdx: number })[] = [];
+      await Promise.all(candidates.map(async (c, laneIdx) => {
+        const [track, operator] = await Promise.all([
+          env.trackFor && c.imo != null ? env.trackFor(c.imo).catch(() => null) : Promise.resolve(null),
+          env.operatorFor && c.imo != null ? env.operatorFor(c.imo).catch(() => null) : Promise.resolve(null),
+        ]);
+        const blocked = c.open_port ? blockedPort({ code: c.open_port }) : null;
+        gateCandidates.push({
+          imo: c.imo ?? -laneIdx - 1,
+          name: c.name,
+          operator: operator?.name ?? null,
+          operator_as_of: operator?.as_of ?? null,
+          track,
+          blocked_presence: blocked,
+          laneIdx,
+        });
+      }));
+      const gate = runRiskGate(riskLegs, gateCandidates, now, cfg);
+      const kept: LaneCandidate[] = [];
+      for (const [i, c] of candidates.entries()) {
+        const v = gate.verdicts.get(gateCandidates[i].imo)!;
+        c.risk_gate = { status: v.status, legs: v.legs, note: v.note };
+        if (v.status === "unproven") {
+          dropped.push({
+            name: c.name,
+            stage: "risk_gate",
+            reason: `behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${v.legs.filter((l) => l.status === "unproven").map((l) => `${l.leg} unproven`).join("; ")} — qualify by observed track, not by asking (X40.5c)`,
+          });
+          continue;
+        }
+        if (v.status === "inherited" || v.status === "inherited_unverified") {
+          c.flags.push(`risk-willingness ${v.status.replace("_", " ")} — ${v.legs[0]?.inherited_via ?? v.note}${v.status === "inherited_unverified" ? " (controller continuity unverified — a sale breaks it)" : ""}`);
+        } else {
+          c.flags.push(`risk-willingness proven by observed track (${riskLegs.map((a) => a.key).join("+")})`);
+        }
+        kept.push(c);
+      }
+      candidates.length = 0;
+      candidates.push(...kept);
+      if (gate.proven_operators.size > 0) {
+        const inherited = candidates.filter((c) => c.risk_gate?.status === "inherited" || c.risk_gate?.status === "inherited_unverified");
+        if (inherited.length > 0) {
+          headlines.push(`${inherited.length} candidate(s) inherit risk-willingness via proven operators (${[...gate.proven_operators.keys()].slice(0, 4).join(", ")}) — the decision sits with the owner, not the hull; sanctions screening is NEVER inherited (X40.5c)`);
+        }
+      }
+      const droppedCount = dropped.filter((d) => d.stage === "risk_gate").length;
+      if (droppedCount > 0) headlines.push(`behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${droppedCount} unproven hull(s) out — observed track or nothing (X40.5c)`);
+    }
+  }
+
   // 4b. X40.6b.2 — gate 2 (economics): the repositioning cost from open
   //    position to load port must clear reposition_cap × gross freight.
   //    Nothing failing gate 2 is approached, however comfortably it passes
   //    gate 1 (MACAW: 44% of gross). Gate 1 is the funnel's laycan stage;
   //    geographic region boxes are retired — gate 1 IS the region filter.
-  const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
   const gated: LaneCandidate[] = [];
   let gate2Priced = false;
   for (const c of candidates) {
@@ -623,7 +730,6 @@ export async function runTonnageLane(
         }
       : { required: null as boolean | null, note: "gear not indicated — unasked" };
 
-  const headlines: string[] = [];
   if (!gate2Priced) {
     headlines.push(
       hasIdea
