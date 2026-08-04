@@ -139,26 +139,28 @@ export async function landReportToVault(
       continue;
     }
     // a genuine same-coordinate divergence. The tier decides the side; at
-    // EQUAL tiers the rule is churn, not mutual destruction (bounty: two
-    // desk pins used to quarantine BOTH, invisibly):
+    // EQUAL tiers the rule is churn, not mutual destruction (bounty #8 + its
+    // residual: the rule holds for EVERY verdict the gate returns on two
+    // pins, not only quarantine_both):
     //   - two desk pins (tier 0): the desk's NEWER voice supersedes the older
     //     (X39.9.5's churn rule, applied to benchmarks) — loudly
     //   - equal third-party tiers: both quarantine, and the count is honest
     const ta = evidenceTier(p.a.source_type);
     const tb = evidenceTier(p.b.source_type);
-    if (v.resolution === "quarantine_both" && ta === 0 && tb === 0) {
+    if (ta === 0 && tb === 0) {
       const { error } = await db.from("market_benchmarks").update({
         state: "quarantined",
         quarantine_reason: `superseded by the desk's own NEWER observation (churn, X41.4/X39.9.5): ${v.reason}`,
       }).eq("id", p.a.id);
       if (error) stats.errors.push(`pin supersede: ${error.message}`);
       else stats.rows_quarantined++;
+      stats.errors.push(`[advisory] two desk pins diverge at ${p.a.load_basin} — the newer supersedes the older; verify against the thread`);
     } else if (v.resolution === "quarantine_both" || ta === tb) {
       quarantinedIncoming.add(p.b);
       const { error } = await db.from("market_benchmarks").update({ state: "quarantined", quarantine_reason: `equal-tier genuine divergence (X41.4): ${v.reason}` }).eq("id", p.a.id);
       if (error) stats.errors.push(`equal-tier quarantine: ${error.message}`);
       else stats.rows_quarantined += 2;
-      stats.errors.push(`equal-tier genuine divergence at ${p.a.load_basin} (${p.a.source_type} vs ${p.b.source_type}) — both quarantined, human review advised`);
+      stats.errors.push(`[advisory] equal-tier genuine divergence at ${p.a.load_basin} (${p.a.source_type} vs ${p.b.source_type}) — both quarantined, human review advised`);
     } else if (tb > ta) {
       quarantinedIncoming.add(p.b);
       stats.rows_quarantined++;
@@ -174,12 +176,14 @@ export async function landReportToVault(
 
   for (const r of deduped) {
     const quarantined = quarantinedIncoming.has(r);
-    // the quote rides with ITS row — matched on values AND coordinates, never
-    // on values alone (two rows at the same price keep their own cells)
+    // the quote rides with ITS row — matched on values AND the full
+    // coordinate set (two rows at the same price on different routes or
+    // different cargos keep their own cells; verify NEW-3)
     const segRow = seg.rows.find((s) =>
       s.value_lo === r.value_lo && s.value_hi === r.value_hi && s.unit === r.unit &&
       (s.load_basin ?? "unspecified") === r.load_basin && (s.discharge_basin ?? "unspecified") === r.discharge_basin &&
-      (s.segment ?? "unspecified") === r.segment);
+      (s.segment ?? "unspecified") === r.segment && (s.cargo ?? "unspecified") === r.cargo &&
+      (s.parcel_band ?? "unspecified") === r.parcel_band && (s.war_risk_regime ?? "unspecified") === r.war_risk_regime);
     const { error } = await db.from("market_benchmarks").insert({
       tenant_id: tenantId,
       source: r.source, source_type: r.source_type,

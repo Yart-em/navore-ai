@@ -30,14 +30,20 @@ export interface DivergentPair {
 const mid = (r: { value_lo: number | null; value_hi: number | null }): number | null =>
   r.value_lo == null || r.value_hi == null ? null : (r.value_lo + r.value_hi) / 2;
 
-/** A pair exists only where competition is MEANINGFUL: load_basin and unit
- *  must be specified on BOTH rows — two all-unspecified rows have no market
- *  in common to contradict over (a missing coordinate narrows use; it never
- *  manufactures a gate event). */
+/** A pair exists only where competition is MEANINGFUL:
+ *  - unit must be specified on both;
+ *  - both basins specified → they must match (coordsMatch decides);
+ *  - both basins UNspecified → the pair is a same-index comparison: source
+ *    and segment must match (two BSI prints, one misread, are a real gate
+ *    event; verify NEW-4);
+ *  - one side specified, the other not → no market in common, no pair
+ *    (a missing coordinate narrows use; it never manufactures competition). */
 function gatePairable(a: VaultRow, b: VaultRow): boolean {
-  for (const r of [a, b]) {
-    if (r.load_basin === "unspecified" || r.unit === "unspecified") return false;
-  }
+  if (a.unit === "unspecified" || b.unit === "unspecified") return false;
+  const aUn = a.load_basin === "unspecified";
+  const bUn = b.load_basin === "unspecified";
+  if (aUn !== bUn) return false;
+  if (aUn && bUn) return a.source === b.source && a.segment === b.segment;
   return true;
 }
 

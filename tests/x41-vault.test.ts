@@ -431,7 +431,71 @@ test("bounty #14/15: 'nearest' dies past 3 deltas; two all-unspecified rows neve
     parcel_band: "unspecified", cargo: "clinker", war_risk_regime: "red_sea", unit: "$/day",
   }, new Date());
   assert.equal(hit.kind, "none", "6 deltas is not 'nearest' — it is unrelated, and the gap is the answer");
-  const unspecA = { ...VAULT_ROWS[0], load_basin: "unspecified" };
-  const unspecB = { ...VAULT_ROWS[0], load_basin: "unspecified", value_lo: 99000, value_hi: 99000 };
-  assert.equal(divergentPairs([unspecA], [unspecB]).length, 0, "no basin, no market in common — no manufactured gate event");
+  const unspecA = { ...VAULT_ROWS[0], load_basin: "unspecified", source: "Report A" };
+  const unspecB = { ...VAULT_ROWS[0], load_basin: "unspecified", source: "Report B", value_lo: 99000, value_hi: 99000 };
+  assert.equal(divergentPairs([unspecA], [unspecB]).length, 0, "different sources, nothing in common — no manufactured gate event");
+});
+
+/* ── the verify round's regressions, pinned ── */
+
+test("verify NEW-1: a sentence-final number is still verbatim — 'взял по 63.' is how rates are written", () => {
+  assert.equal(verbatimCheck(63, "взял по 63.", "… взял по 63. …").ok, true, "the trailing dot is punctuation, not part of the number");
+  assert.equal(verbatimCheck(20336, "fixed at $20,336.", "… fixed at $20,336. …").ok, true);
+  assert.equal(verbatimCheck(2033, "fixed at $20,336.", "… fixed at $20,336. …").ok, false, "the deletion class stays dead");
+});
+
+test("verify NEW-2: a desk-format date is a clean 400, never a silent month-swap", async () => {
+  const { POST } = await import("../app/api/workers/report-vault/route");
+  const req = (body: unknown) => new Request("http://x", { method: "POST", body: JSON.stringify(body), headers: { "x-ingest-secret": process.env.INGEST_WEBHOOK_SECRET ?? "" } });
+  process.env.INGEST_WEBHOOK_SECRET = "test-secret";
+  for (const d of ["03.08.2026", "2026-13-45", "2026-08-03 garbage"]) {
+    const res = await POST(req({ tenant_id: "00000000-0000-0000-0000-000000000000", source: "x", text: "some market report text here", received_at: d }) as never);
+    assert.equal(res.status, 400, `"${d}" → 400, never a silent misparse`);
+  }
+});
+
+test("verify NEW-3: same-price rows on different CARGOS keep their own quotes", async () => {
+  const db = fakeDb({ market_benchmarks: [], market_spread_relations: [] });
+  const seg = fakeSegment([
+    { ...ARMADA_ROW, cargo: "wheat", quote_verbatim: "QUOTE-WHEAT 27-29" },
+    { ...ARMADA_ROW, cargo: "corn", quote_verbatim: "QUOTE-CORN 27-29" },
+  ]);
+  await landReportToVault(db.client as never, "t-1", { text: "x", source: "Armada", received_at: "2026-08-03T09:00:00Z" }, { segmentImpl: seg });
+  const rows = db.ops.filter((o) => o.table === "market_benchmarks" && o.op === "insert").map((o) => o.payload as Record<string, unknown>);
+  assert.equal(rows.find((r) => r.cargo === "wheat")!.quote_verbatim, "QUOTE-WHEAT 27-29");
+  assert.equal(rows.find((r) => r.cargo === "corn")!.quote_verbatim, "QUOTE-CORN 27-29");
+});
+
+test("verify NEW-4: two prints of the SAME index pair (the misprint class); unspecified-vs-specified still never pairs", () => {
+  const bsiA = { ...VAULT_ROWS[0], load_basin: "unspecified", source: "BSI" };
+  const bsiB = { ...VAULT_ROWS[0], load_basin: "unspecified", source: "BSI", value_lo: 30336, value_hi: 30336 };
+  assert.equal(divergentPairs([bsiA], [bsiB]).length, 1, "a misread BSI that passed the substring check meets the gate");
+  const otherSource = { ...bsiB, source: "Freight Weekly" };
+  assert.equal(divergentPairs([bsiA], [otherSource]).length, 0, "different sources with nothing else in common — no manufactured event");
+  const specified = { ...VAULT_ROWS[0], load_basin: "black_sea" };
+  const unspecified = { ...VAULT_ROWS[0], load_basin: "unspecified" };
+  assert.equal(divergentPairs([specified], [unspecified]).length, 0, "one side specified, one not — no market in common");
+});
+
+test("verify #8 residual: churn holds for EVERY verdict on two pins — a pin never dies to a side-pick", async () => {
+  for (const resolution of ["quarantine_new", "quarantine_existing"] as const) {
+    const existing = [{
+      id: "pin-x", tenant_id: "t-1", source: "desk_whatsapp", source_type: "own_fixture",
+      value_lo: 60, value_hi: 62, unit: "$/mt", segment: "3-4k", load_basin: "ua_danube", discharge_basin: "egypt",
+      parcel_band: "unspecified", cargo: "wheat", war_risk_regime: "black_sea",
+      effective_from: "2026-07-27", effective_to: "2026-08-02", state: "active",
+    }];
+    const db = fakeDb({ market_benchmarks: existing.map((r) => ({ ...r })), market_spread_relations: [] });
+    const adjudicateImpl = (async (pairs: unknown[]) => ({
+      verdicts: (pairs as unknown[]).map((_, i) => ({ pair_idx: i, resolution, hidden_coordinate: null, spread_kind: null, spread_ratio: null, reason: "genuine" })),
+      modelId: "t",
+    })) as never;
+    const land = await landReportToVault(db.client as never, "t-1",
+      { text: "x", source: "desk_whatsapp", received_at: "2026-08-03T10:00:00Z", source_type_override: "own_negotiation" },
+      { segmentImpl: fakeSegment([{ ...OWN_ROW, segment: "3-4k", load_basin: "ua_danube", discharge_basin: "egypt", value_lo: 30, value_hi: 31 }]), adjudicateImpl });
+    assert.equal(land.rows_landed, 1, `${resolution}: the newer pin lands ACTIVE under every verdict`);
+    const inserts = db.ops.filter((o) => o.table === "market_benchmarks" && o.op === "insert").map((o) => o.payload as Record<string, unknown>);
+    assert.ok(inserts.every((r) => r.state !== "quarantined"), `${resolution}: never the newer pin`);
+    assert.ok(land.errors.some((e) => e.startsWith("[advisory]")), "advisories are prefixed, never confused with failures");
+  }
 });

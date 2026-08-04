@@ -86,8 +86,11 @@ export function coordDeltas(query: Coords, row: Coords): string[] {
  *  2033 against "20,336" (bounty: the soup certified digit-deletion
  *  misreads). Rows failing are rejected at ZERO model cost. */
 export function verbatimCheck(value: number, quoteVerbatim: string, sourceText: string): { ok: boolean; reason: string | null } {
-  const runs = (quoteVerbatim.match(/\d[\d,.]*/g) ?? []).map((r) => r.replace(/[^\d.]/g, ""));
-  const needle = String(value).replace(/[^\d.]/g, "");
+  // digit runs with the sentence-final punctuation trimmed — "взял по 63."
+  // and "fixed at $20,336." are how rates are actually written; a trailing
+  // dot/comma is not part of the number (bounty verify NEW-1)
+  const runs = (quoteVerbatim.match(/\d[\d,.]*/g) ?? []).map((r) => r.replace(/[^\d.]/g, "").replace(/\.+$/, ""));
+  const needle = String(value).replace(/[^\d.]/g, "").replace(/\.+$/, "");
   if (!needle || !runs.includes(needle)) {
     return { ok: false, reason: `value ${value} does not appear verbatim in quote_verbatim — rejected at zero model cost (X41.2)` };
   }

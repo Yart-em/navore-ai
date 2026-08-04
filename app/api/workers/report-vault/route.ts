@@ -13,7 +13,11 @@ const Body = z.object({
   tenant_id: z.string().uuid(),
   source: z.string().min(1),                    // Armada | The Freight | desk_whatsapp | …
   text: z.string().min(20),
-  received_at: z.string().min(10).refine((s) => !Number.isNaN(Date.parse(s)), "must be a parseable date (ISO or YYYY-MM-DD)"),
+  received_at: z.string().min(10)
+    // ISO shapes ONLY: "03.08.2026" parses as March 8 in Date.parse — a
+    // silent month-swap is worse than a clean 400 (verify NEW-2)
+    .regex(/^\d{4}-\d{2}-\d{2}/, "must start ISO YYYY-MM-DD")
+    .refine((s) => !Number.isNaN(Date.parse(s)), "must be a parseable date"),
   message_id: z.string().uuid().optional(),
   /** desk-originated content only: own_negotiation | own_fixture | refusal —
    *  a report email is NEVER a desk pin by default (X41.3). derived_estimate
