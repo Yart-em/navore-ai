@@ -639,7 +639,7 @@ export async function runTonnageLane(
       }
       // evidence fetch, POOLED and error-surfaced (X38 — never 700 concurrent
       // queries; a thrown query never reads as "behaviourally unqualified")
-      const evidenceErrors: string[] = [];
+      const evidenceErrors: { name: string; error: string }[] = [];
       const gateCandidates: (GateCandidate & { laneIdx: number })[] = [];
       const fetched = await pool(candidates, 8, async (c, laneIdx) => {
         const [trackR, opR] = await Promise.allSettled([
@@ -648,8 +648,8 @@ export async function runTonnageLane(
         ]);
         const track = trackR.status === "fulfilled" ? trackR.value : null;
         const operator = opR.status === "fulfilled" ? opR.value : null;
-        if (trackR.status === "rejected") evidenceErrors.push(`${c.name}: track — ${String(trackR.reason).slice(0, 120)}`);
-        if (opR.status === "rejected") evidenceErrors.push(`${c.name}: operator — ${String(opR.reason).slice(0, 120)}`);
+        if (trackR.status === "rejected") evidenceErrors.push({ name: c.name, error: `track — ${String(trackR.reason).slice(0, 120)}` });
+        if (opR.status === "rejected") evidenceErrors.push({ name: c.name, error: `operator — ${String(opR.reason).slice(0, 120)}` });
         const blocked = c.open_port ? blockedPort({ code: c.open_port }) : null;
         return {
           imo: c.imo ?? -laneIdx - 1,
@@ -664,21 +664,29 @@ export async function runTonnageLane(
       });
       for (const r of fetched.results) {
         if (r.status === "fulfilled") gateCandidates.push(r.value);
-        else evidenceErrors.push(`evidence fetch: ${String(r.reason).slice(0, 120)}`);
+        else evidenceErrors.push({ name: "(fetch)", error: String(r.reason).slice(0, 120) });
       }
       gateCandidates.sort((a, b) => a.laneIdx - b.laneIdx);
       if (evidenceErrors.length > 0) {
         headlines.push(
-          `RISK GATE EVIDENCE ERRORS (${evidenceErrors.length}): ${evidenceErrors.slice(0, 3).join(" · ")} — ` +
+          `RISK GATE EVIDENCE ERRORS (${evidenceErrors.length}): ${evidenceErrors.slice(0, 3).map((e) => `${e.name}: ${e.error}`).join(" · ")} — ` +
           `the affected candidates were NOT dropped on missing evidence; the failures are stated, never swallowed`,
         );
       }
-      const erroredNames = new Set(evidenceErrors.map((e) => e.split(":")[0]));
+      // structured, never message-parsed — a vessel name with a colon keeps
+      // her protection (verify NEW-3)
+      const erroredNames = new Set(evidenceErrors.map((e) => e.name));
       const gate = runRiskGate(riskLegs, gateCandidates, now, cfg);
       const gateByLaneIdx = new Map(gateCandidates.map((g) => [g.laneIdx, g]));
       const kept: LaneCandidate[] = [];
       for (const [i, c] of candidates.entries()) {
-        const gc = gateByLaneIdx.get(i)!;
+        const gc = gateByLaneIdx.get(i);
+        if (!gc) {
+          // the fetch itself failed for this one — kept, never a silent crash
+          c.flags.push("risk gate evidence UNAVAILABLE (fetch failed) — kept, never dropped on a missing answer");
+          kept.push(c);
+          continue;
+        }
         const v = gate.verdicts.get(gc.imo)!;
         c.risk_gate = { status: v.status, legs: v.legs, note: v.note };
         const evidenceFailed = erroredNames.has(c.name);

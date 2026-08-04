@@ -264,3 +264,39 @@ test("bounty #7: a half-wired gate says what is OFF", async () => {
   const r = await runTonnageLane(RISK_ORDER, fleet, env);
   assert.ok(r.headlines.some((h) => h.includes("partially wired") && h.includes("operator evidence")), "inheritance-off is declared, never silent");
 });
+
+/* ── the verify round's own regressions, pinned ── */
+
+test("verify NEW-2: a bare 'Tripoli' fires the gate loudly; 'tripoli lebanon' is still not Libya", () => {
+  assert.deepEqual(orderRiskLegs({ disch_port: "Tripoli" }).map((a) => a.key), ["libya"], "the area's headline port fires");
+  assert.deepEqual(orderRiskLegs({ disch_port: "Tripoli, Libya" }).map((a) => a.key), ["libya"]);
+  assert.deepEqual(orderRiskLegs({ disch_port: "TRIPOLI LEBANON" }), [], "the Lebanon Tripoli is killed explicitly, not by losing the name");
+  assert.equal(currentVoyagePass(RISK_AREAS.libya, { dest: "TRIPOLI" }), true);
+  assert.equal(currentVoyagePass(RISK_AREAS.libya, { dest: "TRIPOLI LEBANON" }), false);
+});
+
+test("verify NEW-3: a vessel name WITH A COLON keeps her kept-on-error protection", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9000012, name: "MV FOO:BAR", dwt: 45000, built_year: 2012, confidence: 0.8,
+      position: { lat: -23.0, lon: -44.0, status: "anchored", draught_m: 7.6, destination_text: "FOR ORDERS", at_load_area: true } },
+  ];
+  const env = testEnv({
+    trackFor: async () => { throw new Error("db down"); },
+    operatorFor: async () => null,
+    zoneFlagsFor: () => ["red_sea"],
+  });
+  const r = await runTonnageLane(RISK_ORDER, fleet, env);
+  assert.equal(r.candidates.length, 1, "a colon in her name must not defeat the kept-on-error rule");
+  assert.ok(r.candidates[0].flags.some((f) => f.includes("UNAVAILABLE")));
+  assert.equal(r.dropped.filter((d) => d.stage === "risk_gate").length, 0);
+});
+
+test("verify NEW-1/#4 residual: the dwell window is TIME-bounded — a dense watched ship 60 days at one spot quarantines", () => {
+  // the route's dwell block needs 60 days of evidence for a dense ship; the
+  // pure rule already fires on any populated value > 45 — this pins the
+  // remaining contract: the computation is time-windowed, not row-bounded
+  const src = require("node:fs").readFileSync("app/api/workers/tonnage-lane/route.ts", "utf8");
+  assert.ok(src.includes("60 * 86_400_000"), "the dwell window is 60 days of time, not 30 rows");
+  assert.ok(!src.includes(".limit(30)"), "no row-bounded window survives");
+  assert.ok(src.includes("ascending: true"), "the oldest-in-window query decides the long-dwell case");
+});

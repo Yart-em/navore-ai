@@ -101,6 +101,9 @@ export interface RiskArea {
   order_ports: string[];
   /** exact UN/LOCODEs for the code-normalized form of the same ports */
   order_codes?: string[];
+  /** disqualifying context tokens (checked first): "lebanon" kills the
+   *  tripoli-libya read of "tripoli lebanon" without losing a bare "Tripoli" */
+  order_excludes?: string[];
   /** corridor bbox [latMin, latMax, lonMin, lonMax] (transit areas) */
   bbox?: [number, number, number, number];
   /** call-area port boxes for the track scan (name → bbox), coarse on purpose */
@@ -158,8 +161,9 @@ export const RISK_AREAS: Record<string, RiskArea> = {
   libya: {
     key: "libya",
     type: "call",
-    order_ports: ["tripoli libya", "benghazi", "misurata", "tobruk"],
+    order_ports: ["tripoli", "benghazi", "misurata", "tobruk"],
     order_codes: ["LYTIP", "LYBEN", "LYMRA"],
+    order_excludes: ["lebanon"], // the Lebanon Tripoli is a different port — killed explicitly, the bare name still fires
     port_boxes: {
       tripoli: [32.7, 33.0, 13.1, 13.4],
       benghazi: [32.0, 32.3, 20.0, 20.3],

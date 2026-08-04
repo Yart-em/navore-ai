@@ -18,9 +18,12 @@ function inBbox(lat: number, lon: number, [latMin, latMax, lonMin, lonMax]: [num
 }
 
 /** An order port matches an area: exact UN/LOCODE, or a token-level name
- *  match (never substring — "tripoli lebanon" is not Libya's Tripoli and
- *  "SERENITY" is not Reni). */
+ *  match (never substring — "SERENITY" is not Reni). order_excludes are
+ *  checked FIRST: "TRIPOLI LEBANON" is not Libya's Tripoli, while a bare
+ *  "Tripoli" still fires the gate loudly (verify NEW-2 — the
+ *  disambiguation had zero-legged the area's headline port). */
 export function portMatches(area: RiskArea, port: string): boolean {
+  if (area.order_excludes?.some((x) => textMentionsPort(port, x))) return false;
   const exact = port.trim().toUpperCase();
   if (area.order_codes?.includes(exact)) return true;
   return area.order_ports.some((p) => textMentionsPort(port, p));

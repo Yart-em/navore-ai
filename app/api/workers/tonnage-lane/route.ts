@@ -234,32 +234,40 @@ export async function POST(req: NextRequest) {
 
       // X40.5d — the static-position check needs dwell days on EVERY
       // candidate (a check that is never populated is a dead check — bounty).
-      // Pooled per-imo clustering: the newest fix's 0.05 nm cluster, newest
-      // backward; dwell = the cluster's span. Heard rows keep null (no
-      // position evidence — stated, never guessed).
+      // Two queries per imo: the newest contiguous cluster (0.05 nm), and
+      // the OLDEST fix inside the 60-day window — if the oldest is IN the
+      // cluster the dwell is ≥60 d and the quarantine fires even for the
+      // densest watched ship (a row-bounded limit could never reach 45 d —
+      // verify residual #4). Heard rows keep null (no evidence — stated).
       let dwellNote: string | null = null;
       {
         const dwellErrors: string[] = [];
+        const windowStart = new Date(Date.now() - 60 * 86_400_000).toISOString();
         await pool(fleet.filter((f) => f.imo != null && f.position != null), 16, async (row) => {
-          const { data: fixes, error } = await db
-            .from("vessel_positions")
-            .select("ts, lat, lon")
-            .eq("imo", row.imo!)
-            .order("ts", { ascending: false })
-            .limit(30);
-          if (error) { dwellErrors.push(`${row.name}: dwell — ${error.message.slice(0, 100)}`); return; }
-          const rows = fixes ?? [];
+          const [recent, oldestInWindow] = await Promise.all([
+            db.from("vessel_positions").select("ts, lat, lon").eq("imo", row.imo!).order("ts", { ascending: false }).limit(200),
+            db.from("vessel_positions").select("ts, lat, lon").eq("imo", row.imo!).gte("ts", windowStart).order("ts", { ascending: true }).limit(1).maybeSingle(),
+          ]);
+          if (recent.error) { dwellErrors.push(`${row.name}: dwell — ${recent.error.message.slice(0, 100)}`); return; }
+          const rows = recent.data ?? [];
           if (rows.length < 2) return;
           const anchor = rows[0];
+          const inCluster = (f: { lat: number; lon: number }) =>
+            Math.abs(f.lat - (anchor.lat as number)) <= 0.05 && Math.abs(f.lon - (anchor.lon as number)) <= 0.05;
           let oldest = rows[0];
           for (const f of rows) {
-            const dLat = Math.abs((f.lat as number) - (anchor.lat as number));
-            const dLon = Math.abs((f.lon as number) - (anchor.lon as number));
-            if (dLat <= 0.05 && dLon <= 0.05) oldest = f;
+            if (inCluster(f as { lat: number; lon: number })) oldest = f;
             else break; // the cluster is contiguous from the newest fix
           }
-          const span = (Date.parse(anchor.ts as string) - Date.parse(oldest.ts as string)) / 86_400_000;
-          if (span > 0) row.days_stationary = Math.round(span * 10) / 10;
+          const oldRow = oldestInWindow.data;
+          if (oldRow && inCluster(oldRow as { lat: number; lon: number })) {
+            // the oldest fix in the window is where she still is — the dwell
+            // EXCEEDS the window (lower bound, stated; it only grows)
+            row.days_stationary = Math.round(((Date.parse(anchor.ts as string) - Date.parse(oldRow.ts as string)) / 86_400_000) * 10) / 10;
+          } else {
+            const span = (Date.parse(anchor.ts as string) - Date.parse(oldest.ts as string)) / 86_400_000;
+            if (span > 0) row.days_stationary = Math.round(span * 10) / 10;
+          }
         });
         if (dwellErrors.length > 0) dwellNote = `dwell evidence errors (${dwellErrors.length}): ${dwellErrors.slice(0, 3).join(" · ")}`;
       }
@@ -352,7 +360,12 @@ export async function POST(req: NextRequest) {
           const fix = fixByImo.get(imo) ?? null;
           const goa = RISK_AREAS.goa;
           const inCorridor = fix && goa.bbox && fix.lat >= goa.bbox[0] && fix.lat <= goa.bbox[1] && fix.lon >= goa.bbox[2] && fix.lon <= goa.bbox[3] ? "goa" : null;
-          if ((fixCount ?? 0) === 0 && portCalls.length === 0 && corridorPresence.length === 0) {
+          // the unwatched distinction must NOT kill the free pass: a swept
+          // ship with a LIVE pro fix (destination / corridor position) keeps
+          // her current-voyage evidence even with zero timeseries rows —
+          // that is exactly the majority the free pass was designed for
+          // (verify NEW-1: the count guard dropped the whole swept fleet)
+          if (!fix && (fixCount ?? 0) === 0 && portCalls.length === 0 && corridorPresence.length === 0) {
             return null; // unwatched — NOT the same claim as "watched, absent" (bounty)
           }
           return {
