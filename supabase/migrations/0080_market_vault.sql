@@ -17,8 +17,9 @@ create table if not exists market_benchmarks (
   effective_from    date not null,
   effective_to      date not null,
   unit              text not null,              -- $/mt | $/day | $/ldt | points — never converted implicitly
-  value_lo          numeric not null,           -- ranges stay lo/hi, never midpointed at ingestion
-  value_hi          numeric not null,
+  value_lo          numeric,                    -- ranges stay lo/hi, never midpointed at ingestion.
+  value_hi          numeric,                    -- NULL when the rate is text-grade ('very high 90ies') —
+                                                -- a sentiment row with a verbatim quote, NEVER invented precision (X41.2)
   segment           text not null default 'unspecified',      -- dwt band (52–63.5k, 5–7k, …)
   basis_vessel      text,                                     -- basis vessel where stated
   load_basin        text not null default 'unspecified',      -- ua_danube ≠ ua_seaports ≠ cvb ≠ arabian_sea

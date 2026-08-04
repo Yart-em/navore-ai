@@ -12,8 +12,11 @@ import { chatJson, MODELS } from "@/lib/openrouter";
 import { verbatimCheck, parseEffectiveWindow } from "./vault";
 
 const SegmentRow = z.object({
-  value_lo: z.number(),
-  value_hi: z.number(),
+  // NULL for text-grade rates ("very high 90ies") — a sentiment row with a
+  // verbatim quote. The schema must NEVER force a number out of prose: that
+  // manufactures the precision this lane exists to forbid.
+  value_lo: z.number().nullable(),
+  value_hi: z.number().nullable(),
   unit: z.string(),
   segment: z.string().nullable(),
   basis_vessel: z.string().nullable(),
@@ -45,8 +48,8 @@ const SEGMENT_SCHEMA = {
       items: {
         type: "object",
         properties: {
-          value_lo: { type: "number" },
-          value_hi: { type: "number" },
+          value_lo: { type: ["number", "null"] },
+          value_hi: { type: ["number", "null"] },
           unit: { type: "string" },
           segment: { type: ["string", "null"] },
           basis_vessel: { type: ["string", "null"] },
@@ -117,20 +120,30 @@ export async function segmentMarketReport(
   const rows: SegmentedRow[] = [];
   const rejected: SegmentationResult["rejected"] = [];
   for (const r of parsed.rows) {
-    // the substring check — zero model cost, zero tolerance
+    // the substring check — zero model cost, zero tolerance. It fires only
+    // where a NUMBER exists: a text-grade rate (null values) is fidelity by
+    // quote alone, and a forced number would be manufactured precision.
+    let failed: string | null = null;
     for (const v of [r.value_lo, r.value_hi]) {
+      if (v == null) continue;
       const check = verbatimCheck(v, r.quote_verbatim, text);
-      if (!check.ok) {
-        rejected.push({ row: r, reason: check.reason! });
-        continue;
-      }
+      if (!check.ok) { failed = check.reason!; break; }
     }
-    if (rejected.some((x) => x.row === r)) continue;
+    if (failed) {
+      rejected.push({ row: r, reason: failed });
+      continue;
+    }
     // the window: the row's own text, else the report's, else the receipt week
     const windowText = r.effective_window_text ?? text;
     const win = parseEffectiveWindow(windowText, receivedAt) ?? parseEffectiveWindow(text, receivedAt);
     if (!win) {
       rejected.push({ row: r, reason: "no effective window — the week COVERED is mandatory, the receipt date is forbidden (X41.1)" });
+      continue;
+    }
+    // a window a full year back is not history, it is a parsing failure —
+    // reject it rather than date a fresh report into staleness on arrival
+    if (receivedAt.getTime() - Date.parse(win.effective_from) > 62 * 86_400_000) {
+      rejected.push({ row: r, reason: `window ${win.effective_from} is over two months before receipt — refusing to date a fresh report as stale history (X41.1)` });
       continue;
     }
     rows.push({ ...r, effective_from: win.effective_from, effective_to: win.effective_to });

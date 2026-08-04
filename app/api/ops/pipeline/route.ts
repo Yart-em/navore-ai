@@ -304,7 +304,7 @@ export async function GET(req: NextRequest) {
     const workers = await Promise.all(FLEET.map((w) => buildWorker(db, w, now, runs)));
     for (const w of workers) for (const d of w.degraded) degraded.push(`${w.worker}: ${d}`);
 
-    const [orphans, releaseLag, evalCanary, signalsHitRate, positionChecks, graphLinks, adjudication] = await Promise.all([
+    const [orphans, releaseLag, evalCanary, signalsHitRate, positionChecks, graphLinks, adjudication, marketVault] = await Promise.all([
       loadOrphanHeartbeats(db),
       loadReleaseLag(db, now),
       loadEvalCanary(db),
@@ -312,8 +312,9 @@ export async function GET(req: NextRequest) {
       loadPositionChecks(db, now),
       loadGraphLinks(db, now),
       loadAdjudication(db),
+      loadMarketVault(db, now),
     ]);
-    for (const d of [orphans.error, releaseLag.error, evalCanary.error, signalsHitRate.error, positionChecks.error, graphLinks.error, adjudication.error]) {
+    for (const d of [orphans.error, releaseLag.error, evalCanary.error, signalsHitRate.error, positionChecks.error, graphLinks.error, adjudication.error, marketVault.error]) {
       if (d) degraded.push(d);
     }
 
@@ -343,6 +344,7 @@ export async function GET(req: NextRequest) {
       position_checks: positionChecks.value,
       graph_links: graphLinks.value,
       adjudication: adjudication.value,
+      market_vault: marketVault.value,
       // X40.10 "calibration, not constants": the tonnage lane's tunables are
       // config, surfaced here verbatim — miss/relist economics, the war-risk
       // allowance, the motivation discounts and τ defaults, never buried in code
@@ -1194,6 +1196,46 @@ async function loadAdjudication(db: SupabaseClient) {
         "X40.11: every enrichment batch is screened per record (DeepSeek, zero-spend holds) and adjudicated as a " +
         "whole (K3) before ingestion; a proposed rule lands in the review queue with its seed case, and twice-" +
         "proposed undecided escalates. screened_out_share is the pre-submission gate's saving, measured.",
+    },
+    error: null as string | null,
+  };
+}
+
+/**
+ * market_vault — the X41 panel. The vault's health is its quarantine
+ * VISIBILITY: a row quarantined by the contradiction gate (or the pin-churn
+ * rule) must be countable here, or the vault silently empties at the
+ * coordinates that mattered (bounty: two pins contradicted and the whole
+ * lane went quiet with zero human flag).
+ */
+async function loadMarketVault(db: SupabaseClient, now: Date) {
+  const base = () => db.from("market_benchmarks").select("id", { count: "exact", head: true });
+  const d30 = new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const [active, quarantined, pins, spreads, recentRows] = await Promise.all([
+    count(() => base().eq("state", "active")),
+    count(() => base().eq("state", "quarantined")),
+    count(() => base().eq("state", "active").in("source_type", ["own_fixture", "own_negotiation", "refusal"])),
+    count(() => db.from("market_spread_relations").select("id", { count: "exact", head: true })),
+    db.from("market_benchmarks").select("source, source_type, state, quarantine_reason, effective_to").gte("effective_to", d30).order("effective_to", { ascending: false }).limit(50),
+  ]);
+  const errs = [active, quarantined, pins, spreads].filter((r) => r.error).map((r) => r.error!);
+  if (recentRows.error) errs.push(recentRows.error.message);
+  if (errs.length) return { value: null, error: `market_vault: ${errs.join("; ")}` };
+  const recentQuarantines = (recentRows.data ?? [])
+    .filter((r) => r.state === "quarantined")
+    .slice(0, 5)
+    .map((r) => ({ source: r.source, source_type: r.source_type, effective_to: r.effective_to, reason: String(r.quarantine_reason ?? "").slice(0, 160) }));
+  return {
+    value: {
+      active: active.depth,
+      quarantined: quarantined.depth,
+      own_pins_active: pins.depth,
+      spread_relations: spreads.depth,
+      recent_quarantines: recentQuarantines,
+      note:
+        "X41: every benchmark carries its coordinates; competition happens only at matching ones. A quarantine is " +
+        "visible by construction — a genuine same-coordinate divergence quarantines (never averages), a desk pin is " +
+        "superseded only by the desk's own NEWER voice (churn), and both are countable here with the reason attached.",
     },
     error: null as string | null,
   };

@@ -27,17 +27,34 @@ export interface DivergentPair {
   rel_divergence: number;
 }
 
-const mid = (r: { value_lo: number; value_hi: number }) => (r.value_lo + r.value_hi) / 2;
+const mid = (r: { value_lo: number | null; value_hi: number | null }): number | null =>
+  r.value_lo == null || r.value_hi == null ? null : (r.value_lo + r.value_hi) / 2;
 
-/** Matching coordinates + relative divergence beyond tolerance = a gate event. */
+/** A pair exists only where competition is MEANINGFUL: load_basin and unit
+ *  must be specified on BOTH rows — two all-unspecified rows have no market
+ *  in common to contradict over (a missing coordinate narrows use; it never
+ *  manufactures a gate event). */
+function gatePairable(a: VaultRow, b: VaultRow): boolean {
+  for (const r of [a, b]) {
+    if (r.load_basin === "unspecified" || r.unit === "unspecified") return false;
+  }
+  return true;
+}
+
+/** Matching coordinates + relative divergence beyond tolerance = a gate event.
+ *  Text-grade rows (null values) never pair — there is no number to diverge. */
 export function divergentPairs(existing: VaultRow[], incoming: VaultRow[], tol: number = CONTRADICTION_TOL): DivergentPair[] {
   const out: DivergentPair[] = [];
   for (const b of incoming) {
     for (const a of existing) {
+      if (!gatePairable(a, b)) continue;
       if (!coordsMatch(coordsOf(a as unknown as Record<string, unknown>), coordsOf(b as unknown as Record<string, unknown>))) continue;
-      const lo = Math.min(mid(a), mid(b));
+      const ma = mid(a);
+      const mb = mid(b);
+      if (ma == null || mb == null) continue;
+      const lo = Math.min(ma, mb);
       if (lo <= 0) continue;
-      const rel = Math.abs(mid(a) - mid(b)) / lo;
+      const rel = Math.abs(ma - mb) / lo;
       if (rel > tol) out.push({ a, b, rel_divergence: Math.round(rel * 1000) / 1000 });
     }
   }

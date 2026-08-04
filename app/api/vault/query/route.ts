@@ -17,10 +17,10 @@ const Body = z.object({
 });
 
 /**
- * POST /api/vault/query — X41.5: coordinate retrieval for the desk (RLS reads
- * the tenant's own vault). Exact-coordinate rows by tier and freshness; on a
- * miss, the nearest row WITH the coordinate deltas named — never a
- * substituted number. A derived_estimate row carries its method and inputs.
+ * POST /api/vault/query — X41.5: coordinate retrieval for the desk. The read
+ * goes through auth.db — the tenant's RLS policy is the boundary, not a
+ * service-role client with a manual filter (the house invariant: the
+ * service-role client never serves user reads).
  */
 export async function POST(req: NextRequest) {
   const auth = await authenticateRead(req.headers.get("authorization"));
@@ -32,8 +32,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { supabaseAdmin } = await import("@/lib/supabase-admin");
-    const hit = await queryVault(supabaseAdmin(), auth.tenantId, parsed.data as Coords, new Date());
+    const hit = await queryVault(auth.db, auth.tenantId, parsed.data as Coords, new Date());
     return NextResponse.json(hit);
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

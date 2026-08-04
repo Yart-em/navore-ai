@@ -13,11 +13,15 @@ const Body = z.object({
   tenant_id: z.string().uuid(),
   source: z.string().min(1),                    // Armada | The Freight | desk_whatsapp | …
   text: z.string().min(20),
-  received_at: z.string().datetime({ offset: true }).or(z.string().regex(/^\d{4}-\d{2}-\d{2}/)),
+  received_at: z.string().min(10).refine((s) => !Number.isNaN(Date.parse(s)), "must be a parseable date (ISO or YYYY-MM-DD)"),
   message_id: z.string().uuid().optional(),
   /** desk-originated content only: own_negotiation | own_fixture | refusal —
-   *  a report email is NEVER a desk pin by default (X41.3) */
-  source_type_override: z.enum(["own_negotiation", "own_fixture", "refusal"]).optional(),
+   *  a report email is NEVER a desk pin by default (X41.3). derived_estimate
+   *  requires derived.method + inputs (X41.5 — never a masquerade). */
+  source_type_override: z.enum(["own_negotiation", "own_fixture", "refusal", "derived_estimate"]).optional(),
+  derived: z.object({ method: z.string().min(1), inputs: z.unknown() }).optional(),
+}).refine((b) => b.source_type_override !== "derived_estimate" || b.derived != null, {
+  message: "derived_estimate requires derived {method, inputs} — a triangulation never masquerades as an observation (X41.5)",
 });
 
 /**

@@ -186,7 +186,8 @@ test("X41.8.1: Armada wk31 + the desk's own WhatsApp — TWO rows, a dated premi
   assert.equal(spread.ratio, 2.25);
   assert.equal(spread.as_of, "2026-07-27", "dated to the window the split was computed at");
   // the scope sentence rode as data
-  assert.ok(String(rows.find((r) => r.source === "Armada")!.scope_note ?? "").includes("Danube"), "the author's own caveat is stored, never summarized away");
+  const assessed = rows.find((r) => r.source_type === "assessed_range")!;
+  assert.ok(String(assessed.scope_note ?? "").includes("Danube"), "the author's own caveat is stored, never summarized away");
 });
 
 test("X41.4: a GENUINE same-coordinate divergence — the tier decides the side, and a pin is never quarantined", async () => {
@@ -296,12 +297,141 @@ test("X41.8.4/5: a retrieval miss produces a NAMED gap, and a Rotterdam price ne
 });
 
 test("divergentPairs: tolerance band and coordinate discipline", () => {
-  const a = VAULT_ROWS[0];
-  const same = { ...VAULT_ROWS[0], value_lo: 21000, value_hi: 21000 };
+  const a = { ...VAULT_ROWS[0], load_basin: "black_sea" };
+  const same = { ...a, value_lo: 21000, value_hi: 21000 };
   assert.equal(divergentPairs([a], [same]).length, 0, "3% apart is inside the band");
-  const far = { ...VAULT_ROWS[0], value_lo: 30000, value_hi: 30000 };
+  const far = { ...a, value_lo: 30000, value_hi: 30000 };
   assert.equal(divergentPairs([a], [far]).length, 1, "47% apart is a gate event");
-  const otherBasin = { ...VAULT_ROWS[0], load_basin: "ua_danube" };
+  const otherBasin = { ...a, load_basin: "ua_danube" };
   assert.equal(divergentPairs([a], [otherBasin]).length, 0, "different coordinates never pair");
   assert.ok(CONTRADICTION_TOL === 0.15);
+});
+
+/* ── the X41 bounty round: regressions pinned ── */
+
+test("bounty #2: the verbatim check is token-aware — a DELETED digit fails as loudly as a substituted one", () => {
+  assert.equal(verbatimCheck(20337, "BSI 11TC at $20,336/day", "… BSI 11TC at $20,336/day …").ok, false, "substituted digit");
+  assert.equal(verbatimCheck(2033, "BSI 11TC at $20,336/day", "… BSI 11TC at $20,336/day …").ok, false, "DELETED digit — the digit soup certified this");
+  assert.equal(verbatimCheck(20, "BSI 11TC at $20,336/day", "… BSI 11TC at $20,336/day …").ok, false, "a prefix is not a number");
+  assert.equal(verbatimCheck(20336, "BSI 11TC at $20,336/day", "… BSI 11TC at $20,336/day …").ok, true);
+  assert.equal(verbatimCheck(20.3, "BSI at $20.3k", "… BSI at $20.3k …").ok, true, "the k-notation folds when printed exactly");
+  // the named floor: a small value matching a run inside an identifier ("11"
+  // from "11TC") passes the string check — it is a floor, not a proof; the
+  // segmenter zod + the gate carry the semantic layer
+  assert.equal(verbatimCheck(11, "BSI 11TC at $20,336/day", "… BSI 11TC at $20,336/day …").ok, true, "named string-floor: identifier runs match — documented, not hidden");
+});
+
+test("bounty #3: a text-grade rate lands as a sentiment row with NULL numbers — never invented precision", async () => {
+  const realSeg = (await import("../lib/market/segment")).segmentMarketReport;
+  const db = fakeDb({ market_benchmarks: [], market_spread_relations: [] });
+  const land = await landReportToVault(db.client as never, "t-1",
+    { text: "owner says very high 90ies bec of huge war insurance, wk31", source: "desk_whatsapp", received_at: "2026-08-03T10:00:00Z", source_type_override: "own_negotiation" },
+    {
+      segmentImpl: (async (text: string, at: Date) =>
+        realSeg(text, at, {
+          chat: (async () => ({
+            data: {
+              is_market_report: true, report_scope_notes: [],
+              rows: [{
+                value_lo: null, value_hi: null, unit: "$/mt", segment: "3-4k", basis_vessel: null,
+                load_basin: "ua_danube", discharge_basin: "egypt", parcel_band: null, cargo: "wheat",
+                war_risk_regime: "black_sea", quote_verbatim: "very high 90ies bec of huge war insurance",
+                source_type: "sentiment", scope_note: null, effective_window_text: "week 31",
+              }],
+            },
+            modelId: "test", usage: null,
+          })) as never,
+        })) as never,
+    });
+  assert.equal(land.rows_landed, 1, "the owner's words land — as sentiment, verbatim, NOT as a hard number");
+  const row = db.ops.find((o) => o.table === "market_benchmarks" && o.op === "insert")!.payload as Record<string, unknown>;
+  assert.equal(row.value_lo, null);
+  assert.equal(row.value_hi, null);
+  assert.ok(String(row.quote_verbatim).includes("90ies"), "the quote is the data; no 90 was manufactured");
+});
+
+test("bounty #4/5: dedup keeps different cargos, and one print from two reports is ONE source across landings", async () => {
+  const db = fakeDb({ market_benchmarks: [], market_spread_relations: [] });
+  const segWheatCorn = fakeSegment([
+    { ...ARMADA_ROW, cargo: "wheat" },
+    { ...ARMADA_ROW, cargo: "corn" },
+  ]);
+  const land1 = await landReportToVault(db.client as never, "t-1",
+    { text: "x", source: "Armada", received_at: "2026-08-03T09:00:00Z" }, { segmentImpl: segWheatCorn });
+  assert.equal(land1.rows_landed, 2, "wheat and corn at the same rate are TWO observations, never one");
+  // the same print from a second report on a later day dedupes against the vault
+  const land2 = await landReportToVault(db.client as never, "t-1",
+    { text: "y", source: "The Freight", received_at: "2026-08-04T09:00:00Z" }, { segmentImpl: fakeSegment([{ ...ARMADA_ROW, cargo: "wheat" }]) });
+  assert.equal(land2.rows_landed, 0, "the second source quoting the same print adds nothing (X41.6)");
+  assert.ok(land2.rejected.some((r) => r.reason.includes("syndication dedup")), "and the skip is LOUD");
+});
+
+test("bounty #6/7: the quote rides with ITS row's coordinates; basis_vessel is never dropped", async () => {
+  const db = fakeDb({ market_benchmarks: [], market_spread_relations: [] });
+  const seg = fakeSegment([
+    { ...ARMADA_ROW, quote_verbatim: "QUOTE-UA 27-29", basis_vessel: "MV ALPHA" },
+    { ...ARMADA_ROW, load_basin: "cvb", quote_verbatim: "QUOTE-CVB 27-29", basis_vessel: "MV BETA" },
+  ]);
+  await landReportToVault(db.client as never, "t-1", { text: "x", source: "Armada", received_at: "2026-08-03T09:00:00Z" }, { segmentImpl: seg });
+  const rows = db.ops.filter((o) => o.table === "market_benchmarks" && o.op === "insert").map((o) => o.payload as Record<string, unknown>);
+  const ua = rows.find((r) => r.load_basin === "ua")!;
+  const cvb = rows.find((r) => r.load_basin === "cvb")!;
+  assert.equal(ua.quote_verbatim, "QUOTE-UA 27-29");
+  assert.equal(cvb.quote_verbatim, "QUOTE-CVB 27-29", "each row keeps its OWN cell — value-only matching misassigned them");
+  assert.equal(ua.basis_vessel, "MV ALPHA");
+  assert.equal(cvb.basis_vessel, "MV BETA");
+});
+
+test("bounty #8: two desk pins contradicting — the NEWER voice supersedes, loudly; equal third-parties quarantine both with review advised", async () => {
+  const existing = [{
+    id: "pin-old", tenant_id: "t-1", source: "desk_whatsapp", source_type: "own_fixture",
+    value_lo: 60, value_hi: 62, unit: "$/mt", segment: "3-4k", load_basin: "ua_danube", discharge_basin: "egypt",
+    parcel_band: "unspecified", cargo: "wheat", war_risk_regime: "black_sea",
+    effective_from: "2026-07-27", effective_to: "2026-08-02", state: "active",
+  }];
+  const db = fakeDb({ market_benchmarks: existing, market_spread_relations: [] });
+  const adjudicateImpl = (async (pairs: unknown[]) => ({
+    verdicts: (pairs as unknown[]).map((_, i) => ({
+      pair_idx: i, resolution: "quarantine_both" as const, hidden_coordinate: null,
+      spread_kind: null, spread_ratio: null, reason: "two pins genuinely diverge",
+    })),
+    modelId: "test-k3",
+  })) as never;
+  const land = await landReportToVault(db.client as never, "t-1",
+    { text: "взял по 31", source: "desk_whatsapp", received_at: "2026-08-03T10:00:00Z", source_type_override: "own_fixture" },
+    { segmentImpl: fakeSegment([{ ...OWN_ROW, segment: "3-4k", load_basin: "ua_danube", discharge_basin: "egypt", value_lo: 30, value_hi: 31 }]), adjudicateImpl });
+  assert.equal((existing[0] as Record<string, unknown>).state, "quarantined", "the OLDER pin is superseded by the desk's newer voice (churn)");
+  assert.match(String((existing[0] as Record<string, unknown>).quarantine_reason ?? ""), /NEWER/);
+  const ownInsert = db.ops.filter((o) => o.table === "market_benchmarks" && o.op === "insert").map((o) => o.payload as Record<string, unknown>);
+  assert.ok(ownInsert.some((r) => r.source_type === "own_fixture" && r.state !== "quarantined"), "the newer pin lands ACTIVE — a pin is never the number that dies");
+  assert.equal(land.rows_quarantined, 1, "one supersede, counted once, with the update's error read");
+});
+
+test("bounty #10/11/12: the Monday-publish window resolves forward; a year-back window REJECTS; future decay clamps", () => {
+  // the report about NEXT week, published Monday
+  const fwd = parseEffectiveWindow("week 32", new Date("2026-07-27T09:00:00Z"))!;
+  assert.deepEqual(fwd, { effective_from: "2026-08-03", effective_to: "2026-08-09" }, "the weekly report covering next week — the 8-day grace, no year rollback");
+  // "31st week" phrasing resolves (the doc promised it)
+  const th = parseEffectiveWindow("the 31st week", new Date("2026-08-03T09:00:00Z"))!;
+  assert.deepEqual(th, { effective_from: "2026-07-27", effective_to: "2026-08-02" });
+  // future decay: no negative ages, no 'fresh forever'
+  const fut = decayStatus({ effective_to: "2027-08-09", decay_class: "index" }, new Date("2026-08-03T00:00:00Z"));
+  assert.equal(fut.age_d, 0);
+  assert.ok(fut.note.includes("not yet decaying") || fut.note.includes("ends in"));
+});
+
+test("bounty #14/15: 'nearest' dies past 3 deltas; two all-unspecified rows never pair at the gate", () => {
+  const unrelated: VaultRow = {
+    source: "x", source_type: "index", value_lo: 100, value_hi: 100, unit: "$/day",
+    segment: "cape", load_basin: "ecsa", discharge_basin: "china", parcel_band: "180k",
+    cargo: "iron ore", war_risk_regime: "none", effective_from: "2026-08-01", effective_to: "2026-08-02",
+  };
+  const hit = retrieve([unrelated], {
+    load_basin: "arabian_sea", discharge_basin: "east_med", segment: "52-63.5k",
+    parcel_band: "unspecified", cargo: "clinker", war_risk_regime: "red_sea", unit: "$/day",
+  }, new Date());
+  assert.equal(hit.kind, "none", "6 deltas is not 'nearest' — it is unrelated, and the gap is the answer");
+  const unspecA = { ...VAULT_ROWS[0], load_basin: "unspecified" };
+  const unspecB = { ...VAULT_ROWS[0], load_basin: "unspecified", value_lo: 99000, value_hi: 99000 };
+  assert.equal(divergentPairs([unspecA], [unspecB]).length, 0, "no basin, no market in common — no manufactured gate event");
 });
