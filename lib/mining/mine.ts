@@ -282,8 +282,15 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         if (v) existingChannels.set(v, c.id as string);
       }
     }
-    const { data: suppressed } = await db.from("contact_suppression").select("channel_id").eq("tenant_id", tenantId).limit(2000);
-    for (const s of suppressed ?? []) suppressedChannels.add(String(s.channel_id).trim().toLowerCase());
+    const { data: suppressed } = await db.from("contact_suppression").select("channel_id").eq("tenant_id", tenantId).is("cleared_at", null).limit(2000);
+    for (const s of suppressed ?? []) {
+      // both forms ride: the raw string AND the digit key — a "+90 532 …" vs
+      // "90532…" format difference between writers must not reopen the gate
+      const raw = String(s.channel_id).trim().toLowerCase();
+      suppressedChannels.add(raw);
+      const digits = raw.replace(/[^\d]/g, "");
+      if (digits.length >= 7) suppressedChannels.add(digits);
+    }
     if ((contacts ?? []).length >= 2000) stats.errors.push("contacts past the 2000-row materialization scan — dedupe is partial beyond it, stated not silent");
   }
 

@@ -57,18 +57,23 @@ export function deadweightBand(
     notes.push(`constants ${constants} mt — voyage distance unknown, ocean assumed (conservative; the band widens, it never quietly narrows)`);
   }
 
-  // the stowage regime: SF × qty ≤ cubic → volume binds; the heavy cargoes
-  // this desk runs never cube out in a bulker, so intake is pure deadweight
+  // the stowage regime: normalize the unit FIRST (values > 3 read as cft —
+  // ore's 8–20 cft range can never be m³/mt), then classify: SF × qty ≤
+  // cubic → volume binds; the heavy cargoes this desk runs never cube out
+  // in a bulker, so intake is pure deadweight
+  const sfM3mt = order.stowage_factor == null ? null
+    : order.stowage_factor <= 3 ? order.stowage_factor
+    : order.stowage_factor / 35.3147;
   let regime: DeadweightBand["regime"];
-  if (order.stowage_factor == null) {
+  if (sfM3mt == null) {
     regime = "unconfirmed";
     notes.push("no stowage factor on the order — regime UNCONFIRMED, deadweight band applied with the caveat stated");
-  } else if (order.stowage_factor <= cfg.sf_deadweight_max_m3mt) {
+  } else if (sfM3mt <= cfg.sf_deadweight_max_m3mt) {
     regime = "deadweight";
-    notes.push(`SF ${order.stowage_factor} m³/mt ≤ ${cfg.sf_deadweight_max_m3mt} — the cargo never cubes out in a bulker: intake is pure deadweight, hold volume irrelevant`);
+    notes.push(`SF ${order.stowage_factor}${order.stowage_factor != null && order.stowage_factor > 3 ? " cft" : " m³/mt"} (≈${sfM3mt.toFixed(2)} m³/mt) ≤ ${cfg.sf_deadweight_max_m3mt} — the cargo never cubes out in a bulker: intake is pure deadweight, hold volume irrelevant`);
   } else {
     regime = "cubic";
-    notes.push(`SF ${order.stowage_factor} m³/mt > ${cfg.sf_deadweight_max_m3mt} — VOLUME binds: hold cubic is an explicit unknown the lane cannot see (ask, never assume)`);
+    notes.push(`SF ${order.stowage_factor}${order.stowage_factor != null && order.stowage_factor > 3 ? " cft" : " m³/mt"} (≈${sfM3mt.toFixed(2)} m³/mt) > ${cfg.sf_deadweight_max_m3mt} — VOLUME binds: hold cubic is an explicit unknown the lane cannot see (ask, never assume)`);
   }
 
   const tol = order.tolerance ?? 0;
@@ -118,8 +123,8 @@ export function deadweightBand(
   // requirements (constants ride in tanks, never in the hold's cubic), and
   // the CAP lifts by the same ratio — a big ship's spare deadweight is not
   // deadfreight when cubic binds first.
-  if (regime === "cubic" && order.stowage_factor != null) {
-    const sfCft = order.stowage_factor <= 3 ? order.stowage_factor * 35.3147 : order.stowage_factor; // m³/mt ≤ 3, cft above (12 cft ore is never 12 m³/mt — measured ranges: ore 8–20 cft, grain 42–50)
+  if (regime === "cubic" && sfM3mt != null) {
+    const sfCft = sfM3mt * 35.3147;
     const cubicRatio = cfg.grain_cubic_cft_per_dwt / sfCft;
     if (cubicRatio < 1) {
       // the quantity the ship must legally take (min-declarable on tolerance,

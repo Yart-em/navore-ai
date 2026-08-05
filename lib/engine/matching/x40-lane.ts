@@ -246,7 +246,7 @@ export async function runTonnageLane(
     // cubic_risk flag — per-hull grain cubic is in no vendor feed, and the
     // outreach message asks the owner to confirm it (the ask is the resolver)
     if (band.regime === "cubic" && row.dwt != null && order.stowage_factor != null) {
-      const sfCft = order.stowage_factor <= 3 ? order.stowage_factor * 35.3147 : order.stowage_factor;
+      const sfCft = (order.stowage_factor <= 3 ? order.stowage_factor : order.stowage_factor / 35.3147) * 35.3147; // normalize to m³/mt first, then cft
       const cubicRatio = cfg.grain_cubic_cft_per_dwt / sfCft;
       if (cubicRatio < 1) {
         const effective = Math.min(row.dwt - band.constants_mt, row.dwt * cubicRatio);

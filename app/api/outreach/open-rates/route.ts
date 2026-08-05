@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
   try {
     let sq = db
       .from("outreach_log")
-      .select("id, sent_at, meta")
+      .select("id, sent_at, meta, counterparty_id")
       .eq("tenant_id", auth.tenantId)
       .not("sent_at", "is", null)
       .limit(1000);
@@ -47,7 +47,6 @@ export async function GET(req: NextRequest) {
     // the replied stage: an outreach counts replied when a contact of its
     // counterparty has a business verdict dated after the send (X37's chip
     // evidence carries the deciding message's date)
-    const sendById = new Map(sendRows.map((s) => [s.id, s]));
     const counterpartyIds = [...new Set((sends ?? []).map((s) => (s as { counterparty_id?: string }).counterparty_id).filter((x): x is string => !!x))];
     const replies = new Set<string>();
     if (counterpartyIds.length) {
@@ -58,21 +57,20 @@ export async function GET(req: NextRequest) {
         .in("company_id", counterpartyIds)
         .not("confirmation_evidence", "is", null)
         .limit(1000);
-      const repliedCompanies = new Map<string, number>(); // company → earliest reply ms
+      const repliedCompanies = new Map<string, number>(); // company → LATEST reply ms (a re-send after an earlier reply is still a reply)
       for (const c of replyRows ?? []) {
         const ev = c.confirmation_evidence as { at?: string; verdict?: string } | null;
         if (!ev?.at) continue;
         const t = Date.parse(ev.at);
         if (!Number.isFinite(t)) continue;
         const cur = repliedCompanies.get(c.company_id as string);
-        if (cur == null || t < cur) repliedCompanies.set(c.company_id as string, t);
+        if (cur == null || t > cur) repliedCompanies.set(c.company_id as string, t);
       }
       for (const s of sends ?? []) {
         const coId = (s as { counterparty_id?: string }).counterparty_id;
         const replyAt = coId ? repliedCompanies.get(coId) : undefined;
         if (replyAt != null && replyAt >= Date.parse(s.sent_at as string)) replies.add(s.id as string);
       }
-      void sendById;
     }
 
     return NextResponse.json({
