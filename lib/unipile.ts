@@ -30,8 +30,10 @@ function detectChannel(event: Record<string, unknown>): Channel {
   if (t.includes("whatsapp")) return "whatsapp";
   if (t.includes("telegram")) return "telegram";
   if (t.includes("mail")) return "email";
-  const c = String(event.channel ?? "").toLowerCase();
-  if (c === "whatsapp" || c === "telegram") return c;
+  // The flat messaging webhook carries account_type, not channel (X30.4.5c).
+  const c = String(event.channel ?? event.account_type ?? "").toLowerCase();
+  if (c.includes("whatsapp")) return "whatsapp";
+  if (c.includes("telegram")) return "telegram";
   return "email";
 }
 
@@ -86,7 +88,19 @@ export function resolveLidToPhone(lid: string, attendees: unknown): string | nul
 }
 
 export function normalizeUnipileEvent(event: Record<string, unknown>): NormalizedEvent {
-  const msg = (event.message ?? event.data ?? event) as Record<string, unknown>;
+  // X30.4.5c — the LIVE messaging webhook is FLAT (copilot repro 2026-08-05,
+  // 84/84 live rows sender-null): `message` is the TEXT STRING (or an id-less
+  // object), while the sender (an OBJECT), message_id, chat_id, is_sender and
+  // timestamp all ride the top level. The old `message ?? data ?? event` read
+  // made msg a STRING and every field read undefined. When message is not an
+  // id-bearing object, the EVENT is the message container.
+  const rawMsg = event.message ?? event.data;
+  const msg = (
+    rawMsg && typeof rawMsg === "object" &&
+      ((rawMsg as Record<string, unknown>).id != null || event.message_id == null)
+      ? rawMsg
+      : event
+  ) as Record<string, unknown>;
 
   const explicitId = msg.id ?? msg.message_id ?? event.id ?? event.event_id;
   // Fix (review #12): NEVER randomUUID here — a payload without an id would
@@ -134,14 +148,18 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
       : undefined;
   const chatSenderId = firstStr(msg.sender_id, msg.sender_attendee_id);
   // Messaging webhook payloads can carry `sender` as an OBJECT — the old
-  // `(msg.sender as string)` cast would have stamped "[object Object]".
+  // `(msg.sender as string)` cast would have stamped "[object Object]". The
+  // flat live webhook's shape is {attendee_id, attendee_provider_id,
+  // attendee_name} (copilot repro): the PROVIDER id is the channel key.
   const senderObj =
     msg.sender && typeof msg.sender === "object"
       ? firstStr(
           (msg.sender as Record<string, unknown>).identifier,
+          (msg.sender as Record<string, unknown>).attendee_provider_id,
           (msg.sender as Record<string, unknown>).provider_id,
           (msg.sender as Record<string, unknown>).address,
           (msg.sender as Record<string, unknown>).id,
+          (msg.sender as Record<string, unknown>).attendee_id,
         )
       : undefined;
   let sender =

@@ -179,7 +179,14 @@ function stripHtml(html: string): string {
 
 export function extractText(raw: unknown): string {
   const e = raw as Record<string, unknown>;
-  const msg = (e.message ?? e.data ?? e) as Record<string, unknown>;
+  const rawMsg = e.message ?? e.data;
+  // X30.4.5c — the live messaging webhook is FLAT: `message` IS the text
+  // string. Without this the extraction reads the JSON envelope as content.
+  if (typeof rawMsg === "string" && rawMsg.length > 0) {
+    const subject = typeof e.subject === "string" && e.subject ? `${e.subject}\n\n` : "";
+    return `${subject}${rawMsg}`;
+  }
+  const msg = (rawMsg && typeof rawMsg === "object" ? rawMsg : e) as Record<string, unknown>;
   const parts = [msg.subject, msg.body_plain, msg.text, msg.body, msg.content]
     .filter((p): p is string => typeof p === "string" && p.length > 0);
   let text = parts.length > 0 ? parts.join("\n\n") : JSON.stringify(raw);

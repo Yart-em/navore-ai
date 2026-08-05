@@ -156,8 +156,11 @@ test("an unknown account is refused BEFORE storage, but only on the query path",
   // 202 "success".
   const store = readFileSync(new URL("../lib/ingest/store.ts", import.meta.url), "utf8");
   const guard = store.indexOf("opts.requireKnownAccount");
-  const put = store.indexOf("putRawObject(");
+  // X28.5-followup: the write goes through the deps seam (`putRaw`, default
+  // putRawObject) — the pin is the call site, whatever the seam names it.
+  const put = store.indexOf("putRaw(attributable");
   assert.ok(guard > 0, "the guard exists");
+  assert.ok(put > 0, "the R2 write exists");
   assert.ok(guard < put, "and it sits ABOVE the R2 write, or it protects nothing");
   assert.ok(
     store.indexOf('.from("channel_accounts")') < guard,

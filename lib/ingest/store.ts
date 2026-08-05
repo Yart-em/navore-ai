@@ -60,13 +60,19 @@ export interface IngestOptions {
    * before they can cost us a single byte.
    */
   requireKnownAccount?: boolean;
+  /** Test seam — production defaults are the service client and the real R2. */
+  deps?: {
+    db?: ReturnType<typeof supabaseAdmin>;
+    putRaw?: typeof putRawObject;
+  };
 }
 
 export async function ingestEvent(
   normalized: NormalizedEvent,
   opts: IngestOptions = {},
 ): Promise<IngestOutcome> {
-  const db = supabaseAdmin();
+  const db = opts.deps?.db ?? supabaseAdmin();
+  const putRaw = opts.deps?.putRaw ?? putRawObject;
 
   /*
    * 1. Tenant resolution — WITHOUT filtering on status, deliberately.
@@ -140,11 +146,39 @@ export async function ingestEvent(
    */
   const channel = (attributable?.channel as typeof normalized.channel | undefined) ?? normalized.channel;
 
+  /*
+   * Dedup pre-check (copilot, live 2026-08-05): the verbatim PUT used to
+   * precede EVERY dedup decision, so a backfill re-run — or a vendor retry —
+   * re-uploaded thousands of covered events and the rounds hit
+   * FUNCTION_INVOCATION_TIMEOUT. The registry answers first now: a row with
+   * a landed message, or a fresh claim, IS a duplicate — its raw is already
+   * in R2. For anything new the PUT still precedes the claim (the doctrine
+   * "raw before any processing" is unchanged); a STALE claim falls through
+   * to the full path, where the re-PUT is idempotent and the reclaim logic
+   * is untouched.
+   */
+  {
+    const { data: prior, error: priorErr } = await db
+      .from("ingested_events")
+      .select("id, message_id, claimed_at")
+      .eq("provider", "unipile")
+      .eq("provider_event_id", normalized.providerEventId)
+      .maybeSingle();
+    if (priorErr) throw new Error(`dedup pre-check failed: ${priorErr.message}`);
+    if (prior) {
+      const claimedFresh = prior.claimed_at != null &&
+        Date.now() - new Date(prior.claimed_at as string).getTime() <= CLAIM_STALE_MS;
+      if (prior.message_id != null || claimedFresh) {
+        return { status: "duplicate" };
+      }
+    }
+  }
+
   // 2. Verbatim storage FIRST — the R2 key is event-id based, so retries
   //    overwrite idempotently; a failure here is safe to retry (no dedup yet).
   let rawRef: string;
   try {
-    rawRef = await putRawObject(attributable?.tenant_id ?? "unassigned", {
+    rawRef = await putRaw(attributable?.tenant_id ?? "unassigned", {
       channel,
       providerEventId: normalized.providerEventId,
       receivedAt: normalized.receivedAt,
