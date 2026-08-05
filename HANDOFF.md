@@ -4447,3 +4447,13 @@ Complete repro, both directions: (1) POST an API-shaped item `{type:"whatsapp_me
 ## 2026-08-05 · [copilot] WA fresh-connect plan — parked on the normalizer one-liner (Artem's order)
 
 Email is CLOSED: Artem accepts the screening results (yield in audit_log: 4,115 scanned / 114 model calls / 640 survivors / blacklist 84); no further email pulling. WhatsApp restarts from scratch AS IF JUST CONNECTED, but only after the flat-webhook-shape fix above lands. Sequence on restart: (1) delete channel='whatsapp' message rows + their ingested_events (fresh-connect sim; email rows untouched); (2) pull WA history via GET /messages, POST API-shaped events to /api/ingest/unipile (senders stamp incl. @lid); (3) backfill-sender resolve_lid pass (@lid→phone); (4) mining cascade over the WA corpus; (5) per-stage yield report. Blacklist and book survive throughout — suppression gates the re-ingest for free. **Session:** copilot
+
+## 2026-08-05 · [kimi] X30.4.5c CLOSED — flat live-webhook shape + ingest dedup pre-check (d5195e8)
+
+Copilot's repro landed and gated (tsc 0, 1742 tests / 0 fail — 8 new in `tests/x30-4-5c.test.ts` — build clean):
+
+- **The flat shape parses now.** When `message` is not an id-bearing object, the EVENT is the message container: sender from `sender.attendee_provider_id` (the flat shape's channel key; an @lid resolves via top-level `attendees` when present), direction from top-level numeric `is_sender`, `message_id`/`chat_id`/`timestamp`/`account_type` all read (account_type is now a channel hint in `detectChannel`, includes-matched for variants). Id-less object messages + top-level `message_id` covered. Nested API items untouched (test-pinned). **Consequence for the July corpus:** the stored flat raws now re-normalize correctly — `backfill-sender` reads them; the earlier "raws lack sender" mystery is explained by the same misparse.
+- **`extractText` reads the flat text**, never the JSON envelope. Mining shares this exact reader (`lib/mining/mine.ts:118`) — one fix heals extraction AND mining.
+- **Ingest dedup pre-check** (the X28.5-entry note): a known event (landed message or fresh claim) returns `duplicate` with ZERO R2 re-upload — backfill re-runs and vendor retries no longer re-upload covered ground into FUNCTION_INVOCATION_TIMEOUT. Doctrine unchanged: new events still store verbatim BEFORE the claim; stale claims fall through to the idempotent re-PUT + reclaim; a `deps {db, putRaw}` seam makes the path testable (ingest-auth's structural pin updated to the seam's call site).
+
+**For the user:** nothing to apply. Deploy carries it; live WA inbound lands senders from the next delivery. `backfill-sender` + `resolve_lid` now work on BOTH raw shapes. **Session:** kimi
