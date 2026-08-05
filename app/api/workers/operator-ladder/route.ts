@@ -56,20 +56,38 @@ export async function POST(req: NextRequest) {
         );
         modelCalls += o.model_calls;
         // the write-back: an operator resolved today is free tomorrow (X39.2
-        // provenance — tier + as_of, never a bare name)
+        // provenance — tier + as_of, never a bare name). Three rules:
+        //   - a WEB resolution never wears the registry's tier (0061 reserves
+        //     registry_confirmed for the vendor add-on by construction)
+        //   - an un-pierced SPV shell is never written as the manager (the
+        //     manager field is where the humans are — a shell there poisons
+        //     every downstream stage)
+        //   - the FK needs the vessel stub first (an unseen hull's paid
+        //     resolution must not die on the constraint)
         if (o.operator && hull.imo != null) {
-          const { error } = await db.from("vessel_ownership").upsert({
-            imo: hull.imo,
-            commercial_manager: o.operator.name,
-            ...(o.operator.company_imo != null ? { commercial_manager_imo: o.operator.company_imo } : {}),
-            source: o.status === "registry" ? "datalastic_ownership_addon" : "operator_ladder",
-            source_tier: o.status === "registry" ? "registry" : "web_resolution",
-            confirmation_tier: "registry_confirmed",
-            as_of: new Date().toISOString(),
-            fetched_at: new Date().toISOString(),
-          }, { onConflict: "imo" });
-          if (error) errors.push(`writeback ${hull.imo}: ${error.message}`);
-          else writebacks++;
+          const isShell = o.spv != null && o.status !== "spv_pierced";
+          if (isShell) {
+            errors.push(`${hull.vessel_name}: SPV shell (${o.operator.name}) NOT written as manager — pierce unresolved`);
+          } else {
+            const { data: exists } = await db.from("vessels").select("imo").eq("imo", hull.imo).maybeSingle();
+            if (!exists) {
+              await db.from("vessels").upsert({ imo: hull.imo, name: hull.vessel_name }, { onConflict: "imo", ignoreDuplicates: true });
+            }
+            const { error } = await db.from("vessel_ownership").upsert({
+              imo: hull.imo,
+              commercial_manager: o.operator.name,
+              ...(o.operator.company_imo != null ? { commercial_manager_imo: o.operator.company_imo } : {}),
+              source: o.status === "registry" ? "datalastic_ownership_addon" : "operator_ladder",
+              source_tier: o.status === "registry" ? "registry" : "web_resolution",
+              // the registry's tier belongs to the vendor add-on; a web
+              // resolution wears its own name and never the registry's
+              confirmation_tier: o.status === "registry" ? "registry_confirmed" : "web_resolved",
+              as_of: new Date().toISOString(),
+              fetched_at: new Date().toISOString(),
+            }, { onConflict: "imo" });
+            if (error) errors.push(`writeback ${hull.imo}: ${error.message}`);
+            else writebacks++;
+          }
         }
         return { imo: hull.imo, vessel_name: hull.vessel_name, ...o };
       });

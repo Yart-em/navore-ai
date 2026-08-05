@@ -71,43 +71,39 @@ export function deadweightBand(
     notes.push(`SF ${order.stowage_factor} m³/mt > ${cfg.sf_deadweight_max_m3mt} — VOLUME binds: hold cubic is an explicit unknown the lane cannot see (ask, never assume)`);
   }
 
-  const required = order.qty_mt + constants;
   const tol = order.tolerance ?? 0;
-  // the option direction decides the QUANTITY base first (X40.1); the floor's
-  // arithmetic then applies (X40.1 additive constants, or X40.5b.3's geared
-  // multiplier) — the two rules compose, never compete
-  let baseQty = order.qty_mt;
+  // the option direction decides WHO picks within the range (the note must
+  // match the arithmetic — the desk re-derives calls from these lines)
   let widened = false;
   if (tol > 0) {
+    widened = order.option_direction === "owners";
     if (order.option_direction === "owners") {
-      baseQty = order.qty_mt * (1 - tol);
-      widened = true;
-      notes.push(`${Math.round(tol * 100)}% MOLOO is OWNERS' option — the ship may declare −${Math.round(tol * 100)}%, so the band widens DOWNWARD`);
+      notes.push(`${Math.round(tol * 100)}% MOLOO is OWNERS' option — the ship declares within the range; the band spans the full declarable window (floor min-declarable, cap max-declarable-anchored)`);
     } else if (order.option_direction === "charterers") {
-      notes.push(`${Math.round(tol * 100)}% MOLCHOPT is charterers' option — the band does NOT widen (reading this backwards discards half the eligible fleet)`);
+      notes.push(`${Math.round(tol * 100)}% MOLCHOPT is charterers' option — same declarable window; the direction changes who picks, never the band's arithmetic`);
     } else {
-      notes.push(`${Math.round(tol * 100)}% tolerance with the OPTION DIRECTION UNCONFIRMED — the band does not widen on an unconfirmed read; confirm MOLOO vs MOLCHOPT`);
+      notes.push(`${Math.round(tol * 100)}% tolerance with the OPTION DIRECTION UNCONFIRMED — the band spans the full declarable window either way; confirm MOLOO vs MOLCHOPT for who picks`);
     }
   }
   let min: number;
   let max: number;
   if (tol > 0) {
-    // MOLOO regime (X40.1 rev. 2026-08-04): the tolerance sizes the ship
+    // tolerance regime (X40.1 rev. 2026-08-04): the tolerance sizes the ship
     // WITHIN the range — the cap anchors to the TOP of the tolerance
     // (~111% of max-declarable), the floor to min_declarable × ~1.015.
-    // Anchoring a MOLOO cap to the base quantity discards the mid-fleet.
+    // Anchoring the cap to the base quantity discards the mid-fleet.
     const minDecl = order.qty_mt * (1 - tol);
     const maxDecl = order.qty_mt * (1 + tol);
     min = minDecl * cfg.geared_floor_mult;
     max = Math.round(maxDecl * cfg.moloo_cap_mult);
-    notes.push(`MOLOO regime: floor ${Math.round(min)} = min-declarable × ${cfg.geared_floor_mult}; cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
+    notes.push(`tolerance regime: floor ${Math.round(min)} = min-declarable × ${cfg.geared_floor_mult}; cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
   } else {
     if (order.geared === true) {
       // X40.5b.3 supersedes the additive floor for a geared stem: stem × ~1.015
-      min = baseQty * cfg.geared_floor_mult;
+      min = order.qty_mt * cfg.geared_floor_mult;
       notes.push(`geared stem — the floor is quantity × ${cfg.geared_floor_mult} (X40.5b.3), not + constants: the ~0%-deadfreight ship is IN, not excluded by a flat floor`);
     } else {
-      min = baseQty + constants;
+      min = order.qty_mt + constants;
     }
     // min/max regime: the ship is paid for exactly the stem — every tonne of
     // spare deadweight is hauled unpaid. Hard cap ~110% of the stem (the
@@ -118,19 +114,32 @@ export function deadweightBand(
 
   // the effective-intake edge (X40.1 rev. 2026-08-04, Novo wheat): both band
   // edges bind on EFFECTIVE intake, not deadweight — effective = min(dwt −
-  // constants, grain_cubic/SF). Light cargoes cube out a handy at ~93% of dwt,
-  // so for cubic cargoes the FLOOR rises to what a hull can actually cube.
+  // constants, grain_cubic/SF). The floor is the MAX of the two edges' dwt
+  // requirements (constants ride in tanks, never in the hold's cubic), and
+  // the CAP lifts by the same ratio — a big ship's spare deadweight is not
+  // deadfreight when cubic binds first.
   if (regime === "cubic" && order.stowage_factor != null) {
-    const sfCft = order.stowage_factor <= 15 ? order.stowage_factor * 35.3147 : order.stowage_factor; // m³/mt → cft auto-detect
+    const sfCft = order.stowage_factor <= 3 ? order.stowage_factor * 35.3147 : order.stowage_factor; // m³/mt ≤ 3, cft above (12 cft ore is never 12 m³/mt — measured ranges: ore 8–20 cft, grain 42–50)
     const cubicRatio = cfg.grain_cubic_cft_per_dwt / sfCft;
     if (cubicRatio < 1) {
-      // effective intake = min(dwt − constants, dwt × ratio); the floor in dwt
-      // must cover the declarable quantity through the CUBIC edge
-      const withConstants = order.geared === true || tol > 0 ? min + constants : min;
-      const needed = Math.ceil(withConstants / cubicRatio);
-      if (needed > min) {
-        notes.push(`effective-intake edge: grain cubic ≈ ${cfg.grain_cubic_cft_per_dwt} cft/dwt vs SF ${Math.round(sfCft)} cft — cubic binds first, the floor rises ${Math.round(min)} → ${needed} dwt (a 23k hull cannot cube a 22.5k minimum); per-hull cubic is in no vendor feed — marginal hulls get cubic_risk and the ASK confirms it`);
-        min = needed;
+      // the quantity the ship must legally take (min-declarable on tolerance,
+      // the stem on min/max), and the dwt each edge demands
+      const qtyNeed = tol > 0 ? order.qty_mt * (1 - tol) : order.qty_mt;
+      const dwtEdge = Math.max(qtyNeed + constants, qtyNeed / cubicRatio);
+      const capQty = tol > 0 ? order.qty_mt * (1 + tol) * cfg.moloo_cap_mult : order.qty_mt * cfg.fixed_cap_mult;
+      const capEdge = Math.max(capQty + constants, capQty / cubicRatio);
+      if (dwtEdge > min) {
+        notes.push(`effective-intake edge: grain cubic ≈ ${cfg.grain_cubic_cft_per_dwt} cft/dwt vs SF ${Math.round(sfCft)} cft — cubic binds first, the floor rises ${Math.round(min)} → ${Math.ceil(dwtEdge)} dwt (a 23k hull cannot cube a 22.5k minimum); per-hull cubic is in no vendor feed — marginal hulls get cubic_risk and the ASK confirms it`);
+        min = Math.ceil(dwtEdge);
+      }
+      if (capEdge > max) {
+        notes.push(`the cap lifts with the same cubic ratio → ${Math.ceil(capEdge)} dwt — spare deadweight is not deadfreight when cubic binds first`);
+        max = Math.ceil(capEdge);
+      }
+      // the inverted-band guard: a stem no handy can cube must SAY so
+      if (min > max) {
+        notes.push(`BAND INVERTED (${Math.round(min)} > ${max}): no hull in the class cubes this stem at this SF — the band is empty by physics, stated loudly, never silently`);
+        max = Math.round(min); // never emit min > max downstream
       }
     }
   }

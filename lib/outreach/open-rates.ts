@@ -7,8 +7,8 @@
  *   machine_open  — Apple MPP / Google image-proxy prefetches, classified by
  *                   user_agent and reported separately (no human fired them)
  *   real_open     — two measures, both reported: the conservative two-IP floor
- *                   (≥2 distinct non-machine IPs on one tracking_id) and the
- *                   sharper desk-exclusion (any open from a non-desk,
+ *                   (≥2 distinct non-desk, non-machine IPs on one tracking_id)
+ *                   and the sharper desk-exclusion (any open from a non-desk,
  *                   non-machine IP — corporate proxies can collapse a real
  *                   reader into one IP seen before, which is why the floor
  *                   exists at all)

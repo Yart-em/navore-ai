@@ -297,14 +297,16 @@ test("the screen's hold spends NOTHING (case 8 at zero cost); deterministic reje
 
 test("a deterministic reject is FINAL — the sentinel's accept cannot resurrect it (X40.11's bound)", async () => {
   const vendor = fakeVendor();
-  // no Lead Finder people — the ONLY candidate is the tanker-desk contact
+  // the graph holds the person with a DEAD channel (undeliverable is no
+  // route — the book check correctly does NOT exit the company)
   vendor.client = {
     ...vendor.client,
-    leadFinder: async () => ({ status: "ok" as const, people: [], note: "0 people" }),
+    leadFinder: async () => ({ status: "ok" as const, people: [], note: "0" }),
   } as typeof vendor.client;
   const tables: Record<string, Record<string, unknown>[]> = {
-    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", name: "Desk Person", title: "Chartering", channel_ids: { email: [{ v: "tankerchartering@eastmed.gr" }] } }],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", name: "Desk Person", title: "Chartering", channel_ids: { email: [{ v: "tankerchartering@eastmed.gr", status: "undeliverable" }] } }],
     rule_review_queue: [],
+    outreach_log: [],
   };
   const db = fakeDb(tables);
   const screenImpl: typeof screenRecord = (async () => ({ verdict: "submit" as const, reason: "looks fine", modelId: "t" })) as never;
@@ -433,7 +435,7 @@ test("bounty #3: the R6 anchor is EARNED — the name_source derivation, never a
         channel_ids: { email: [] }, source: "operator_resolve" },
       // a channel on the graph → the channel IS the anchor, whatever its source
       { id: "ct-r2", tenant_id: "t-1", company_id: "co-1", name: "Anchored Person", title: "Chartering Manager",
-        channel_ids: { email: [{ v: "anchored@equinox-maritime.com", source: "https://balticshipping.example/ship/123" }] }, source: "operator_resolve" },
+        channel_ids: { email: [{ v: "anchored@equinox-maritime.com", status: "undeliverable", source: "https://balticshipping.example/ship/123" }] }, source: "operator_resolve" },
     ],
     rule_review_queue: [],
   });
@@ -581,7 +583,7 @@ test("verify #7: a channel-less shadow row no longer defeats the pre-spend dedup
   const tables: Record<string, Record<string, unknown>[]> = {
     contacts: [
       { id: "ct-old", tenant_id: "t-1", company_id: "co-1", name: "Kostas Andrikopoulos", title: "Commercial", channel_ids: { email: [] }, source: "operator_resolve" },
-      { id: "ct-new", tenant_id: "t-1", company_id: "co-1", name: "Kostas Andrikopoulos", title: "Commercial", channel_ids: { email: [{ v: "k.andrikopoulos@equinox-maritime.com", status: "unknown", source: "enrichment_lane" }] }, source: "enrichment_lane" },
+      { id: "ct-new", tenant_id: "t-1", company_id: "co-1", name: "Kostas Andrikopoulos", title: "Commercial", channel_ids: { email: [{ v: "k.andrikopoulos@equinox-maritime.com", status: "undeliverable", source: "enrichment_lane" }] }, source: "enrichment_lane" },
     ],
     rule_review_queue: [],
   };

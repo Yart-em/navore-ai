@@ -48,13 +48,20 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { inser
       };
       b.update = (p: unknown) => {
         rec.op = "update"; rec.payload = p;
-        for (const r of filtered()) Object.assign(r, p as Record<string, unknown>);
+        const matched = filtered();
+        (rec as Op & { matched?: unknown[] }).matched = matched.map((r) => ({ ...r }));
+        for (const r of matched) Object.assign(r, p as Record<string, unknown>);
         return chain();
       };
       b.delete = () => { rec.op = "delete"; return chain(); };
       b.then = (ok: (v: unknown) => unknown) => {
         if (rec.op === "insert" || rec.op === "upsert") {
           return Promise.resolve({ data: null, error: insertError(rec.payload) }).then(ok);
+        }
+        if (rec.op === "update") {
+          // the matched rows as they were BEFORE the mutation (a post-update
+          // re-filter would see the mutated state and count zero)
+          return Promise.resolve({ data: (rec as Op & { matched?: unknown[] }).matched ?? [], error: null }).then(ok);
         }
         return Promise.resolve({ data: filtered(), error: null }).then(ok);
       };

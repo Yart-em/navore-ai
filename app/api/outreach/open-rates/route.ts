@@ -44,8 +44,39 @@ export async function GET(req: NextRequest) {
     if (dErr) return NextResponse.json({ error: dErr.message }, { status: 500 });
     const deskIps = new Set((deskRows ?? []).map((d) => d.ip as string));
 
+    // the replied stage: an outreach counts replied when a contact of its
+    // counterparty has a business verdict dated after the send (X37's chip
+    // evidence carries the deciding message's date)
+    const sendById = new Map(sendRows.map((s) => [s.id, s]));
+    const counterpartyIds = [...new Set((sends ?? []).map((s) => (s as { counterparty_id?: string }).counterparty_id).filter((x): x is string => !!x))];
+    const replies = new Set<string>();
+    if (counterpartyIds.length) {
+      const { data: replyRows } = await db
+        .from("contacts")
+        .select("company_id, confirmation_evidence")
+        .eq("tenant_id", auth.tenantId)
+        .in("company_id", counterpartyIds)
+        .not("confirmation_evidence", "is", null)
+        .limit(1000);
+      const repliedCompanies = new Map<string, number>(); // company → earliest reply ms
+      for (const c of replyRows ?? []) {
+        const ev = c.confirmation_evidence as { at?: string; verdict?: string } | null;
+        if (!ev?.at) continue;
+        const t = Date.parse(ev.at);
+        if (!Number.isFinite(t)) continue;
+        const cur = repliedCompanies.get(c.company_id as string);
+        if (cur == null || t < cur) repliedCompanies.set(c.company_id as string, t);
+      }
+      for (const s of sends ?? []) {
+        const coId = (s as { counterparty_id?: string }).counterparty_id;
+        const replyAt = coId ? repliedCompanies.get(coId) : undefined;
+        if (replyAt != null && replyAt >= Date.parse(s.sent_at as string)) replies.add(s.id as string);
+      }
+      void sendById;
+    }
+
     return NextResponse.json({
-      rollup: openRateRollup(sendRows, (receipts ?? []) as ReceiptForRollup[], deskIps),
+      rollup: openRateRollup(sendRows, (receipts ?? []) as ReceiptForRollup[], deskIps, replies),
       desk_ips: deskIps.size,
       note: "X25.8: any_open is the vanity metric; real_open_two_ip is the conservative floor, real_open_desk_excluded the sharper read; a desk self-open alone never counts as engagement.",
     });

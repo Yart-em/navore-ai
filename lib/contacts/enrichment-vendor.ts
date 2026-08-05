@@ -98,7 +98,7 @@ export class BetterContactClient implements EnrichmentVendor {
   private base: string;
   private doFetch: typeof fetch;
 
-  constructor(opts: { apiKey?: string; baseUrl?: string; leadFinderPath?: string; fetchImpl?: typeof fetch } = {}) {
+  constructor(opts: { apiKey?: string; baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     const key = opts.apiKey ?? process.env.BETTERCONTACT_API_KEY;
     if (!key) throw new EnrichmentNotConfigured();
     this.key = key;
@@ -148,7 +148,7 @@ export class BetterContactClient implements EnrichmentVendor {
       return {
         status: "unavailable",
         people: [],
-        note: `Lead Finder 404 at /api/v2/lead_finder_async — check BETTERCONTACT_LEAD_FINDER_PATH; loud, never a silent zero`,
+        note: `Lead Finder 404 at /api/v2/lead_finder/async — the measured path rejected it; check the vendor's OpenAPI spec (doc.bettercontact.rocks/api-reference/openapi.json). Loud, never a silent zero`,
       };
     }
     if (submit.status === 401 || submit.status === 403) {
@@ -174,7 +174,7 @@ export class BetterContactClient implements EnrichmentVendor {
         return { status: "error", people: [], note: `Lead Finder job ${jobId} vendor-failed ("${stateText}")` };
       }
       const rows = (Array.isArray(b?.data) ? b.data : Array.isArray(b?.people) ? b.people : Array.isArray(b?.contacts) ? b.contacts : null) as Record<string, unknown>[] | null;
-      const done = ["done", "complete", "completed", "finished", "success", "terminated"].includes(stateText) || (rows != null && !["pending", "running", "processing", "queued"].includes(stateText));
+      const done = ["done", "complete", "completed", "finished", "success", "terminated"].includes(stateText) || (rows != null && !["pending", "running", "processing", "queued", "in_progress", "started", "initiated"].includes(stateText));
       if (!done) continue;
       return {
         status: "ok",
@@ -233,7 +233,7 @@ export class BetterContactClient implements EnrichmentVendor {
       return { state: "failed", results: [], note: `batch ${batchId} vendor-failed ("${stateText}") — not a result set` };
     }
     const rows = (Array.isArray(b?.data) ? b.data : Array.isArray(b?.results) ? b.results : null) as Record<string, unknown>[] | null;
-    const done = ["done", "complete", "completed", "finished", "success"].includes(stateText) || (rows != null && !["pending", "running", "processing", "queued"].includes(stateText));
+    const done = ["done", "complete", "completed", "finished", "success", "terminated"].includes(stateText) || (rows != null && !["pending", "running", "processing", "queued", "in_progress", "started", "initiated"].includes(stateText));
     if (!done) {
       return {
         state: "pending",

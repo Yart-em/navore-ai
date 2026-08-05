@@ -141,13 +141,15 @@ export async function materializeSender(
   sender: string,
   channel: string,
   existingChannels: Map<string, string>,
+  suppressedChannels?: Set<string>,
 ): Promise<boolean> {
   // X30.4.3 — a judged-maritime SENDER is the book: materialize the contact
   // row, idempotent on the channel id. name is null at this stage (the
   // X24.2 title/name passes run later); source 'unipile' — the desk's own
-  // traffic is the provenance.
+  // traffic is the provenance. A SUPPRESSED channel never materializes.
   const key = channel === "email" ? sender.trim().toLowerCase() : sender.replace(/[^\d]/g, "");
   if (!key || (channel !== "email" && key.length < 7)) return false;
+  if (suppressedChannels?.has(key) || suppressedChannels?.has(sender.trim().toLowerCase())) return false;
   if (existingChannels.has(key)) return false;
   const { data: created, error } = await db
     .from("contacts")
@@ -261,10 +263,13 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   const existingPhones = new Map<string, string>();
   // X30.4.3: the survivor-materialization dedupe map covers BOTH channel
   // kinds — a judged-maritime sender who is already on the book is not
-  // re-created, and one who is not lands exactly once
+  // re-created, and one who is not lands exactly once. Suppressed channels
+  // never materialize (bounty: a model-suppressed counterparty whose next
+  // message carries freight vocabulary must not land on the book)
   const existingChannels = new Map<string, string>();
+  const suppressedChannels = new Set<string>();
   {
-    const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(500);
+    const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(2000);
     for (const c of contacts ?? []) {
       const ids = (c.channel_ids ?? {}) as { wa?: (string | { v: string })[]; email?: (string | { v: string })[] };
       for (const e of ids.wa ?? []) {
@@ -277,6 +282,9 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         if (v) existingChannels.set(v, c.id as string);
       }
     }
+    const { data: suppressed } = await db.from("contact_suppression").select("channel_id").eq("tenant_id", tenantId).limit(2000);
+    for (const s of suppressed ?? []) suppressedChannels.add(String(s.channel_id).trim().toLowerCase());
+    if ((contacts ?? []).length >= 2000) stats.errors.push("contacts past the 2000-row materialization scan — dedupe is partial beyond it, stated not silent");
   }
 
   const scannedList: (ScannedMessage | null)[] = new Array((rows ?? []).length).fill(null);
@@ -379,7 +387,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       // (idempotent on the channel id), or the book never exists in SQL
       if (sender) {
         try {
-          if (await materializeSender(db, tenantId, sender, "email", existingChannels)) stats.contacts_materialized++;
+          if (await materializeSender(db, tenantId, sender, "email", existingChannels, suppressedChannels)) stats.contacts_materialized++;
         } catch (e) {
           stats.errors.push(`materialize ${sender}: ${(e as Error).message}`);
         }
@@ -414,7 +422,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       const cp = counterpartyOf(msgs) ?? msgs[0]?.sender ?? null;
       if (cp) {
         try {
-          if (await materializeSender(db, tenantId, cp, msgs[0]?.channel ?? "whatsapp", existingChannels)) stats.contacts_materialized++;
+          if (await materializeSender(db, tenantId, cp, msgs[0]?.channel ?? "whatsapp", existingChannels, suppressedChannels)) stats.contacts_materialized++;
         } catch (e) {
           stats.errors.push(`materialize ${cp}: ${(e as Error).message}`);
         }
@@ -439,7 +447,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         stats.survivors++;
         // X30.4.3 — the maritime-confirmed counterparty lands on the book
         try {
-          if (await materializeSender(db, tenantId, counterparty, msgs[0]?.channel ?? "whatsapp", existingChannels)) stats.contacts_materialized++;
+          if (await materializeSender(db, tenantId, counterparty, msgs[0]?.channel ?? "whatsapp", existingChannels, suppressedChannels)) stats.contacts_materialized++;
         } catch (e) {
           stats.errors.push(`materialize ${counterparty}: ${(e as Error).message}`);
         }

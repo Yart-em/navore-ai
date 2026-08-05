@@ -193,12 +193,16 @@ export async function runEnrichmentPipeline(
       .select("counterparty_id")
       .eq("tenant_id", tenantId)
       .in("counterparty_id", opts.companies.map((c) => c.id))
+      .not("sent_at", "is", null) // a proposed/rejected/expired draft is NOT a route (bounty: unsent drafts exited companies)
       .limit(500);
     const sentTo = new Set((priorSends ?? []).map((s) => s.counterparty_id as string));
     for (const { co, existing } of byCompany) {
       const hasChannel = existing.some((c) => {
-        const ch = (c.channel_ids ?? {}) as { email?: unknown[]; wa?: unknown[] };
-        return (ch.email?.length ?? 0) + (ch.wa?.length ?? 0) > 0;
+        const ch = (c.channel_ids ?? {}) as { email?: (string | { v: string; status?: string })[]; wa?: (string | { v: string; status?: string })[]; tg?: unknown[] };
+        const live = (list: (string | { v: string; status?: string })[] | undefined) =>
+          (list ?? []).filter((e) => (typeof e === "string" ? "unknown" : (e.status ?? "unknown")) !== "undeliverable");
+        // a DEAD channel is not a route — only live ones exit the company
+        return live(ch.email).length + live(ch.wa).length + (ch.tg?.length ?? 0) > 0;
       });
       if (hasChannel || sentTo.has(co.id)) {
         bookExits.push({
@@ -231,6 +235,9 @@ export async function runEnrichmentPipeline(
     }
   }
   for (const { co, existing } of byCompany) {
+    // a book-exit company burns nothing downstream either (bounty #11): its
+    // people never enter the candidate pool at all
+    if (bookExitIds.has(co.id)) continue;
     const seen = new Map<string, CandidatePerson>(); // per-company (two companies may each have their John Smith)
     for (const c of existing) {
       const key = personKey(c.name as string);

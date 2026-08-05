@@ -112,8 +112,11 @@ export async function fetchOwnership(imo: number): Promise<OwnershipFetch> {
   }
   const rows = payload.data.filter((r) => num(r.imo) === imo);
   if (rows.length === 0) return { record: null, reason: payload.data.length === 0 ? "empty_result" : "imo_mismatch" };
-  // merge non-null fields across the records, newest id first
-  const sorted = [...rows].sort((a, b) => (num(b.id) ?? 0) - (num(a.id) ?? 0));
+  // merge non-null fields across the records, newest id first — `modified_at`
+  // is the honest recency key when the vendor's ids are not numeric (bounty:
+  // a uuid-ish id used to let the OLDEST row win)
+  const recency = (r: Record<string, unknown>) => num(r.id) ?? (Date.parse(String(r.modified_at ?? "")) || 0);
+  const sorted = [...rows].sort((a, b) => recency(b) - recency(a));
   const merged: Record<string, unknown> = {};
   for (const r of [...sorted].reverse()) {
     for (const [k, v] of Object.entries(r)) {

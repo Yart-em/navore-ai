@@ -8,7 +8,7 @@ export const maxDuration = 300; // the drain window needs it (X30.4); the cron's
 
 // X11.2 heartbeat projection: claimed = messages taken from the extraction
 // queue, processed = evidence rows written, failed = dead-lettered messages.
-const extractMap = (s: BatchStats) => ({ claimed: s.claimed, processed: s.evidence_written, failed: s.dead_letters, errors: s.errors });
+const extractMap = (s: BatchStats) => ({ claimed: s.claimed, processed: s.evidence_written, failed: s.dead_letters, errors: [...s.errors, ...(s.zombies_repaired ? [`zombies_repaired: ${s.zombies_repaired}`] : [])] });
 
 /**
  * POST /api/workers/extract — Zone 2 cold-path trigger.
@@ -28,11 +28,11 @@ export async function POST(req: NextRequest) {
 
   const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean };
   // X30.4 — the one-off backlog drain: a manual POST may ask for the drain
-  // window explicitly. The cron's hourly budget is untouched; a drain is a
-  // deliberate operator action against a known-backlog state (2,895 stuck
-  // behind the zombie wedge on 2026-08-05).
-  const cap = body.drain === true ? 250 : 25;
-  const limit = Math.min(Math.max(body.limit ?? (body.drain ? 250 : 10), 1), cap);
+  // window explicitly. The cron's hourly budget is untouched. ~100 fits the
+  // 300 s window at the pool's concurrency; a bigger ask self-heals via the
+  // stale-reclaim path but blocks re-claims for an hour — don't.
+  const cap = body.drain === true ? 100 : 25;
+  const limit = Math.min(Math.max(body.limit ?? (body.drain ? 100 : 10), 1), cap);
 
   try {
     const stats = await withHeartbeat("extract", () => runExtractionBatch(limit), extractMap);

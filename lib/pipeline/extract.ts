@@ -269,8 +269,8 @@ export async function claimMessage(db: ReturnType<typeof supabaseAdmin>, message
     // (24 of them blocked 2,895 for days). The run is DONE — mark the
     // message so the scan moves past it. Never re-run: the evidence either
     // landed or the row is a dead letter; both are terminal.
-    await db.from("messages").update({ processed_at: existing.completed_at }).eq("id", messageId).is("processed_at", null);
-    stats.zombies_repaired++;
+    const { data: repaired } = await db.from("messages").update({ processed_at: existing.completed_at }).eq("id", messageId).is("processed_at", null).select("id");
+    stats.zombies_repaired += (repaired ?? []).length; // matched rows, never attempts (a concurrent repair counts once)
     return false;
   }
   if (existing && !existing.completed_at &&
