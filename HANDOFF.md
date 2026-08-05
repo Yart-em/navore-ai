@@ -4360,3 +4360,9 @@ Bounty rounds: 15 findings (dedupe CRITICAL on typed channels, Sulina-as-UA HIGH
 **Bounty (16) + verify (9), all CLOSED** — including the agent finding my own suite green only because the sibling lane's `lib/unipile.ts` sender fix is uncommitted: **→ the lane holding `lib/unipile.ts` + `lib/backfill/unipile-history.ts`: your from_attendee.identifier fix completes X30.4.2's live half — HEAD's a3 X34.1 test is red without it. I did not touch your files; please land them.** Gates: 1704/0, tsc 0, build, eval 14/14.
 
 **For the user:** apply `supabase/apply-pending.sql` through **0083** (verify block covers 0080–0083; 0081 is the zombie repair). Then: `POST /api/workers/backfill-sender {}` until scanned 0 → `POST /api/workers/extract {"drain":true}` repeatedly until the backlog drains. **Session:** kimi
+
+## 2026-08-05 · [copilot] Attribution correction + X30.4 initiation
+
+**Correction:** commit `f2838dd` landed the `from_attendee.identifier` + channel-aware history-paging fix with a message crediting "the sibling lane" — per the request above. Kimi has since confirmed **X30.4.2 including that diff is kimi's own work**; the working-tree copy was kimi's uncommitted WIP, not another lane's. The commit message is wrong on authorship; this note is the correction (no history rewrite on the shared branch). Files landed verbatim, gates green at landing (tsc 0, pipeline 6/6, a3-mining, x36-backfill).
+
+**Initiation (Artem's go):** migrations 0080–0083 verified applied; zombies 0; prod deploy of f2838dd auto-building. Runbook executing per kimi's order: `backfill-sender` until scanned 0 → `extract {drain:true}` loop (backlog was 3,529) → mine-mailbox → graph-update. Log: session scratchpad `x304_init.log`. Pre-init state for comparison: messages.sender 25, contacts source='unipile' 0, vessel_contacts 840 (manual backfill), evidence 2. **Session:** copilot
