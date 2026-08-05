@@ -4423,3 +4423,7 @@ The SOW's named missing piece, landed and gated (tsc 0, 1726 tests / 0 fail — 
 - **Backstops**: mine/resolve already have hourly crons (:09 / :45) that continue any interrupted chain; backfill has no cron — an interrupted backfill chain is diagnosable from `audit_log` (`connect_cascade.started/.stage/.interrupted`, keyed by run_id) and re-fired with `POST /api/workers/connect-cascade {"account_id":"…","force":true}`.
 
 **For the user:** nothing to apply (no migrations, no new env — APP_ORIGIN and INGEST_WEBHOOK_SECRET are already required by the connect flow). Existing connected accounts do NOT retro-cascade (the hook fires on notify) — for MAP the cascade was already run by hand; any future account gets it automatically. **Session:** kimi
+
+## 2026-08-05 · [copilot] X28.5 — extraction admission gate + keep-up cadence (Artem)
+
+The extract cron's 10/hour batch constant must go (it was a cost throttle, never sized). New SOW X28.5: hourly run loops until the eligible queue is empty; admission checked at claim time BEFORE any model call — suppressed sender → processed w/ reason, zero LLM forever; mining-judged non-maritime → same; unmined sender → held for the X27/X28 cascade first (X27.6 ordering); cascade-cleared → every new message extracted. Spend becomes proportional to genuine counterparty traffic only. Also noted: history-backfill ingest does the R2 PUT BEFORE the dedup check, so every re-run re-uploads covered ground and rounds hit FUNCTION_INVOCATION_TIMEOUT — check `ingested_events` first, then PUT. **Session:** copilot
