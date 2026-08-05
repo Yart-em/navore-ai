@@ -92,7 +92,12 @@ export interface OwnershipFetch {
 /** One vessel's ownership record, or null when the vendor doesn't cover her
  *  (404 — free, and an HONEST absence: "not on the registry feed"). A row for
  *  a DIFFERENT imo is never attributed to the one requested (that would poison
- *  the registry_confirmed rung of the X16.2a ladder). */
+ *  the registry_confirmed rung of the X16.2a ladder).
+ *
+ *  X40.12's 0a shape note (measured 2026-08-04): `data` is a LIST of records
+ *  per imo — fields split across records, and the first match alone reads as
+ *  empty ("0 of 95 resolved" until the shape was fixed). Merge non-null fields
+ *  across matching records, newest `id` first. */
 export async function fetchOwnership(imo: number): Promise<OwnershipFetch> {
   const apiKey = process.env.DATALASTIC_API_KEY;
   if (!apiKey) throw new OwnershipNotConfigured();
@@ -105,9 +110,17 @@ export async function fetchOwnership(imo: number): Promise<OwnershipFetch> {
   if (payload.meta?.success === false || !Array.isArray(payload.data)) {
     throw new Error(`datalastic ownership: malformed or failed envelope (meta.success=${payload.meta?.success ?? "absent"})`);
   }
-  const row = payload.data.find((r) => num(r.imo) === imo);
-  if (!row) return { record: null, reason: payload.data.length === 0 ? "empty_result" : "imo_mismatch" };
-  return { record: ownershipFromVendor(imo, row) };
+  const rows = payload.data.filter((r) => num(r.imo) === imo);
+  if (rows.length === 0) return { record: null, reason: payload.data.length === 0 ? "empty_result" : "imo_mismatch" };
+  // merge non-null fields across the records, newest id first
+  const sorted = [...rows].sort((a, b) => (num(b.id) ?? 0) - (num(a.id) ?? 0));
+  const merged: Record<string, unknown> = {};
+  for (const r of [...sorted].reverse()) {
+    for (const [k, v] of Object.entries(r)) {
+      if (v != null && v !== "") merged[k] = v;
+    }
+  }
+  return { record: ownershipFromVendor(imo, merged) };
 }
 
 export interface OwnershipSyncStats {

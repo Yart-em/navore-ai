@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
       }
       let q = db
         .from("companies")
-        .select("id, name, domain, sanctions_status, created_at")
+        .select("id, name, domain, country, sanctions_status, created_at")
         .eq("tenant_id", tenant_id)
         .order("created_at", { ascending: true })
         .limit(COMPANY_UNIVERSE);
@@ -94,6 +94,7 @@ export async function POST(req: NextRequest) {
         id: c.id as string,
         name: c.name as string,
         domain: (c.domain as string | null) ?? null,
+        country: (c.country as string | null) ?? null, // the phone parse region (X40.12aa)
         // a domain written by the operator-resolve lane is evidenced by the
         // company's own site; anything else must say so on the record
         domain_source: "company_site",

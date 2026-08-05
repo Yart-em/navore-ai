@@ -28,11 +28,14 @@ import { pool } from "@/lib/concurrency";
 import { deterministicGate, roleFilter, type QualityInput } from "./quality";
 import { screenRecord, adjudicateBatch, type AdjudicationRecord } from "./adjudicate";
 import { BetterContactClient, type EnrichmentVendor, type EnrichRequestRecord, type EnrichResultRecord } from "./enrichment-vendor";
+import { parsePhone } from "./phones";
 
 export interface PipelineCompany {
   id: string;
   name: string;
   domain?: string | null;
+  /** the parse region for phone normalization (X40.12aa) */
+  country?: string | null;
   domain_source?: QualityInput["domain_source"];
   sanctions_status?: string | null;
 }
@@ -163,8 +166,11 @@ export async function runEnrichmentPipeline(
     stats.errors.push(`contacts table past the ${DUP_SCAN_LIMIT}-row dedupe scan — dedupe is partial beyond it, stated not silent`);
   }
 
-  // ── 1+2. DISCOVER + MERGE ──
-  const people: CandidatePerson[] = [];
+  // ── -1. BOOK — what the desk ALREADY holds, before any vendor is called
+  //    (X40.12): a company we can already reach EXITS the lane here — a
+  //    contact with a channel, or a prior send. Re-enriching a firm we
+  //    messaged last week is pure waste, and a cold approach to a warm
+  //    counterparty reads as a desk that does not know its own book.
   // person identity on the graph — for channel merges at ingest (the X24.1
   // doctrine: a new channel on an existing person MERGES into their row,
   // it never writes a second row)
@@ -180,6 +186,42 @@ export async function runEnrichmentPipeline(
       return { co, existing: existing ?? [] };
     }),
   );
+  const bookExits: { company_id: string; name: string; route: string }[] = [];
+  {
+    const { data: priorSends } = await db
+      .from("outreach_log")
+      .select("counterparty_id")
+      .eq("tenant_id", tenantId)
+      .in("counterparty_id", opts.companies.map((c) => c.id))
+      .limit(500);
+    const sentTo = new Set((priorSends ?? []).map((s) => s.counterparty_id as string));
+    for (const { co, existing } of byCompany) {
+      const hasChannel = existing.some((c) => {
+        const ch = (c.channel_ids ?? {}) as { email?: unknown[]; wa?: unknown[] };
+        return (ch.email?.length ?? 0) + (ch.wa?.length ?? 0) > 0;
+      });
+      if (hasChannel || sentTo.has(co.id)) {
+        bookExits.push({
+          company_id: co.id,
+          name: co.name,
+          route: hasChannel ? "contact_on_book" : "prior_send",
+        });
+      }
+    }
+  }
+  const bookExitIds = new Set(bookExits.map((b) => b.company_id));
+  const laneCompanies = opts.companies.filter((c) => !bookExitIds.has(c.id));
+  for (const b of bookExits) {
+    stats.coverage.push({
+      company_id: b.company_id, name: b.name, domain: null,
+      lead_finder: "book_exit", leads_found: 0, people_after_filter: 0,
+      note: `already reachable (${b.route}) — exits the lane with its existing route; the book's address outranks the vendor's`,
+    });
+  }
+  (stats as unknown as { book_exits: unknown[] }).book_exits = bookExits;
+
+  // ── 1+2. DISCOVER + MERGE ──
+  const people: CandidatePerson[] = [];
   for (const { co, existing } of byCompany) {
     for (const c of existing) {
       const key = `${co.id}|${personKey(c.name as string)}`;
@@ -239,7 +281,7 @@ export async function runEnrichmentPipeline(
   }
   // Lead Finder, POOLED across domain companies (X38) — each call is a slow
   // vendor round-trip; serially they outlive the route
-  const domainCompanies = opts.companies.filter((c) => c.domain);
+  const domainCompanies = laneCompanies.filter((c) => c.domain);
   const lfByCompany = new Map<string, Awaited<ReturnType<EnrichmentVendor["leadFinder"]>>>();
   const lfOutcome = await pool(domainCompanies, DISCOVER_POOL, async (co) => {
     try {
@@ -253,7 +295,7 @@ export async function runEnrichmentPipeline(
     if (r.status === "fulfilled") lfByCompany.set(domainCompanies[i].id, r.value);
     else lfByCompany.set(domainCompanies[i].id, { status: "error", people: [], note: `lead finder rejected: ${String(r.reason).slice(0, 200)}` });
   });
-  for (const co of opts.companies) {
+  for (const co of laneCompanies) {
     const seen = new Set(people.filter((p) => p.company.id === co.id).map((p) => personKey(p.name)));
     const lf = co.domain
       ? lfByCompany.get(co.id) ?? { status: "error" as const, people: [], note: "no result (pool wiring)" }
@@ -393,9 +435,15 @@ export async function runEnrichmentPipeline(
       });
       stats.vendor.submitted = fresh.length;
       if (fresh.length > 0) {
-        const { batchId, note } = await client.enrichBulk(fresh);
+        // X40.12a: the vendor's per-request cap is 100 — chunk beyond it,
+        // never silently drop the tail
+        const chunk = fresh.slice(0, 100);
+        if (fresh.length > 100) {
+          stats.errors.push(`${fresh.length} survivors exceed the vendor's 100/request cap — the first 100 go this run, the tail next run`);
+        }
+        const { batchId, note } = await client.enrichBulk(chunk);
         stats.vendor.batch_id = batchId;
-        stats.vendor.note = note;
+        stats.vendor.note = note + (fresh.length > 100 ? ` (chunked: ${chunk.length}/${fresh.length})` : "");
       } else {
         stats.vendor.note = "every survivor already has a channel on the graph — zero new spend (idempotent)";
       }
@@ -565,7 +613,13 @@ export async function runEnrichmentPipeline(
     else if (v.verdict === "quarantine") final = "quarantined";
     else {
       const email = vendorRow?.email ?? sp.p.email;
-      const phone = vendorRow?.phone ?? null;
+      // X40.12aa — phones land E.164-normalized with their classification, or
+      // not at all; a fixed line is a switchboard, never a WhatsApp route
+      const parsedPhone = vendorRow?.phone ? parsePhone(vendorRow.phone, sp.p.company.country ?? null) : null;
+      const phone = parsedPhone?.e164 ?? null;
+      if (vendorRow?.phone && !parsedPhone) {
+        stats.errors.push(`unparseable vendor phone for ${sp.p.name}: "${vendorRow.phone}" — not stored (X40.12aa)`);
+      }
       const identity = `${sp.p.company.id}|${personKey(sp.p.name)}`;
       const graphRow = graphByIdentity.get(identity);
       if (graphRow) {
@@ -586,7 +640,7 @@ export async function runEnrichmentPipeline(
             channel_ids: {
               ...ch,
               email: [...(ch.email ?? []), ...(newEmail ? [{ v: newEmail, status: "unknown", source: sp.p.sources.join("+") }] : [])],
-              wa: [...(ch.wa ?? []), ...(newPhone ? [{ v: newPhone, status: "unknown", source: sp.p.sources.join("+") }] : [])],
+              wa: [...(ch.wa ?? []), ...(newPhone ? [{ v: newPhone, status: "unknown", source: sp.p.sources.join("+"), ...(parsedPhone ? { type: parsedPhone.type, whatsapp_capable: parsedPhone.whatsapp_capable } : {}) }] : [])],
             },
             // the anchor rides evidence — appended, never overwriting what the row knows
             ...(linkedinNote ? { confirmation_evidence: { linkedin_url: linkedinNote, merged_by: "enrichment_lane" } } : {}),
@@ -618,7 +672,7 @@ export async function runEnrichmentPipeline(
             title: sp.p.title,
             channel_ids: {
               email: email ? [{ v: email, status: "unknown", source: sp.p.sources.join("+") }] : [],
-              wa: phone ? [{ v: phone, status: "unknown", source: sp.p.sources.join("+") }] : [],
+              wa: phone ? [{ v: phone, status: "unknown", source: sp.p.sources.join("+"), ...(parsedPhone ? { type: parsedPhone.type, whatsapp_capable: parsedPhone.whatsapp_capable } : {}) }] : [],
               tg: [],
             },
             sanctions_status: "unknown",

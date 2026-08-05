@@ -1,12 +1,20 @@
 /**
  * The enrichment vendor client (X40.12a — mechanics measured live 2026-08-04):
  *
- *   Enrichment  POST {base}/api/v2/async with a `data[]` array — 59 contacts
- *               in ONE request; poll GET {base}/api/v2/async/{id}.
- *   Lead Finder one company per call; no public v2 endpoint was found
- *               (`lead-finder`, `leads`, `search`, `people` all 404) — the
- *               path is env-overridable and a 404 is a LOUD "unavailable",
- *               never a silent zero.
+ *   Enrichment  POST {base}/api/v2/async with a `data[]` array (≤100/request);
+ *               poll GET {base}/api/v2/async/{id} until terminated. The
+ *               enrichment flags are REQUIRED TOP-LEVEL booleans
+ *               (enrich_email_address / enrich_phone_number are siblings of
+ *               data, NOT per-contact fields — nested they are silently
+ *               ignored: the job runs, bills, and returns zero phones with no
+ *               error). data[] accepts ONLY first_name, last_name, company /
+ *               company_domain, linkedin_url, custom_fields — anything else is
+ *               silently dropped. Results return in submission order.
+ *   Lead Finder async too: POST {base}/api/v2/lead_finder/async with filters
+ *               nested include/exclude INSIDE each field
+ *               ({"filters":{"company":{"include":[domain]},"lead_job_title":
+ *               {"include":["chartering"]}}); poll .../lead_finder/async/{id}.
+ *               (The 2026-08-03 "no public endpoint" finding was wrong paths.)
  *
  * The two traps are implemented, not documented:
  *  - the API sits behind Cloudflare and rejects a bare client with
@@ -23,6 +31,21 @@ export interface EnrichRequestRecord {
   company_domain?: string | null;
   title?: string | null;
   email?: string | null;
+}
+
+/** The wire shape: ONLY these fields reach data[] (X40.12a — anything else is
+ *  silently dropped). The name splits; the title rides custom_fields. */
+export function toVendorRecord(r: EnrichRequestRecord): Record<string, unknown> {
+  const nameParts = (r.name ?? "").trim().split(/\s+/).filter(Boolean);
+  const out: Record<string, unknown> = {
+    ...(nameParts.length ? { first_name: nameParts[0], last_name: nameParts.slice(1).join(" ") || undefined } : {}),
+    ...(r.linkedin_url ? { linkedin_url: r.linkedin_url } : {}),
+    ...(r.company_domain ? { company_domain: r.company_domain } : r.company_name ? { company: r.company_name } : {}),
+    ...(r.title ? { custom_fields: { title: r.title } } : {}),
+  };
+  // strip undefined values (the vendor's parser is brittle about them)
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
 }
 
 export interface EnrichResultRecord {
@@ -73,7 +96,6 @@ const str = (x: unknown): string | null => (typeof x === "string" && x.trim() !=
 export class BetterContactClient implements EnrichmentVendor {
   private key: string;
   private base: string;
-  private leadFinderPath: string;
   private doFetch: typeof fetch;
 
   constructor(opts: { apiKey?: string; baseUrl?: string; leadFinderPath?: string; fetchImpl?: typeof fetch } = {}) {
@@ -81,7 +103,6 @@ export class BetterContactClient implements EnrichmentVendor {
     if (!key) throw new EnrichmentNotConfigured();
     this.key = key;
     this.base = (opts.baseUrl ?? process.env.BETTERCONTACT_BASE_URL ?? "https://app.bettercontact.rocks").replace(/\/$/, "");
-    this.leadFinderPath = opts.leadFinderPath ?? process.env.BETTERCONTACT_LEAD_FINDER_PATH ?? "/api/v2/lead-finder";
     this.doFetch = opts.fetchImpl ?? fetch;
   }
 
@@ -104,49 +125,84 @@ export class BetterContactClient implements EnrichmentVendor {
     return { status: res.status, body };
   }
 
-  /** One company per call. A 404 is the SOW-measured "no public v2 endpoint"
-   *  — LOUD unavailability, never a silent zero. */
+  /** Lead Finder is ASYNC too (X40.12a, measured 2026-08-04): POST
+   *  /api/v2/lead_finder/async with filters nested include/exclude INSIDE
+   *  each field; poll the id. A 404 is still a loud unavailable, never a
+   *  silent zero. */
   async leadFinder(company: { name: string; domain: string }): Promise<{
     status: "ok" | "unavailable" | "error";
     people: LeadFinderPerson[];
     note: string;
   }> {
-    const { status, body } = await this.call(this.leadFinderPath, {
+    const submit = await this.call("/api/v2/lead_finder/async", {
       method: "POST",
-      body: JSON.stringify({ domain: company.domain }),
+      body: JSON.stringify({
+        filters: {
+          company: { include: [company.domain] },
+          lead_job_title: { include: ["chartering", "operations", "commercial", "freight", "post fixture"] },
+        },
+        limit: 30,
+      }),
     });
-    if (status === 404) {
+    if (submit.status === 404) {
       return {
         status: "unavailable",
         people: [],
-        note: `Lead Finder 404 at ${this.leadFinderPath} — the SOW-measured state (no public v2 endpoint). Loud, never a silent zero; set BETTERCONTACT_LEAD_FINDER_PATH when the vendor names the working path.`,
+        note: `Lead Finder 404 at /api/v2/lead_finder_async — check BETTERCONTACT_LEAD_FINDER_PATH; loud, never a silent zero`,
       };
     }
-    if (status === 401 || status === 403) {
-      return { status: "error", people: [], note: `Lead Finder auth/Cloudflare ${status} — key or UA rejected` };
+    if (submit.status === 401 || submit.status === 403) {
+      return { status: "error", people: [], note: `Lead Finder auth/Cloudflare ${submit.status} — key or UA rejected` };
     }
-    if (status >= 400) {
-      return { status: "error", people: [], note: `Lead Finder ${status}: ${JSON.stringify(body).slice(0, 200)}` };
+    if (submit.status >= 400) {
+      return { status: "error", people: [], note: `Lead Finder ${submit.status}: ${JSON.stringify(submit.body).slice(0, 200)}` };
     }
-    const b = body as Record<string, unknown>;
-    const rows = (Array.isArray(b?.data) ? b.data : Array.isArray(b?.people) ? b.people : Array.isArray(b?.contacts) ? b.contacts : []) as Record<string, unknown>[];
-    return {
-      status: "ok",
-      people: rows.map((r) => ({
-        name: str(r.name) ?? str(r.full_name),
-        title: str(r.title) ?? str(r.job_title) ?? str(r.position),
-        linkedin_url: str(r.linkedin_url) ?? str(r.linkedin) ?? str(r.profile_url),
-      })),
-      note: `${rows.length} people from Lead Finder for ${company.domain}`,
-    };
+    const sb = submit.body as Record<string, unknown>;
+    const jobId = str(sb?.id) ?? str(sb?.job_id) ?? str(sb?.request_id);
+    if (!jobId) {
+      return { status: "error", people: [], note: `Lead Finder: no job id in response (${JSON.stringify(submit.body).slice(0, 150)})` };
+    }
+    // poll the async job — same never-a-zero rule as enrichment
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      const { status, body } = await this.call(`/api/v2/lead_finder/async/${encodeURIComponent(jobId)}`, { method: "GET" });
+      if (status === 404) return { status: "error", people: [], note: `Lead Finder job ${jobId} 404` };
+      if (status >= 400) return { status: "error", people: [], note: `Lead Finder poll ${status}` };
+      const b = body as Record<string, unknown>;
+      const stateText = `${str(b?.status) ?? str(b?.state) ?? ""}`.toLowerCase();
+      if (["failed", "error", "cancelled", "canceled"].includes(stateText)) {
+        return { status: "error", people: [], note: `Lead Finder job ${jobId} vendor-failed ("${stateText}")` };
+      }
+      const rows = (Array.isArray(b?.data) ? b.data : Array.isArray(b?.people) ? b.people : Array.isArray(b?.contacts) ? b.contacts : null) as Record<string, unknown>[] | null;
+      const done = ["done", "complete", "completed", "finished", "success", "terminated"].includes(stateText) || (rows != null && !["pending", "running", "processing", "queued"].includes(stateText));
+      if (!done) continue;
+      return {
+        status: "ok",
+        people: (rows ?? []).map((r) => ({
+          name: str(r.name) ?? str(r.full_name) ?? [str(r.first_name), str(r.last_name)].filter(Boolean).join(" ") ?? null,
+          title: str(r.title) ?? str(r.job_title) ?? str(r.lead_job_title) ?? str(r.position),
+          linkedin_url: str(r.linkedin_url) ?? str(r.linkedin) ?? str(r.profile_url),
+        })).filter((p) => p.name),
+        note: `${(rows ?? []).length} people from Lead Finder for ${company.domain}`,
+      };
+    }
+    return { status: "error", people: [], note: `Lead Finder job ${jobId} did not terminate in the poll window — NOT a zero result; retry next run` };
   }
 
-  /** One bulk call for the survivors (X40.12.4 — per-record submission is a defect). */
+  /** One bulk call for the survivors (X40.12.4 — per-record submission is a
+   *  defect). The enrichment flags are REQUIRED TOP-LEVEL booleans — nested
+   *  per-contact they are silently ignored and the job bills zero phones
+   *  with no error (measured 2026-08-04). */
   async enrichBulk(records: EnrichRequestRecord[]): Promise<{ batchId: string; note: string }> {
     if (records.length === 0) throw new Error("enrichBulk called with zero records — a bug, not a batch");
+    if (records.length > 100) throw new Error("enrichBulk over 100 records — the vendor's per-request cap; chunk upstream");
     const { status, body } = await this.call("/api/v2/async", {
       method: "POST",
-      body: JSON.stringify({ data: records }),
+      body: JSON.stringify({
+        data: records.map(toVendorRecord),
+        enrich_email_address: true,
+        enrich_phone_number: true,
+      }),
     });
     if (status >= 400) throw new Error(`enrichBulk ${status}: ${JSON.stringify(body).slice(0, 200)}`);
     const b = body as Record<string, unknown>;
