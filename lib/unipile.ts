@@ -74,10 +74,18 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
       ? "outbound"
       : "inbound";
 
+  // Unipile mail objects carry the address on from_attendee.identifier
+  // (display_name holds the human name); chat objects use .address. Read both —
+  // the sender address is the join key for contact/broker attribution.
+  const fromAttendee = (msg.from_attendee ?? msg.from) as Record<string, unknown> | string | undefined;
+  const attendeeAddr =
+    fromAttendee && typeof fromAttendee === "object"
+      ? ((fromAttendee.identifier ?? fromAttendee.address ?? fromAttendee.email) as string | undefined)
+      : undefined;
   const sender =
-    (msg.from as string) ??
+    (typeof msg.from === "string" ? msg.from : undefined) ??
+    attendeeAddr ??
     (msg.sender as string) ??
-    ((msg.from_attendee as Record<string, unknown>)?.address as string) ??
     null;
 
   const threadRef =

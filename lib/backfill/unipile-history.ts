@@ -35,12 +35,27 @@ export interface BackfillStats {
 
 const PAGE_SIZE = 100;
 
+/**
+ * Unipile splits its history APIs by account kind and this is NOT interchangeable:
+ * mail accounts are served by GET /emails, chat accounts by GET /messages.
+ * Querying a mail account through /messages returns HTTP 200 with an empty page —
+ * a silent zero indistinguishable from "mailbox has no history". That is exactly
+ * how the first MAP Chartering backfill reported success while ingesting nothing.
+ * Endpoint verified against developer.unipile.com/docs/retrieving-emails.
+ */
+export type BackfillChannel = "email" | "whatsapp" | "telegram";
+const historyPath = (channel: BackfillChannel) => (channel === "email" ? "emails" : "messages");
+
 /** One page of history. Kept tiny and pure so tests can drive it with fixtures. */
-export async function fetchHistoryPage(accountId: string, cursor: string | null): Promise<{ items: Record<string, unknown>[]; cursor: string | null }> {
+export async function fetchHistoryPage(
+  accountId: string,
+  cursor: string | null,
+  channel: BackfillChannel = "email",
+): Promise<{ items: Record<string, unknown>[]; cursor: string | null }> {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new BackfillNotConfigured();
   // Same resolver as connect and send: Unipile issues a per-account DSN.
-  const url = new URL(`${unipileBase()}/messages`);
+  const url = new URL(`${unipileBase()}/${historyPath(channel)}`);
   url.searchParams.set("account_id", accountId);
   url.searchParams.set("limit", String(PAGE_SIZE));
   if (cursor) url.searchParams.set("cursor", cursor);
@@ -64,16 +79,28 @@ export async function runBackfill(
     account_id: accountId, pages: 0, events_seen: 0, ingested: 0, duplicates: 0, unassigned: 0, errors: [], reached_since: false,
   };
 
+  // The account's own channel decides which Unipile history API to page.
+  const db0 = supabaseAdmin();
+  const { data: acct } = await db0
+    .from("channel_accounts")
+    .select("channel")
+    .eq("provider_account_id", accountId)
+    .maybeSingle();
+  const channel = ((acct?.channel as BackfillChannel) ?? "email") as BackfillChannel;
+  // Carry the channel on the synthetic event so detectChannel() agrees with the
+  // account record instead of falling through to its "email" default.
+  const eventType = channel === "email" ? "mail_received" : `${channel}_message_new`;
+
   let cursor: string | null = null;
   for (let page = 0; page < maxPages; page++) {
-    const { items, cursor: next } = await fetchHistoryPage(accountId, cursor);
+    const { items, cursor: next } = await fetchHistoryPage(accountId, cursor, channel);
     stats.pages++;
     if (!items.length) break;
     let oldest = Infinity;
     for (const item of items) {
       stats.events_seen++;
       try {
-        const normalized = normalizeUnipileEvent({ type: "message_new", account_id: accountId, message: item });
+        const normalized = normalizeUnipileEvent({ type: eventType, channel, account_id: accountId, message: item });
         const outcome = await ingestEvent(normalized);
         if (outcome.status === "ingested") stats.ingested++;
         else if (outcome.status === "duplicate") stats.duplicates++;
