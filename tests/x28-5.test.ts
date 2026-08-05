@@ -89,7 +89,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqu
       return b;
     },
   };
-  return { client, ops };
+  return { client, ops, tables };
 }
 
 // ── the pure gate ──
@@ -252,4 +252,27 @@ test("X28.5 batch: cross-tenant isolation — one tenant's suppression never gat
   assert.equal(stats.gated_suppressed, 1, "t-1's row is gated");
   assert.equal(stats.held_unmined, 1, "t-2's same-address row is HELD for t-2's own mining — never gated by t-1's list");
   assert.deepEqual(h.processed, [], "neither tenant's row reached the model: t-1 gated, t-2 held");
+});
+
+test("X28.5 batch: a gate-marked message's OPEN CLAIM completes — terminal, zero evidence, no zombie", async () => {
+  const h = batchHarness([
+    msg("m1", { sender: "spam@newsletter.io", received_at: "2026-08-01T10:00:00Z" }),
+    msg("m2", { sender: "stranger@unknown.co", received_at: "2026-08-01T11:00:00Z" }),
+  ], {
+    contact_suppression: [{ tenant_id: "t-1", channel_id: "spam@newsletter.io", reason: "user blacklisted", cleared_at: null }],
+    // open claims from a pre-gate drain attempt — m1's must complete; m2's
+    // (a HELD row) must stay open for the stale-reclaim after blessing
+    extraction_runs: [
+      { message_id: "m1", started_at: "2026-08-01T09:00:00Z", completed_at: null, attempts: 1 },
+      { message_id: "m2", started_at: "2026-08-01T09:05:00Z", completed_at: null, attempts: 1 },
+    ],
+  });
+  await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
+  const completions = h.db.ops.filter((o) => o.table === "extraction_runs" && o.op === "update" &&
+    (o.payload as { evidence_count?: number }).evidence_count === 0);
+  assert.ok(completions.length >= 1, "the gate completes open claims on marked messages");
+  const m1Claim = completions.some((o) => (o as Op & { matched?: { message_id?: string }[] }).matched?.some((r) => r.message_id === "m1"));
+  assert.ok(m1Claim, "m1's claim is terminal — the message never re-enters the scan, nothing else would complete it");
+  const m2 = h.db.tables.extraction_runs.find((r) => r.message_id === "m2");
+  assert.equal(m2?.completed_at ?? null, null, "a HELD row keeps its claim — the stale-reclaim fires once the sender is blessed");
 });

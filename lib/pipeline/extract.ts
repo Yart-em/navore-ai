@@ -591,6 +591,17 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
         .select("id");
       if (mErr) throw new Error(`gate mark failed: ${mErr.message}`);
       stats[counter] = (stats[counter] ?? 0) + (marked ?? []).length;
+      // X28.5 claim lifecycle: a gate-marked message is TERMINAL — complete
+      // any open claim, or it sits as a zombie forever (the message never
+      // re-enters the scan, so nothing else completes it; copilot measured
+      // 336 open claims after the drain). HELD rows keep their claims: the
+      // stale-reclaim fires correctly once the sender is blessed.
+      const { error: cErr } = await db
+        .from("extraction_runs")
+        .update({ completed_at: nowIso, evidence_count: 0 })
+        .in("message_id", ids)
+        .is("completed_at", null);
+      if (cErr) throw new Error(`gate claim completion failed: ${cErr.message}`);
     }
 
     // ── claim + process the admitted (the pre-X28.5 mechanics, unchanged) ──

@@ -5,7 +5,14 @@ import { runAccessPublishAll, type AccessPublishStats } from "@/lib/access/publi
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+// 300 with a 180 s graph phase: the writer loops pages until drained or the
+// budget ends (per-page watermark — a hard kill resumes exactly), and the
+// access publish always gets the remainder, so a graph backlog can never
+// starve it (X30.3-followup: 10/10 consecutive timeouts on the 120 s ceiling).
+export const maxDuration = 300;
+
+/** The graph phase budget; access publish gets what remains. */
+const GRAPH_PHASE_MS = 180_000;
 
 // X11.2 heartbeat projection: claimed = evidence scanned, processed = links
 // written/refreshed. This worker is deterministic — model_calls is always 0.
@@ -35,7 +42,7 @@ function summarize(runs: GraphStats[], access: AccessPublishStats[] = []) {
 }
 
 async function runAll(tenants: number) {
-  const runs = await runGraphUpdateAll(tenants);
+  const runs = await runGraphUpdateAll(tenants, undefined, { deadlineMs: GRAPH_PHASE_MS });
   const access = await runAccessPublishAll(tenants);
   return { runs, access };
 }
