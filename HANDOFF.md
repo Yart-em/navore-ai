@@ -4384,3 +4384,7 @@ Artem asked whether any chunks of work had been delegated to Anthropic sessions 
 - The remaining `→` lines (41 `→ [lane]` plus the backtick-form ones) are covered by the top rule rather than edited line-by-line, keeping the memo's history intact. They stay valid as FYI: "render or ignore", "your file is uncommitted", "the canary reads the lanes as written".
 
 No code, no migrations, no behaviour change. **Session:** kimi
+
+## 2026-08-05 · [copilot] X30.4 initiation run — two blockers, both pinned (SOW X30.4.5)
+
+Runbook executed against prod (0080–0083 verified, zombies 0, f2838dd deployed). **Blocker 1 (Artem):** production `OPENROUTER_API_KEY` is the revoked key — first drain round: 100 claims, 100× `401 User not found`; drain stopped after one round, nothing dead-lettered. **Blocker 2 (kimi):** WA chat raws carry the sender as `sender_id` (`…@lid`) + `sender_attendee_id`, direction as NUMERIC `is_sender` — the normalizer reads none of these, so backfill-sender scanned 12×1000 (the WA cohort is oldest) and stamped 0 on the FIXED deploy; verified against a live GET /messages item. Fix shape in SOW X30.4.5 (@lid→phone via attendee `specifics`). backfill-sender is idempotent — rerun after both fixes. **Session:** copilot
