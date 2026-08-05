@@ -15,6 +15,7 @@ import {
   parseNotify,
   releaseConnectNonce,
 } from "@/lib/unipile-connect";
+import { triggerConnectCascade } from "@/lib/backfill/connect-cascade";
 
 export const runtime = "nodejs";
 
@@ -275,5 +276,43 @@ export async function POST(req: NextRequest) {
     // holds the account.
     return NextResponse.json({ error: "account already connected elsewhere" }, { status: 409 });
   }
+
+  /*
+   * X27.6 — the connect hook: backfill → mine → resolve, automatically, for
+   * every connected source. Fired on ANY successful bind outcome (insert,
+   * rekeyed, reactivate AND noop — a sync_success on an already-active
+   * account is exactly the "catch up the gap" case).
+   *
+   * Origin: APP_ORIGIN, NEVER req.nextUrl.origin. This route is public; a
+   * forged Host header would otherwise receive the worker secret in the
+   * trigger's auth header. The trigger is awaited (a 202 needs a dispatched
+   * request, not a hope) but can never break the response — the account IS
+   * connected either way; a trigger failure is audited, loudly, and the
+   * hourly crons plus a manual re-trigger are the backstop.
+   */
+  {
+    const origin = process.env.APP_ORIGIN;
+    const workerSecret = process.env.INGEST_WEBHOOK_SECRET;
+    if (origin && workerSecret) {
+      try {
+        const fired = await triggerConnectCascade({ origin, secret: workerSecret, accountId: notify.accountId });
+        if (!fired.dispatched) {
+          await appendAuditLog(db, "channel_account.connect_cascade.trigger_failed", {
+            tenant_id: tenantId, provider_account_id: notify.accountId, reason: fired.detail,
+          }).catch(() => {});
+        }
+      } catch (e) {
+        await appendAuditLog(db, "channel_account.connect_cascade.trigger_failed", {
+          tenant_id: tenantId, provider_account_id: notify.accountId, reason: (e as Error).message.slice(0, 200),
+        }).catch(() => {});
+      }
+    } else {
+      await appendAuditLog(db, "channel_account.connect_cascade.unconfigured", {
+        tenant_id: tenantId, provider_account_id: notify.accountId,
+        missing: [!origin && "APP_ORIGIN", !workerSecret && "INGEST_WEBHOOK_SECRET"].filter(Boolean).join(","),
+      }).catch(() => {});
+    }
+  }
+
   return NextResponse.json({ ok: true, connected: true, action: outcome.action });
 }
