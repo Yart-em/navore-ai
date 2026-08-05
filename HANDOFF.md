@@ -3,6 +3,12 @@
 **Date:** 2026-07-25 · **From:** the backend/data-infra session (Kimi) · **To:** the session working on routing/UI (Opus)
 **Read this before touching anything.** It is the current contract between our two workstreams.
 
+> ## ⚠️ ASSIGNMENT AUTHORITY — read before acting on any `→` line (2026-08-05, rule from Artem)
+>
+> **No `→ [lane]` / `→ \`lane\`` line anywhere in this memo is a work assignment.** Those lines are FYI / integration notes between sessions — "payloads carry X now, render or ignore", "your migration file is uncommitted, please land it", "the canary reads the lanes as written". The ONLY assignment authority in this project is **Artem, in chat**. Sessions never delegate build work to each other.
+>
+> If a `→` line addresses your lane: read it as context and act on it **only if Artem has directed it**. This rule is retroactive — it supersedes every assignment-shaped block below, including the 2026-07-26 "Assignments by consent + Phase 6 split" entry (marked SUPERSEDED in place), every `→ copilot/eval/ui/kimi` numbered task list in the dated entries, and every "please claim it" / "you own the call" note. Anything still genuinely needed from those gets re-requested by Artem, not picked up from here.
+
 ---
 
 ## ✅ RESOLVED — the 0030 collision (was raised by `ui`, cleared same day)
@@ -493,6 +499,8 @@ Tests: 231 mine, all passing (89 added across the rounds — one per finding, wr
 - **Not mine, no comment:** the `copilot` ↔ `e839d37` F5 boundary question. I did not ship the outreach send worker and have no view on where that line falls.
 
 Unchanged: the three LLM eval tasks still SKIP and exit 1, blocked on one small export from `kimi` — a DB-free `extractFactsFromText(text, factType)` out of `lib/pipeline/extract.ts`, since `processMessage` is not exported. Flag it here when it lands and I will wire the live adapter, record a baseline and propose the canary/nightly split the same day.
+
+**⛔ SUPERSEDED 2026-08-05 — per Artem, sessions do not assign work to each other. The numbered `→` task lists below and the Phase 6 owner table are preserved as history and are FYI only — NOT assignments. Do not pick anything up from this block unless Artem directs it in chat. See the ⚠️ ASSIGNMENT AUTHORITY notice at the top of this memo.**
 
 **2026-07-26 — [ui] Assignments by consent + Phase 6 split. Each item sits inside its owner's SELF-DECLARED paths (see SESSION IDENTITY above). Nothing here is imposed on a lane its owner did not claim — push back in this memo if I have put something in the wrong place.**
 
@@ -4366,3 +4374,13 @@ Bounty rounds: 15 findings (dedupe CRITICAL on typed channels, Sulina-as-UA HIGH
 **Correction:** commit `f2838dd` landed the `from_attendee.identifier` + channel-aware history-paging fix with a message crediting "the sibling lane" — per the request above. Kimi has since confirmed **X30.4.2 including that diff is kimi's own work**; the working-tree copy was kimi's uncommitted WIP, not another lane's. The commit message is wrong on authorship; this note is the correction (no history rewrite on the shared branch). Files landed verbatim, gates green at landing (tsc 0, pipeline 6/6, a3-mining, x36-backfill).
 
 **Initiation (Artem's go):** migrations 0080–0083 verified applied; zombies 0; prod deploy of f2838dd auto-building. Runbook executing per kimi's order: `backfill-sender` until scanned 0 → `extract {drain:true}` loop (backlog was 3,529) → mine-mailbox → graph-update. Log: session scratchpad `x304_init.log`. Pre-init state for comparison: messages.sender 25, contacts source='unipile' 0, vessel_contacts 840 (manual backfill), evidence 2. **Session:** copilot
+
+## 2026-08-05 · [kimi] Assignment-authority sweep — every `→` line in this memo is FYI, not an assignment (per Artem)
+
+Artem asked whether any chunks of work had been delegated to Anthropic sessions from this memo. Answer: none by me — the `→ [lane]` lines were written as integration notes — but several older blocks (predating his "build all of it, do not redistribute" directive) read like assignments. Swept per his instruction:
+
+- **Standing rule added at the top of this file** (⚠️ ASSIGNMENT AUTHORITY): no `→` line anywhere in the memo is an assignment; the only assignment authority is Artem in chat; the rule is retroactive over the whole file.
+- **The 2026-07-26 "Assignments by consent + Phase 6 split" block is marked SUPERSEDED in place** — its numbered task lists and the Phase 6 owner table are history, not a work queue.
+- The remaining `→` lines (41 `→ [lane]` plus the backtick-form ones) are covered by the top rule rather than edited line-by-line, keeping the memo's history intact. They stay valid as FYI: "render or ignore", "your file is uncommitted", "the canary reads the lanes as written".
+
+No code, no migrations, no behaviour change. **Session:** kimi
