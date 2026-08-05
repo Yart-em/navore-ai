@@ -24,6 +24,32 @@ import { createHash } from "node:crypto";
 
 export const FRESH_ORDER_MAX_AGE_DAYS = 10;
 
+/**
+ * X42.9 — whether an order reaches us from a BROKER or from the cargo side
+ * directly (charterer / cargo owner / operator). Resolution order per the
+ * SOW: (1) the DB first — companies.role for the route sender's company;
+ * (2) no DB mark → the X29 verdict when it lands (companies.role IS the X29
+ * store), never a separate ad-hoc pass. Until then: unknown, stated not
+ * guessed. The stated account's own type rides verbatim as source_role.
+ */
+export type OrderSourceType = "broker" | "direct" | "unknown";
+export function sourceTypeForRole(role: string | null): OrderSourceType {
+  switch (role) {
+    case "charterer":
+    case "trader":
+    case "shipowner":
+    case "operator":
+      return "direct";
+    case "owners_broker":
+    case "cargo_broker":
+    case "snp_broker":
+    case "agent":
+      return "broker";
+    default:
+      return "unknown"; // null and not_maritime alike — stated, never guessed
+  }
+}
+
 export interface FreshOrderStats {
   fresh_orders_written: number;
   fresh_orders_refreshed: number;
@@ -67,7 +93,12 @@ export async function materializeFreshOrders(
   evidence: FreshOrderEvidence[],
   senderByMessageId: Map<string, { sender: string | null; channel: string; received_at: string }>,
   stats: FreshOrderStats,
-  opts: { now?: () => Date } = {},
+  opts: {
+    now?: () => Date;
+    /** X42.9: sender → companies.role via the tenant's book (the graph's own
+     *  maps). Absent → source_type 'unknown' (stated, never guessed). */
+    roleForSender?: (sender: string, channel: string) => string | null;
+  } = {},
 ): Promise<void> {
   const now = opts.now ?? (() => new Date());
   const cutoff = now().getTime() - FRESH_ORDER_MAX_AGE_DAYS * 86_400_000;
@@ -82,6 +113,9 @@ export async function materializeFreshOrders(
     const p = ev.payload ?? {};
     const dedupKey = freshOrderKey(ev, sender);
     const heardAt = ev.observed_at; // the MESSAGE date (X31.1), never ingest time
+    // X42.9 — the role join (DB first; the X29 verdict lives on companies.role)
+    const sourceRole = sender && msg ? (opts.roleForSender?.(sender, msg.channel) ?? null) : null;
+    const sourceType = sourceTypeForRole(sourceRole);
 
     // newest-wins: read the incumbent (the unique index in 0085 backs this
     // against races) — an older message never overwrites a newer hearing.
@@ -104,6 +138,11 @@ export async function materializeFreshOrders(
       source_message_id: ev.source_message_id,
       channel: msg?.channel ?? null,
       account: sender, // the counterparty the stem was heard from (X42.1 key)
+      source_type: sourceType, // X42.9: broker | direct | unknown
+      source_role: sourceRole, // the stated account's own type, verbatim
+      comm_adcom_pct: typeof p.comm_adcom_pct === "number" ? p.comm_adcom_pct : null,
+      comm_broker_pct: typeof p.comm_broker_pct === "number" ? p.comm_broker_pct : null,
+      comm_total_pct: typeof p.comm_total_pct === "number" ? p.comm_total_pct : null,
       load_text: typeof p.load_port === "string" ? p.load_port.trim() : null,
       disch_text: typeof p.disch_port === "string" ? p.disch_port.trim() : null,
       indicated_rate: typeof p.indicated_rate === "number" ? p.indicated_rate : null,

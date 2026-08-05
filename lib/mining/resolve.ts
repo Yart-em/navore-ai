@@ -113,11 +113,17 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
 
   // unresolved companies: no role verdict yet (can_supply_tonnage null) — a
   // resolved company is never re-judged by the worker (a human edit stands)
+  // X42.10: ROTATION, not a sticky first-25. The scan was unordered with no
+  // progress marker — the same 25 companies re-read every round (30 rounds
+  // of no_history while 16k rows waited). Unattempted first, then
+  // oldest-attempt: every company is judged, and every verdict retries as
+  // the corpus grows.
   const { data: companies, error: cErr } = await db
     .from("companies")
     .select("id, name, role, can_supply_tonnage")
     .eq("tenant_id", tenantId)
     .is("can_supply_tonnage", null)
+    .order("resolve_attempted_at", { ascending: true, nullsFirst: true })
     .limit(limit);
   if (cErr) throw new Error(`company scan: ${cErr.message}`);
 
@@ -125,6 +131,10 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
   // company's failure settles WITHOUT stalling the rest (per-item semantics)
   const processCompany = async (co: Record<string, unknown>): Promise<void> => {
     stats.candidates++;
+    // X42.10: the attempt stamp rides FIRST so every outcome (resolved,
+    // no_history, even a throw) rotates the queue — an unstamped company
+    // would sit nulls-first forever.
+    await db.from("companies").update({ resolve_attempted_at: new Date().toISOString() }).eq("id", co.id as string);
     // the company's addresses — resolution reads only the counterparty's OWN
     // messages (X29.2 speaker: our outbound in their thread says nothing
     // about what they hold)

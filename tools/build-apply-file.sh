@@ -13,8 +13,9 @@ cd "$(dirname "$0")/.."
 # references and the verify block aborted the WHOLE transaction — which is
 # why it "migrated each time". All migrations are idempotent, so re-pasting
 # is still harmless.)
-BASELINE=85
-MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk -v b="$BASELINE" '$1+0 > b' | tr '\n' ' ')}
+# The number is INLINE in the awk, not a variable: tests/accounts.test.ts
+# evaluates this exact line standalone to pin the boundary.
+MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk '$1+0 > 85' | tr '\n' ' ')}
 
 OUT=supabase/apply-pending.sql
 

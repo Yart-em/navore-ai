@@ -191,10 +191,10 @@ test("X34.1: the cascade kills with reasons, suppresses, counts the media gap, w
 
   const tables = {
     messages: [
-      { id: "m-1", tenant_id: "t-1", channel: "email", thread_ref: "t-1", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-1.json", received_at: "2026-07-20T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
-      { id: "m-2", tenant_id: "t-1", channel: "email", thread_ref: "t-2", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-2.json", received_at: "2026-07-21T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
-      { id: "m-3", tenant_id: "t-1", channel: "whatsapp", thread_ref: "chat-9", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-3.json", received_at: "2026-07-22T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
-      { id: "m-4", tenant_id: "t-1", channel: "whatsapp", thread_ref: "chat-9", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-4.json", received_at: "2026-07-22T10:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-1", tenant_id: "t-1", channel: "email", thread_ref: "t-1", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-1.json", received_at: "2026-07-20T09:00:00Z", created_at: "2026-08-05T17:59:59Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-2", tenant_id: "t-1", channel: "email", thread_ref: "t-2", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-2.json", received_at: "2026-07-21T09:00:00Z", created_at: "2026-08-05T18:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-3", tenant_id: "t-1", channel: "whatsapp", thread_ref: "chat-9", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-3.json", received_at: "2026-07-22T09:00:00Z", created_at: "2026-08-05T18:00:01Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-4", tenant_id: "t-1", channel: "whatsapp", thread_ref: "chat-9", sender: null, raw_ref: "r2://raw-messages/raw/x/raw-4.json", received_at: "2026-07-22T10:00:00Z", created_at: "2026-08-05T18:00:02Z", direction: "inbound", is_own_origin: false, processed_at: null },
     ],
     mining_cursor: [],
     contacts: [],
@@ -210,18 +210,23 @@ test("X34.1: the cascade kills with reasons, suppresses, counts the media gap, w
   assert.equal(stats.unread_media, 1, "X27.4: the chat photo is the counted vendor gap");
   assert.equal(stats.stage4_documents, 1, "stage 4 inherits the survivor's recap.pdf");
   assert.equal(stats.vcards_written, 1, "X27.5: the contact card landed a wa channel");
-  assert.equal(stats.cursor_advanced_to, "2026-07-22T10:00:00Z");
+  assert.equal(stats.cursor_advanced_to, "2026-08-05T18:00:02Z", "X42.10: the observability stamp is the newest ARRIVAL, not the message date — a backfilled corpus is covered by intake");
 
   const suppressions = db.ops.filter((o) => o.table === "contact_suppression" && o.op === "insert");
   assert.equal(suppressions.length, 2);
   const reasons = suppressions.map((s) => String((s.payload as { reason: string }).reason));
   assert.ok(reasons.some((r) => r.includes("stage 1")), reasons.join(" | "));
   assert.ok(reasons.some((r) => r.includes("two-day rule")), reasons.join(" | "));
-  // the suppressed backlog is marked processed — future extraction never spends on it
+  // the suppressed backlog is marked MINED — the X28.5 gate is what keeps
+  // extraction's spend at zero for them, and the lanes no longer share a marker
   const marks = db.ops.filter((o) => o.table === "messages" && o.op === "update");
-  assert.ok(marks.length >= 2, "killed senders' backlogs are marked");
-  // the cursor upsert
-  assert.ok(db.ops.some((o) => o.table === "mining_cursor" && o.op === "upsert"));
+  assert.ok(marks.length >= 1, "the read rows are marked at the end of the run");
+  const markedIds = marks.flatMap((o) => o.filters.filter(([m]) => m === "in").flatMap(([, , v]) => v as string[]));
+  assert.deepEqual(markedIds.sort(), ["m-1", "m-2", "m-3", "m-4"], "every read row marked once — killed, judged, and surviving alike (X42.10)");
+  assert.ok(marks.every((o) => "mined_at" in (o.payload as Record<string, unknown>)), "X42.10: mining marks its OWN column");
+  assert.ok(!marks.some((o) => "processed_at" in (o.payload as Record<string, unknown>)), "mining never touches the extract lane's marker");
+  // X42.10: no date watermark is written — mined_at per row is the intake marker
+  assert.ok(!db.ops.some((o) => o.table === "mining_cursor" && o.op === "upsert"));
 });
 
 /* ── X29 resolution, executed ── */
@@ -251,7 +256,7 @@ test("X29: a cargo broker who names forty ships can supply NONE — the flag is 
   const stats = await runCounterpartyResolve("t-1", 25, db.client as never);
   assert.equal(stats.resolved, 1);
   assert.equal(stats.suppliers, 0, "cargo side is never a source of ships (X29.1)");
-  const write = db.ops.find((o) => o.table === "companies" && o.op === "update");
+  const write = db.ops.find((o) => o.table === "companies" && o.op === "update" && "role" in (o.payload as Record<string, unknown>));
   assert.deepEqual(
     { role: (write!.payload as { role: string }).role, can: (write!.payload as { can_supply_tonnage: boolean }).can_supply_tonnage },
     { role: "cargo_broker", can: false },
@@ -439,7 +444,7 @@ test("#1: a garbage channel value can no longer turn the resolver loose on the w
   const stats = await runCounterpartyResolve("t-1", 25, db.client as never);
   assert.equal(stats.resolved, 0, "nothing garbage → no verdict");
   assert.equal(stats.no_history, 1);
-  assert.equal(db.ops.filter((o) => o.table === "companies" && o.op === "update").length, 0, "the victim company is untouched — the sticky poisoning is dead");
+  assert.equal(db.ops.filter((o) => o.table === "companies" && o.op === "update" && "role" in (o.payload as Record<string, unknown>)).length, 0, "the victim company gets no VERDICT — the sticky poisoning is dead (the X42.10 attempt stamp is not a verdict)");
 
   // …and the exact-match filter: ilike with NO wildcards is case-insensitive
   // EQUALITY, so za@b.co can never inherit a@b.co's judgment
@@ -474,8 +479,9 @@ test("#3: a failed raw read at the newest row holds the cursor — the message i
   }) as typeof fetch;
   const tables = {
     messages: [
-      { id: "m-1", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-1", sender: null, raw_ref: "r2://raw-messages/raw/x/older.json", received_at: "2026-07-20T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
-      { id: "m-2", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-1", sender: null, raw_ref: "r2://raw-messages/raw/x/newer.json", received_at: "2026-07-22T09:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-0", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-0", sender: null, raw_ref: "r2://raw-messages/raw/x/done.json", received_at: "2026-07-19T09:00:00Z", created_at: "2026-08-05T17:00:00Z", mined_at: "2026-08-05T17:05:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-1", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-1", sender: null, raw_ref: "r2://raw-messages/raw/x/older.json", received_at: "2026-07-20T09:00:00Z", created_at: "2026-08-05T18:00:00Z", direction: "inbound", is_own_origin: false, processed_at: null },
+      { id: "m-2", tenant_id: "t-1", channel: "whatsapp", thread_ref: "c-1", sender: null, raw_ref: "r2://raw-messages/raw/x/newer.json", received_at: "2026-07-22T09:00:00Z", created_at: "2026-08-05T18:00:01Z", direction: "inbound", is_own_origin: false, processed_at: null },
     ],
     mining_cursor: [],
     contacts: [],
@@ -484,7 +490,15 @@ test("#3: a failed raw read at the newest row holds the cursor — the message i
   const db = fakeDb(tables);
   const stats = await runMining("t-1", db.client as never);
   assert.equal(stats.errors.length, 1);
-  assert.equal(stats.cursor_advanced_to, "2026-07-20T09:00:00Z", "the watermark stops at the newest READ row — the failed one stays in the window");
+  assert.equal(stats.messages_scanned, 2, "the already-mined row (m-0) is never rescanned — exactly once, X42.10");
+  // X42.10: the marker is per-row now — the read row is marked mined; the
+  // failed raw keeps mined_at NULL and is retried next run, never
+  // watermark-skipped forever (the bounty #3 class, closed structurally).
+  const markedIds = db.ops
+    .filter((o) => o.table === "messages" && o.op === "update")
+    .flatMap((o) => o.filters.filter(([m]) => m === "in").flatMap(([, , v]) => v as string[]));
+  assert.ok(markedIds.includes("m-1"), "the read row is marked mined");
+  assert.ok(!markedIds.includes("m-2"), "the failed raw is NOT marked — it is retried, not skipped");
 });
 
 test("#4: phone-format divergence can no longer darken the chat half of the graph", async () => {
@@ -595,11 +609,15 @@ test("NEW-1/NEW-7: `*` can never alias to a wildcard, and wa phones filter as tr
   assert.ok(orFilter.includes("sender.ilike.%905326165563"), "the wa clause is trailing digits — the vendor's '+' form meets it (the resolver's phone blindness, NEW-7, is dead)");
 });
 
-test("NEW-5 documented: the cursor guard is serial-only, and the comment says so", () => {
-  // The regression pin is the claim itself: an earlier comment asserted
-  // concurrency-safety the code does not have. Static but load-bearing —
-  // the next person to parallelize the tenant loop reads this first.
+test("X42.10 doctrine pinned: intake is arrival-keyed with per-row markers; message date is for truth", () => {
+  // The regression pin is the claim itself: the mining intake used to gate on
+  // received_at > a watermark, which made every backfilled corpus invisible,
+  // and it marked the EXTRACT lane's column. Static but load-bearing — the
+  // next person to touch the intake reads this first.
   const src = require("node:fs").readFileSync(new URL("../lib/mining/mine.ts", import.meta.url), "utf8");
-  assert.match(src, /SERIAL per-tenant loop/);
-  assert.match(src, /guarded update|greatest\(\)/);
+  assert.match(src, /\.is\("mined_at", null\)/, "intake filters the mining lane's own marker");
+  assert.match(src, /\.order\("created_at"/, "arrival order for 'what have I not seen'");
+  assert.doesNotMatch(src, /update\(\{\s*processed_at/, "mining never WRITES the extract lane's marker");
+  assert.doesNotMatch(src, /mined_before:/, "no watermark write from this lane");
+  assert.doesNotMatch(src, /\.gt\("received_at", minedBefore\)/, "no date-gated intake");
 });

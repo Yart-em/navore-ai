@@ -360,13 +360,21 @@ export async function runGraphUpdate(
     // X42.8 fresh-orders materialization, same hourly trigger, same pass:
     // cargo_order evidence → cargo_orders 'heard' rows (≤10-day gate at
     // write, X42.1 newest-wins on the dedup key). The stats counters ride
-    // the GraphStats the heartbeat already ships.
+    // the GraphStats the heartbeat already ships. X42.9's source_type joins
+    // the sender's role through the SAME maps the graph built (DB first —
+    // companies.role is the X29 verdict store; no separate pass).
+    const roleForSender = (sender: string, channel: string): string | null => {
+      const digits = sender.replace(/[^\d]/g, "");
+      const key = channel === "email" ? sender.trim().toLowerCase() : digits.length >= 7 ? digits : sender.trim().toLowerCase();
+      const contact = contactByAddress.get(key);
+      return contact?.company_id ? (roleByCompany.get(contact.company_id) ?? null) : null;
+    };
     const foStats = {
       fresh_orders_written: stats.fresh_orders_written ?? 0,
       fresh_orders_refreshed: stats.fresh_orders_refreshed ?? 0,
       fresh_orders_skipped_stale: stats.fresh_orders_skipped_stale ?? 0,
     };
-    await materializeFreshOrders(db, tenantId, rows, msgById, foStats);
+    await materializeFreshOrders(db, tenantId, rows, msgById, foStats, { roleForSender });
     stats.fresh_orders_written = foStats.fresh_orders_written;
     stats.fresh_orders_refreshed = foStats.fresh_orders_refreshed;
     stats.fresh_orders_skipped_stale = foStats.fresh_orders_skipped_stale;

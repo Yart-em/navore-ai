@@ -245,3 +245,90 @@ test("X42.8: the 0085 migration gates BOTH views on valid_until + the 10-day rul
   assert.ok(sql.includes("cargo_orders_heard_dedup"), "the heard-dedup key is a unique index, not a hope");
   assert.ok(sql.includes("where status = 'heard'"), "the dedup index is scoped to heard rows");
 });
+
+// ── X42.9 — commission split + counterparty type ──
+
+test("X42.9: source_type maps the X29 role vocabulary — cargo side direct, intermediaries broker, never guessed", async () => {
+  const { sourceTypeForRole } = await import("../lib/mining/fresh-orders");
+  assert.equal(sourceTypeForRole("charterer"), "direct");
+  assert.equal(sourceTypeForRole("trader"), "direct");
+  assert.equal(sourceTypeForRole("shipowner"), "direct", "an owner offering its own cargo side is direct");
+  assert.equal(sourceTypeForRole("operator"), "direct");
+  assert.equal(sourceTypeForRole("owners_broker"), "broker");
+  assert.equal(sourceTypeForRole("cargo_broker"), "broker");
+  assert.equal(sourceTypeForRole("agent"), "broker");
+  assert.equal(sourceTypeForRole("snp_broker"), "broker");
+  assert.equal(sourceTypeForRole("not_maritime"), "unknown");
+  assert.equal(sourceTypeForRole(null), "unknown", "no DB mark → unknown, stated not guessed");
+});
+
+test("X42.9: the heard row carries comm split + source_type + the stated role verbatim", async () => {
+  const db = fakeDb({ cargo_orders: [] });
+  const stats = foStats();
+  const ev = cargoEv("ev-1", "2026-08-04T09:00:00Z", {
+    payload: { subject: "wheat 30,000 mt", value: 30000, unit: "mt", load_port: "reni", disch_port: "alexandria", laycan_from: "2026-08-10", laycan_to: "2026-08-15", comm_adcom_pct: 2.5, comm_broker_pct: 1.25, comm_total_pct: 3.75 },
+  });
+  await materializeFreshOrders(db.client as never, "t-1", [ev], senders as never, stats, {
+    now: () => NOW,
+    roleForSender: (sender, channel) => (sender === "charterer@cargo.co" && channel === "email" ? "charterer" : null),
+  });
+  const terms = db.tables.cargo_orders[0].terms as Record<string, unknown>;
+  assert.equal(terms.comm_adcom_pct, 2.5);
+  assert.equal(terms.comm_broker_pct, 1.25);
+  assert.equal(terms.comm_total_pct, 3.75);
+  assert.equal(terms.source_type, "direct", "a charterer's order reaches us directly");
+  assert.equal(terms.source_role, "charterer", "the stated account's own type, verbatim");
+});
+
+test("X42.9: the extraction schema carries the commission fields, additive", () => {
+  const fact = {
+    subject: "wheat stem", value: 30000, unit: "mt", currency: null, dwt: null,
+    laycan_from: null, laycan_to: null, load_port: "reni", disch_port: null,
+    indicated_rate: null, indicated_rate_unit: null, eta_port: null, eta_date: null,
+    comm_adcom_pct: 2.5, comm_broker_pct: 1.25, comm_total_pct: null,
+    confidence: 0.8, null_reason: null,
+  };
+  const parsed = ExtractionResultSchema.parse({ facts: [fact] }).facts[0];
+  assert.equal(parsed.comm_broker_pct, 1.25);
+  // legacy payloads (no comm fields at all) still parse
+  const legacy = ExtractionResultSchema.parse({ facts: [{
+    subject: "s", value: null, unit: null, currency: null, dwt: null,
+    laycan_from: null, laycan_to: null, load_port: null, disch_port: null,
+    confidence: 0.5, null_reason: null,
+  }] }).facts[0];
+  assert.equal(legacy.comm_total_pct, null);
+});
+
+// ── X42.10 — arrival-keyed intake + resolve rotation ──
+
+test("X42.10: the 0086 migration carries the arrival column, the per-lane marker, the rotation stamp, and the SAFE repair", () => {
+  const sql = readFileSync(new URL("../supabase/migrations/0086_x42_10_arrival_intake.sql", import.meta.url), "utf8");
+  assert.ok(sql.includes("add column if not exists created_at"), "arrival time exists");
+  assert.ok(sql.includes("add column if not exists mined_at"), "the mining lane's own marker");
+  assert.ok(sql.includes("add column if not exists resolve_attempted_at"), "the rotation stamp");
+  assert.ok(sql.includes("messages_unmined_idx"), "the intake index");
+  // the mined-but-never-extracted repair must NOT reopen gate-terminal or ingest-suppressed rows
+  assert.ok(sql.includes("not exists (select 1 from extraction_runs"), "extracted rows stay closed");
+  assert.ok(sql.includes("triage_labels->>'gate'"), "X28.5 gate-marked rows stay closed");
+  assert.ok(sql.includes("'suppressed'"), "ingest-suppressed rows stay closed");
+});
+
+test("X42.10: every resolve candidate is attempt-stamped so the queue rotates (no sticky first-25)", async () => {
+  const db = fakeDb({
+    companies: [
+      { id: "co-1", tenant_id: "t-1", name: "Ghost One", role: null, can_supply_tonnage: null, resolve_attempted_at: null },
+      { id: "co-2", tenant_id: "t-1", name: "Ghost Two", role: null, can_supply_tonnage: null, resolve_attempted_at: null },
+    ],
+    contacts: [{ id: "ct-1", tenant_id: "t-1", company_id: "co-1", channel_ids: { email: [{ v: "one@ghost.co" }] } },
+               { id: "ct-2", tenant_id: "t-1", company_id: "co-2", channel_ids: { email: [{ v: "two@ghost.co" }] } }],
+    messages: [], // no history for either
+  });
+  const { runCounterpartyResolve } = await import("../lib/mining/resolve");
+  const stats = await runCounterpartyResolve("t-1", 25, db.client as never);
+  assert.equal(stats.no_history, 2);
+  const stamps = db.ops.filter((o) => o.table === "companies" && o.op === "update" && "resolve_attempted_at" in (o.payload as Record<string, unknown>));
+  assert.equal(stamps.length, 2, "both ghosts are stamped — next round reads the REST of the queue, not the same 25 again");
+  // and the scan itself carries the rotation order (static pin: the fake applies no ordering)
+  const src = readFileSync(new URL("../lib/mining/resolve.ts", import.meta.url), "utf8");
+  assert.match(src, /\.order\("resolve_attempted_at", \{ ascending: true, nullsFirst: true \}\)/);
+});

@@ -239,18 +239,22 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   };
   const kill = (reason: string) => { stats.kill_reasons[reason] = (stats.kill_reasons[reason] ?? 0) + 1; };
 
-  // the cursor
-  const { data: cur } = await db.from("mining_cursor").select("mined_before").eq("tenant_id", tenantId).maybeSingle();
-  const minedBefore = (cur?.mined_before as string | undefined) ?? "1970-01-01T00:00:00.000Z";
-
+  // X42.10 — the intake is ARRIVAL-keyed with the lane's OWN marker. The old
+  // gate (received_at > mined_before) made a backfilled corpus invisible:
+  // true historical dates land BEHIND the watermark (16,194 folder messages
+  // never mined). Now: mined_at IS NULL = "not yet seen" (exact, per-row),
+  // arrival order (created_at) for "what have I not seen" — received_at
+  // stays the fact/truth date (X42.1) for everything the cascade computes.
+  // A failed raw read leaves mined_at NULL → retried next run, never
+  // watermark-skipped forever (the bounty #3 class, closed structurally).
   const { data: rows, error } = await db
     .from("messages")
-    .select("id, channel, thread_ref, sender, raw_ref, received_at")
+    .select("id, channel, thread_ref, sender, raw_ref, received_at, created_at")
     .eq("tenant_id", tenantId)
     .eq("direction", "inbound")
     .eq("is_own_origin", false)
-    .gt("received_at", minedBefore)
-    .order("received_at", { ascending: true })
+    .is("mined_at", null)
+    .order("created_at", { ascending: true })
     .limit(RAW_READ_CAP);
   if (error) throw new Error(`mining fetch: ${error.message}`);
 
@@ -295,10 +299,17 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   }
 
   const scannedList: (ScannedMessage | null)[] = new Array((rows ?? []).length).fill(null);
+  // X42.10: every row whose raw was actually READ (or which has nothing to
+  // read) is marked mined at the END of the run — the per-row mined_at is
+  // the intake marker. A failed read stays NULL and is retried next run;
+  // a crash mid-cascade marks nothing and retries the page (idempotent by
+  // construction: suppression 23505, materialization deduped, mark is-null).
+  const readIds: string[] = [];
   const scanPool = await pool(rows ?? [], RAW_SCAN_POOL, async (row, i) => {
     stats.messages_scanned++;
-    if (!row.raw_ref) return;
+    if (!row.raw_ref) { readIds.push(row.id as string); return; }
     const raw = await getRawObject(row.raw_ref as string);
+    readIds.push(row.id as string);
     const m = scanRaw(raw, row.id as string, row.channel as string, (row.thread_ref ?? null) as string | null, row.received_at as string);
     scannedList[i] = m;
     if (m.vcard && m.vcard.phones.length) vcards.push(m.vcard);
@@ -317,18 +328,21 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   }
   const scanMetrics = [scanPool.metrics];
 
-  const markProcessed = async (ids: string[]) => {
+  const markMined = async (ids: string[]) => {
     for (let i = 0; i < ids.length; i += 200) {
       // verify #8: count MATCHED rows (the .is-null guard makes re-runs
       // idempotent but the old counter read attempts, inflating the
       // heartbeat's "processed")
+      // X42.10: the mining lane marks its OWN column. processed_at belongs
+      // to the extract lane — sharing it made a mined message invisible to
+      // extraction (the two lanes do different work on the same mail).
       const { data: marked, error: mErr } = await db
         .from("messages")
-        .update({ processed_at: new Date().toISOString() })
+        .update({ mined_at: new Date().toISOString() })
         .in("id", ids.slice(i, i + 200))
-        .is("processed_at", null)
+        .is("mined_at", null)
         .select("id");
-      if (mErr) stats.errors.push(`mark processed: ${mErr.message}`);
+      if (mErr) stats.errors.push(`mark mined: ${mErr.message}`);
       else stats.messages_marked += (marked ?? []).length;
     }
   };
@@ -352,7 +366,6 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       stats.stage_kills.domain++;
       kill(d.reason);
       await suppress(db, tenantId, sender, "contact", `cascade stage 1 — ${d.reason}`, msgs[0]?.text ?? "");
-      await markProcessed(msgs.map((m) => m.id));
       return;
     }
     // stage 2 — subject (per message; the sender lives)
@@ -366,7 +379,6 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       return true;
     });
     const stage2Dropped = msgs.filter((m) => !subjectSurvivors.includes(m));
-    if (stage2Dropped.length) await markProcessed(stage2Dropped.map((m) => m.id));
     if (!subjectSurvivors.length) return;
 
     // stage 3 — body: the model judges what the cheap stages could not, over
@@ -386,7 +398,6 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         stats.stage_kills.body++;
         kill(`body judgment: ${verdict.evidence.slice(0, 80)}`);
         await suppress(db, tenantId, sender, "contact", `cascade stage 3 — not maritime (${verdict.evidence.slice(0, 200)})`, sample[0] ?? "");
-        await markProcessed(subjectSurvivors.map((m) => m.id));
         return;
       }
       stats.survivors++;
@@ -448,7 +459,6 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         stats.stage_kills.blacklist_confirmed++;
         kill(`two-day rule: ${verdict.evidence.slice(0, 80)}`);
         await suppress(db, tenantId, counterparty, "contact", `X27.1 two-day rule — nothing freight-related across ${windows.length} window(s) (${verdict.evidence.slice(0, 200)})`, sample[0] ?? "");
-        await markProcessed(msgs.map((m) => m.id));
       } else {
         stats.kept_doubtful++; // the model saw freight the vocabulary missed
         stats.survivors++;
@@ -467,31 +477,25 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   scanMetrics.push(chatPool.metrics);
   stats.latency = mergeMetrics(scanMetrics);
 
+  // X42.10: every read row is marked mined ONCE, here, after all cascade
+  // work — killed, judged, and SURVIVING rows alike (survivors unmarked was
+  // the old watermark's hidden job; with per-row intake they would rescan
+  // forever). A failed read keeps mined_at NULL and is retried next run.
+  await markMined(readIds);
+
   /*
-   * The cursor advances only over rows whose raw was actually READ (bounty
-   * #3: it used to track the newest FETCHED row, so an R2 failure on the
-   * newest message moved the watermark past it — that message was then
-   * `gt`-excluded forever, never cascade-classified). A failure SANDWICHED
-   * between successes is skipped with its error logged (it had its shot);
-   * a failure AT the watermark is retried next run. Ties at the exact
-   * watermark are skipped by `.gt` — millisecond timestamps make them rare,
-   * and the model-judge idempotence (suppression 23505, markProcessed's
-   * is-null guard) makes a boundary rescan harmless when it happens.
+   * X42.10: there is no intake watermark to advance anymore — mined_at is
+   * the exact per-row marker (arrival-keyed scan, is-null claim). A failed
+   * raw read keeps mined_at NULL and is retried next run; a read row is
+   * marked exactly once. mining_cursor.mined_before is no longer read or
+   * written by this lane (graph.ts and reply-resolve.ts only ever preserve
+   * it). cursor_advanced_to stays as an observability stamp: the newest
+   * ARRIVAL this run covered.
    */
-  const newest = scanned.map((m) => m.at).sort().at(-1) ?? null;
-  if (newest && newest > minedBefore) {
-    // The `>` compares against THIS run's local read, so it is safe only
-    // because runMiningAllTenants is a SERIAL per-tenant loop. If mining is
-    // ever parallelized per tenant, two runs sharing a stale watermark can
-    // rewind each other — the upsert then needs a DB-side greatest() or a
-    // guarded update, not this comparison (verify NEW-5). A rewind today is
-    // an idempotent rescan (suppression 23505, markProcessed's is-null).
-    const { error: cErr } = await db
-      .from("mining_cursor")
-      .upsert({ tenant_id: tenantId, mined_before: newest, updated_at: new Date().toISOString() });
-    if (cErr) stats.errors.push(`cursor write: ${cErr.message}`);
-    else stats.cursor_advanced_to = newest;
-  }
+  const newestArrival = rows?.length
+    ? (rows.map((r) => (r as { created_at?: string }).created_at ?? "").sort().at(-1) ?? null)
+    : null;
+  if (newestArrival) stats.cursor_advanced_to = newestArrival;
 
   await appendAuditLog(db, "worker:mine-mailbox", { tenant_id: tenantId, stats });
   return stats;
