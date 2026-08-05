@@ -76,6 +76,33 @@ interface EvidenceRow {
   quarantined: boolean;
 }
 
+/**
+ * X42.3/X42.4 — the DECLARED window end drives validity: valid_until =
+ * max(laycan_to, eta_date) among member facts + 3 days (a declared open/ETA
+ * is a position claim for its whole window, and expires 3 days after the
+ * window's last date). Facts with no parseable end date contribute nothing;
+ * a facet with none keeps NULL and decays per the volatility classes
+ * (X42.4's own fallback), never expires early. Pure — the eval-facing
+ * decision, tested directly.
+ */
+export const X42_STALE_GRACE_DAYS = 3;
+export function facetValidUntil(
+  members: { payload: Record<string, unknown> }[],
+  graceDays: number = X42_STALE_GRACE_DAYS,
+): string | null {
+  let best: number | null = null;
+  for (const m of members) {
+    const p = (m.payload ?? {}) as { laycan_to?: unknown; eta_date?: unknown };
+    for (const d of [p.laycan_to, p.eta_date]) {
+      if (typeof d !== "string" || !d) continue;
+      const t = Date.parse(d);
+      if (!Number.isFinite(t)) continue;
+      if (best === null || t > best) best = t;
+    }
+  }
+  return best === null ? null : new Date(best + graceDays * 86_400_000).toISOString();
+}
+
 export { normalizeName };
 
 function subjectKey(imo: number | null, subject: string | null): string | null {
@@ -458,6 +485,9 @@ export async function runResolveBatch(): Promise<ResolveStats> {
         n_logical_sources: roots.size,
         n_evidence: members.length,
         window_from: times[0], window_to: times[times.length - 1],
+        // X42.3/X42.4: the DECLARED window end + 3d — an expired declared
+        // position stops feeding every matching read (the views gate on it)
+        valid_until: facetValidUntil(members),
         computed_at: new Date().toISOString(),
       },
       { onConflict: "tenant_id,fact_type,subject_key" },

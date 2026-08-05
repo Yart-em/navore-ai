@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
+import { materializeFreshOrders } from "@/lib/mining/fresh-orders";
 import { createHash } from "node:crypto";
 
 /**
@@ -36,6 +37,10 @@ export interface GraphStats {
   registry_only: number;
   unattributed: number;   // evidence whose message has no counterparty we know
   logical_sources_written: number;
+  /** X42.8: cargo_order evidence → cargo_orders 'heard' rows (≤10d at write). */
+  fresh_orders_written?: number;
+  fresh_orders_refreshed?: number;
+  fresh_orders_skipped_stale?: number;
   model_calls: 0;         // this worker is deterministic — it spends nothing
   errors: string[];
 }
@@ -351,6 +356,20 @@ export async function runGraphUpdate(
       else if (access === "via_broker") stats.via_broker++;
       else stats.registry_only++;
     }
+
+    // X42.8 fresh-orders materialization, same hourly trigger, same pass:
+    // cargo_order evidence → cargo_orders 'heard' rows (≤10-day gate at
+    // write, X42.1 newest-wins on the dedup key). The stats counters ride
+    // the GraphStats the heartbeat already ships.
+    const foStats = {
+      fresh_orders_written: stats.fresh_orders_written ?? 0,
+      fresh_orders_refreshed: stats.fresh_orders_refreshed ?? 0,
+      fresh_orders_skipped_stale: stats.fresh_orders_skipped_stale ?? 0,
+    };
+    await materializeFreshOrders(db, tenantId, rows, msgById, foStats);
+    stats.fresh_orders_written = foStats.fresh_orders_written;
+    stats.fresh_orders_refreshed = foStats.fresh_orders_refreshed;
+    stats.fresh_orders_skipped_stale = foStats.fresh_orders_skipped_stale;
 
     // X31.2 — logical_sources gets USED: group THIS PAGE's evidence by the
     // common-root signature and backfill evidence.logical_source_id. The
