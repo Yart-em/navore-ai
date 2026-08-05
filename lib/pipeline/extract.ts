@@ -1,9 +1,11 @@
 import { z } from "zod";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getRawObject } from "@/lib/r2";
 import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { appendAuditLog } from "@/lib/audit";
 import { landMarketReport } from "@/lib/mining/reports";
+import { admitSender, loadSenderGate, type SenderGate } from "@/lib/pipeline/extract-admission";
 
 /**
  * Zone 2 cold-path worker (SOW F2): injection screen → triage → extraction.
@@ -339,6 +341,18 @@ export interface BatchStats {
   zombies_repaired: number;
   /** X31: received market reports landed as dated benchmarks. */
   reports_landed?: number;
+  /** X28.5: pages looped (keep-up mode reads the eligible queue to its end). */
+  pages?: number;
+  /** X28.5: marked processed at the gate, zero LLM — permanent ignore list. */
+  gated_suppressed?: number;
+  /** X28.5: marked processed at the gate, zero LLM — cascade-judged not maritime. */
+  gated_nonmaritime?: number;
+  /** X28.5: senders not yet mined — HELD for the mining lane (X27.6 ordering). */
+  held_unmined?: number;
+  /** X28.5: the desk's own traffic bypasses the gate by construction. */
+  admitted_own_origin?: number;
+  /** X28.5: nothing to gate on — admitted, but counted apart. */
+  admitted_no_sender?: number;
   errors: string[];
 }
 
@@ -470,37 +484,131 @@ async function processMessage(
   await db.from("extraction_runs").update({ completed_at: new Date().toISOString(), evidence_count: evidenceCount }).eq("message_id", message.id);
 }
 
-export async function runExtractionBatch(limit = 5): Promise<BatchStats> {
-  const db = supabaseAdmin();
-  const stats: BatchStats = { scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0, skipped_already: 0, missing_raw: 0, dead_letters: 0, zombies_repaired: 0, errors: [] };
+export interface BatchOpts {
+  /**
+   * X28.5 keep-up cadence: page until the eligible queue is EMPTY (batch
+   * after batch), inside the time budget. The 10-messages-per-hour constant
+   * was a leftover cost throttle, not a sized decision — extraction stays
+   * current with the desk's real traffic instead.
+   */
+  loop?: boolean;
+  /** Milliseconds from start after which no new page/chunk begins. */
+  deadlineMs?: number;
+  dbOverride?: SupabaseClient;
+  /** Test seam — the LLM/R2 half of one claimed message. Production default
+   *  is processMessage; the harness injects a stub. */
+  processOne?: typeof processMessage;
+}
 
-  const { data: batch, error } = await db
-    .from("messages")
-    .select("id, tenant_id, raw_ref, received_at, is_own_origin")
-    .is("processed_at", null)
-    .eq("direction", "inbound")
-    .order("received_at", { ascending: true })
-    .limit(limit * 2); // over-fetch: some will be claimed by others
+export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Promise<BatchStats> {
+  const db = opts.dbOverride ?? supabaseAdmin();
+  const loop = opts.loop === true;
+  const deadline = opts.deadlineMs != null ? Date.now() + opts.deadlineMs : Infinity;
+  const processOne = opts.processOne ?? processMessage;
+  const stats: BatchStats = {
+    scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0,
+    skipped_already: 0, missing_raw: 0, dead_letters: 0, zombies_repaired: 0,
+    pages: 0, gated_suppressed: 0, gated_nonmaritime: 0, held_unmined: 0,
+    admitted_own_origin: 0, admitted_no_sender: 0, errors: [],
+  };
 
-  if (error) throw new Error(`batch fetch failed: ${error.message}`);
+  // The gate is per-tenant and lazy-loaded once per run — a sender blessed
+  // mid-run by a parallel miner is caught by the next run, not this one.
+  const gates = new Map<string, Promise<SenderGate>>();
+  const gateFor = (tenantId: string) => {
+    let g = gates.get(tenantId);
+    if (!g) { g = loadSenderGate(db, tenantId); gates.set(tenantId, g); }
+    return g;
+  };
 
-  const claimed: NonNullable<typeof batch> = [];
-  for (const message of batch ?? []) {
-    stats.scanned++;
-    if (claimed.length >= limit) { stats.skipped_already++; continue; }
-    if (await claimMessage(db, message.id, stats)) { claimed.push(message); stats.claimed++; }
-    else stats.skipped_already++;
+  const pageSize = Math.max(limit * 2, 10);
+  // Loop mode claims EVERY admitted row in the page (the page is the batch) —
+  // capping below admission would skip admitted rows the keyset has already
+  // moved past, stranding them unclaimed forever. Single-shot mode keeps the
+  // old cap: unclaimed rows stay pending for the next run.
+  const claimCap = loop ? pageSize : limit;
+  let cursor: { received_at: string; id: string } | null = null;
+
+  for (;;) {
+    if (Date.now() >= deadline) break;
+    stats.pages = (stats.pages ?? 0) + 1;
+    let q = db
+      .from("messages")
+      .select("id, tenant_id, raw_ref, received_at, is_own_origin, sender, direction")
+      .is("processed_at", null)
+      .eq("direction", "inbound")
+      .order("received_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(pageSize);
+    if (cursor) {
+      // Keyset pagination — held rows are paged PAST (re-evaluated next run,
+      // after mining has judged their senders), never re-read in this run.
+      q = q.or(`received_at.gt.${cursor.received_at},and(received_at.eq.${cursor.received_at},id.gt.${cursor.id})`);
+    }
+    const { data: batch, error } = await q;
+    if (error) throw new Error(`batch fetch failed: ${error.message}`);
+    const rows = (batch ?? []) as { id: string; tenant_id: string; raw_ref: string | null; received_at: string; is_own_origin: boolean; sender: string | null }[];
+    if (rows.length === 0) break;
+
+    // ── X28.5 admission gate: checked at claim time, BEFORE any model call ──
+    const admitted: typeof rows = [];
+    const markSuppressed: string[] = [];
+    const markNonmaritime: string[] = [];
+    for (const m of rows) {
+      stats.scanned++;
+      const gate = await gateFor(m.tenant_id);
+      const a = admitSender({ sender: m.sender, is_own_origin: m.is_own_origin }, gate);
+      if (a.admit) {
+        if (a.reason === "own_origin") stats.admitted_own_origin = (stats.admitted_own_origin ?? 0) + 1;
+        if (a.reason === "no_sender") stats.admitted_no_sender = (stats.admitted_no_sender ?? 0) + 1;
+        admitted.push(m);
+      } else if (a.action === "mark") {
+        (a.reason === "nonmaritime_sender" ? markNonmaritime : markSuppressed).push(m.id);
+      } else {
+        stats.held_unmined = (stats.held_unmined ?? 0) + 1;
+      }
+    }
+    // Gated marks: processed NOW, zero LLM, the reason on the row — a
+    // suppressed or non-maritime sender never spends a token at this lane.
+    const nowIso = new Date().toISOString();
+    for (const [ids, label, counter] of [
+      [markSuppressed, "suppressed_sender", "gated_suppressed"],
+      [markNonmaritime, "nonmaritime_sender", "gated_nonmaritime"],
+    ] as const) {
+      if (ids.length === 0) continue;
+      const { data: marked, error: mErr } = await db
+        .from("messages")
+        .update({ processed_at: nowIso, triage_labels: { labels: [label], confidence: 1, gate: "x28.5" } })
+        .in("id", ids)
+        .is("processed_at", null)
+        .select("id");
+      if (mErr) throw new Error(`gate mark failed: ${mErr.message}`);
+      stats[counter] = (stats[counter] ?? 0) + (marked ?? []).length;
+    }
+
+    // ── claim + process the admitted (the pre-X28.5 mechanics, unchanged) ──
+    const claimed: typeof rows = [];
+    for (const message of admitted) {
+      if (claimed.length >= claimCap) { stats.skipped_already++; continue; }
+      if (await claimMessage(db, message.id, stats)) { claimed.push(message); stats.claimed++; }
+      else stats.skipped_already++;
+    }
+
+    // modest parallelism within the maxDuration budget (fix #11)
+    for (let i = 0; i < claimed.length; i += BATCH_CONCURRENCY) {
+      if (Date.now() >= deadline) break;
+      const chunk = claimed.slice(i, i + BATCH_CONCURRENCY);
+      const results = await Promise.allSettled(chunk.map((m) => processOne(db, m, stats)));
+      results.forEach((r, j) => {
+        if (r.status === "rejected") stats.errors.push(`${chunk[j].id}: ${(r.reason as Error).message}`);
+      });
+    }
+
+    cursor = { received_at: rows[rows.length - 1].received_at, id: rows[rows.length - 1].id };
+    if (!loop) break;
+    if (rows.length < pageSize) break; // the eligible queue is read to its end
   }
 
-  // modest parallelism within the maxDuration budget (fix #11)
-  for (let i = 0; i < claimed.length; i += BATCH_CONCURRENCY) {
-    const chunk = claimed.slice(i, i + BATCH_CONCURRENCY);
-    const results = await Promise.allSettled(chunk.map((m) => processMessage(db, m, stats)));
-    results.forEach((r, j) => {
-      if (r.status === "rejected") stats.errors.push(`${chunk[j].id}: ${(r.reason as Error).message}`);
-    });
-  }
-
-  await appendAuditLog(db, "worker:extract", { batch_limit: limit, stats });
+  await appendAuditLog(db, "worker:extract", { batch_limit: limit, loop, stats });
   return stats;
 }

@@ -4,7 +4,7 @@ import { runExtractionBatch, type BatchStats } from "@/lib/pipeline/extract";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
-export const maxDuration = 300; // the drain window needs it (X30.4); the cron's own runs stay small
+export const maxDuration = 300; // the keep-up loop needs it (X28.5): the run pages until the eligible queue is empty, inside a 240 s budget
 
 // X11.2 heartbeat projection: claimed = messages taken from the extraction
 // queue, processed = evidence rows written, failed = dead-lettered messages.
@@ -16,6 +16,13 @@ const extractMap = (s: BatchStats) => ({ claimed: s.claimed, processed: s.eviden
  * and manual invocation. Small batches by design: messages that fail or exceed
  * the batch stay pending and are picked up by the next run — no message is
  * ever marked processed unless its pipeline completed.
+ *
+ * X28.5: the 10-messages-per-hour constant is dead (a leftover cost throttle,
+ * not a sized decision). `drain` and the hourly cron LOOP until the eligible
+ * queue is empty, inside a 240 s budget (of the 300 s maxDuration — a
+ * just-started concurrency chunk can overrun by one LLM call, and the buffer
+ * is what keeps that under 300). Admission is gated by sender resolution at
+ * claim time, before any model call (lib/pipeline/extract-admission.ts).
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -27,15 +34,11 @@ export async function POST(req: NextRequest) {
   }
 
   const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean };
-  // X30.4 — the one-off backlog drain: a manual POST may ask for the drain
-  // window explicitly. The cron's hourly budget is untouched. ~100 fits the
-  // 300 s window at the pool's concurrency; a bigger ask self-heals via the
-  // stale-reclaim path but blocks re-claims for an hour — don't.
-  const cap = body.drain === true ? 100 : 25;
-  const limit = Math.min(Math.max(body.limit ?? (body.drain ? 100 : 10), 1), cap);
+  const drain = body.drain === true;
+  const limit = Math.min(Math.max(body.limit ?? (drain ? 100 : 25), 1), 100);
 
   try {
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(limit), extractMap);
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(limit, drain ? { loop: true, deadlineMs: 240_000 } : {}), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
@@ -53,7 +56,8 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(10), extractMap);
+    // X28.5 keep-up: loop until the eligible queue is empty, inside the budget.
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(25, { loop: true, deadlineMs: 240_000 }), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

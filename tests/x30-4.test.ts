@@ -43,24 +43,32 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { inser
       };
       b.insert = (p: unknown) => {
         rec.op = "insert"; rec.payload = p;
-        if (!insertError(p)) rows.push(p as never);
+        // The constraint is checked ONCE, at insert-time — re-evaluating at
+        // await-time would find the just-pushed row itself and self-conflict
+        // (the first claim into an empty unique table read as a 23505).
+        const err = insertError(p);
+        (rec as Op & { insertError?: unknown }).insertError = err;
+        if (!err) rows.push(p as never);
         return chain();
       };
       b.update = (p: unknown) => {
         rec.op = "update"; rec.payload = p;
-        const matched = filtered();
-        (rec as Op & { matched?: unknown[] }).matched = matched.map((r) => ({ ...r }));
-        for (const r of matched) Object.assign(r, p as Record<string, unknown>);
+        // Matching is DEFERRED to await-time: supabase-js applies the chained
+        // .eq()/.in()/.is() filters when the query is SENT — a fake that
+        // matches at update()-time counts every row (X28.5 cross-tenant catch).
         return chain();
       };
       b.delete = () => { rec.op = "delete"; return chain(); };
       b.then = (ok: (v: unknown) => unknown) => {
         if (rec.op === "insert" || rec.op === "upsert") {
-          return Promise.resolve({ data: null, error: insertError(rec.payload) }).then(ok);
+          return Promise.resolve({ data: null, error: (rec as Op & { insertError?: unknown }).insertError ?? null }).then(ok);
         }
         if (rec.op === "update") {
+          const matched = filtered();
           // the matched rows as they were BEFORE the mutation (a post-update
           // re-filter would see the mutated state and count zero)
+          (rec as Op & { matched?: unknown[] }).matched = matched.map((r) => ({ ...r }));
+          for (const r of matched) Object.assign(r, rec.payload as Record<string, unknown>);
           return Promise.resolve({ data: (rec as Op & { matched?: unknown[] }).matched ?? [], error: null }).then(ok);
         }
         return Promise.resolve({ data: filtered(), error: null }).then(ok);
