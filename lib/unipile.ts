@@ -46,6 +46,45 @@ function stableStringify(value: unknown): string {
     .join(",")}}`;
 }
 
+/**
+ * X30.4.5 — WhatsApp's @lid ("hidden identifier") form, e.g.
+ * `182682289991833@lid`. It is NOT the phone number: keying contacts on its
+ * digits splits one counterparty into two book entries, and it must never be
+ * treated as an email domain (`"@lid"` is not a domain — the suppression gate
+ * checks).
+ */
+export function isLidIdentifier(s: string): boolean {
+  return /@lid$/i.test(s.trim());
+}
+
+/**
+ * Resolve an @lid sender to the counterparty's phone via Unipile attendee
+ * records (docs + production-verified 2026-08-05: the attendee pull carries
+ * `specifics.lid` and `specifics.phone_number`). Match is by exact id first,
+ * then by digit form — the vendor is not consistent about the `@lid` suffix.
+ * Pure: the caller supplies the attendee array (event payload, or the
+ * chat-attendees API fetch in the sender backfill).
+ */
+export function resolveLidToPhone(lid: string, attendees: unknown): string | null {
+  if (!Array.isArray(attendees)) return null;
+  const lidDigits = lid.replace(/[^\d]/g, "");
+  for (const a of attendees) {
+    if (!a || typeof a !== "object") continue;
+    const rec = a as Record<string, unknown>;
+    const spec = (rec.specifics ?? {}) as Record<string, unknown>;
+    const phone =
+      ([spec.phone_number, spec.phone, rec.phone_number, rec.phone]
+        .find((v): v is string => typeof v === "string" && v.length > 0)) ?? null;
+    if (!phone) continue;
+    const keys = [spec.lid, rec.provider_id, rec.id, rec.attendee_id]
+      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    if (keys.some((k) => k === lid || (lidDigits.length > 0 && k.replace(/[^\d]/g, "") === lidDigits))) {
+      return phone;
+    }
+  }
+  return null;
+}
+
 export function normalizeUnipileEvent(event: Record<string, unknown>): NormalizedEvent {
   const msg = (event.message ?? event.data ?? event) as Record<string, unknown>;
 
@@ -69,24 +108,59 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
     if (!Number.isNaN(parsed.getTime())) receivedAt = parsed.toISOString();
   }
 
+  // X30.4.5: the docs say boolean, but production WhatsApp items carry
+  // NUMERIC is_sender (0|1) — `=== true` mislabels every own-phone send as
+  // inbound (the echo-chamber guard then reads it as a counterparty).
   const direction: Direction =
-    msg.is_sender === true || msg.from_me === true || msg.direction === "outbound"
+    msg.is_sender === true || msg.is_sender === 1 ||
+    msg.from_me === true || msg.from_me === 1 ||
+    msg.direction === "outbound"
       ? "outbound"
       : "inbound";
 
   // Unipile mail objects carry the address on from_attendee.identifier
-  // (display_name holds the human name); chat objects use .address. Read both —
-  // the sender address is the join key for contact/broker attribution.
+  // (display_name holds the human name); chat objects carry the provider's
+  // sender id on sender_id (docs: "a phone number, an email, a username or an
+  // ID" — for WhatsApp often an @lid value). Read all three — the sender
+  // address is the join key for contact/broker attribution. Empty strings
+  // fall THROUGH (an empty `from` must never shadow a real attendee id —
+  // a stamped "" passes no guard and blocks re-stamping forever).
+  const firstStr = (...vs: unknown[]) =>
+    vs.find((v): v is string => typeof v === "string" && v.length > 0);
   const fromAttendee = (msg.from_attendee ?? msg.from) as Record<string, unknown> | string | undefined;
   const attendeeAddr =
     fromAttendee && typeof fromAttendee === "object"
-      ? ((fromAttendee.identifier ?? fromAttendee.address ?? fromAttendee.email) as string | undefined)
+      ? firstStr(fromAttendee.identifier, fromAttendee.address, fromAttendee.email)
       : undefined;
-  const sender =
-    (typeof msg.from === "string" ? msg.from : undefined) ??
+  const chatSenderId = firstStr(msg.sender_id, msg.sender_attendee_id);
+  // Messaging webhook payloads can carry `sender` as an OBJECT — the old
+  // `(msg.sender as string)` cast would have stamped "[object Object]".
+  const senderObj =
+    msg.sender && typeof msg.sender === "object"
+      ? firstStr(
+          (msg.sender as Record<string, unknown>).identifier,
+          (msg.sender as Record<string, unknown>).provider_id,
+          (msg.sender as Record<string, unknown>).address,
+          (msg.sender as Record<string, unknown>).id,
+        )
+      : undefined;
+  let sender =
+    (typeof msg.from === "string" && msg.from ? msg.from : undefined) ??
     attendeeAddr ??
-    (msg.sender as string) ??
+    chatSenderId ??
+    (typeof msg.sender === "string" && msg.sender ? msg.sender : undefined) ??
+    senderObj ??
     null;
+
+  // X30.4.5: an @lid is WhatsApp's hidden identifier, NOT the phone — keying
+  // the book on its digits splits every counterparty in two. Resolve it to
+  // the phone via attendee records when the payload carries them (the live
+  // messaging webhook does: event-level `attendees`; history items don't —
+  // the sender backfill resolves those via the chat-attendees API).
+  if (sender && isLidIdentifier(sender)) {
+    const phone = resolveLidToPhone(sender, event.attendees ?? msg.attendees);
+    if (phone) sender = phone;
+  }
 
   const threadRef =
     (msg.chat_id as string) ??

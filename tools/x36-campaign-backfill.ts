@@ -8,10 +8,14 @@
  *   2. the DB-side campaign tables (map_contact_suppression migrated, never
  *      forked; map_outbound_queue → outreach_log) when reachable;
  *   3. the Izmail order files in ../orders/ (heard_at = the WhatsApp date);
- *   4. --scratchpad <dir> for the campaign scratchpad (UAPOOL/GROUPB →
- *      vessels, gb_ais/ais_state → positions, gbres/bcres/gb_new_contacts →
- *      companies/contacts, operator links → vessel_contacts) — shape-tolerant
- *      readers that say loudly when a shape is not recognized.
+ *   4. --scratchpad <dir> for the campaign scratchpad (UAPOOL/GROUPB/
+ *      gb_uncontacted → vessels, gb_ais_b3 / gb_ais_batch3 / ais_state →
+ *      positions, gbres/bcres/gb_new_contacts → companies/contacts, operator
+ *      links → vessel_contacts) — shape-tolerant readers that say loudly when
+ *      a shape is not recognized.
+ *      X30.5: accepts the July scratchpad's REAL names (gb_ais_b3.json,
+ *      gb_ais_batch3.json, gb_uncontacted.json) and gb_new_contacts.json as
+ *      the dict {emails, mobiles, people} it actually is.
  *
  * DRY-RUN by default — prints what WOULD be written, per source. `--write`
  * executes. Idempotent everywhere (X36.3), every fact dated to when it was
@@ -276,9 +280,11 @@ async function scratchpad(dir: string, tenantId: string) {
     const p = join(dir, name);
     return existsSync(p) ? readJson(p) : null;
   };
-  // vessels: UAPOOL.json (100) + GROUPB.json (824)
+  // vessels: UAPOOL.json (100) + GROUPB.json (824) — X30.5: the July
+  // scratchpad's real vessel-pool file is gb_uncontacted.json; all three
+  // names are accepted (rows without an imo are skipped either way).
   const vesselSeeds: VesselSeed[] = [];
-  for (const f of ["UAPOOL.json", "GROUPB.json"]) {
+  for (const f of ["UAPOOL.json", "GROUPB.json", "gb_uncontacted.json"]) {
     const rows = read(f) as Record<string, unknown>[] | null;
     if (!rows) { say(`${f}: absent`); continue; }
     for (const r of rows) {
@@ -301,9 +307,10 @@ async function scratchpad(dir: string, tenantId: string) {
     say(`vessels: ${r.inserted} inserted, ${r.coalesced} coalesced (never overwriting a non-null stored field)`);
   }
 
-  // positions: gb_ais.json / gb_ais_extra.json / ais_state.json
+  // positions: gb_ais.json / gb_ais_extra.json / ais_state.json — X30.5: the
+  // July scratchpad's real AIS files are gb_ais_b3.json / gb_ais_batch3.json.
   const fixes: PositionSeed[] = [];
-  for (const f of ["gb_ais.json", "gb_ais_extra.json", "ais_state.json"]) {
+  for (const f of ["gb_ais.json", "gb_ais_extra.json", "gb_ais_b3.json", "gb_ais_batch3.json", "ais_state.json"]) {
     const rows = read(f);
     if (!rows) continue;
     const list = Array.isArray(rows) ? rows : Object.values(rows as Record<string, unknown>).flat() as Record<string, unknown>[];
@@ -332,8 +339,22 @@ async function scratchpad(dir: string, tenantId: string) {
   // are out of scope for a tolerant runner; the JSON files carry the bulk
   const contactSeeds: ContactSeed[] = [];
   const nc = read("gb_new_contacts.json");
-  if (Array.isArray(nc)) {
-    for (const r of nc as Record<string, unknown>[]) {
+  // X30.5: the real file is a DICT {emails, mobiles, people}, not the array
+  // the first reader parsed. `people` carries the full records; bare
+  // emails/mobiles are counted loudly, not folded — a channel-only row has
+  // no name/company context (the mine lane materializes those continuously).
+  const ncList: Record<string, unknown>[] | null = Array.isArray(nc)
+    ? (nc as Record<string, unknown>[])
+    : nc && typeof nc === "object" && Array.isArray((nc as Record<string, unknown>).people)
+      ? ((nc as Record<string, unknown>).people as Record<string, unknown>[])
+      : null;
+  if (nc && !Array.isArray(nc)) {
+    const d = nc as Record<string, unknown>;
+    const len = (k: string) => (Array.isArray(d[k]) ? (d[k] as unknown[]).length : 0);
+    say(`gb_new_contacts.json is a dict: ${len("people")} people parsed, ${len("emails")} emails + ${len("mobiles")} mobiles channel-only (counted, not folded)`);
+  }
+  if (ncList) {
+    for (const r of ncList) {
       contactSeeds.push({
         name: (r.name ?? null) as string | null,
         title: (r.title ?? r.role ?? null) as string | null,
@@ -360,7 +381,7 @@ async function main() {
   await izmailOrders(tenant.id, fileURLToPath(new URL("../../", import.meta.url))); // bounty #6: orders/ is a sibling of navore-ai/, and .pathname keeps %20 in "Ship Brokerage"
   await mapOutbound(tenant.id);
   if (SCRATCHPAD) await scratchpad(SCRATCHPAD, tenant.id);
-  else say("no --scratchpad given: the campaign pool files (UAPOOL/GROUPB/gb_ais/gbres/bcres) were not loaded — re-run with --scratchpad <dir> when they land");
+  else say("no --scratchpad given: the campaign pool files (UAPOOL/GROUPB/gb_uncontacted, gb_ais*, gbres/bcres) were not loaded — re-run with --scratchpad <dir> when they land");
 
   console.log("\n— plan —");
   for (const line of plan) console.log(`  ${line}`);

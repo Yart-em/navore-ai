@@ -1,6 +1,6 @@
 import { putRawObject } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import type { NormalizedEvent } from "@/lib/unipile";
+import { isLidIdentifier, type NormalizedEvent } from "@/lib/unipile";
 
 /**
  * The ingest persistence path, shared by the webhook and the backfill worker.
@@ -217,7 +217,9 @@ export async function ingestEvent(
     // outbound/own-origin message's sender is the desk itself, and a human
     // domain-suppression must never marker-process the desk's own record
     const sid = normalized.sender.toLowerCase();
-    const domain = sid.includes("@") ? sid.split("@")[1] : null;
+    // X30.4.5: a WhatsApp @lid sender is not an email — "lid" is not a
+    // domain, and a domain-scope read on it would swallow every lid sender.
+    const domain = sid.includes("@") && !isLidIdentifier(sid) ? sid.split("@")[1] : null;
     const { data: supRows, error: supErr } = await db
       .from("contact_suppression")
       .select("channel_id, scope, reason")
