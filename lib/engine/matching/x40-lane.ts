@@ -242,6 +242,20 @@ export async function runTonnageLane(
     let openDate: string | null = row.open_date ?? null;
     let reEntrant = false;
 
+    // X40.1 (rev. 2026-08-04): the marginal strip on a cubic cargo gets the
+    // cubic_risk flag — per-hull grain cubic is in no vendor feed, and the
+    // outreach message asks the owner to confirm it (the ask is the resolver)
+    if (band.regime === "cubic" && row.dwt != null && order.stowage_factor != null) {
+      const sfCft = order.stowage_factor <= 15 ? order.stowage_factor * 35.3147 : order.stowage_factor;
+      const cubicRatio = cfg.grain_cubic_cft_per_dwt / sfCft;
+      if (cubicRatio < 1) {
+        const effective = Math.min(row.dwt - band.constants_mt, row.dwt * cubicRatio);
+        if (effective > 0 && effective < order.qty_mt * (1 + cfg.cubic_risk_band)) {
+          flags.push(`cubic_risk — effective intake ≈ ${Math.round(effective).toLocaleString()} mt against a ${order.qty_mt.toLocaleString()} mt stem (cubic binds at SF ${Math.round(sfCft)} cft); ask the owner to confirm grain cubic (X40.1)`);
+        }
+      }
+    }
+
     // X40.5d — the trapped fleet runs FIRST: blockaded ports are graveyards,
     // and dwell past the limit is laid-up, regardless of every other signal
     const dwell = dwellQuarantine(row.days_stationary ?? null, cfg);

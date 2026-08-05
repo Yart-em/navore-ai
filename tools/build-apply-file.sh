@@ -255,6 +255,16 @@ begin
     select 1 from information_schema.tables
     where table_schema = 'public' and table_name = 'market_spread_relations'
   ) then raise warning 'MISSING market_spread_relations (re-run 0080) — the danube premium has nowhere to live'; end if;
+
+  -- 0081/0082/0083: the zombie repair + ownership provenance + the desk-IP set
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'vessel_ownership' and column_name = 'source_tier'
+  ) then raise warning 'MISSING vessel_ownership.source_tier (re-run 0082) — web-resolved operators land with no provenance'; end if;
+  if not exists (
+    select 1 from information_schema.tables
+    where table_schema = 'public' and table_name = 'desk_ips'
+  ) then raise warning 'MISSING desk_ips (re-run 0083) — the two-IP rule has no desk set to exclude'; end if;
   raise notice 'migration apply verified: all 0046+ migrations landed';
 end $$;
 commit;

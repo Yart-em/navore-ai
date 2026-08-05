@@ -17,10 +17,20 @@ export const CONSTANTS_OCEAN_MT = 1680;
  *  regional (~1.5–2.5k nm); beyond this the voyage is ocean for constants
  *  purposes. A desk constant, not a physical law — surfaced, calibratable. */
 export const OCEAN_VOYAGE_NM = 3000;
-/** X40.1 — the upper bound is commercial, not physical: a stem much below a
- *  ship's capacity is a part cargo the owner will refuse. Cap at ~1.3× the
- *  required dwt and SAY so. */
-export const UPPER_CAP_MULT = 1.3;
+/** X40.1 (rev. 2026-08-04) — the cap depends on the quantity regime:
+ *  min/max (fixed quantity): full intake within ~110% of the stem (every
+ *  tonne of spare deadweight is hauled unpaid; a 43k ship on a 33k min/max
+ *  dies on the owner's maths). MOLOO: the tolerance sizes the ship WITHIN
+ *  the range, so the cap anchors to the TOP: ≤ ~111% of max-declarable. */
+export const FIXED_CAP_MULT = 1.10;
+export const MOLOO_CAP_MULT = 1.11;
+/** Grain-space per dwt for a typical handy (cft) — the effective-intake
+ *  cubic edge. Light cargoes cube out at ~93% of dwt against sf 46–48 cft. */
+export const GRAIN_CUBIC_CFT_PER_DWT = 44.5;
+/** The marginal strip: effective intake within this share of the stem gets
+ *  the cubic_risk flag — per-hull grain cubic is in no vendor feed, and the
+ *  outreach asks the owner to confirm (the ask is the resolver). */
+export const CUBIC_RISK_BAND = 0.05;
 /** X40.1 — the stowage regime boundary (m³/mt). Bauxite (0.63–0.70) and
  *  clinker (~0.55) never cube out in a bulker: intake is pure deadweight.
  *  Grain (~1.2) cubes. Above this SF the volume binds and hold cubic is an
@@ -288,6 +298,7 @@ export const GRAB_HINT_COMMODITIES = ["clinker", "cement", "scrap"] as const;
 export interface X40Config {
   constants_regional_mt: number; constants_ocean_mt: number; ocean_voyage_nm: number;
   upper_cap_mult: number; sf_deadweight_max_m3mt: number;
+  fixed_cap_mult: number; moloo_cap_mult: number; grain_cubic_cft_per_dwt: number; cubic_risk_band: number;
   vendor_page_cap: number; min_dwt_window_mt: number;
   discharge_allowance_d: number; k_slack_per_op_d: number;
   tau_market_d: number; prompt_laycan_d: number; forward_laycan_d: number;
@@ -306,7 +317,11 @@ export function x40Config(over: Partial<X40Config> = {}): X40Config {
     constants_regional_mt: CONSTANTS_REGIONAL_MT,
     constants_ocean_mt: CONSTANTS_OCEAN_MT,
     ocean_voyage_nm: OCEAN_VOYAGE_NM,
-    upper_cap_mult: UPPER_CAP_MULT,
+    upper_cap_mult: FIXED_CAP_MULT, // legacy alias — the fixed-quantity cap (superseded semantics: MOLOO anchors to the TOP)
+    fixed_cap_mult: FIXED_CAP_MULT,
+    moloo_cap_mult: MOLOO_CAP_MULT,
+    grain_cubic_cft_per_dwt: GRAIN_CUBIC_CFT_PER_DWT,
+    cubic_risk_band: CUBIC_RISK_BAND,
     sf_deadweight_max_m3mt: SF_DEADWEIGHT_MAX_M3MT,
     vendor_page_cap: VENDOR_PAGE_CAP,
     min_dwt_window_mt: MIN_DWT_WINDOW_MT,

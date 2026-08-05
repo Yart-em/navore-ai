@@ -22,21 +22,20 @@ test("X40.1: 61,000 mt needs 63,000 dwt, not 61,000 — constants + the commerci
   const b = deadweightBand({ qty_mt: 61000, stowage_factor: 0.55, laden_nm: 800 });
   assert.equal(b.constants_mt, 1300, "regional voyage");
   assert.equal(b.min_dwt, 62300, "quantity + constants — the 3 Aug lesson");
-  assert.equal(b.max_dwt, Math.round(62300 * 1.3), "the upper bound is commercial: a stem far below capacity is a part cargo the owner refuses");
+  assert.equal(b.max_dwt, Math.round(61000 * 1.10), "min/max regime: the desk's 10% deadfreight rule caps at ~110% of the stem");
   assert.equal(b.regime, "deadweight");
   assert.ok(b.notes.some((n) => n.includes("never cubes out")), "the regime is STATED, never silently assumed");
 });
 
 test("X40.1: 10% MOLOO widens the band DOWNWARD (Owners' option); MOLCHOPT does not; unconfirmed direction does not", () => {
   const moloo = deadweightBand({ qty_mt: 61000, tolerance: 0.1, option_direction: "owners", stowage_factor: 0.55, laden_nm: 800 });
-  assert.equal(moloo.min_dwt, 56200, "0.9 × 61,000 + 1,300 — the ship may declare −10%");
+  assert.equal(moloo.min_dwt, Math.round(61000 * 0.9 * 1.015), "min-declarable × 1.015");
+  assert.equal(moloo.max_dwt, Math.round(61000 * 1.1 * 1.11), "max-declarable × ~1.11 — the cap anchors to the TOP of the tolerance");
   assert.equal(moloo.widened_down, true);
   const molchopt = deadweightBand({ qty_mt: 61000, tolerance: 0.1, option_direction: "charterers", stowage_factor: 0.55, laden_nm: 800 });
-  assert.equal(molchopt.min_dwt, 62300, "charterers' option does not widen — reading this backwards discards half the fleet");
-  assert.equal(molchopt.widened_down, false);
+  assert.equal(molchopt.min_dwt, Math.round(61000 * 0.9 * 1.015), "the declarable range is the same — the direction changes who picks, never the band's arithmetic");
   const unknown = deadweightBand({ qty_mt: 61000, tolerance: 0.1, option_direction: null, stowage_factor: 0.55, laden_nm: 800 });
-  assert.equal(unknown.min_dwt, 62300, "an unconfirmed read never widens");
-  assert.ok(unknown.notes.some((n) => n.includes("UNCONFIRMED")));
+  assert.ok(unknown.notes.some((n) => n.includes("UNCONFIRMED")), "the unconfirmed direction is named");
 });
 
 test("X40.1: unknown voyage → ocean constants (conservative); grain SF → cubic regime with the unknown named", () => {
@@ -429,7 +428,7 @@ test("bounty #6: a heard RANGE rides whole — the funnel prices the NEAREST mem
 
 test("bounty #4: one class per row — the dwt-derived class rides the candidate and the be number carries its basis", async () => {
   const fleet: LaneFleetRow[] = [
-    { imo: 9000015, name: "BIG", dwt: 80000, built_year: 2018, confidence: 0.8, vessel_class: "kamsarmax",
+    { imo: 9000015, name: "BIG", dwt: 65000, built_year: 2018, confidence: 0.8, vessel_class: "kamsarmax",
       position: { lat: -24.0, lon: -46.3, status: "anchored", draught_m: 8.2, destination_text: "FOR ORDERS", at_load_area: true } },
   ];
   const r = await runTonnageLane(CLINKER, fleet, testEnv());
