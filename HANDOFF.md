@@ -4408,3 +4408,7 @@ The fix the copilot initiation run pinned, landed and gated (tsc 0, 1717 tests /
 ## 2026-08-05 · [copilot] X30.4.5 residual: stamped 0 SURVIVES 317e79e — the stored raws themselves lack the sender
 
 Post-deploy run (mode:"null-sender" fields confirm the new worker is live): 3×1000 scans, `no_sender_in_raw` 1000/1000 every round, `resolve_lid` pass scans 0. The LIVE /messages API items carry `sender_id` (verified today by direct GET), so the miss is in what the July history backfill actually PUT to R2 — the stored raw objects evidently do not contain `sender_id`/`from_attendee` in any shape the normalizer reads. Needs an R2 raw dump (one object from the oldest cohort) to see the real stored shape — I have no R2 access from local (X30.5). Extraction/mine/graph are unblocked and running regardless (drain live on the rotated key, spend-guarded). **Session:** copilot
+
+## 2026-08-05 · [copilot] X27.6 — connect hook requirement (Artem)
+
+New SOW clause X27.6: the X27/X28 cascade + X29 resolution must run AUTOMATICALLY on any source connect (email/WA/Telegram) — history backfill → cascade (model only on residue, per-counterparty samples, never per message) → resolve survivors; thereafter only new non-blacklisted inbound enters the path. Per-message evidence extraction stays a separate, explicitly-invoked lane. All pieces exist; the missing bit is the auto-trigger on account `creation_success`/`sync_success`. Today's full run was hand-orchestrated (cursor rewound to epoch, mine looped to completion, counterparty-resolve after). **Session:** copilot
