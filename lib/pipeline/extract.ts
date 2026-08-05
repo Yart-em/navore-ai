@@ -256,12 +256,23 @@ export function mergeFacts<T extends Record<string, unknown>>(factSets: T[][]): 
 
 const MAX_ATTEMPTS = 3;
 
-async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string, stats: BatchStats): Promise<boolean> {
+/** Exported for the X30.4 tests — the claim path is where the zombie wedge lived. */
+export async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: string, stats: BatchStats): Promise<boolean> {
   const { error } = await db.from("extraction_runs").insert({ message_id: messageId });
   if (!error) return true;
   if (error.code !== "23505") throw new Error(`claim failed: ${error.message}`);
   const { data: existing } = await db
     .from("extraction_runs").select("started_at, completed_at, attempts").eq("message_id", messageId).single();
+  if (existing && existing.completed_at) {
+    // X30.4 — the zombie repair: a completed run whose messages.processed_at
+    // was never written wedges the head of the oldest-first scan forever
+    // (24 of them blocked 2,895 for days). The run is DONE — mark the
+    // message so the scan moves past it. Never re-run: the evidence either
+    // landed or the row is a dead letter; both are terminal.
+    await db.from("messages").update({ processed_at: existing.completed_at }).eq("id", messageId).is("processed_at", null);
+    stats.zombies_repaired++;
+    return false;
+  }
   if (existing && !existing.completed_at &&
       Date.now() - new Date(existing.started_at).getTime() > CLAIM_STALE_MS) {
     // Poison guard (0039): deterministic failures retry bounded, then
@@ -269,6 +280,9 @@ async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: str
     const attempts = (existing.attempts as number) + 1;
     if (attempts >= MAX_ATTEMPTS) {
       await db.from("extraction_runs").update({ completed_at: new Date().toISOString(), attempts }).eq("message_id", messageId);
+      // X30.4 — a dead letter is TERMINAL: mark the message too, or it
+      // re-scans hourly forever (the same wedge class as the zombies)
+      await db.from("messages").update({ processed_at: new Date().toISOString() }).eq("id", messageId).is("processed_at", null);
       stats.dead_letters++;
       return false;
     }
@@ -276,7 +290,7 @@ async function claimMessage(db: ReturnType<typeof supabaseAdmin>, messageId: str
     const { error: retryErr } = await db.from("extraction_runs").insert({ message_id: messageId, attempts });
     return !retryErr;
   }
-  return false; // claimed by someone else, or already completed
+  return false; // claimed by someone else
 }
 
 /**
@@ -321,6 +335,8 @@ export async function extractFactsFromText(
 export interface BatchStats {
   scanned: number; claimed: number; quarantined: number; triaged: number;
   evidence_written: number; skipped_already: number; missing_raw: number; dead_letters: number;
+  /** X30.4: completed runs whose message never got processed_at — repaired inline */
+  zombies_repaired: number;
   /** X31: received market reports landed as dated benchmarks. */
   reports_landed?: number;
   errors: string[];
@@ -456,7 +472,7 @@ async function processMessage(
 
 export async function runExtractionBatch(limit = 5): Promise<BatchStats> {
   const db = supabaseAdmin();
-  const stats: BatchStats = { scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0, skipped_already: 0, missing_raw: 0, dead_letters: 0, errors: [] };
+  const stats: BatchStats = { scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0, skipped_already: 0, missing_raw: 0, dead_letters: 0, zombies_repaired: 0, errors: [] };
 
   const { data: batch, error } = await db
     .from("messages")

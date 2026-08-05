@@ -4,7 +4,7 @@ import { runExtractionBatch, type BatchStats } from "@/lib/pipeline/extract";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300; // the drain window needs it (X30.4); the cron's own runs stay small
 
 // X11.2 heartbeat projection: claimed = messages taken from the extraction
 // queue, processed = evidence rows written, failed = dead-lettered messages.
@@ -26,8 +26,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as { limit?: number };
-  const limit = Math.min(Math.max(body.limit ?? 10, 1), 25);
+  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean };
+  // X30.4 — the one-off backlog drain: a manual POST may ask for the drain
+  // window explicitly. The cron's hourly budget is untouched; a drain is a
+  // deliberate operator action against a known-backlog state (2,895 stuck
+  // behind the zombie wedge on 2026-08-05).
+  const cap = body.drain === true ? 250 : 25;
+  const limit = Math.min(Math.max(body.limit ?? (body.drain ? 250 : 10), 1), cap);
 
   try {
     const stats = await withHeartbeat("extract", () => runExtractionBatch(limit), extractMap);

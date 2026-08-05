@@ -39,6 +39,8 @@ export interface MineStats {
   unread_media: number;
   stage4_documents: number;
   vcards_written: number;
+  /** X30.4.3: judged-maritime senders materialized as contacts (the book) */
+  contacts_materialized: number;
   messages_marked: number;
   model_calls: number;
   /** R8: scan+judge latency and observed concurrency (X38 — measurable). */
@@ -131,6 +133,44 @@ function scanRaw(raw: unknown, id: string, channel: string, threadRef: string | 
 
 /** X27.5 — contact cards are a contact source: how brokers introduce each
  *  other. Small in volume, high in quality. */
+/** Exported for the X30.4 tests — the survivor materialization is where the
+ *  book was never written. */
+export async function materializeSender(
+  db: SupabaseClient,
+  tenantId: string,
+  sender: string,
+  channel: string,
+  existingChannels: Map<string, string>,
+): Promise<boolean> {
+  // X30.4.3 — a judged-maritime SENDER is the book: materialize the contact
+  // row, idempotent on the channel id. name is null at this stage (the
+  // X24.2 title/name passes run later); source 'unipile' — the desk's own
+  // traffic is the provenance.
+  const key = channel === "email" ? sender.trim().toLowerCase() : sender.replace(/[^\d]/g, "");
+  if (!key || (channel !== "email" && key.length < 7)) return false;
+  if (existingChannels.has(key)) return false;
+  const { data: created, error } = await db
+    .from("contacts")
+    .insert({
+      tenant_id: tenantId,
+      name: null,
+      channel_ids: channel === "email"
+        ? { email: [{ v: sender.trim().toLowerCase(), status: "unknown", source: "mining_survivor" }], wa: [], tg: [] }
+        : { email: [], wa: [{ v: sender, type: phoneType(sender), source: "mining_survivor" }], tg: [] },
+      sanctions_status: "unknown",
+      source: "unipile",
+      confirmed_by_user: false,
+    })
+    .select("id")
+    .single();
+  if (error) {
+    if (error.code === "23505") return false; // a concurrent run already holds the channel
+    throw error;
+  }
+  existingChannels.set(key, created.id as string);
+  return true;
+}
+
 async function writeVcard(
   db: SupabaseClient,
   tenantId: string,
@@ -192,7 +232,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     tenant_id: tenantId, messages_scanned: 0, senders_seen: 0, chats_seen: 0,
     stage_kills: { domain: 0, subject: 0, body: 0, blacklist_confirmed: 0 },
     kill_reasons: {}, survivors: 0, kept_doubtful: 0, unread_media: 0,
-    stage4_documents: 0, vcards_written: 0, messages_marked: 0, model_calls: 0,
+    stage4_documents: 0, vcards_written: 0, contacts_materialized: 0, messages_marked: 0, model_calls: 0,
     cursor_advanced_to: null, errors: [],
   };
   const kill = (reason: string) => { stats.kill_reasons[reason] = (stats.kill_reasons[reason] ?? 0) + 1; };
@@ -219,13 +259,22 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   const scanned: ScannedMessage[] = [];
   const vcards: { display_name: string; phones: string[] }[] = [];
   const existingPhones = new Map<string, string>();
+  // X30.4.3: the survivor-materialization dedupe map covers BOTH channel
+  // kinds — a judged-maritime sender who is already on the book is not
+  // re-created, and one who is not lands exactly once
+  const existingChannels = new Map<string, string>();
   {
     const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(500);
     for (const c of contacts ?? []) {
-      const ids = (c.channel_ids ?? {}) as { wa?: (string | { v: string })[] };
+      const ids = (c.channel_ids ?? {}) as { wa?: (string | { v: string })[]; email?: (string | { v: string })[] };
       for (const e of ids.wa ?? []) {
         const v = String(typeof e === "string" ? e : e.v).replace(/[^\d]/g, "");
         if (v) existingPhones.set(v, c.id as string);
+        if (v) existingChannels.set(v, c.id as string);
+      }
+      for (const e of ids.email ?? []) {
+        const v = String(typeof e === "string" ? e : e.v).trim().toLowerCase();
+        if (v) existingChannels.set(v, c.id as string);
       }
     }
   }
@@ -326,6 +375,15 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
         return;
       }
       stats.survivors++;
+      // X30.4.3 — the surviving SENDER is the book: materialize the contact
+      // (idempotent on the channel id), or the book never exists in SQL
+      if (sender) {
+        try {
+          if (await materializeSender(db, tenantId, sender, "email", existingChannels)) stats.contacts_materialized++;
+        } catch (e) {
+          stats.errors.push(`materialize ${sender}: ${(e as Error).message}`);
+        }
+      }
       // stage 4 inherits (X28.3): document attachments on the surviving
       // cohort, enumerated — the text lane is the follow-up, the counts are
       // what X34.1 asks for
@@ -352,6 +410,15 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     const windows = twoDayWindows(msgs.map((m): ChatMessage => ({ at: m.at, text: m.text, outbound: false })));
     if (!isBlacklistCandidate(windows)) {
       stats.survivors++;
+      // X30.4.3 — the surviving chat counterparty is the book, materialized
+      const cp = counterpartyOf(msgs) ?? msgs[0]?.sender ?? null;
+      if (cp) {
+        try {
+          if (await materializeSender(db, tenantId, cp, msgs[0]?.channel ?? "whatsapp", existingChannels)) stats.contacts_materialized++;
+        } catch (e) {
+          stats.errors.push(`materialize ${cp}: ${(e as Error).message}`);
+        }
+      }
       return; // everything else is resolved (X27.1)
     }
     // a blacklist CANDIDATE, never a verdict — the model confirms over a
@@ -370,6 +437,12 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       } else {
         stats.kept_doubtful++; // the model saw freight the vocabulary missed
         stats.survivors++;
+        // X30.4.3 — the maritime-confirmed counterparty lands on the book
+        try {
+          if (await materializeSender(db, tenantId, counterparty, msgs[0]?.channel ?? "whatsapp", existingChannels)) stats.contacts_materialized++;
+        } catch (e) {
+          stats.errors.push(`materialize ${counterparty}: ${(e as Error).message}`);
+        }
       }
     } catch (e) {
       stats.errors.push(`${thread}: blacklist confirm — ${(e as Error).message}`);
@@ -436,7 +509,7 @@ export async function runMiningAllTenants(limit: number, dbOverride?: SupabaseCl
         tenant_id: t, messages_scanned: 0, senders_seen: 0, chats_seen: 0,
         stage_kills: { domain: 0, subject: 0, body: 0, blacklist_confirmed: 0 },
         kill_reasons: {}, survivors: 0, kept_doubtful: 0, unread_media: 0,
-        stage4_documents: 0, vcards_written: 0, messages_marked: 0, model_calls: 0,
+        stage4_documents: 0, vcards_written: 0, contacts_materialized: 0, messages_marked: 0, model_calls: 0,
         cursor_advanced_to: null, errors: [(e as Error).message],
       });
     }
