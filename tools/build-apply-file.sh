@@ -5,20 +5,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Default = every migration 0046+ (the applied baseline is 0045 — 0021..0045
-# were trimmed 2026-07-29 after a re-paste failed on market_cells: the
-# consolidated file assumed the 0001-era tables exist, and where that
-# assumption is wrong the FK references and the verify block aborted the
-# WHOLE transaction — which is why it "migrated each time". All 0046+
-# migrations are idempotent, so re-pasting is still harmless.)
-MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk '$1+0 >= 46' | tr '\n' ' ')}
+# Default = every migration AFTER the applied baseline. Baseline 2026-08-05:
+# 0085 (Artem ran the full consolidated file through 0085 — previous
+# baseline 0045, set 2026-07-29 when 0021..0045 were trimmed after a
+# re-paste failed on market_cells: the consolidated file assumed the
+# 0001-era tables exist, and where that assumption is wrong the FK
+# references and the verify block aborted the WHOLE transaction — which is
+# why it "migrated each time". All migrations are idempotent, so re-pasting
+# is still harmless.)
+BASELINE=85
+MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk -v b="$BASELINE" '$1+0 > b' | tr '\n' ' ')}
 
 OUT=supabase/apply-pending.sql
 
 {
 echo "-- ============================================================================="
 echo "-- NAVORE PENDING MIGRATIONS — consolidated apply file (one paste, idempotent)"
-echo "-- Generated $(date +%Y-%m-%d). Covers 0046+ (the applied baseline is 0045)."
+echo "-- Generated $(date +%Y-%m-%d). Covers 0086+ (the applied baseline is 0085)."
 echo "-- Safe to re-run: every statement is idempotent or guarded."
 echo "-- The DO block at the end verifies the landed state and RAISE WARNING on drift."
 echo "-- ============================================================================="
@@ -26,7 +29,7 @@ echo ""
 echo "begin;"
 echo ""
 echo "-- ============ pre-flight: what this file assumes exists ============"
-echo "-- The 0046+ migrations ALTER and POLICY tables from the earlier baseline."
+echo "-- Pending migrations ALTER and POLICY tables from the 0085 baseline."
 echo "-- A missing prerequisite is NAMED here (notice, not an abort) so a gap in"
 echo "-- the baseline is visible instead of rolling the whole paste back later."
 cat <<'EOF'
@@ -62,9 +65,15 @@ for m in $MIGRATIONS; do
   echo "-- ============ $(basename "$f") ============"
   cat "$f"
 done
+if [[ -z "${MIGRATIONS// /}" ]]; then
+  echo ""
+  echo "-- ============ nothing pending ============"
+  echo "-- The baseline (0085) is current — no migrations to apply. The verify"
+  echo "-- block below still runs: it checks the baseline for drift."
+fi
 echo ""
 cat <<'EOF'
--- ============ verification (0046+ only — asserts nothing it does not contain) ============
+-- ============ verification (baseline drift checks — asserts nothing it does not contain) ============
 -- Every check is guarded: to_regclass first, so a missing table is a WARNING,
 -- never a rollback of the whole paste (that rollback is why earlier files
 -- "migrated each time").
@@ -265,10 +274,25 @@ begin
     select 1 from information_schema.tables
     where table_schema = 'public' and table_name = 'desk_ips'
   ) then raise warning 'MISSING desk_ips (re-run 0083) — the two-IP rule has no desk set to exclude'; end if;
-  raise notice 'migration apply verified: all 0046+ migrations landed';
+
+  -- 0084: the graph keyset's id half (the keep-up loop resumes on it)
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'mining_cursor' and column_name = 'graphed_last_id'
+  ) then raise warning 'MISSING mining_cursor.graphed_last_id (re-run 0084) — graph pages cannot resume exactly, ties at page breaks re-walk'; end if;
+
+  -- 0085: X42 — declared-position validity + structural heard-dedup
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'evidence_facets' and column_name = 'valid_until'
+  ) then raise warning 'MISSING evidence_facets.valid_until (re-run 0085) — expired declared positions keep feeding matching (X42.4 dead)'; end if;
+  if not exists (
+    select 1 from pg_indexes where indexname = 'cargo_orders_heard_dedup'
+  ) then raise warning 'MISSING cargo_orders_heard_dedup (re-run 0085) — fresh-order dedup is read-then-write only, races double-hear'; end if;
+  raise notice 'migration apply verified: the 0085 baseline is intact';
 end $$;
 commit;
 EOF
 } > "$OUT"
 
-echo "wrote $OUT ($(wc -l < "$OUT" | tr -d ' ') lines), era 0046+"
+echo "wrote $OUT ($(wc -l < "$OUT" | tr -d ' ') lines), era 0086+ (baseline 0085)"
