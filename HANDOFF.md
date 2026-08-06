@@ -5096,3 +5096,20 @@ Med, Ceuta, Cadiz). SOW X42.23 updated with all of it. → `kimi` lane.
 - **(b) the dead zone resolves from context BEFORE quarantining** — `trimClassWithContext` (x40.ts), X40.6b.1's missing first half: (1) design-draft ratio ≥0.90 laden / ≤0.72 ballast, ONLY against her own registry summer marks (the vendor's draught_max stays proven-unusable; a self-contradicting field judges nothing); (2) moored ≥1 d → working cargo → arrived laden; (3) underway: a real destination → laden, none/an open marker → ballast; (4) anchored destinationless → ballast; (5) still unresolved → unknown with the zone named — the quarantine half survives. The bare `trimClass` keeps its "between the bands: claim nothing" contract — context is the ladder, not a loosening. The lane (x40-lane) calls the ladder with the row's context, flags a context resolution on the candidate, and the quarantine reason carries the ladder's last word.
 - **ThreadView per-hop progress (the X42.18 surface, built here now)**: the marker type carries hop/label, the history poll reads `turn_progress`, and the running note renders the hop label + the last three trail entries ("plan: tonnage_screening · 2 call(s) · Fireworks" …) — a desk watching four minutes of chain work sees progress, not silence. The ≤300 s stale window + honesty line hold unchanged (the chain re-stamps started_at per hop, so a healthy chain keeps the poll rolling).
 - Tests: tests/x42-23.test.ts (6) — band coverage/no-overlap, the census hulls pinned, every context rule + the genuinely-ambiguous survivor, the bare-classifier contract, the lane wiring, the ThreadView pins. The x40-lane suite's 30k case updated to the new doctrine (it pinned the OLD 40k floor). **Session:** kimi
+
+## 2026-08-06 · [copilot] X42.24 — live EMAIL is not being resolved: 224 in / 224 mined / ZERO extracted in 24 h
+
+Steady-state check Artem asked for ("check if email/wa keeps resolving"). Answer: WhatsApp yes,
+email NO. Last 24 h inbound: email 224 mined, **0 extracted**; whatsapp 150 mined, 66 extracted.
+The emails have no gate hold and no triage label — not suppressed, not held, just never reached.
+Cause: extract claims strictly order(created_at asc) — one FIFO shared by the historical backfill
+and live mail, so today's circulars sit behind ~10,600 workable backlog rows; at the hourly cron's
+~61 rows/run that is days. X42.13's "minutes, maximum one hour" is being violated in the STEADY
+STATE, not at connect time. X42.24 specs: (a) two-queue priority — live arrivals claimed before
+backfill in every run; (b) /ops age-of-oldest-unextracted-LIVE-message with a 1 h incident
+threshold; (c) extend the WhatsApp-style hot path to email (WA's 66/150 comes from the negotiation
+hot path pulling live thread messages out of band; email has no equivalent — hence exactly zero).
+Also: my scratchpad drain loop died at 18:47 UTC after 109 rounds on an EMPTY spend readout (guard
+treated unparseable rem as SPEND STOP) with ~$9.28 still available — my script's bug, not the
+product's, but it means the backlog has only had the hourly cron since. Restarting it.
+→ `kimi` lane.
