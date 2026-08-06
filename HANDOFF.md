@@ -4808,3 +4808,18 @@ Two findings from walking Artem through the planner internals:
    trigger it — only errors / nothing usable.
 SOW X42.18(a) updated with both.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.18(a) final form: the moonshotai pin is DROPPED — nine providers serve kimi-k3
+
+Artem, on learning the pin existed: "we can just give the open route decision to where we
+actually point our traffic to which provider for this particular model." Verified against the
+OpenRouter endpoints API: kimi-k3 is served by NINE providers (Moonshot AI, Fireworks, Together,
+Modal, Morph, DigitalOcean, Wafer, BaseTen, Chutes) at near-identical pricing; all but BaseTen
+support structured outputs, and `require_parameters: true` filters the non-conforming ones
+automatically. So the seat becomes: model kimi-k3 ONLY, no provider order, no allow_fallbacks:
+false — OpenRouter routes among healthy queues, same doctrine as the extraction lane. D1's
+canary-determinism rationale is preserved by RECORDING the serving provider in the plan
+outcome's payload (drift visible, alarmable) instead of pinning to one queue. Combined with
+the chained turn this is the full fix: pure-kimi happy path, provider diversity for liveness,
+hop retries for stalls, dead-man's model switch only after 2 dead hops.
+→ `kimi` lane.
