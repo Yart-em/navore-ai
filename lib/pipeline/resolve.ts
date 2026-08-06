@@ -416,6 +416,31 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     groups.get(gk)!.rows.push(r);
   }
 
+  // X42.22 (the root defect): a name-keyed subject must not reach the
+  // matcher anonymous when the alias lane has ALREADY resolved it. One
+  // batched lookup — name-keyed subjects inherit vessel_aliases.imo; a
+  // member row carrying an imo hands it to the facet too. Without this the
+  // facet's typed columns stayed NULL while the answer sat in the alias
+  // table (SNP PAZAR, 2026-08-06: the board's best candidate, invisible).
+  const nameKeys = [...new Set(
+    [...groups.values()]
+      .map((g) => g.sKey)
+      .filter((k) => k.startsWith("name:"))
+      .map((k) => k.slice("name:".length)),
+  )];
+  const aliasImoByName = new Map<string, number>();
+  if (nameKeys.length) {
+    const { data: aliases, error: alErr } = await db
+      .from("vessel_aliases")
+      .select("alias, imo")
+      .in("alias", nameKeys)
+      .not("imo", "is", null);
+    if (alErr) stats.warnings.push(`alias-imo lookup (X42.22): ${alErr.message}`);
+    for (const a of aliases ?? []) {
+      if (a.imo != null && !aliasImoByName.has(a.alias as string)) aliasImoByName.set(a.alias as string, a.imo as number);
+    }
+  }
+
   for (const { tenantId, factType, sKey, rows: members } of groups.values()) {
 
     const roots = new Map<string, EvidenceRow>();
@@ -424,7 +449,6 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       const existing = roots.get(sig);
       if (!existing || (r.base_confidence ?? 0) > (existing.base_confidence ?? 0)) roots.set(sig, r);
     }
-
     // fix #8: σ per (unit, currency) partition — never across units
     const byUnit = new Map<string, EvidenceRow[]>();
     for (const r of roots.values()) {
@@ -462,7 +486,11 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     );
 
     const times = members.map((r) => r.observed_at).sort();
-    const imo = sKey.startsWith("imo:") ? Number(sKey.slice(4)) : null;
+    // X42.22: imo from the key, else the alias lane's prior resolution, else
+    // any member row that carries one — identity flows to the typed column
+    const imo = sKey.startsWith("imo:")
+      ? Number(sKey.slice(4))
+      : aliasImoByName.get(sKey.slice("name:".length)) ?? members.find((r) => r.imo != null)?.imo ?? null;
     // Facet cell = the modal cell among member rows, preferring LANE grain over
     // class grain (a facet mixing "supramax anywhere" with "supramax USG→Cont"
     // should decay at the lane's rate). Ties break on lowest id — deterministic.

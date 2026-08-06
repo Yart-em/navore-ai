@@ -935,6 +935,18 @@ export async function runVesselFind(
       stats.merged++;
       if (webPath) stats.web_resolved++;
 
+      // X42.22 (the root defect): the FACET rows learn the identity NOW, not
+      // at the resolve worker's next rolling recompute — a matching run in
+      // between must already see her. Global by name: an IMO is not
+      // tenant-private. (The open_tonnage_current view's vessels join then
+      // supplies name/class/dwt from the registry stub written above.)
+      const { error: fErr } = await db.from("evidence_facets")
+        .update({ imo: verdict.imo })
+        .eq("fact_type", "open_tonnage")
+        .eq("subject_key", `name:${normalizeName(alias)}`)
+        .is("imo", null);
+      if (fErr) stats.errors.push(`facet identity write-back ${alias}: ${fErr.message}`);
+
       // backfill the facts that were waiting on this name
       const ids = (ev ?? []).map((r) => r.id as string);
       if (ids.length) {

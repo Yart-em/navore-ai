@@ -94,6 +94,7 @@ import {
   COPILOT_DEGRADED_SEV3_RATE,
   COPILOT_DEGRADED_WINDOW_HOURS,
   COPILOT_DEGRADED_BASELINE_DAYS,
+  POOL_IDENTITY_TARGET, POOL_IDENTITY_MIN_ROWS, POOL_IDENTITY_SEVERE,
 } from "./thresholds";
 
 /**
@@ -122,6 +123,7 @@ export const OPS_DETECTORS = [
   "flow_stall",                 // implemented — no funnel progress in N days
   "copilot_degraded",           // implemented — chat-turn memory-only fallback rate spike (X12.6)
   "key_grant_lost",             // implemented — a depended-on key is unset or fails its free health probe (X22.3)
+  "pool_identity",              // implemented — own-pool identity completeness below the X42.22 target (tab-only, data quality)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -1366,6 +1368,53 @@ export function detectPoolConcurrency(inputs: PoolConcurrencyInput[], now: Date)
         rows_processed: w.rowsProcessed ?? 0,
       },
       sourceRefs: { worker_runs: w.worker, stats_field: "latency.observed_concurrency" },
+    }));
+  }
+  return out;
+}
+
+// ═══════════════════════════ pool_identity (X42.22) ═══════════════════
+
+export interface PoolIdentityInput {
+  tenant_id: string;
+  /** open_tonnage facet rows heard in the last 30 days */
+  total: number;
+  /** of those: rows carrying imo AND a resolvable dwt (the typed columns the
+   *  matcher reads) */
+  with_identity: number;
+}
+
+/**
+ * X42.22's acceptance metric, first-class: the own tonnage pool's identity
+ * completeness. 2026-08-06, measured: 98% of open_tonnage_current rows were
+ * anonymous — no AIS lookup (the largest quarantine bucket), no band gate
+ * (the assumed-dwt violation), no contact lane (step 5 loses the hulls the
+ * desk actually heard about). Below target this fires; the write-back lane
+ * (resolve.ts alias inheritance + vessel-find's facet stamp) is the cure,
+ * and this is how the cockpit knows whether it's keeping up.
+ */
+export function detectPoolIdentity(rows: PoolIdentityInput[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  for (const r of rows) {
+    if (r.total < POOL_IDENTITY_MIN_ROWS) continue; // thin sample — the route names it, the detector stays quiet
+    const completeness = r.with_identity / r.total;
+    if (completeness >= POOL_IDENTITY_TARGET) continue;
+    const severity: 1 | 2 | 3 = completeness < POOL_IDENTITY_SEVERE ? 3 : 2;
+    out.push(opsEvent({
+      detector: "pool_identity",
+      subject: r.tenant_id,
+      kind: "operational",
+      severity,
+      title: `Own tonnage pool is ${Math.round(completeness * 100)}% identified (target ${Math.round(POOL_IDENTITY_TARGET * 100)}%)`,
+      note:
+        `${r.with_identity} of ${r.total} open-tonnage rows heard in the last 30 days carry imo+dwt. ` +
+        `Anonymous rows reach the matcher with no AIS lookup (the "no AIS fix" quarantine bucket), no band gate ` +
+        `(the class-typical assumption violates the order instead), and no contact lane — the desk's own heard ` +
+        `tonnage loses to cold vendor hulls. The X42.22 write-back (alias lane → evidence_facets.imo) cures it; ` +
+        `this metric says whether the cure keeps up with the inflow.`,
+      observedAt: now.toISOString(),
+      facts: { total_30d: r.total, with_identity: r.with_identity, completeness: Math.round(completeness * 1000) / 1000, target: POOL_IDENTITY_TARGET },
+      sourceRefs: { table: "evidence_facets", fact_type: "open_tonnage" },
     }));
   }
   return out;

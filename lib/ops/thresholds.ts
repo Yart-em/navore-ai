@@ -309,3 +309,15 @@ export const CANARY_RED_SEV3_TASKS = 2;
 export const FLOW_STALL_DAYS = 5;
 /** Severity 3: twice the stall window with zero progress. */
 export const FLOW_STALL_SEVERE_DAYS = 10;
+
+// ──────────────────────────── pool_identity (X42.22) ───────────────────────────
+
+/** The own-pool identity-completeness target (SOW X42.22 acceptance): rows
+ *  heard in the last 30 days carrying imo+dwt. Below it the matcher is
+ *  screening ghosts — no AIS lookup, no band gate, no contact lane. */
+export const POOL_IDENTITY_TARGET = 0.9;
+/** A pool this thin cannot support a rate — the detector stays quiet and the
+ *  route names the thin sample rather than alarming on 1 of 2 rows. */
+export const POOL_IDENTITY_MIN_ROWS = 20;
+/** Severity 3: under half identified — the pool is decorative, not a pool. */
+export const POOL_IDENTITY_SEVERE = 0.5;

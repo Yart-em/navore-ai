@@ -40,6 +40,15 @@ export interface LaneOrder {
   laycan_from: string;
   laycan_to: string;
   needs_geared?: boolean;
+  /** X42.9/X42.21(a): the charterer's age ceiling, carried into the funnel's
+   *  spec stage. */
+  max_age_y?: number | null;
+  /** X42.21(a): the desk's explicit vessel-size band — WINS over stem
+   *  derivation when present (the walkthrough's 38-45k order). */
+  dwt_band?: { min_dwt: number; max_dwt: number } | null;
+  /** X42.21(b): the discharge is the country's principal port BY ASSUMPTION
+   *  (the honest refusal kept; the run works) — flagged on every row. */
+  disch_assumed?: boolean;
   /** the charterer's freight idea ($/mt) — the fixability rank's F. Absent →
    *  cost-ranked list with the reason named (X40.5 remains as a column). */
   freight_idea_usd_mt?: number | null;
@@ -208,7 +217,8 @@ export async function runTonnageLane(
   const now = env.now;
   const speed = env.service_speed_kn ?? 12;
 
-  // 1. the band (X40.1) — the laden leg sets the constants regime
+  // 1. the band (X40.1) — the laden leg sets the constants regime.
+  // X42.21(a): the desk's explicit band WINS — never re-derived from a stem.
   let ladenNm: number | null = null;
   if (order.disch_port) {
     try {
@@ -217,17 +227,23 @@ export async function runTonnageLane(
       ladenNm = null; // the constants note says "voyage unknown — ocean assumed"
     }
   }
-  const band = deadweightBand(
-    {
-      qty_mt: order.qty_mt,
-      tolerance: order.tolerance,
-      option_direction: order.option_direction,
-      stowage_factor: order.stowage_factor,
-      laden_nm: ladenNm,
-      geared: order.needs_geared === true, // X40.5b.3: the geared floor
-    },
-    cfg,
-  );
+  const band: DeadweightBand = order.dwt_band
+    ? {
+        min_dwt: order.dwt_band.min_dwt, max_dwt: order.dwt_band.max_dwt, constants_mt: 0,
+        regime: "deadweight", option_direction: order.option_direction ?? null, widened_down: false,
+        notes: [`explicit order band ${order.dwt_band.min_dwt.toLocaleString()}–${order.dwt_band.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a)`],
+      }
+    : deadweightBand(
+        {
+          qty_mt: order.qty_mt,
+          tolerance: order.tolerance,
+          option_direction: order.option_direction,
+          stowage_factor: order.stowage_factor,
+          laden_nm: ladenNm,
+          geared: order.needs_geared === true, // X40.5b.3: the geared floor
+        },
+        cfg,
+      );
 
   // 2. enrich each fleet row into a funnel candidate (X40.3/X40.4) —
   //    trim from absolute draught; laden ships timed THROUGH discharge
@@ -454,6 +470,7 @@ export async function runTonnageLane(
       min_dwt: band.min_dwt,
       max_dwt: band.max_dwt,
       needs_geared: order.needs_geared,
+      max_age_y: order.max_age_y ?? undefined,
     },
     enriched.map((e) => e.cand),
     { now, service_speed_kn: speed },
@@ -812,6 +829,16 @@ export async function runTonnageLane(
         ? "gate 2 (reposition cap) found no priced candidates — every survivor lacked ballast or dwt data; stated, never assumed (X40.6b.2)"
         : "gate 2 (reposition cap) UNPRICED without a freight idea — the time gate ran; the economics gate needs the idea or the index screen (X40.6b.2)",
     );
+  }
+  // X42.21(b): the discharge state is a HEADLINE, one of three honest shapes —
+  // the assumption flagged, or the desk question leading (never a silent zero)
+  if (order.disch_assumed && order.disch_port) {
+    headlines.unshift(`discharge ASSUMED: ${order.disch_port} (the country's principal port, X42.21b) — every row is priced on the assumption; correct it and the run reprices`);
+    for (const c of candidates) {
+      c.flags = [...(c.flags ?? []), `discharge assumed ${order.disch_port} — the country's principal port, flagged on every row (X42.21b)`];
+    }
+  } else if (!order.disch_port) {
+    headlines.unshift(`DESK QUESTION: which discharge port? — the laden leg is unpriced until answered; candidates below are time-and-band screened only (X42.21b)`);
   }
   if (hasIdea && ladenNm == null) {
     headlines.push("fixability UNPRICED — the laden leg is absent or unresolvable (discharge port needed); the cost column leads with the reason on every row");

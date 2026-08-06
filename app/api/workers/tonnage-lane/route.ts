@@ -10,6 +10,7 @@ import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand, fetchDwtWindowReconciled } from "@/lib/engine/matching/x40";
 import { attachLanes } from "@/lib/engine/matching/lanes";
+import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { x40Config } from "@/lib/engine/matching/x40-config";
 import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
@@ -76,32 +77,59 @@ export async function POST(req: NextRequest) {
       const optionDirection = /molchopt|charterer/.test(optionRaw) ? "charterers"
         : /moloo|owner/.test(optionRaw) ? "owners"
         : null;
+      // X42.21(a): an explicit vessel-size band on the order WINS over
+      // derivation — "38,000-45,000 DWT" IS the requirement; deriving from a
+      // stem would produce a DIFFERENT band (39,680-41,800 was the walkthrough's)
+      const explicitMin = typeof terms.dwt_min === "number" && terms.dwt_min > 0 ? terms.dwt_min : null;
+      const explicitMax = typeof terms.dwt_max === "number" && terms.dwt_max > 0 ? terms.dwt_max : null;
+      const explicitBand = explicitMin != null && explicitMax != null ? { min_dwt: explicitMin, max_dwt: explicitMax } : null;
+      // X42.21(b): the honest port refusal is not a refusal to WORK — a
+      // country-named discharge runs on its principal port, flagged on every
+      // row; a genuinely ambiguous one asks the desk as the run's headline
+      const dischAssumption = !co.disch_port ? principalDischPort((terms.disch_text as string | null) ?? null) : null;
       const order: LaneOrder = {
-        qty_mt: co.stem_qty as number,
+        // X42.21(a): a vessel-size order may carry NO stem quantity — the
+        // pricing stem then falls to the band's floor, named, never invented
+        qty_mt: ((co.stem_qty as number | null) ?? (explicitMin ?? null)) as number,
         tolerance: (co.tolerance as number | null) ?? null,
         option_direction: optionDirection,
         stowage_factor: (co.sf as number | null) ?? null,
         commodity: (terms.commodity as string | null) ?? null,
         load_port: co.load_port as string,
-        disch_port: (co.disch_port as string | null) ?? undefined,
+        disch_port: (co.disch_port as string | null) ?? dischAssumption?.code ?? undefined,
+        disch_assumed: dischAssumption != null,
+        dwt_band: explicitBand,
         laycan_from: co.laycan_from as string,
         laycan_to: co.laycan_to as string,
         needs_geared: terms.needs_geared === true ? true : undefined,
+        max_age_y: (terms.max_age_years as number | null) ?? null,
         freight_idea_usd_mt: parsed.data.freight_idea_usd_mt ?? (terms.freight_idea_usd_mt as number | null) ?? null,
       };
+      if (!(order.qty_mt > 0)) {
+        return NextResponse.json({
+          error: "the order carries no stem quantity and no dwt_min band floor — the lane needs one of them to price against (re-register with qty_mt or dwt_min/dwt_max)",
+        }, { status: 400 });
+      }
 
       const cfg = x40Config();
       const routeNm = (from: PortRef, to: PortRef) => routeBetween(from, to).distance_nm;
 
-      // ---- the band first (it decides the sweep windows)
+      // ---- the band first (it decides the sweep windows) — the desk's
+      // explicit range used verbatim, never re-derived from a stem (X42.21a)
       let ladenNm: number | null = null;
       if (order.disch_port) {
         try { ladenNm = routeNm(order.load_port, order.disch_port); } catch { ladenNm = null; }
       }
-      const band = deadweightBand(
-        { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true },
-        cfg,
-      );
+      const band = explicitBand != null
+        ? {
+            min_dwt: explicitBand.min_dwt, max_dwt: explicitBand.max_dwt, constants_mt: 0,
+            regime: "deadweight" as const, option_direction: optionDirection, widened_down: false,
+            notes: [`explicit order band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a), never re-derived from a stem`],
+          }
+        : deadweightBand(
+            { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true },
+            cfg,
+          );
 
       // ---- the market-wide vendor sweep, page-cap reconciled (X40.2)
       if (!process.env.DATALASTIC_API_KEY) {

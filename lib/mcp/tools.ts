@@ -131,6 +131,13 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
       laycan_from: z.string().optional(),
       laycan_to: z.string().optional(),
       comm_total_pct: z.number().optional(),
+      vessel_class: z.string().optional().describe("the reachability circle's speed basis"),
+      dwt_min: z.number().positive().optional().describe("X42.21a: a vessel-size order's band floor — wins over stem derivation"),
+      dwt_max: z.number().positive().optional().describe("the band cap — register '38,000-45,000 DWT' as dwt_min 38000 + dwt_max 45000"),
+      gear_required: z.boolean().optional(),
+      max_age_years: z.number().int().positive().optional(),
+      sender_role: z.string().optional(),
+      comm_adcom_pct: z.number().optional(),
     },
   },
   match_opens: {
@@ -251,6 +258,19 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
     tenant: true,
     description: "Thread-targeted mine+extract NOW, bounded spend: the thread's unprocessed inbound messages go through the real claim→process path immediately. Bypasses the X28.5 sender gate BY DESIGN (a human named the thread).",
     params: { thread_ref: z.string().min(1), limit: z.number().int().positive().max(50).optional() },
+  },
+
+  /* the logged escape hatch */
+  vessel_position: {
+    tenant: false,
+    description:
+      "Where is she NOW — latest position per IMO (≤10). A fresh DB fix (≤24h) wins; a stale or missing one is bought live " +
+      "(vessel_pro, 1 vendor credit per hull) and WRITTEN BACK so the tracker can watch her. live:true forces the probe.",
+    params: {
+      imo: z.number().int().positive().optional(),
+      imos: z.array(z.number().int().positive()).max(10).optional(),
+      live: z.boolean().optional(),
+    },
   },
 
   /* the logged escape hatch */

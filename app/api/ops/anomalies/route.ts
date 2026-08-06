@@ -15,6 +15,7 @@ import {
   detectIngestSilence,
   detectReleaseLag,
   detectCopilotDegraded,
+  detectPoolIdentity,
   detectAuthAnomaly,
   detectOutreachAnomaly,
   detectCanaryRed,
@@ -215,6 +216,9 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   // the 2026-07-29 round: all four wired (auth:rejected counter, outreach
   // block rates, eval_runs regression, lean flow derivation)
   "auth_anomaly", "outreach_anomaly", "canary_red", "flow_stall",
+  // X42.22: the own-pool identity completeness — the acceptance metric,
+  // tab-only (a data-quality signal, not a desk-facing outage)
+  "pool_identity",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -358,6 +362,40 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }
   } catch (e) {
     miss("copilot_degraded", (e as Error).message);
+  }
+
+  // ── pool_identity (X42.22): identity completeness of the 30-day own pool ──
+  try {
+    const { data: facetRows, error: facetErr } = await db.from("evidence_facets")
+      .select("tenant_id, imo")
+      .eq("fact_type", "open_tonnage")
+      .gte("window_to", new Date(now.getTime() - 30 * 86_400_000).toISOString())
+      .limit(5000);
+    if (facetErr) {
+      miss("pool_identity", `evidence_facets read failed: ${facetErr.message}`);
+    } else if ((facetRows ?? []).length >= 5000) {
+      miss("pool_identity", "facet read hit the 5000-row cap — the completeness rate would be a guess; not evaluated this cycle");
+    } else {
+      const imos = [...new Set((facetRows ?? []).map((r) => r.imo as number | null).filter((x): x is number => x != null))];
+      const dwtByImo = new Map<number, number | null>();
+      if (imos.length) {
+        const { data: vesselRows, error: vErr } = await db.from("vessels").select("imo, dwt").in("imo", imos).limit(5000);
+        if (vErr) { miss("pool_identity", `vessels read failed: ${vErr.message}`); }
+        else for (const v of vesselRows ?? []) dwtByImo.set(v.imo as number, (v.dwt as number | null) ?? null);
+      }
+      const perTenant = new Map<string, { tenant_id: string; total: number; with_identity: number }>();
+      for (const r of facetRows ?? []) {
+        const t = r.tenant_id as string;
+        const acc = perTenant.get(t) ?? { tenant_id: t, total: 0, with_identity: 0 };
+        acc.total++;
+        if (r.imo != null && (dwtByImo.get(r.imo as number) ?? null) != null) acc.with_identity++;
+        perTenant.set(t, acc);
+      }
+      events.push(...detectPoolIdentity([...perTenant.values()], now));
+      determined.add("pool_identity");
+    }
+  } catch (e) {
+    miss("pool_identity", (e as Error).message);
   }
 
   // ── the P&C-aware release backlog: release_lag, and release's queue depth ──

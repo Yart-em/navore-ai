@@ -591,6 +591,9 @@ test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22
     "copilot_degraded",
     // X22.3: a depended-on vendor key unset or failing its free health probe.
     "key_grant_lost",
+    // X42.22: own-pool identity completeness below target — tab-only
+    // (data quality, not a desk-facing outage).
+    "pool_identity",
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });

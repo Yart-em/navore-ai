@@ -60,6 +60,7 @@ const ACTIONS = [
   "cancel_campaign", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
   "record_declared_open", "set_candidate_outcome", "attach_note", "estimate_voyage", "render_calc",
   "list_recent_inbound", "read_thread", "search_messages", "sync_source", "resolve_thread", "query_readonly",
+  "vessel_position",
 ];
 
 test("X42.17: every action is dispatched in the route AND registered as an MCP tool", () => {

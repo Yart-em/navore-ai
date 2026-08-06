@@ -5068,3 +5068,22 @@ enrichment. Circle-yield note for the geometry table: Rotterdam/Antwerp/Ghent/Am
 raw counts (1,284/1,140/1,096/994) but are ~958 Rhine barges typed "Inland, Motor Freighter" —
 the productive circles for this cargo are the predicted ones (Gibraltar, Algeciras anch, Tanger
 Med, Ceuta, Cadiz). SOW X42.23 updated with all of it. → `kimi` lane.
+
+## 2026-08-06 · [kimi] X42.22 + X42.21 shipped: the anonymous-pool root defect closed, and the six walkthrough defects
+
+**Gates green (tsc 0 · 1875 tests · build). No new migration (0089 from X42.20 is still the pending one).**
+
+**X42.22 — the 98%-anonymous own pool, cured at both layers + measured forever:**
+- `resolve.ts`: name-keyed facets inherit `vessel_aliases.imo` (one batched lookup per run) or any member row's imo — the typed column fills on the rolling recompute, so an alias resolved yesterday flows into today's facets.
+- `vessel-find.ts`: the resolution MOMENT writes `evidence_facets.imo` directly (global by name — an IMO is not tenant-private) — a matching run between resolution and recompute already sees her. The view's vessels join then supplies name/class/dwt from the registry stub.
+- `/ops`: new `pool_identity` detector (tab-only, not paging) — completeness = 30-day open-tonnage rows with imo+dwt via the vessels join; target 90% (thresholds.ts: POOL_IDENTITY_TARGET/MIN_ROWS/SEVERE, pinned). Below 50% is sev 3. This is the acceptance metric: it says whether the write-back keeps up with the inflow.
+- Addendum: new MCP verb **`vessel_position`** (action 31) — DB-fresh (≤24h) wins; stale/missing buys a live `vessel_pro` probe (1 credit/hull, desk-explicit, ≤10) and WRITES IT BACK (`ais_probed:mcp`) with the stub-first FK order — the tracker's starvation loop closes at the verb. "Where is she now" no longer needs the probe route.
+
+**X42.21 — the six walkthrough defects:**
+- **(a)** register_order takes `dwt_min/dwt_max` (+ gear_required, max_age_years, sender_role, comm_adcom_pct — X42.9) → terms verbatim → the lane's explicit band WINS over stem derivation at BOTH band computations (route sweep windows + runTonnageLane, `dwt_band` on LaneOrder). A vessel-size order with no stem prices at the band floor, named; an order with neither stem nor band floor is a clean 400.
+- **(b)** the honest port refusal is no longer a refusal to work: `principal-ports.ts` (one principal bulk port per country, validated against the artifact at call time — "Bangladesh"→BDCGP, "Ukraine"→null by design) drives the named-assumption mode: the run prices on the principal port with the flag ON EVERY ROW + a headline, or — no assumption possible — the DESK QUESTION leads the headlines. Never a silent zero again.
+- **(c)** match_opens' area gate is GEOGRAPHIC (`geo-match.ts`): artifact code → X2.6 range grammar → country sets (name→ISO2→ports table; ports.country is ISO2, verified live) → 250 nm coastal rule. LAN BAO HAI (Casablanca, ~50 nm) and UNI ("MOROCCO") now match a Jorf Lasfar load; null position FAILS named; "ETA Fazendinha BRAZIL" strips filler and excludes correctly.
+- **(d)** match_opens validity: parseable end → X42.4 (+3d); unparseable/absent → heard_at + 10d actionable decay; neither → invalid. "END JUNE" heard in June is dead by August, as it should be.
+- **(e)** confirmed live-working (X42.20 d+e) — nothing to build.
+- **(f)** matching_runs defaults to the summary shape (band, stage counts, headlines, unresolved/candidate counts, top-5 candidates with lane_status); the full stage tree is `full: true`. A chat client reads a run in one screen.
+- Tests: tests/x42-21-22.test.ts (11) + detector behavior; pins updated for the 31-action surface. **Session:** kimi

@@ -12,6 +12,7 @@ import { getRawObject } from "@/lib/r2";
 import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 import { ensureReachRadius } from "@/lib/ais/reachability";
+import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
@@ -107,6 +108,11 @@ export async function runMcpAction(ctx: Ctx, action: string, tenantId: string | 
     }
     case "matching_runs": {
       const t = needTenant();
+      // X42.21(f): the SUMMARY is the default — band, stage counts,
+      // headlines, top-5 candidates per run. 706 KB of stage tree for
+      // limit=3 was unreadable in a chat client; the full tree is one flag
+      // away (full: true), never gone.
+      const full = p.full === true;
       const { data: runs, error } = await db.from("matching_runs").select("*").eq("tenant_id", t).order("created_at", { ascending: false }).limit(Math.min(Number(p.limit) || 10, 50));
       if (error) throw new Error(`matching_runs: ${error.message}`);
       const runIds = (runs ?? []).map((r) => r.id);
@@ -116,7 +122,41 @@ export async function runMcpAction(ctx: Ctx, action: string, tenantId: string | 
         if (cErr) throw new Error(`matching_candidates: ${cErr.message}`);
         candidates = cands ?? [];
       }
-      return { body: { runs: runs ?? [], candidates }, status: 200 };
+      if (full) return { body: { runs: runs ?? [], candidates }, status: 200 };
+      const candsByRun = new Map<string, Record<string, unknown>[]>();
+      for (const c of candidates as Record<string, unknown>[]) {
+        const k = c.run_id as string;
+        (candsByRun.get(k) ?? candsByRun.set(k, []).get(k)!).push(c);
+      }
+      const summaries = (runs ?? []).map((r) => {
+        const stages = ((r as Record<string, unknown>).stages ?? {}) as Record<string, unknown>;
+        const countOf = (k: string) => {
+          const s = stages[k] as { in?: number; out?: number } | undefined;
+          return s && typeof s === "object" ? { in: s.in ?? null, out: s.out ?? null } : null;
+        };
+        const top = (candsByRun.get(r.id as string) ?? [])
+          .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
+          .slice(0, 5)
+          .map((c) => {
+            const en = (c.enrichment ?? {}) as Record<string, unknown>;
+            return {
+              id: c.id, imo: c.imo, name: c.name, score: c.score, eta_date: c.eta_date,
+              lane_status: en.lane_status ?? null,
+              be_freight_usd_mt: en.be_freight_usd_mt ?? null,
+            };
+          });
+        return {
+          id: r.id, created_at: r.created_at, cargo_order_id: r.cargo_order_id,
+          graph_version: r.graph_version,
+          band: stages.band ?? null,
+          stage_counts: { spec: countOf("spec"), laycan: countOf("laycan"), intake: countOf("intake") },
+          headlines: (stages.headlines as string[] | undefined) ?? [],
+          unresolved_count: Array.isArray(stages.unresolved) ? (stages.unresolved as unknown[]).length : null,
+          candidate_count: (candsByRun.get(r.id as string) ?? []).length,
+          top_candidates: top,
+        };
+      });
+      return { body: { runs: summaries, shape: "summary (X42.21f) — full stage tree behind full: true" }, status: 200 };
     }
     case "declared_opens": {
       const t = needTenant();
@@ -310,6 +350,15 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         laycan_to: z.string().optional(),
         comm_total_pct: z.number().optional(),
         vessel_class: z.string().optional(), // X42.20(a): the circle's service speed basis
+        // X42.21(a): a VESSEL-SIZE order ("38,000-45,000 DWT") is registerable
+        // as one — the band rides terms verbatim and WINS over stem derivation
+        // in the lane. X42.9 fields alongside.
+        dwt_min: z.number().positive().optional(),
+        dwt_max: z.number().positive().optional(),
+        gear_required: z.boolean().optional(),
+        max_age_years: z.number().int().positive().optional(),
+        sender_role: z.string().optional(),
+        comm_adcom_pct: z.number().optional(),
       });
       const q = Q.parse(p);
       // port resolution BUILT IN: free text → UN/LOCODE, validated against
@@ -341,6 +390,12 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           disch_text: q.disch_text ?? null,
           comm_total_pct: q.comm_total_pct ?? null,
           vessel_class: q.vessel_class ?? null,
+          dwt_min: q.dwt_min ?? null,
+          dwt_max: q.dwt_max ?? null,
+          needs_geared: q.gear_required ?? null,
+          max_age_years: q.max_age_years ?? null,
+          sender_role: q.sender_role ?? null,
+          comm_adcom_pct: q.comm_adcom_pct ?? null,
         },
         status: "active",
       }).select("id").single();
@@ -373,21 +428,49 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
     case "match_opens": {
       const t = needTenant();
       const dwt = Number(p.dwt) || null;
-      const loadText = String(p.load_text ?? "").toLowerCase();
+      const loadText = String(p.load_text ?? "").trim();
       const { data: opens, error } = await db.from("declared_opens").select("*").eq("tenant_id", t).limit(300);
       if (error) throw new Error(`match_opens: ${error.message}`);
+      // X42.21(c): the area gate is GEOGRAPHIC now — artifact codes, the X2.6
+      // range grammar, country sets from the ports table, a 250 nm coastal
+      // rule. A null position FAILS the gate named (it used to PASS — the
+      // inversion that matched EMED/Brazil hulls and excluded the Moroccan ones)
+      const { data: portRows, error: portErr } = await db.from("ports").select("unlocode, country").limit(2000);
+      if (portErr) throw new Error(`match_opens ports: ${portErr.message}`);
+      const countryPorts = countryPortMap((portRows ?? []) as { unlocode: string; country: string | null }[]);
+      const loadTarget = loadText ? geoTargetOf(loadText, countryPorts) : null;
+      if (loadText && !loadTarget) {
+        return { body: { error: `load_text "${loadText}" resolves to no port/range/country — the gate refuses to guess (name a port, a range in the grammar, or a country)` }, status: 400 };
+      }
       const now = Date.now();
       const scored = (opens ?? []).map((r) => {
         const row = r as Record<string, unknown>;
         const oDwt = Number(row.dwt) || null;
         const band = dwt && oDwt ? Math.abs(oDwt - dwt) / dwt <= 0.15 : null;
-        const end = Date.parse(String(row.open_date_to ?? row.open_to ?? ""));
-        const valid = !Number.isFinite(end) || end + 3 * 86_400_000 > now;
-        const area = `${row.open_port ?? ""} ${row.open_area ?? ""}`.toLowerCase();
-        const areaMatch = loadText ? area.includes(loadText) || loadText.includes(area.trim()) : null;
-        return { ...row, band_ok: band, valid_now: valid, area_match: areaMatch };
+        // X42.21(d): parseable end → X42.4 (last date + 3d); unparseable or
+        // absent → heard_at + the X42.5 10-day actionable decay — never
+        // default-valid ("END JUNE" heard in June is dead by August)
+        const endRaw = String(row.open_date_to ?? row.open_to ?? row.open_dates ?? "");
+        const end = Date.parse(endRaw);
+        const heard = Date.parse(String(row.heard_at ?? ""));
+        let valid: boolean;
+        let validBasis: string;
+        if (Number.isFinite(end)) {
+          valid = end + 3 * 86_400_000 > now;
+          validBasis = `declared end ${endRaw} + 3d (X42.4)`;
+        } else if (Number.isFinite(heard)) {
+          valid = heard + 10 * 86_400_000 > now;
+          validBasis = `no parseable open date — heard ${String(row.heard_at).slice(0, 10)} + 10d decay (X42.21d)`;
+        } else {
+          valid = false;
+          validBasis = "no parseable open date AND no heard_at — undated positions do not match (X42.21d)";
+        }
+        const openText = `${row.open_port ?? ""} ${row.open_area ?? ""}`.trim();
+        const openTarget = openText ? geoTargetOf(openText, countryPorts) : null;
+        const area = loadTarget ? areaMatch(loadTarget, openTarget) : (openTarget ? { match: true, basis: "no load side given — area not gated" } : { match: false, basis: "no position — area unverifiable, excluded (X42.21c)" });
+        return { ...row, band_ok: band, valid_now: valid, valid_basis: validBasis, area_match: loadTarget ? area.match : null, area_basis: area.basis };
       }).filter((r) => r.valid_now && [r.band_ok, r.area_match].every((v) => v !== false));
-      return { body: { matches: scored, basis: "band ±15% + area text + X42.4 validity (last date + 3d)" }, status: 200 };
+      return { body: { matches: scored, basis: "band ±15% + GEOGRAPHIC area gate (artifact/range/country/250nm; null position fails named) + validity (X42.4 declared-end+3d, else heard+10d decay)" }, status: 200 };
     }
 
     /* ── (f) DESK WRITES ── */
@@ -695,8 +778,70 @@ async function dispatch3(ctx: Ctx, action: string, tenantId: string | null, p: R
       return { body: { thread_ref: threadRef, stats, note: "desk-explicit targeted resolve — bypasses the X28.5 sender gate BY DESIGN (the human named the thread)" }, status: 200 };
     }
 
-    /* ── the logged escape hatch ── */
-    case "query_readonly": {
+    /* ── X42.22 addendum: "where is she NOW" — DB first, live probe on
+       stale/missing, the probe written BACK so the tracker can watch her ── */
+    case "vessel_position": {
+      const Q = z.object({
+        imo: z.number().int().positive().optional(),
+        imos: z.array(z.number().int().positive()).max(10).optional(),
+        live: z.boolean().optional(), // force the probe even over a fresh DB row
+      });
+      const q = Q.parse(p);
+      const imos = [...new Set([...(q.imo ? [q.imo] : []), ...(q.imos ?? [])])].slice(0, 10);
+      if (!imos.length) return { body: { error: "imo or imos (≤10) required" }, status: 400 };
+      const apiKey = process.env.DATALASTIC_API_KEY;
+      const out: Record<string, unknown>[] = [];
+      for (const imo of imos) {
+        const { data: rows, error } = await db.from("vessel_positions")
+          .select("imo, lat, lon, draught_m, destination_text, observed_at, source")
+          .eq("imo", imo)
+          .order("observed_at", { ascending: false })
+          .limit(1);
+        if (error) throw new Error(`vessel_positions: ${error.message}`);
+        const dbRow = (rows ?? [])[0] as Record<string, unknown> | undefined;
+        const ageH = dbRow ? (Date.now() - Date.parse(String(dbRow.observed_at))) / 3600_000 : Infinity;
+        const stale = ageH > 24;
+        if (dbRow && !stale && !q.live) {
+          out.push({ imo, position: dbRow, source: "db", age_hours: Math.round(ageH * 10) / 10 });
+          continue;
+        }
+        // live probe (desk-explicit — 1 vendor credit per vessel): a missing
+        // or >24h position is bought fresh and WRITTEN BACK, or the tracker
+        // never learns her (the X42.22 starvation loop, closed at the verb)
+        if (!apiKey) {
+          out.push({ imo, position: dbRow ?? null, source: dbRow ? "db_stale" : "none", age_hours: Number.isFinite(ageH) ? Math.round(ageH * 10) / 10 : null, note: "DATALASTIC_API_KEY not configured — no live probe possible" });
+          continue;
+        }
+        try {
+          const res = await fetch(`https://api.datalastic.com/api/v0/vessel_pro?api-key=${apiKey}&imo=${imo}`, { signal: AbortSignal.timeout(30_000) });
+          const payload = JSON.parse(await res.text()) as Record<string, unknown>;
+          const d = (payload.data ?? payload) as Record<string, unknown>;
+          const num = (x: unknown) => { const n = Number(x); return Number.isFinite(n) ? n : null; };
+          const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
+          const lat = num(d.lat ?? d.latitude);
+          const lon = num(d.lon ?? d.longitude);
+          const observedAt = str(d.last_position_UTC) ?? (num(d.last_position_epoch) ? new Date(num(d.last_position_epoch)! * 1000).toISOString() : null) ?? new Date().toISOString();
+          if (lat == null || lon == null) {
+            out.push({ imo, position: dbRow ?? null, source: dbRow ? "db_stale" : "none", note: `live probe returned no fix (${res.status})` });
+            continue;
+          }
+          const fix = { imo, lat, lon, draught_m: num(d.draught ?? d.draught_m), destination_text: str(d.destination), speed_kn: num(d.speed ?? d.sog), nav_status: str(d.nav_status), observed_at: observedAt };
+          // the write-back: stub first (the FK), then the position — exactly
+          // the sweep's own order
+          const { data: exists } = await db.from("vessels").select("imo").eq("imo", imo).maybeSingle();
+          if (!exists) {
+            await db.from("vessels").insert({ imo, name: str(d.name) ?? `imo ${imo}`, vessel_class: null, dwt: num(d.deadweight), identity_kind: "imo", identity_confidence: "ais_discovered", updated_at: new Date().toISOString() });
+          }
+          await db.from("vessel_positions").upsert({ imo, ts: observedAt, geo: `(${lon},${lat})`, lat, lon, observed_at: observedAt, source: "ais_probed:mcp", ...(fix.draught_m != null ? { draught_m: fix.draught_m } : {}), ...(fix.destination_text != null ? { destination_text: fix.destination_text } : {}) }, { onConflict: "imo,ts" });
+          out.push({ imo, position: fix, source: "live_probe", wrote_back: true, ...(dbRow ? { prior_db_age_hours: Math.round(ageH * 10) / 10 } : {}) });
+        } catch (e) {
+          out.push({ imo, position: dbRow ?? null, source: dbRow ? "db_stale" : "none", note: `live probe failed: ${(e as Error).message.slice(0, 120)}` });
+        }
+      }
+      return { body: { positions: out, basis: "DB fresh (≤24h) wins; stale/missing → live vessel_pro probe, written back so the tracker can watch (1 vendor credit per probed hull, desk-explicit)" }, status: 200 };
+    }
+
+    /* ── the logged escape hatch ── */    case "query_readonly": {
       const table = String(p.table ?? "");
       if (!/^[a-z_][a-z0-9_]*$/i.test(table)) return { body: { error: "table must be a plain identifier" }, status: 400 };
       const Filter = z.object({
@@ -744,6 +889,7 @@ async function dispatch3(ctx: Ctx, action: string, tenantId: string | null, p: R
             "cancel_campaign", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
             "record_declared_open", "set_candidate_outcome", "attach_note", "estimate_voyage", "render_calc",
             "list_recent_inbound", "read_thread", "search_messages", "sync_source", "resolve_thread", "query_readonly",
+            "vessel_position",
           ],
         },
         status: 400,
