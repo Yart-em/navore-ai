@@ -158,40 +158,50 @@ export async function POST(req: NextRequest) {
   };
 
   if (!inline) {
+    /*
+     * X42.18(a): THE TURN IS CHAINED NOW. The proxy's job shrank to one
+     * dispatch: fire hop=plan with the 5-second dispatch-confirm doctrine
+     * (the X42.14 pattern). An immediate answer means the worker rejected
+     * the body — forward it verbatim (it is a validation truth the caller
+     * must see). A timeout means the chain is running untethered — 202, and
+     * the reply lands in the thread when the chain completes (minutes are
+     * fine; silence is not: the turn_marker carries per-hop progress, and a
+     * stalled chain renders the stale-marker honesty line). Anything else
+     * is "did not run": 502, resubmitting is safe, nothing is in flight.
+     *
+     * The old 295 s await-and-forward died with the single-invocation turn:
+     * a healthy chain outlives any proxy wait by design.
+     */
     try {
       const workerUrl = new URL("/api/workers/chat-turn", req.nextUrl.origin);
       const res = await fetch(workerUrl, {
         method: "POST",
         headers: { "content-type": "application/json", "x-ingest-secret": secret! },
         body: JSON.stringify(workerPayload),
-        // the worker's own ceiling is 300s; the proxy waits a touch less so a
-        // worker timeout reaches the desk as a worker answer, not a platform 504
-        signal: AbortSignal.timeout(295_000),
+        signal: AbortSignal.timeout(5_000),
       });
-      // A RESPONSE EXISTS — forward it, whatever it says. Only a failed AWAIT
-      // (below) may claim "accepted": a 202 is a promise the work is in
-      // flight, and a promise needs a dispatched request, not a hope.
+      // an answer inside the confirm window is the worker SPEAKING (a 400 —
+      // the proxy's own guards make a healthy body unable to produce one,
+      // so this is always a truth worth forwarding)
       let json: Record<string, unknown>;
       try {
         json = (await res.json()) as Record<string, unknown>;
       } catch {
-        // platform-level worker failure (cold-start crash, deploy 504 HTML):
-        // the turn NEVER RAN — saying "accepted" would lose it while claiming
-        // otherwise, the exact closed-tab class this split exists to kill
         return NextResponse.json({
           error: "turn processor failed",
           status: "error",
           note: "the turn processor did not answer validly (platform error) — the turn did not run; resubmitting is safe, nothing is in flight",
         }, { status: 502 });
       }
-      if (oversizedRetrieval.length > 0 && res.ok) {
-        json.warnings = [
-          ...((json.warnings as string[] | undefined) ?? []),
-          `retrieval not admitted: ${oversizedRetrieval.join("; ")} — ` +
-            `split oversized units at a semantic boundary and send the rest in another turn`,
-        ];
-      }
-      return NextResponse.json(json, { status: res.status });
+      if (!res.ok) return NextResponse.json(json, { status: res.status });
+      // the worker accepted and answered in time (unusual — hop=plan ran
+      // under 5 s, e.g. a budget refusal): forward the truth either way
+      return NextResponse.json({
+        status: "accepted",
+        note: "the turn is processing detached — the reply lands in the thread when ready. Reopen the thread in a moment; nothing needs to be resent.",
+        hop: json.hop ?? "plan",
+        ...(oversizedRetrieval.length > 0 ? { warnings: [`retrieval not admitted: ${oversizedRetrieval.join("; ")} — split oversized units at a semantic boundary and send the rest in another turn`] } : {}),
+      }, { status: 202 });
     } catch (e) {
       // No response at all. A timeout/abort means the worker is very likely
       // RUNNING — that is the only honest "accepted". Anything else (DNS,
@@ -202,6 +212,7 @@ export async function POST(req: NextRequest) {
           status: "accepted",
           note: "the turn is processing detached — the reply lands in the thread when ready. Reopen the thread in a moment; nothing needs to be resent.",
           detail: (e as Error).message,
+          ...(oversizedRetrieval.length > 0 ? { warnings: [`retrieval not admitted: ${oversizedRetrieval.join("; ")} — split oversized units at a semantic boundary and send the rest in another turn`] } : {}),
         }, { status: 202 });
       }
       return NextResponse.json({

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RetrievalPlan, COPILOT_PROVIDER, PLANNER_MODEL } from "../lib/copilot/planner";
+import { RetrievalPlan, PLANNER_MODEL } from "../lib/copilot/planner";
 import { ASK_TYPES, PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS } from "../lib/copilot/plans";
 import { P_CORE, P_PLAN, P_COMPOSE, COPILOT_PROMPTS_VERSION } from "../lib/copilot/prompts";
 
@@ -65,10 +65,14 @@ test("memory-only templates fetch NOTHING by construction", () => {
   assert.deepEqual(PLAN_TEMPLATES.capability_question.capabilities, []);
 });
 
-test("the D1 pin: provider order + no fallbacks; the PLANNER model is K3 by default (X15: protected)", () => {
-  assert.equal(COPILOT_PROVIDER.allow_fallbacks, false);
-  assert.ok(Array.isArray(COPILOT_PROVIDER.order));
+test("X42.18(a): the D1 pin is RETIRED — the ladder is kimi on attempts 1-2, qwen3.8-max only after", async () => {
+  assert.ok(!("COPILOT_PROVIDER" in await import("../lib/copilot/planner")), "the provider pin is deleted, not just unused — the 70% degrade rate lived in it");
   assert.match(PLANNER_MODEL, /kimi-k3|MODEL_PLANNER/);
+  const { backboneModelForAttempt, BACKBONE_FALLBACK_MODEL } = await import("../lib/llm/backbone");
+  assert.equal(backboneModelForAttempt(1), PLANNER_MODEL, "attempt 1 is the primary");
+  assert.equal(backboneModelForAttempt(2), PLANNER_MODEL, "the first fallback is RETRYING kimi");
+  assert.equal(backboneModelForAttempt(3), BACKBONE_FALLBACK_MODEL, "the dead-man's model enters only after 2 kimi failures");
+  assert.equal(BACKBONE_FALLBACK_MODEL, "qwen/qwen3.8-max");
 });
 
 test("prompts are versioned and carry the non-negotiable rules", () => {

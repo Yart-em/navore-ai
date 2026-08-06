@@ -322,7 +322,7 @@ export function normalizeUsage(u: unknown): ModelUsage | null {
   };
 }
 
-export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string; usage: ModelUsage | null }> {
+export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; modelId: string; provider: string | null; usage: ModelUsage | null }> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
@@ -608,7 +608,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
         usage: payload.usage, tenantId: opts.trace.tenantId,
       });
     }
-    return { data, modelId, usage: normalizeUsage(payload.usage) };
+    return { data, modelId, provider: typeof payload.provider === "string" ? payload.provider : null, usage: normalizeUsage(payload.usage) };
   } catch (e) {
     if (opts.trace) {
       void traceLlmGeneration({

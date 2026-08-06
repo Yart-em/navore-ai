@@ -24,6 +24,7 @@
  */
 import { z } from "zod";
 import { chatJson, MODELS } from "@/lib/openrouter";
+import { chatJsonBackbone } from "@/lib/llm/backbone";
 import type { QualityInput, QualityVerdict } from "./quality";
 
 /* ── the DeepSeek pre-submission screen ── */
@@ -155,8 +156,10 @@ export async function adjudicateBatch(
   records: AdjudicationRecord[],
   opts?: { chat?: typeof chatJson },
 ): Promise<{ verdicts: K3RecordVerdict[]; batchNote: string | null; modelId: string }> {
-  const chat = opts?.chat ?? chatJson;
-  const raw = await chat<unknown>({
+  // X42.18(a): the dead-man's ladder — kimi, kimi again (fresh provider roll),
+  // then qwen3.8-max. The opts.chat seam rides as the ladder's call function,
+  // so injected fakes see the same single-call shape when they succeed.
+  const raw = await chatJsonBackbone<unknown>({
     model: MODELS.backbone,
     system:
       "You are the pre-ingestion adjudication sentinel for a ship-broking contact-enrichment lane. You " +
@@ -184,7 +187,7 @@ export async function adjudicateBatch(
       })),
     }),
     jsonSchema: { name: "contact_adjudication", schema: K3_SCHEMA },
-  });
+  }, opts?.chat);
   const parsed = z.object({ verdicts: z.array(K3RecordVerdict), batch_note: z.string().nullable() }).parse(raw.data);
   return { verdicts: parsed.verdicts, batchNote: parsed.batch_note, modelId: raw.modelId };
 }

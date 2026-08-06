@@ -182,6 +182,49 @@ const tonnage_search: Capability = {
       // not pushed to evidence_refs (the traceability chain needs table row ids).
     }
 
+    // X42.18(d) — the desk's DECLARED opens join the read plane alongside
+    // evidence-derived own positions (the 266 hand-loaded positions; the
+    // X42.6 interim until evidence-derived opens reach parity). X42.4
+    // validity: last date + 3 days; an unparseable end is the
+    // volatility-decay class, never expired early. tenant_id is filtered
+    // EXPLICITLY — on the worker path ctx.db is service-role and the table
+    // has no RLS safety net here. The table is hand-loaded (no migration),
+    // so every column read is defensive and a shape change surfaces as a
+    // named gap, never a silent empty.
+    if (a.vessel_class) {
+      gaps.push(`declared desk opens carry no vessel_class column — excluded from this class-filtered read rather than claimed as matching "${a.vessel_class}"`);
+    } else {
+      const { data: declared, error: declErr } = await ctx.db.from("declared_opens")
+        .select("*")
+        .eq("tenant_id", ctx.tenantId)
+        .order("heard_at", { ascending: false })
+        .limit(300);
+      if (declErr) {
+        gaps.push(`declared_opens read failed (${declErr.message}) — the desk's declared positions are absent from this read, named not silent`);
+      } else {
+        const nowMs = Date.now();
+        let expired = 0;
+        for (const row of declared ?? []) {
+          const r = row as Record<string, unknown>;
+          const openPort = (r.open_port ?? r.open_area ?? null) as string | null;
+          const endIso = (r.open_date_to ?? r.open_to ?? null) as string | null;
+          const endMs = endIso ? Date.parse(endIso) : NaN;
+          if (Number.isFinite(endMs) && endMs + 3 * 86_400_000 <= nowMs) { expired++; continue; } // X42.4
+          if (a.dwt_max && Number(r.dwt) > a.dwt_max) continue;
+          if (a.dwt_min && Number(r.dwt) < a.dwt_min) continue;
+          if (rangePorts && !(openPort && rangePorts.includes(String(openPort).toUpperCase()))) continue;
+          out.push({
+            source: "declared", // desk-reported, never blended with evidence-derived
+            imo: null, vessel: r.vessel_name, class: null, dwt: r.dwt,
+            open_port: openPort,
+            open_date: r.open_date_from ?? null, open_date_to: endIso,
+            heard_at: r.heard_at ?? null,
+          });
+        }
+        if (expired > 0) gaps.push(`${expired} declared open(s) past the X42.4 window (last date + 3d) excluded`);
+      }
+    }
+
     // released market tonnage (market_read policy: released + participation)
     let mq = ctx.db.from("market_tonnage")
       .select("imo, vessel_name, vessel_class, dwt, open_port, open_date, last_cargo, corroboration_n, released_at, sanctions_flag")

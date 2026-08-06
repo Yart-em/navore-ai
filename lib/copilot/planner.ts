@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { chatJson, type ModelUsage, MODELS } from "@/lib/openrouter";
+import { backboneModelForAttempt } from "@/lib/llm/backbone";
 import { ASK_TYPES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } from "@/lib/copilot/plans";
 import { P_PLAN, COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 
@@ -18,18 +19,22 @@ import { P_PLAN, COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 
 /** Model decision (Artem, X12/X15): the PLANNER is Kimi K3, protected — the
  *  hardest job in the system and the live-canary baseline. MODEL_PLANNER
- *  overrides; MODEL_COPILOT is composer-only now (reply.ts's GLM 5.2). */
+ *  overrides; MODEL_COPILOT is composer-only now (reply.ts's GLM 5.2).
+ *  X42.18(a): the call's MODEL comes from the dead-man's ladder —
+ *  `backboneModelForAttempt(attempt)`: kimi on attempts 1-2 (the retry IS the
+ *  first fallback), qwen/qwen3.8-max only after kimi failed the same call
+ *  across 2 attempts. */
 export const PLANNER_MODEL = process.env.MODEL_PLANNER ?? MODELS.backbone;
 
-/** D1 provider pinning: the plan must come from the same upstream every
- *  time — a silent reroute between identical asks is a drift the canary
- *  exists to catch, and pinning makes the drift loud instead. If the slug is
- *  ever wrong, the call fails LOUDLY (never misroutes silently), and the env
- *  override moves it without a deploy. */
-export const COPILOT_PROVIDER: Record<string, unknown> = {
-  order: [process.env.COPILOT_PROVIDER_ORDER ?? "moonshotai"],
-  allow_fallbacks: false,
-};
+/* X42.18(a): the D1 provider pin (COPILOT_PROVIDER order:["moonshotai"],
+ * allow_fallbacks:false) is RETIRED — its stalled single queue + single
+ * 90 s shot WAS the 70% planner degrade rate. Nine providers serve kimi-k3;
+ * chatJson's default `require_parameters: true` excludes the schema-incapable
+ * ones automatically, and OpenRouter routes among the healthy rest. D1's
+ * determinism need is met by RECORDING instead: planRetrieval returns the
+ * serving provider alongside the model id, and the runner/chain persists it
+ * in the plan outcome's payload — the canary alarms on drift from the
+ * ledger, never from a pin the turn depends on. */
 
 export const RetrievalPlan = z.object({
   ask_type: z.enum(ASK_TYPES),
@@ -95,6 +100,16 @@ export interface PlanInput {
   /** prior stage outcomes on this thread, summarized — reuse before fetching */
   priorOutcomesSummary: string;
   tenantId?: string;
+  /**
+   * X42.18(a): which ladder attempt this call is (the chained turn passes its
+   * hop count). Attempts 1-2 call kimi-k3, 3+ the dead-man's model. Default 1.
+   */
+  attempt?: number;
+  /**
+   * X42.18(a): the per-call budget. The chained PLAN hop gives a GENEROUS
+   * budget (its own fresh 300 s ceiling); the legacy monolith keeps 90 s.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -102,7 +117,7 @@ export interface PlanInput {
  * that to the memory-only degrade (labeled, never silent). One re-plan max
  * is enforced by the RUNNER calling this at most MAX_REPLANS+1 times.
  */
-export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string; usage: ModelUsage | null }> {
+export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string; provider: string | null; usage: ModelUsage | null }> {
   const system =
     P_PLAN +
     "\n\nAsk types and their capability templates:\n" + input.catalogText +
@@ -117,16 +132,18 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
 
   try {
     const raw = await chatJson<unknown>({
-      model: PLANNER_MODEL,
-      provider: COPILOT_PROVIDER,
+      // X42.18(a): the ladder picks the model; NO provider pin (retired D1) —
+      // require_parameters stays the schema-capability filter.
+      model: backboneModelForAttempt(input.attempt ?? 1),
       system,
       user,
       jsonSchema: RETRIEVAL_PLAN_JSON_SCHEMA,
-      // 90s, not the 25s default: the 404 ladder's temperature-drop round trip
-      // spends from the same deadline, and a structured plan over the full
-      // catalog + window needs the rest. Far under the route's 300s ceiling
-      // with room for capabilities and the reply (production timeout proof).
-      timeoutMs: 90_000,
+      // 90s default, not the 25s base default: the 404 ladder's
+      // temperature-drop round trip spends from the same deadline, and a
+      // structured plan over the full catalog + window needs the rest. The
+      // chained PLAN hop passes ~240s — its own 300 s ceiling makes that
+      // affordable, which is exactly what the hop split is for.
+      timeoutMs: input.timeoutMs ?? 90_000,
       trace: { feature: "copilot-plan", tenantId: input.tenantId },
     });
     const parsed = RetrievalPlan.safeParse(raw.data);
@@ -139,7 +156,7 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
       plan.calls = [];
       plan.stretch = `${plan.stretch ?? ""} [model violated clarify-XOR: calls dropped — the question wins]`.trim();
     }
-    return { plan, modelId: raw.modelId, usage: raw.usage ?? null };
+    return { plan, modelId: raw.modelId, provider: raw.provider ?? null, usage: raw.usage ?? null };
   } catch (e) {
     if (e instanceof PlannerError) throw e;
     const wrapped = new PlannerError((e as Error).message);

@@ -209,16 +209,225 @@ async function findReusableOutcome(
   return (data as StageOutcome | null) ?? null;
 }
 
+export interface PreparedCall { capability: string; args: Record<string, unknown>; why: string | null }
+
+/**
+ * Validate + cap a plan's calls against the registry's own zod schemas
+ * (X12.2 step 2's deterministic half). Extracted for the X42.18 chained
+ * turn: the PLAN hop validates once and the SOURCE hops execute the
+ * schedule. Pure — no DB, no model.
+ */
+export function preparePlanCalls(plan: RetrievalPlanT): { prepared: PreparedCall[]; dropped: ExecutedCall[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const prepared: PreparedCall[] = [];
+  const dropped: ExecutedCall[] = [];
+  let engineRuns = 0;
+  // calls past the cap are DROPPED AND NAMED — every other drop class is
+  // named per-call; the slice was the one silent class (round-1 MEDIUM)
+  for (const call of plan.calls.slice(MAX_CAPABILITY_CALLS)) {
+    dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the call cap (${MAX_CAPABILITY_CALLS})` });
+  }
+  if (plan.calls.length > MAX_CAPABILITY_CALLS) {
+    warnings.push(`plan had ${plan.calls.length} calls — capped at ${MAX_CAPABILITY_CALLS}; the dropped ones are named in the context pack`);
+  }
+  for (const call of plan.calls.slice(0, MAX_CAPABILITY_CALLS)) {
+    const cap = getCapability(call.capability);
+    if (!cap) {
+      dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `unknown capability — not in the registry` });
+      continue;
+    }
+    const parsed = cap.input.safeParse(call.args);
+    if (!parsed.success) {
+      dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `args rejected: ${parsed.error.issues[0]?.message ?? "invalid"}` });
+      continue;
+    }
+    // the engine cap counts VALIDATED calls; reuse is a READ and spends
+    // nothing (round-1 MEDIUM: a dead or reusable call used to burn the cap)
+    if (cap.class === "engine") {
+      engineRuns++;
+      if (engineRuns > MAX_ENGINE_RUNS) {
+        dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the engine cap (${MAX_ENGINE_RUNS}) — dropped, NOT substituted` });
+        continue;
+      }
+    }
+    prepared.push({ capability: call.capability, args: call.args, why: call.why });
+  }
+  return { prepared, dropped, warnings };
+}
+
+/** Everything one capability execution needs — the runner's closure, made
+ *  explicit so the chained turn's SOURCE hops execute one slice each. */
+export interface ExecuteCallEnv {
+  db: SupabaseClient;
+  tenantId: string;
+  threadId: string;
+  deskId: string | null;
+  threadIsPrivate: boolean;
+  linkedRefs: CapabilityContext["linkedRefs"];
+  now: Date;
+  capabilityTimeoutMs?: number;
+  planModelId: string | null;
+  /** X42.18: the chained turn tags every outcome it persists — a killed or
+   *  double-fired hop diffs planned calls against persisted outcomes by
+   *  (turn_id, capability, args_hash) and RESUMES, never restarts. */
+  turnId?: string;
+}
+
+/** One capability call: reuse-before-run, wall-clock sub-budget, per-call
+ *  outcome persistence. Failures return as named ExecutedCall errors, never
+ *  throw — one bad call must not kill its batchmates. */
+export async function executeCapabilityCall(env: ExecuteCallEnv, p: PreparedCall): Promise<ExecutedCall> {
+  const cap = getCapability(p.capability)!;
+  const ctxBase: Omit<CapabilityContext, "now"> = {
+    db: env.db,
+    tenantId: env.tenantId,
+    deskId: env.deskId,
+    threadIsPrivate: env.threadIsPrivate,
+    linkedRefs: env.linkedRefs ?? null,
+  };
+  let hash: string;
+  try {
+    hash = argsHash(p.args);
+  } catch (e) {
+    // an injected plan can carry unhashable args (BigInt/circular) — one bad
+    // args object must not kill the whole loop (round-1 LOW)
+    return { capability: p.capability, args: p.args, status: "dropped", note: `args unhashable (${(e as Error).message}) — call dropped` };
+  }
+  // reuse before running — a READ, not a re-run (engine AND draft classes;
+  // a 0h freshness disables reuse by construction). P&C: reuse never fires
+  // on a flagged thread, and flagged threads are never in the linked pool —
+  // the handlers' boundary must not be bypassed by the reuse path (r1 HIGH)
+  if (cap.class === "engine" || cap.class === "draft") {
+    const reused = env.threadIsPrivate
+      ? null
+      : await findReusableOutcome(env.db, env.tenantId, env.threadId, p.capability, hash, cap.freshnessHours, env.linkedRefs ?? null, env.now);
+    if (reused) {
+      return {
+        capability: p.capability, args: p.args, status: "reused",
+        note: `reused outcome ${reused.id.slice(0, 8)} from ${reused.created_at.slice(0, 10)} (fresh within ${cap.freshnessHours}h)`,
+        outcomeId: reused.id,
+        result: (reused.payload as { result?: CapabilityResult }).result,
+      };
+    }
+  }
+  try {
+    // X12.2's wall-clock sub-budget: a hung capability degrades loudly
+    // inside the turn, never rides to the platform's 504 (round-1 MEDIUM).
+    // X42.18: a heavy engine call in its OWN hop gets the generous budget.
+    const timeoutMs = env.capabilityTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
+    const result = await Promise.race([
+      cap.handler(p.args, { ...ctxBase, now: env.now }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`capability timed out at ${timeoutMs / 1000}s`)), timeoutMs)),
+    ]);
+    const kind = outcomeKindFor(p.capability);
+    let outcomeId: string | undefined;
+    if (kind) {
+      const outcome = await recordOutcome(env.db, {
+        tenant_id: env.tenantId,
+        thread_id: env.threadId,
+        kind,
+        payload: {
+          capability: p.capability, args_hash: hash, args: p.args, why: p.why, result, model: env.planModelId,
+          // X21.2 Phase 1: the shadow score, LOGGED ONLY — the allocator is
+          // watching, not deciding (cure ladders and doctrines unchanged)
+          shadow: shadowScore(cap.voi),
+          ...(env.turnId ? { turn_id: env.turnId } : {}),
+        },
+      });
+      outcomeId = outcome.id;
+    }
+    return { capability: p.capability, args: p.args, status: "ok", note: null, result, outcomeId };
+  } catch (e) {
+    return {
+      capability: p.capability, args: p.args, status: "error",
+      note: `${(e as Error).message} — this capability's absence is named, not hidden`,
+    };
+  }
+}
+
+/** X12.8.1: every field with source + gaps, as ONE outcome. Returns the pack
+ *  id, or null when there is nothing to pack.
+ *  X42.18: fields also carry `args` and — for read-class results, which have
+ *  no per-call outcome row — `result_payload` (≤16 KB), so the chained turn's
+ *  COMPOSE hop rebuilds the full sourcing state from the database alone. */
+export async function writeContextPack(
+  db: SupabaseClient,
+  args: { tenantId: string; threadId: string; plan: RetrievalPlanT; planOutcomeId: string; results: ExecutedCall[]; turnId?: string },
+): Promise<string | null> {
+  const fields = args.results.map((r) => {
+    // read-class only: engine/draft/candidate payloads live on their own
+    // outcome rows (referenced by outcome_id) — duplicating them here would
+    // double the write for the biggest payloads in the system
+    const inlinePayload = r.outcomeId == null && r.result?.payload != null &&
+        JSON.stringify(r.result.payload).length <= 16_384
+      ? r.result.payload
+      : undefined;
+    return {
+      capability: r.capability,
+      args_hash: argsHash(r.args),
+      args: r.args,
+      status: r.status,
+      summary: r.result?.summary ?? r.note ?? null,
+      gaps: r.result?.gaps ?? (r.note ? [r.note] : []),
+      evidence_refs: r.result?.evidence_refs ?? [],
+      outcome_id: r.outcomeId ?? null,
+      ...(inlinePayload !== undefined ? { result_payload: inlinePayload } : {}),
+      sourced: r.status === "reused" ? "reused" : r.status === "ok" ? "sourced" : "absent",
+      // X21.2 Phase 1: the shadow score per call, logged for the future allocator
+      shadow: shadowScore(getCapability(r.capability)?.voi),
+    };
+  });
+  if (fields.length === 0) return null;
+  const allGaps = fields.flatMap((f) => f.gaps.map((g) => `${f.capability}: ${g}`));
+  const pack = await recordOutcome(db, {
+    tenant_id: args.tenantId,
+    thread_id: args.threadId,
+    kind: "context_pack",
+    payload: {
+      fields, gaps: allGaps, ask_type: args.plan.ask_type, plan_outcome_id: args.planOutcomeId,
+      prompts_version: COPILOT_PROMPTS_VERSION,
+      ...(args.turnId ? { turn_id: args.turnId } : {}),
+    },
+  });
+  return pack.id;
+}
+
+/** Retrieved units for the reply window (real outcome ids — citable; a failed
+ *  or dropped capability is NAMED IN THE WINDOW at half weight, X12.2 step 5). */
+export function retrievedFromResults(results: ExecutedCall[], planOutcomeId: string, contextPackOutcomeId: string | null): RetrievedUnit[] {
+  const retrieved: RetrievedUnit[] = [];
+  for (const r of results) {
+    if ((r.status === "ok" || r.status === "reused") && r.result) {
+      retrieved.push({
+        id: r.outcomeId ?? contextPackOutcomeId ?? planOutcomeId,
+        kind: r.capability,
+        text: r.result.summary,
+        weight: r.status === "reused" ? 0.5 : 1,
+      });
+      continue;
+    }
+    if ((r.status === "error" || r.status === "dropped") && r.note) {
+      retrieved.push({
+        id: contextPackOutcomeId ?? planOutcomeId,
+        kind: "gap",
+        text: `${r.capability}: unavailable — ${r.note}`,
+        weight: 0.3,
+      });
+    }
+  }
+  return retrieved;
+}
+
+/** The planner-facing summary of prior outcomes (reuse before fetching). */
+export function priorOutcomesSummary(outcomes: StageOutcome[]): string {
+  return outcomes.length
+    ? outcomes.map((o) => `[${o.kind} ${o.id.slice(0, 8)}] ${JSON.stringify(o.payload).slice(0, 200)}`).join("\n")
+    : "(none)";
+}
+
 export async function runSourcingLoop(input: SourcingLoopInput): Promise<SourcingLoopResult> {
   const now = input.now ?? new Date();
   const warnings: string[] = [];
-  const ctxBase: Omit<CapabilityContext, "now"> = {
-    db: input.db,
-    tenantId: input.tenantId,
-    deskId: input.deskId,
-    threadIsPrivate: input.threadIsPrivate ?? false,
-    linkedRefs: input.linkedRefs ?? null,
-  };
 
   // ---- 1. PLAN (persisted first — the plan itself is citable, X12.2 step 1)
   let plan: RetrievalPlanT;
@@ -238,14 +447,11 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     warnings.push(`retry ask — the thread's persisted plan is reused (X20.2): no planner call, zero timeout exposure, cited from ${retryPlan.reusedFrom.slice(0, 8)}`);
   } else {
     try {
-      const priorSummary = input.priorOutcomes.length
-        ? input.priorOutcomes.map((o) => `[${o.kind} ${o.id.slice(0, 8)}] ${JSON.stringify(o.payload).slice(0, 200)}`).join("\n")
-        : "(none)";
       const planned = await planRetrieval({
         message: input.userMessage,
         windowSummary: input.windowSummary,
         catalogText: catalogText(),
-        priorOutcomesSummary: priorSummary,
+        priorOutcomesSummary: priorOutcomesSummary(input.priorOutcomes),
         tenantId: input.tenantId,
       });
       plan = planned.plan;
@@ -322,152 +528,24 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   }
 
   // ---- 2. validate + cap, then execute in parallel (one failure never kills the turn)
-  type Prepared = { capability: string; args: Record<string, unknown>; why: string | null };
-  const prepared: Prepared[] = [];
-  const dropped: ExecutedCall[] = [];
-  let engineRuns = 0;
-  // calls past the cap are DROPPED AND NAMED — every other drop class is
-  // named per-call; the slice was the one silent class (round-1 MEDIUM)
-  for (const call of plan.calls.slice(MAX_CAPABILITY_CALLS)) {
-    dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the call cap (${MAX_CAPABILITY_CALLS})` });
-  }
-  if (plan.calls.length > MAX_CAPABILITY_CALLS) {
-    warnings.push(`plan had ${plan.calls.length} calls — capped at ${MAX_CAPABILITY_CALLS}; the dropped ones are named in the context pack`);
-  }
-  for (const call of plan.calls.slice(0, MAX_CAPABILITY_CALLS)) {
-    const cap = getCapability(call.capability);
-    if (!cap) {
-      dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `unknown capability — not in the registry` });
-      continue;
-    }
-    const parsed = cap.input.safeParse(call.args);
-    if (!parsed.success) {
-      dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `args rejected: ${parsed.error.issues[0]?.message ?? "invalid"}` });
-      continue;
-    }
-    // the engine cap counts VALIDATED calls; reuse is a READ and spends
-    // nothing (round-1 MEDIUM: a dead or reusable call used to burn the cap)
-    if (cap.class === "engine") {
-      engineRuns++;
-      if (engineRuns > MAX_ENGINE_RUNS) {
-        dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `over the engine cap (${MAX_ENGINE_RUNS}) — dropped, NOT substituted` });
-        continue;
-      }
-    }
-    prepared.push({ capability: call.capability, args: call.args, why: call.why });
-  }
-
-  const executed = await Promise.all(prepared.map(async (p): Promise<ExecutedCall> => {
-    const cap = getCapability(p.capability)!;
-    let hash: string;
-    try {
-      hash = argsHash(p.args);
-    } catch (e) {
-      // an injected plan can carry unhashable args (BigInt/circular) — one bad
-      // args object must not kill the whole loop (round-1 LOW)
-      return { capability: p.capability, args: p.args, status: "dropped", note: `args unhashable (${(e as Error).message}) — call dropped` };
-    }
-    // reuse before running — a READ, not a re-run (engine AND draft classes;
-    // a 0h freshness disables reuse by construction). P&C: reuse never fires
-    // on a flagged thread, and flagged threads are never in the linked pool —
-    // the handlers' boundary must not be bypassed by the reuse path (r1 HIGH)
-    if (cap.class === "engine" || cap.class === "draft") {
-      const reused = ctxBase.threadIsPrivate
-        ? null
-        : await findReusableOutcome(input.db, input.tenantId, input.threadId, p.capability, hash, cap.freshnessHours, input.linkedRefs ?? null, now);
-      if (reused) {
-        return {
-          capability: p.capability, args: p.args, status: "reused",
-          note: `reused outcome ${reused.id.slice(0, 8)} from ${reused.created_at.slice(0, 10)} (fresh within ${cap.freshnessHours}h)`,
-          outcomeId: reused.id,
-          result: (reused.payload as { result?: CapabilityResult }).result,
-        };
-      }
-    }
-    try {
-      // X12.2's wall-clock sub-budget: a hung capability degrades loudly
-      // inside the turn, never rides to the platform's 504 (round-1 MEDIUM)
-      const timeoutMs = input.capabilityTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
-      const result = await Promise.race([
-        cap.handler(p.args, { ...ctxBase, now }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`capability timed out at ${timeoutMs / 1000}s`)), timeoutMs)),
-      ]);
-      const kind = outcomeKindFor(p.capability);
-      let outcomeId: string | undefined;
-      if (kind) {
-        const outcome = await recordOutcome(input.db, {
-          tenant_id: input.tenantId,
-          thread_id: input.threadId,
-          kind,
-          payload: {
-            capability: p.capability, args_hash: hash, args: p.args, why: p.why, result, model: planModelId,
-            // X21.2 Phase 1: the shadow score, LOGGED ONLY — the allocator is
-            // watching, not deciding (cure ladders and doctrines unchanged)
-            shadow: shadowScore(cap.voi),
-          },
-        });
-        outcomeId = outcome.id;
-      }
-      return { capability: p.capability, args: p.args, status: "ok", note: null, result, outcomeId };
-    } catch (e) {
-      return {
-        capability: p.capability, args: p.args, status: "error",
-        note: `${(e as Error).message} — this capability's absence is named, not hidden`,
-      };
-    }
-  }));
+  const { prepared, dropped, warnings: capWarnings } = preparePlanCalls(plan);
+  warnings.push(...capWarnings);
+  const executeEnv: ExecuteCallEnv = {
+    db: input.db, tenantId: input.tenantId, threadId: input.threadId, deskId: input.deskId,
+    threadIsPrivate: input.threadIsPrivate ?? false, linkedRefs: input.linkedRefs ?? null,
+    now, capabilityTimeoutMs: input.capabilityTimeoutMs, planModelId,
+  };
+  const executed = await Promise.all(prepared.map((p) => executeCapabilityCall(executeEnv, p)));
 
   const results: ExecutedCall[] = [...executed, ...dropped];
 
   // ---- 3. context_pack (X12.8.1): every field with source + gaps, as ONE outcome
-  const fields = results.map((r) => ({
-    capability: r.capability,
-    args_hash: argsHash(r.args),
-    status: r.status,
-    summary: r.result?.summary ?? r.note ?? null,
-    gaps: r.result?.gaps ?? (r.note ? [r.note] : []),
-    evidence_refs: r.result?.evidence_refs ?? [],
-    outcome_id: r.outcomeId ?? null,
-    sourced: r.status === "reused" ? "reused" : r.status === "ok" ? "sourced" : "absent",
-    // X21.2 Phase 1: the shadow score per call, logged for the future allocator
-    shadow: shadowScore(getCapability(r.capability)?.voi),
-  }));
-  const allGaps = fields.flatMap((f) => f.gaps.map((g) => `${f.capability}: ${g}`));
-  let contextPackOutcomeId: string | null = null;
-  if (fields.length > 0) {
-    const pack = await recordOutcome(input.db, {
-      tenant_id: input.tenantId,
-      thread_id: input.threadId,
-      kind: "context_pack",
-      payload: { fields, gaps: allGaps, ask_type: plan.ask_type, plan_outcome_id: planOutcome.id, prompts_version: COPILOT_PROMPTS_VERSION },
-    });
-    contextPackOutcomeId = pack.id;
-  }
+  const contextPackOutcomeId = await writeContextPack(input.db, {
+    tenantId: input.tenantId, threadId: input.threadId, plan, planOutcomeId: planOutcome.id, results,
+  });
 
   // ---- 4. retrieved units for the reply window (real outcome ids — citable)
-  const retrieved: RetrievedUnit[] = [];
-  for (const r of results) {
-    if ((r.status === "ok" || r.status === "reused") && r.result) {
-      retrieved.push({
-        id: r.outcomeId ?? contextPackOutcomeId ?? planOutcome.id,
-        kind: r.capability,
-        text: r.result.summary,
-        weight: r.status === "reused" ? 0.5 : 1,
-      });
-      continue;
-    }
-    // X12.2 step 5 / H1: a failed or dropped capability is NAMED IN THE
-    // WINDOW, or the compose model presents only successes and the gap is
-    // invisible until the audit row. Half weight — visible, never dominant.
-    if ((r.status === "error" || r.status === "dropped") && r.note) {
-      retrieved.push({
-        id: contextPackOutcomeId ?? planOutcome.id,
-        kind: "gap",
-        text: `${r.capability}: unavailable — ${r.note}`,
-        weight: 0.3,
-      });
-    }
-  }
+  const retrieved = retrievedFromResults(results, planOutcome.id, contextPackOutcomeId);
 
   // the full citation set: first plan + every pack + every per-call outcome —
   // across a replan too (round-1 HIGH: reassigning the pack id orphaned the

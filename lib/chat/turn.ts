@@ -26,6 +26,7 @@ import type { ModelUsage } from "@/lib/openrouter";
 import type { CapabilityResult } from "@/lib/copilot/registry";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 import { generateReply, type AssistantReply } from "./reply";
+import { recordOpsIncident } from "@/lib/ops/incidents";
 import {
   appendMessage, getThread, loadBacklogSince, loadOutcomes, loadRecentTurns,
   loadState, loadTurnsByIds, recordAssembly, saveState, type TurnCursor,
@@ -179,14 +180,41 @@ async function loadProfileDigest(
   };
 }
 
+/** Everything the later phases need — the X42.18 chained turn runs this once
+ *  in the PLAN hop and re-derives it (read-only) in the COMPOSE hop. */
+export interface TurnPrep {
+  thread: NonNullable<Awaited<ReturnType<typeof getThread>>>;
+  profile: ClientProfileDigest | null;
+  state: ThreadState;
+  outcomes: Awaited<ReturnType<typeof loadOutcomes>>;
+  tailBefore: ChatMessage[];
+  tail: ChatMessage[];
+  verbatim: ChatMessage[];
+  unconserved: Set<string>;
+  siblings: Awaited<ReturnType<typeof loadSiblingSignals>>;
+  message: ChatMessage;
+  conservation: ConservationReport;
+  warnings: string[];
+  budgetExhausted: boolean;
+  spendBefore: number;
+  sourcingOff: boolean;
+  inspectSkipsSourcing: boolean;
+}
+
 /**
+ * The turn's first half: persist the ask, compact, infer the seat, gather the
+ * window's inputs. Extracted for X42.18 — the chained turn's PLAN hop runs
+ * this, then plans; the COMPOSE hop re-runs it read-only
+ * (`existingMessageId` + `skipSeatInference`) so the window the reply is
+ * composed over sees the chain's own persisted outcomes.
+ *
  * @param db An RLS-SCOPED client for the caller (see lib/read-auth.ts), not the
  *   service-role client. Conversation memory is private-plane data, so the
  *   database — not this function — is the last line of tenant isolation. The
  *   explicit tenant filters in store.ts are then defence in depth rather than
  *   the only defence.
  */
-export async function runTurn(
+export async function prepareTurn(
   db: SupabaseClient,
   input: {
     tenant_id: string;
@@ -194,22 +222,16 @@ export async function runTurn(
     user_message: string;
     retrieved?: { id: string; kind: string; text: string; weight?: number }[];
     budget_tokens?: number;
-    /**
-     * Skip generation and return assembly only. The assembled window is the
-     * auditable half of F14 and is worth being able to inspect on its own —
-     * this is how you see exactly what the model WOULD have been given.
-     */
     skip_reply?: boolean;
-    /**
-     * X12: the sourcing loop (plan → execute → outcomes) runs by default on
-     * every turn. Pass `sourcing: false` for memory-only turns (inspection,
-     * tests, a caller that sources its own retrieved units). The loop needs
-     * OPENROUTER_API_KEY and skips itself quietly without it — the same
-     * degrade posture as the reply path.
-     */
     sourcing?: boolean;
   },
-): Promise<TurnResult> {
+  opts?: {
+    /** the ask is already persisted (a chain's later hops) — find it, never re-append */
+    existingMessageId?: string;
+    /** the PLAN hop already ran the one-seat-inference-per-thread allowance */
+    skipSeatInference?: boolean;
+  },
+): Promise<TurnPrep> {
   const warnings: string[] = [];
 
   const thread = await getThread(db, input.tenant_id, input.thread_id);
@@ -316,26 +338,37 @@ export async function runTurn(
   // window reuses the existing row instead of double-persisting: the
   // transcript never shows the same ask twice, compaction never folds it
   // twice. Exact content + the thread's own newest user turn + 120 s.
+  //
+  // X42.18: a chain's later hops pass `existingMessageId` — the ask was
+  // persisted by the PLAN hop, possibly LONGER than 120 s ago (the chain's
+  // own hops must never trip the dedupe window into re-appending).
   const DEDUPE_WINDOW_MS = 120_000;
   const lastUserTurn = tailBefore.length > 0 && tailBefore[tailBefore.length - 1].role === "user"
     ? tailBefore[tailBefore.length - 1]
     : null;
-  const message = lastUserTurn != null &&
-    lastUserTurn.content === input.user_message &&
-    Date.now() - Date.parse(lastUserTurn.created_at) < DEDUPE_WINDOW_MS
-    ? lastUserTurn
-    : await appendMessage(db, {
-        tenant_id: input.tenant_id,
-        thread_id: input.thread_id,
-        role: "user",
-        content: input.user_message,
-      });
-  if (message === lastUserTurn) {
+  let message: ChatMessage;
+  if (opts?.existingMessageId) {
+    const found = [...tailBefore, ...backlog].find((t) => t.id === opts.existingMessageId) ?? null;
+    if (!found) throw new Error(`chain hop: the turn's ask ${opts.existingMessageId} is not in the transcript — the chain state is corrupt, compose must not guess`);
+    message = found;
+  } else {
+    message = lastUserTurn != null &&
+      lastUserTurn.content === input.user_message &&
+      Date.now() - Date.parse(lastUserTurn.created_at) < DEDUPE_WINDOW_MS
+      ? lastUserTurn
+      : await appendMessage(db, {
+          tenant_id: input.tenant_id,
+          thread_id: input.thread_id,
+          role: "user",
+          content: input.user_message,
+        });
+  }
+  if (!opts?.existingMessageId && message === lastUserTurn) {
     warnings.push("identical turn inside 120 s — reused, not double-persisted (a retry is not a new ask)");
   }
-  // a deduped message is already the tail's last entry — appending it again
-  // would show the same turn twice in the window
-  const tail = message === lastUserTurn ? tailBefore : [...tailBefore, message].slice(-VERBATIM_TAIL);
+  // a deduped or chain-carried message is already the tail's last entry —
+  // appending it again would show the same turn twice in the window
+  const tail = message === lastUserTurn || opts?.existingMessageId ? tailBefore : [...tailBefore, message].slice(-VERBATIM_TAIL);
 
   if (foldable.length > 0) {
     try {
@@ -381,7 +414,11 @@ export async function runTurn(
   // Seat inference: at most ONCE per thread, and never over a seat a human set.
   // It is the single place a model touches conversation memory; the result is
   // marked UNCONFIRMED in the window until the desk confirms or corrects it.
+  // X42.18: the PLAN hop owns this allowance — the COMPOSE hop's read-only
+  // re-prep skips it (skipSeatInference), or the same ambiguous thread would
+  // pay the escalation twice per turn.
   if (
+    !opts?.skipSeatInference &&
     finalState.acting_for === null &&
     finalState.acting_for_provenance === null &&
     tail.length >= SEAT_MIN_TURNS
@@ -467,22 +504,9 @@ export async function runTurn(
   });
   warnings.push(...siblings.warnings);
 
-  // --- X12 sourcing loop: plan → execute → outcomes, into the retrieved socket
-  //
-  // THE TURN'S TIME ARITHMETIC, in one place (X20.2 — the 25 s→90 s history
-  // shows this class recurs): the platform ceiling is 300 s (maxDuration).
-  // Inside it: planner (PLANNER_TIMEOUT_MS) + capability execution
-  // (capabilityTimeoutMs each) + compose (reply 270 s + 280 s wrapper) +
-  // the DB writes that follow. Raising ONE budget silently starves the
-  // others — before touching any of them, check the sum here. On the worker
-  // route the same numbers hold; a retry-grammar ask removes the planner
-  // term entirely (X20.2 plan reuse).
-  // Additive and degrade-safe: no OPENROUTER_API_KEY means no planner (same
-  // posture as the reply path), and any loop failure lands as a warning with
-  // the memory path intact — the sourcing loop can ADD units and outcomes,
-  // never subtract what the memory layer assembled. skip_reply inspects
-  // assembly only; skip_sourcing inspects memory without the planner.
-  let sourcing: SourcingLoopResult | null = null;
+  // X42.18: the sourcing-off decision belongs to the prep — the PLAN hop
+  // reads it to skip straight to COMPOSE (budget exhausted, inspection, no
+  // key, an empty ask).
   const sourcingOff =
     budgetExhausted || // X21.7 — the budget spent, sourcing stays off; the exhaustion is named above
     input.sourcing === false ||
@@ -498,69 +522,160 @@ export async function runTurn(
   if (inspectSkipsSourcing) {
     warnings.push("inspect mode: the sourcing loop did not run — the window is memory-only by request, not what a live turn would show");
   }
-  if (!sourcingOff) {
+
+  return {
+    thread, profile, state: finalState, outcomes, tailBefore, tail, verbatim, unconserved,
+    siblings, message, conservation: compaction.report, warnings,
+    budgetExhausted, spendBefore, sourcingOff, inspectSkipsSourcing,
+  };
+}
+
+/**
+ * One turn, end to end, in ONE invocation — the legacy/dev shape (no
+ * INGEST_WEBHOOK_SECRET) and the reference behavior the chained turn
+ * (X42.18, lib/chat/chain.ts) reproduces across hops: prepareTurn → the
+ * sourcing loop → finalizeTurn.
+ */
+export async function runTurn(
+  db: SupabaseClient,
+  input: {
+    tenant_id: string;
+    thread_id: string;
+    user_message: string;
+    retrieved?: { id: string; kind: string; text: string; weight?: number }[];
+    budget_tokens?: number;
+    /**
+     * Skip generation and return assembly only. The assembled window is the
+     * auditable half of F14 and is worth being able to inspect on its own —
+     * this is how you see exactly what the model WOULD have been given.
+     */
+    skip_reply?: boolean;
+    /**
+     * X12: the sourcing loop (plan → execute → outcomes) runs by default on
+     * every turn. Pass `sourcing: false` for memory-only turns (inspection,
+     * tests, a caller that sources its own retrieved units). The loop needs
+     * OPENROUTER_API_KEY and skips itself quietly without it — the same
+     * degrade posture as the reply path.
+     */
+    sourcing?: boolean;
+  },
+): Promise<TurnResult> {
+  const prep = await prepareTurn(db, input);
+  const { warnings } = prep;
+
+  // --- X12 sourcing loop: plan → execute → outcomes, into the retrieved socket
+  //
+  // THE TURN'S TIME ARITHMETIC, in one place (X20.2 — the 25 s→90 s history
+  // shows this class recurs): the platform ceiling is 300 s (maxDuration).
+  // Inside it: planner (PLANNER_TIMEOUT_MS) + capability execution
+  // (capabilityTimeoutMs each) + compose (reply 270 s + 280 s wrapper) +
+  // the DB writes that follow. Raising ONE budget silently starves the
+  // others — before touching any of them, check the sum here. THIS SUM IS
+  // WHY X42.18 CHAINS THE TURN: the worker route runs hops, each with its
+  // own fresh 300 s, and this monolith remains for the no-secret dev path.
+  // Additive and degrade-safe: no OPENROUTER_API_KEY means no planner (same
+  // posture as the reply path), and any loop failure lands as a warning with
+  // the memory path intact — the sourcing loop can ADD units and outcomes,
+  // never subtract what the memory layer assembled. skip_reply inspects
+  // assembly only; skip_sourcing inspects memory without the planner.
+  let sourcing: SourcingLoopResult | null = null;
+  if (!prep.sourcingOff) {
     try {
       sourcing = await runSourcingLoop({
         db,
         tenantId: input.tenant_id,
         threadId: input.thread_id,
-        deskId: thread.desk_id ?? null,
+        deskId: prep.thread.desk_id ?? null,
         userMessage: input.user_message,
-        windowSummary: [
-          renderProfileDigest(profile),
-          `recent thread tail:\n${tailBefore.slice(-3).map((t) => `${t.role}: ${renderedTurnText(t.role, t.content).slice(0, 240)}`).join("\n")}`,
-        ].filter(Boolean).join("\n"),
-        priorOutcomes: outcomes,
-        threadIsPrivate: (thread as { private?: boolean }).private ?? false,
-        linkedRefs: (thread.linked_refs ?? null) as SourcingLoopInput["linkedRefs"],
+        windowSummary: turnWindowSummary(prep),
+        priorOutcomes: prep.outcomes,
+        threadIsPrivate: (prep.thread as { private?: boolean }).private ?? false,
+        linkedRefs: (prep.thread.linked_refs ?? null) as SourcingLoopInput["linkedRefs"],
         now: new Date(),
       });
       if (sourcing.degraded) warnings.push(`copilot sourcing degraded — memory-only answer (${sourcing.degraded.reason})`);
       for (const w of sourcing.warnings) warnings.push(`sourcing: ${w}`);
-      // X21.3(b): auto-linking — every capability result carrying an entity
-      // id fills the thread's EMPTY linked_refs slots, so deal-linkage builds
-      // itself. Existing links are never overwritten; a failed write is a
-      // warning, never a lost turn. A P&C-flagged thread is NEVER auto-linked
-      // (the cascade only re-runs on an explicit re-mark — a silent link
-      // would defeat it, X11/round: fixture linked after the flag stays
-      // private=false and releases).
-      try {
-        const isPrivate = (thread as { private?: boolean }).private ?? false;
-        const detected = isPrivate ? {} : detectLinkedRefs(sourcing.results);
-        const cur = (thread.linked_refs ?? {}) as Record<string, unknown>;
-        const fill: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(detected)) {
-          if (v != null && (cur[k] == null)) fill[k] = v;
-        }
-        if (Object.keys(fill).length > 0) {
-          // re-read before writing: the thread row was loaded BEFORE the
-          // sourcing loop ran (seconds of race window) — merging into the
-          // FRESH refs keeps another turn's or a desk PATCH's links intact
-          const { data: fresh, error: freshErr } = await db.from("chat_threads")
-            .select("linked_refs").eq("id", input.thread_id).eq("tenant_id", input.tenant_id).maybeSingle();
-          if (freshErr) {
-            warnings.push(`auto-link re-read failed (${freshErr.message}) — linked_refs unchanged`);
-          } else if (fresh == null) {
-            warnings.push("auto-link re-read found no thread — linked_refs unchanged (never claimed)");
-          } else {
-            const freshRefs = ((fresh?.linked_refs ?? {}) as Record<string, unknown>);
-            const stillEmpty = Object.fromEntries(Object.entries(fill).filter(([k]) => freshRefs[k] == null));
-            if (Object.keys(stillEmpty).length > 0) {
-              const { error: linkErr } = await db.from("chat_threads")
-                .update({ linked_refs: { ...freshRefs, ...stillEmpty } })
-                .eq("id", input.thread_id)
-                .eq("tenant_id", input.tenant_id);
-              if (linkErr) warnings.push(`auto-link write failed (${linkErr.message}) — linked_refs unchanged`);
-              else warnings.push(`auto-linked this thread to ${Object.keys(stillEmpty).join(", ")} (from the results — empty slots only, nothing overwritten)`);
-            }
-          }
-        }
-      } catch (e) {
-        warnings.push(`auto-link failed (${(e as Error).message}) — the turn is unaffected`);
-      }
     } catch (e) {
       warnings.push(`sourcing loop failed and was skipped (the memory path is intact): ${(e as Error).message}`);
       sourcing = null;
+    }
+  }
+  return finalizeTurn(db, input, prep, sourcing);
+}
+
+/** The window summary the planner sees — one definition, shared by the
+ *  monolith and the chain's PLAN hop. */
+export function turnWindowSummary(prep: TurnPrep): string {
+  return [
+    renderProfileDigest(prep.profile),
+    `recent thread tail:\n${prep.tailBefore.slice(-3).map((t) => `${t.role}: ${renderedTurnText(t.role, t.content).slice(0, 240)}`).join("\n")}`,
+  ].filter(Boolean).join("\n");
+}
+
+/**
+ * The turn's second half: assemble the window, generate + persist the reply,
+ * write the usage ledger. The monolith calls it with the sourcing loop's
+ * result; the chain's COMPOSE hop calls it with the sourcing state
+ * reconstructed from the chain's persisted outcomes (X42.18).
+ */
+export async function finalizeTurn(
+  db: SupabaseClient,
+  input: {
+    tenant_id: string;
+    thread_id: string;
+    user_message: string;
+    retrieved?: { id: string; kind: string; text: string; weight?: number }[];
+    budget_tokens?: number;
+    skip_reply?: boolean;
+    sourcing?: boolean;
+  },
+  prep: TurnPrep,
+  sourcing: SourcingLoopResult | null,
+  chain?: { turn_id: string; hops: number; started_at: string },
+): Promise<TurnResult> {
+  const { warnings, message, outcomes, thread, budgetExhausted, spendBefore, verbatim, unconserved, profile, siblings } = prep;
+  const finalState = prep.state;
+
+  // X21.3(b): auto-linking — every capability result carrying an entity id
+  // fills the thread's EMPTY linked_refs slots, so deal-linkage builds itself.
+  // Existing links are never overwritten; a failed write is a warning, never a
+  // lost turn. A P&C-flagged thread is NEVER auto-linked (X11/round fixture
+  // lesson). In the chain this runs in the COMPOSE hop over the reconstructed
+  // results — same position relative to assembly, same semantics.
+  if (sourcing) {
+    try {
+      const isPrivate = (thread as { private?: boolean }).private ?? false;
+      const detected = isPrivate ? {} : detectLinkedRefs(sourcing.results);
+      const cur = (thread.linked_refs ?? {}) as Record<string, unknown>;
+      const fill: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(detected)) {
+        if (v != null && (cur[k] == null)) fill[k] = v;
+      }
+      if (Object.keys(fill).length > 0) {
+        // re-read before writing: the thread row was loaded BEFORE the
+        // sourcing loop ran (seconds of race window) — merging into the
+        // FRESH refs keeps another turn's or a desk PATCH's links intact
+        const { data: fresh, error: freshErr } = await db.from("chat_threads")
+          .select("linked_refs").eq("id", input.thread_id).eq("tenant_id", input.tenant_id).maybeSingle();
+        if (freshErr) {
+          warnings.push(`auto-link re-read failed (${freshErr.message}) — linked_refs unchanged`);
+        } else if (fresh == null) {
+          warnings.push("auto-link re-read found no thread — linked_refs unchanged (never claimed)");
+        } else {
+          const freshRefs = ((fresh?.linked_refs ?? {}) as Record<string, unknown>);
+          const stillEmpty = Object.fromEntries(Object.entries(fill).filter(([k]) => freshRefs[k] == null));
+          if (Object.keys(stillEmpty).length > 0) {
+            const { error: linkErr } = await db.from("chat_threads")
+              .update({ linked_refs: { ...freshRefs, ...stillEmpty } })
+              .eq("id", input.thread_id)
+              .eq("tenant_id", input.tenant_id);
+            if (linkErr) warnings.push(`auto-link write failed (${linkErr.message}) — linked_refs unchanged`);
+            else warnings.push(`auto-linked this thread to ${Object.keys(stillEmpty).join(", ")} (from the results — empty slots only, nothing overwritten)`);
+          }
+        }
+      }
+    } catch (e) {
+      warnings.push(`auto-link failed (${(e as Error).message}) — the turn is unaffected`);
     }
   }
   const sourcedRetrieved = sourcing?.retrieved ?? [];
@@ -776,6 +891,22 @@ export async function runTurn(
       }
       reply.cited_ids = citable.filter((id) => outcomeIds.has(id));
 
+      // X42.18(c): a memory-only turn is a VISIBLE banner in the thread, not
+      // a swallowed warnings[] entry. The SAME text is returned and persisted
+      // (X20.1d — shown and stored never diverge), and the degrade lands on
+      // the ops incident ledger NOW; the >30%-daily paging stays with the
+      // worker_runs rate detector (its own stream, never fought over a row).
+      if (sourcing?.degraded) {
+        reply.text = `⚠ sourcing failed: ${sourcing.degraded.reason} — this answer uses conversation memory only.\n\n${reply.text}`;
+        await recordOpsIncident(db, {
+          detector: "copilot_turn_degraded", subject: "copilot",
+          severity: 2,
+          title: "copilot turn answered memory-only",
+          note: sourcing.degraded.reason.slice(0, 500),
+          facts: { thread_id: input.thread_id, turn_id: chain?.turn_id ?? null },
+        }).catch((e) => warnings.push(`ops incident write failed (${(e as Error).message})`));
+      }
+
       try {
         const row = await appendMessage(db, {
           tenant_id: input.tenant_id,
@@ -801,13 +932,16 @@ export async function runTurn(
   // `turn_usage` outcome, so the budget check at the NEXT turn reads real
   // spend. Planner + composer seats; capability-internal model calls are
   // outside this meter (named in lib/chat/budget.ts).
+  // X42.18: a chained turn's ledger row ALSO ends the chain — the COMPOSE
+  // hop's idempotency check reads the turn_id back, and /ops reads the
+  // chain's hop count and wall time as first-class metrics.
   const turnUsage = {
     prompt_tokens: (sourcing?.plannerUsage?.prompt_tokens ?? 0) + (replyUsage?.prompt_tokens ?? 0),
     completion_tokens: (sourcing?.plannerUsage?.completion_tokens ?? 0) + (replyUsage?.completion_tokens ?? 0),
     total_tokens: (sourcing?.plannerUsage?.total_tokens ?? 0) + (replyUsage?.total_tokens ?? 0),
     cache_read_tokens: (sourcing?.plannerUsage?.cache_read_tokens ?? 0) + (replyUsage?.cache_read_tokens ?? 0),
   };
-  if (turnUsage.total_tokens > 0) {
+  if (turnUsage.total_tokens > 0 || chain) {
     try {
       await recordOutcome(db, {
         tenant_id: input.tenant_id,
@@ -819,6 +953,7 @@ export async function runTurn(
           thread_total_after: spendBefore + turnUsage.total_tokens,
           budget: TASK_TOKEN_BUDGET,
           meter: "planner+composer (capability-internal model calls unmetered, named)",
+          ...(chain ? { turn_id: chain.turn_id, chain: { hops: chain.hops, chain_ms: Math.max(0, Date.now() - Date.parse(chain.started_at)) } } : {}),
         },
       });
     } catch (e) {
@@ -827,7 +962,7 @@ export async function runTurn(
   }
 
   return {
-    message, state: finalState, context, conservation: compaction.report,
+    message, state: finalState, context, conservation: prep.conservation,
     reply, assistant_message_id,
     sourcing_degraded: sourcing?.degraded != null,
     warnings,

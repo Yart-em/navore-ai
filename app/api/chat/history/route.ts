@@ -81,6 +81,37 @@ export async function GET(req: NextRequest) {
       loadState(auth.db, auth.tenantId, threadId),
     ]);
 
+    // X42.18(a): per-hop progress for a running chained turn, read from
+    // stage_outcomes — "plan done · matching 2/3 · composing" instead of
+    // silence. The marker (on `thread`) says WHICH hop; this trail says what
+    // already landed. Light payload projections only — full outcomes stay at
+    // their own ids.
+    let turnProgress: { kind: string; created_at: string; summary: string }[] | null = null;
+    const marker = (thread as { turn_marker?: { status?: string; hop?: string; label?: string } | null }).turn_marker ?? null;
+    if (marker?.status === "running") {
+      const { data: recent } = await auth.db
+        .from("stage_outcomes")
+        .select("id, kind, payload, created_at")
+        .eq("tenant_id", auth.tenantId)
+        .eq("thread_id", threadId)
+        .order("created_at", { ascending: false })
+        .limit(12);
+      turnProgress = (recent ?? []).map((o) => {
+        const p = (o.payload ?? {}) as Record<string, unknown>;
+        let summary = o.kind as string;
+        if (o.kind === "retrieval_plan") {
+          summary = p.degraded
+            ? `plan degraded: ${String(p.degraded).slice(0, 80)}`
+            : `plan: ${String(p.ask_type ?? "?")} · ${Array.isArray(p.calls) ? p.calls.length : 0} call(s)${p.provider ? ` · ${p.provider}` : ""}${p.router ? " · router floor" : ""}`;
+        } else if (o.kind === "context_pack") {
+          summary = `context pack · ${Array.isArray(p.fields) ? p.fields.length : 0} field(s)`;
+        } else if (p.capability) {
+          summary = `${String(p.capability)} done`;
+        }
+        return { kind: o.kind as string, created_at: o.created_at as string, summary };
+      });
+    }
+
     return NextResponse.json({
       thread,
       messages: history.messages,
@@ -97,9 +128,11 @@ export async function GET(req: NextRequest) {
         open_questions: state.open_questions.filter((q) => !q.answered_at && !q.retracted_at).length,
         pinned_message_ids: state.pinned_message_ids.length,
       },
+      turn_progress: turnProgress,
       note:
         "Messages are append-only and ordered oldest-first. `next` is a keyset " +
-        "cursor — pass it as after_at/after_id. Full memory detail is at /api/chat/memory.",
+        "cursor — pass it as after_at/after_id. Full memory detail is at /api/chat/memory. " +
+        "`turn_progress` is the running chained turn's hop trail (X42.18), null when idle.",
     });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

@@ -35,6 +35,7 @@
 
 import { z } from "zod";
 import { chatJson, MODELS } from "@/lib/openrouter";
+import { chatJsonBackbone } from "@/lib/llm/backbone";
 import type { ActingFor, ChatMessage, SeatProvenance } from "./types";
 
 export const SEAT_INFERENCE_VERSION = "seat-v1.0";
@@ -267,7 +268,17 @@ export async function inferSeat(turns: ChatMessage[]): Promise<SeatInference> {
       // and the BETTER read wins across the two — the escalation's parse only
       // replaces the first when it is at least as confident.
       try {
-        const raw2 = await read(ESCALATION_MODEL);
+        // X42.18(a): the escalation rides the dead-man's ladder — kimi, kimi
+        // again (a fresh provider roll), then qwen3.8-max. 45 s per attempt
+        // keeps the worst case (~135 s) honest against the old single 90 s
+        // shot, and 25 s was already proven too thin for the backbone.
+        const raw2 = await chatJsonBackbone<unknown>({
+          model: ESCALATION_MODEL,
+          system: SYSTEM,
+          user: transcript,
+          jsonSchema: SEAT_SCHEMA,
+          timeoutMs: 45_000,
+        });
         const parsed2 = SeatResult.parse(raw2.data);
         if (parsed2.confidence >= parsed.confidence) {
           raw = raw2;

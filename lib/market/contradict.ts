@@ -12,6 +12,7 @@
  */
 import { z } from "zod";
 import { chatJson, MODELS } from "@/lib/openrouter";
+import { chatJsonBackbone } from "@/lib/llm/backbone";
 import { coordsMatch, coordsOf, evidenceTier, type Coords, type VaultRow } from "./vault";
 
 /** The desk's own rows are ANCHOR PINS (tier 0 in the evidence hierarchy):
@@ -112,8 +113,9 @@ export async function adjudicateContradictions(
   opts?: { chat?: typeof chatJson },
 ): Promise<{ verdicts: PairVerdict[]; modelId: string }> {
   if (pairs.length === 0) return { verdicts: [], modelId: "none" };
-  const chat = opts?.chat ?? chatJson;
-  const raw = await chat<unknown>({
+  // X42.18(a): the dead-man's ladder — kimi, kimi again (fresh provider
+  // roll), then qwen3.8-max; the opts.chat seam rides as the ladder's call fn.
+  const raw = await chatJsonBackbone<unknown>({
     model: MODELS.backbone,
     system:
       "You are the contradiction gate for a freight benchmark vault. Each pair shows two numbers at " +
@@ -135,7 +137,7 @@ export async function adjudicateContradictions(
       })),
     }),
     jsonSchema: { name: "contradiction_gate", schema: CONTRADICTION_SCHEMA },
-  });
+  }, opts?.chat);
   const parsed = z.object({ verdicts: z.array(PairVerdict) }).parse(raw.data);
   return { verdicts: parsed.verdicts, modelId: raw.modelId };
 }
