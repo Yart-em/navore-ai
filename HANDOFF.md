@@ -4761,3 +4761,15 @@ emptiness); (d) `declared_opens` joins the copilot read plane until evidence-der
 parity, so the revived door doesn't open onto a thin pool. Acceptance: the verbatim Jorf Lasfar
 paste returns a ranked candidate list with contact lanes in <60 s, non-degraded plan on record.
 → `kimi` lane (per Artem, fix-via-SOW flow).
+
+## 2026-08-06 · [copilot] X42.18(a) amended per Artem: kimi-k3 STAYS primary on the copilot seats
+
+Artem's direction on the planner fix: "I wanted to only use the Kimi-K3 as model backbone. Maybe
+we don't need to limit the timing." X42.18(a) rewritten accordingly: models array with **kimi-k3
+primary**, fallback (v4-flash or Luna) fires only when kimi does not answer; planner timeout
+stretched to what the 300 s turn arithmetic allows (~150 s, composer reserve trimmed) — NOT
+removed, the platform ceiling makes "no timeout" impossible on this route. Kept from the original:
+require_parameters, no provider pins, the no-LLM fallback router, degrade visibility, and the
+declared_opens read-plane join. The measured failures are provider stalls, not slow answers — the
+fallback hop is the part that converts them, the longer window is Artem's margin on top.
+→ `kimi` lane.
