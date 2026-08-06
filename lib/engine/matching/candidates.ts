@@ -77,6 +77,15 @@ function nameIndex(): Map<string, string> {
 /** Free-text port → UN/LOCODE, or null when not exactly identifiable. */
 export function matchPortCode(portText: string | null | undefined): string | null {
   if (!portText) return null;
+  // An already-resolved UN/LOCODE is an exact identity, not free text: the
+  // index maps NAMES, so "SGSIN" (a code the artifact carries) used to miss
+  // and return null while "singapore" resolved — the AIS lane feeds
+  // dest_port_code FIRST, so every vendor-coded destination lost its
+  // geography and rode into the ranking with no open port, no free date and
+  // no breakeven. Codes are checked first, exact, never a guess (verified:
+  // zero name/code collisions across the artifact's 178 ports).
+  const asCode = portText.trim().toUpperCase();
+  if (isRoutingPortCode(asCode)) return asCode;
   const t = norm(portText).replace(/^port of /, "");
   const idx = nameIndex();
   const direct = idx.get(t);

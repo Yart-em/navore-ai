@@ -301,14 +301,32 @@ export async function runTonnageLane(
       } else if (re && course != null && loadBasin && re.toward.includes(loadBasin) && re.courses.some((sec) => courseInSector(course, sec))) {
         // X40.5b.4 — heading BACK toward the load basin in ballast: coming
         // home empty or freeing, timing self-aligned, owner hunting the
-        // re-entry cargo
+        // re-entry cargo. She is kept even when the mark itself is outside
+        // the artifact: re-entrancy is a TIMING signal (the CS FORTUNE
+        // inversion is dropping her), and the missing geography is flagged
+        // rather than silently scored blank.
         reEntrant = true;
         readiness = "open";
         openPort = env.resolvePort(destTextRaw);
         flags.push(`re_entrant: ${destTextRaw} transit toward ${loadBasin}, course ${Math.round(course)}° — the deviation from her track is the ballast, not the full leg (X40.5b.4)`);
+        if (openPort == null) flags.push(`"${destTextRaw}" is not a routable port in the artifact — she is kept on the re-entrancy signal alone; no ballast leg or breakeven is computed from it`);
       } else {
+        // re-entrancy UNCONFIRMED: the waypoint is all she has, so it has to
+        // carry geography. A mark outside the routing artifact leaves her
+        // with no open port — no ballast leg, no free date, no breakeven —
+        // and she would ride into the ranking scoring nothing (every
+        // "waypoint transit" row of the 5 Aug direct run: ranked, all fields
+        // blank). Quarantine loudly, the laden branch's rule.
+        const waypointPort = env.resolvePort(destTextRaw);
+        if (waypointPort == null) {
+          unresolved.push({
+            name: row.name,
+            reason: `waypoint destination "${destTextRaw}" is not a routable port in the artifact and her re-entrancy is unconfirmed — no open position to compute a ballast leg, free date or breakeven from (X40.5b.2: quarantine, never a blank-scored candidate)`,
+          });
+          continue;
+        }
         readiness = "open";
-        openPort = env.resolvePort(destTextRaw);
+        openPort = waypointPort;
         flags.push(`waypoint transit — "${destTextRaw}" is a transit mark (X40.5b.2), open position taken at the waypoint; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`);
       }
     } else if (pos == null && !row.heard) {
