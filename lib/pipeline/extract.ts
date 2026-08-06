@@ -476,6 +476,9 @@ export interface BatchStats {
   queue_empty?: boolean;
   /** X42.12(a): contact channels merged onto the book (body_signature + reply_to_header). */
   channels_harvested?: number;
+  /** X42.24(a): live-slice rows seen this run (received_at ≤ 48 h) — the
+   *  two-queue priority's footprint, reported per run. */
+  live_rows_seen?: number;
   errors: string[];
 }
 
@@ -931,36 +934,77 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
   // old cap: unclaimed rows stay pending for the next run.
   const claimCap = loop ? pageSize : limit;
   let cursor: { created_at: string; id: string } | null = null;
+  // X42.24(a): TWO queues, not one FIFO. Live arrivals (received_at within
+  // 48 h) are claimed BEFORE the backfill in every run — the backfill fills
+  // only the remainder of the batch. One shared FIFO meant today's cargo
+  // circular queued behind ~10,600 historical rows for DAYS (measured
+  // 2026-08-06: email 224 in, 224 mined, 0 extracted). The live slice has
+  // its own keyset; a held row is paged past in both slices alike.
+  const LIVE_RECENT_MS = 48 * 3600_000;
+  const liveSince = new Date(Date.now() - LIVE_RECENT_MS).toISOString();
+  let liveCursor: { created_at: string; id: string } | null = null;
+  let liveExhausted = false;
+  let backfillExhausted = false;
   const runStartedIso = new Date().toISOString();
 
   for (;;) {
     if (Date.now() >= deadline) break;
     stats.pages = (stats.pages ?? 0) + 1;
-    let q = db
-      .from("messages")
-      .select("id, tenant_id, raw_ref, received_at, created_at, is_own_origin, sender, direction")
-      .is("processed_at", null)
-      .eq("direction", "inbound")
-      // X42.13: a gate-held row re-evaluates within the hour, not every run —
-      // the hold window is what lets the queue ADVANCE past the held prefix.
-      // (supabase-js appends or= params and PostgREST ANDs them, so this and
-      // the keyset or() below compose as (hold) AND (keyset).)
-      .or(`triage_labels->>gate_held_until.is.null,triage_labels->>gate_held_until.lte.${runStartedIso}`)
-      // X42.10 doctrine: INTAKE rides arrival (created_at) — "what have I
-      // not seen"; FACT ordering stays on received_at inside the batch
-      // (processMessage stamps observed_at from it, X42.1 untouched).
-      .order("created_at", { ascending: true })
-      .order("id", { ascending: true })
-      .limit(pageSize);
-    if (opts.tenantId) q = q.eq("tenant_id", opts.tenantId);
-    if (cursor) {
-      // Keyset pagination — held rows are paged PAST (re-evaluated when
-      // their hold expires, after mining has judged their senders).
-      q = q.or(`created_at.gt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.gt.${cursor.id})`);
+    const baseQ = () => {
+      let q = db
+        .from("messages")
+        .select("id, tenant_id, raw_ref, received_at, created_at, is_own_origin, sender, direction")
+        .is("processed_at", null)
+        .eq("direction", "inbound")
+        // X42.13: a gate-held row re-evaluates within the hour, not every run —
+        // the hold window is what lets the queue ADVANCE past the held prefix.
+        // (supabase-js appends or= params and PostgREST ANDs them, so this and
+        // the keyset or() below compose as (hold) AND (keyset).)
+        .or(`triage_labels->>gate_held_until.is.null,triage_labels->>gate_held_until.lte.${runStartedIso}`)
+        // X42.10 doctrine: INTAKE rides arrival (created_at) — "what have I
+        // not seen"; FACT ordering stays on received_at inside the batch
+        // (processMessage stamps observed_at from it, X42.1 untouched).
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true });
+      if (opts.tenantId) q = q.eq("tenant_id", opts.tenantId);
+      return q;
+    };
+
+    // slice 1: LIVE (received_at within the freshness window) — always first
+    type BatchRow = { id: string; tenant_id: string; raw_ref: string | null; received_at: string; created_at: string; is_own_origin: boolean; sender: string | null };
+    const liveRows: BatchRow[] = [];
+    if (!liveExhausted) {
+      let q = baseQ().gte("received_at", liveSince).limit(pageSize);
+      if (liveCursor) {
+        q = q.or(`created_at.gt.${liveCursor.created_at},and(created_at.eq.${liveCursor.created_at},id.gt.${liveCursor.id})`);
+      }
+      const { data, error } = await q;
+      if (error) throw new Error(`live slice fetch failed: ${error.message}`);
+      liveRows.push(...((data ?? []) as BatchRow[]));
+      if (liveRows.length) liveCursor = { created_at: liveRows[liveRows.length - 1].created_at as string, id: liveRows[liveRows.length - 1].id };
+      if (liveRows.length < pageSize) liveExhausted = true;
     }
-    const { data: batch, error } = await q;
-    if (error) throw new Error(`batch fetch failed: ${error.message}`);
-    const rows = (batch ?? []) as { id: string; tenant_id: string; raw_ref: string | null; received_at: string; created_at: string; is_own_origin: boolean; sender: string | null }[];
+
+    // slice 2: the backfill fills only the REMAINDER of the batch
+    const rows: BatchRow[] = [...liveRows];
+    if (!backfillExhausted && rows.length < pageSize) {
+      let q = baseQ().lt("received_at", liveSince).limit(pageSize - rows.length);
+      if (cursor) {
+        // Keyset pagination — held rows are paged PAST (re-evaluated when
+        // their hold expires, after mining has judged their senders).
+        q = q.or(`created_at.gt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.gt.${cursor.id})`);
+      }
+      const { data, error } = await q;
+      if (error) throw new Error(`batch fetch failed: ${error.message}`);
+      const backfillRows = (data ?? []) as BatchRow[];
+      if (backfillRows.length) cursor = { created_at: backfillRows[backfillRows.length - 1].created_at as string, id: backfillRows[backfillRows.length - 1].id };
+      if (backfillRows.length < pageSize - rows.length) backfillExhausted = true;
+      // never twice in one page — a row can straddle the two reads if its
+      // received_at moved between them (and test fakes don't evaluate ranges)
+      const seen = new Set(rows.map((r) => r.id));
+      rows.push(...backfillRows.filter((r) => !seen.has(r.id)));
+    }
+    stats.live_rows_seen = (stats.live_rows_seen ?? 0) + liveRows.length;
     if (rows.length === 0) { stats.queue_empty = true; break; }
 
     // ── X28.5 admission gate: checked at claim time, BEFORE any model call ──
@@ -1058,9 +1102,10 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       ctx.harvest.clear();
     }
 
-    cursor = { created_at: rows[rows.length - 1].created_at as string, id: rows[rows.length - 1].id };
+    // the cursors advanced per-slice at fetch time; the loop ends when BOTH
+    // queues are drained (loop mode), never when one is
     if (!loop) break;
-    if (rows.length < pageSize) { stats.queue_empty = true; break; } // the eligible queue is read to its end
+    if (liveExhausted && backfillExhausted) { stats.queue_empty = true; break; } // the eligible queue is read to its end
   }
 
   await appendAuditLog(db, "worker:extract", { batch_limit: limit, loop, stats });

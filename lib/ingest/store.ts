@@ -41,6 +41,13 @@ export interface IngestOutcome {
    *  dropped from the pipeline before any model call (the row says why). */
   suppressed?: string;
   warning?: string;
+  /** X42.24(c): the fields the hot path's trigger needs — carried on the
+   *  outcome so the ingest edge can fire the out-of-band thread extraction
+   *  without a second read. */
+  tenant_id?: string;
+  thread_ref?: string | null;
+  channel?: string;
+  direction?: string;
 }
 
 export interface IngestOptions {
@@ -356,5 +363,5 @@ export async function ingestEvent(
     }
   }
 
-  return { status: "ingested", message_id: messageRow.id, raw_ref: rawRef, own_origin: isOwnOrigin, ...(suppressed ? { suppressed } : {}), ...(warning ? { warning } : {}) };
+  return { status: "ingested", message_id: messageRow.id, raw_ref: rawRef, own_origin: isOwnOrigin, tenant_id: attributable.tenant_id, thread_ref: normalized.threadRef ?? null, channel, direction: normalized.direction, ...(suppressed ? { suppressed } : {}), ...(warning ? { warning } : {}) };
 }

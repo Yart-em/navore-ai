@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authorizeIngest } from "@/lib/secret-compare";
 import { ingestEvent } from "@/lib/ingest/store";
 import { normalizeUnipileEvent } from "@/lib/unipile";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
 
@@ -44,7 +45,24 @@ export async function POST(req: NextRequest) {
     }
     if (outcome.status === "duplicate") return NextResponse.json({ status: "duplicate" }, { status: 200 });
     if (outcome.status === "stored_unassigned") return NextResponse.json(outcome, { status: 202 });
-    return NextResponse.json(outcome, { status: 201 });
+    // X42.24(c): the email hot path — a live email on an ACTIVE thread earns
+    // an immediate out-of-band extraction, never a wait behind the backfill.
+    // The 5 s doctrine: a timeout means it runs untethered; a failure is
+    // named on the response, the message is stored either way.
+    let hot: { fired: boolean; reason: string } | null = null;
+    if (outcome.status === "ingested" && outcome.direction === "inbound" && outcome.channel === "email" && outcome.thread_ref && outcome.tenant_id && process.env.INGEST_WEBHOOK_SECRET) {
+      try {
+        const { maybeFireEmailHotPath } = await import("@/lib/ingest/hot-email");
+        hot = await maybeFireEmailHotPath(
+          supabaseAdmin(),
+          { origin: process.env.APP_ORIGIN ?? req.nextUrl.origin, secret: process.env.INGEST_WEBHOOK_SECRET },
+          { tenant_id: outcome.tenant_id, thread_ref: outcome.thread_ref, channel: outcome.channel, direction: outcome.direction },
+        );
+      } catch (e) {
+        hot = { fired: false, reason: `hot-path check failed: ${(e as Error).message.slice(0, 120)} — the live queue still has it` };
+      }
+    }
+    return NextResponse.json({ ...outcome, ...(hot ? { hot_path: hot } : {}) }, { status: 201 });
   } catch (e) {
     const msg = (e as Error).message;
     if (msg.startsWith("raw storage failed")) return NextResponse.json({ error: msg }, { status: 502 });

@@ -96,6 +96,7 @@ import {
   COPILOT_DEGRADED_BASELINE_DAYS,
   POOL_IDENTITY_TARGET, POOL_IDENTITY_MIN_ROWS, POOL_IDENTITY_SEVERE,
 } from "./thresholds";
+import { LIVE_EXTRACT_LAG_MINUTES, LIVE_EXTRACT_LIVE_WINDOW_HOURS, LIVE_EXTRACT_SEVERE_MINUTES } from "./thresholds";
 
 /**
  * Every detector the cockpit can emit — ONE list, with the type derived from
@@ -124,6 +125,7 @@ export const OPS_DETECTORS = [
   "copilot_degraded",           // implemented — chat-turn memory-only fallback rate spike (X12.6)
   "key_grant_lost",             // implemented — a depended-on key is unset or fails its free health probe (X22.3)
   "pool_identity",              // implemented — own-pool identity completeness below the X42.22 target (tab-only, data quality)
+  "live_extract_lag",           // implemented — oldest unextracted live inbound past the 1 h SLA (X42.24b, tab-only)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -1415,6 +1417,51 @@ export function detectPoolIdentity(rows: PoolIdentityInput[], now: Date): OpsEve
       observedAt: now.toISOString(),
       facts: { total_30d: r.total, with_identity: r.with_identity, completeness: Math.round(completeness * 1000) / 1000, target: POOL_IDENTITY_TARGET },
       sourceRefs: { table: "evidence_facets", fact_type: "open_tonnage" },
+    }));
+  }
+  return out;
+}
+
+// ═══════════════════════════ live_extract_lag (X42.24b) ═══════════════════
+
+export interface LiveExtractLagInput {
+  tenant_id: string;
+  /** minutes since the OLDEST unextracted live (≤48 h) inbound message, or
+   *  null when nothing live waits */
+  oldest_live_age_min: number | null;
+  /** how many live messages wait unextracted */
+  live_waiting: number;
+}
+
+/**
+ * X42.24(b) — the live-lane SLA as a first-class incident. The two-queue
+ * claim (a) makes live mail FIRST in every run; this says whether that
+ * holds. 2026-08-06 measured the pre-fix state: email 224 in / 0 extracted
+ * in 24 h — a desk connected a mailbox and today's circulars queued behind
+ * last month's backfill for DAYS, inside the latency doctrine the whole
+ * connect design is measured against. Tab-only: the desk's answer path is
+ * unaffected, so this is an ops signal, not a page.
+ */
+export function detectLiveExtractLag(rows: LiveExtractLagInput[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  for (const r of rows) {
+    if (r.oldest_live_age_min == null || r.oldest_live_age_min < LIVE_EXTRACT_LAG_MINUTES) continue;
+    const severity: 1 | 2 | 3 = r.oldest_live_age_min >= LIVE_EXTRACT_SEVERE_MINUTES ? 3 : 2;
+    out.push(opsEvent({
+      detector: "live_extract_lag",
+      subject: r.tenant_id,
+      kind: "operational",
+      severity,
+      title: `Live inbound mail unextracted for ${Math.round(r.oldest_live_age_min / 60 * 10) / 10} h (${r.live_waiting} waiting)`,
+      note:
+        `The oldest unextracted LIVE inbound message (received within ${LIVE_EXTRACT_LIVE_WINDOW_HOURS} h) is ` +
+        `${Math.round(r.oldest_live_age_min)} minutes old — past the one-hour live-lane SLA (X42.13's "minutes, ` +
+        `maximum one hour" applies to the live trickle first of all). The X42.24 two-queue claim makes live mail ` +
+        `first in every extract run; a breach here means the lane is stalled, out of budget, or erroring — ` +
+        `check the extract heartbeat's errors and the AIMD budget, not the queue.`,
+      observedAt: now.toISOString(),
+      facts: { oldest_live_age_min: Math.round(r.oldest_live_age_min), live_waiting: r.live_waiting, sla_minutes: LIVE_EXTRACT_LAG_MINUTES },
+      sourceRefs: { table: "messages", filter: "inbound, processed_at null, received_at within 48h" },
     }));
   }
   return out;

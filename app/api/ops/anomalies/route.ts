@@ -16,6 +16,7 @@ import {
   detectReleaseLag,
   detectCopilotDegraded,
   detectPoolIdentity,
+  detectLiveExtractLag,
   detectAuthAnomaly,
   detectOutreachAnomaly,
   detectCanaryRed,
@@ -36,7 +37,7 @@ import {
   type CopilotDegradedInput,
   type FlowStallInput,
 } from "@/lib/ops/detect";
-import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS } from "@/lib/ops/thresholds";
+import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS, LIVE_EXTRACT_LIVE_WINDOW_HOURS } from "@/lib/ops/thresholds";
 import { keyHealthSnapshot } from "@/lib/vendors/keys";
 
 export const runtime = "nodejs";
@@ -219,6 +220,8 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   // X42.22: the own-pool identity completeness — the acceptance metric,
   // tab-only (a data-quality signal, not a desk-facing outage)
   "pool_identity",
+  // X42.24(b): the live-lane SLA — oldest unextracted live inbound past 1 h
+  "live_extract_lag",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -396,6 +399,38 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }
   } catch (e) {
     miss("pool_identity", (e as Error).message);
+  }
+
+  // ── live_extract_lag (X42.24b): the oldest unextracted LIVE inbound per tenant ──
+  try {
+    const liveSince = new Date(now.getTime() - LIVE_EXTRACT_LIVE_WINDOW_HOURS * 3600_000).toISOString();
+    const { data: liveRows, error: liveErr } = await db.from("messages")
+      .select("tenant_id, received_at")
+      .eq("direction", "inbound")
+      .is("processed_at", null)
+      .gte("received_at", liveSince)
+      .order("received_at", { ascending: true })
+      .limit(5000);
+    if (liveErr) {
+      miss("live_extract_lag", `messages read failed: ${liveErr.message}`);
+    } else if ((liveRows ?? []).length >= 5000) {
+      miss("live_extract_lag", "live unextracted read hit the 5000-row cap — the lag would be a guess; not evaluated this cycle");
+    } else {
+      const perTenant = new Map<string, { tenant_id: string; oldest_live_age_min: number | null; live_waiting: number }>();
+      for (const r of liveRows ?? []) {
+        const t = r.tenant_id as string;
+        const acc = perTenant.get(t) ?? { tenant_id: t, oldest_live_age_min: null, live_waiting: 0 };
+        acc.live_waiting++;
+        if (acc.oldest_live_age_min == null) {
+          acc.oldest_live_age_min = (now.getTime() - Date.parse(r.received_at as string)) / 60_000; // rows arrive oldest-first
+        }
+        perTenant.set(t, acc);
+      }
+      events.push(...detectLiveExtractLag([...perTenant.values()], now));
+      determined.add("live_extract_lag");
+    }
+  } catch (e) {
+    miss("live_extract_lag", (e as Error).message);
   }
 
   // ── the P&C-aware release backlog: release_lag, and release's queue depth ──

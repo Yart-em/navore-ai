@@ -5113,3 +5113,12 @@ Also: my scratchpad drain loop died at 18:47 UTC after 109 rounds on an EMPTY sp
 treated unparseable rem as SPEND STOP) with ~$9.28 still available — my script's bug, not the
 product's, but it means the backlog has only had the hourly cron since. Restarting it.
 → `kimi` lane.
+
+## 2026-08-07 · [kimi] X42.24 shipped: live email resolves NOW — two-queue extract, the live-lane SLA, the email hot path
+
+**Gates green (tsc 0 · 1886 tests · build).** The steady-state starvation (email 224 in / 224 mined / 0 extracted in 24 h, one FIFO shared with the 10.6k-row backfill) is closed in three layers:
+
+- **(a) two-queue priority in the extract lane** — every page of `runExtractionBatch` claims the LIVE slice first (received_at ≤ 48 h, `LIVE_RECENT_MS`, its own keyset) and the backfill fills only the remainder of the batch; the merge dedupes by id (a row can straddle the two reads); loop mode ends only when BOTH queues drain; `live_rows_seen` reports the live footprint per run. A connected mailbox never trades today's cargo for last month's again.
+- **(b) the live-lane SLA on /ops** — new `live_extract_lag` detector (tab-only): oldest unextracted live inbound per tenant past `LIVE_EXTRACT_LAG_MINUTES = 60` → sev 2; 6 h → sev 3. The note points at the extract heartbeat's errors and the AIMD budget, not the queue.
+- **(c) the email hot path** — `lib/ingest/hot-email.ts`: inbound + email + thread_ref + ACTIVE thread (a desk outbound within 14 d, one indexed read) → fires the new `/api/workers/extract-thread` worker (the X42.17 `extractThreadNow`, heartbeat'd as `extract-thread`) with the 5 s dispatch doctrine. The unipile route returns `hot_path: {fired, reason}` on the 201 so the decision is auditable per message. The ingest outcome now carries tenant_id/thread_ref/channel/direction for the trigger.
+- Tests: tests/x42-24.test.ts (5) — the slice order/remainder/dedupe pins, the detector's SLA ladder, the active-thread rule against a fake db, the ingest-edge wiring, the worker's heartbeat. The X42.13 tenant-scope test caught the slice duplication before the dedupe landed. **Session:** kimi

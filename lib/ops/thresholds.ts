@@ -321,3 +321,13 @@ export const POOL_IDENTITY_TARGET = 0.9;
 export const POOL_IDENTITY_MIN_ROWS = 20;
 /** Severity 3: under half identified — the pool is decorative, not a pool. */
 export const POOL_IDENTITY_SEVERE = 0.5;
+
+// ──────────────────────────── live_extract_lag (X42.24b) ───────────────────────────
+
+/** The live-lane SLA (SOW X42.13: "minutes, maximum one hour"): the oldest
+ *  unextracted LIVE inbound message may age to this before it is an incident. */
+export const LIVE_EXTRACT_LAG_MINUTES = 60;
+/** "Live" for the lag metric — the same window the two-queue claim uses. */
+export const LIVE_EXTRACT_LIVE_WINDOW_HOURS = 48;
+/** Severity 3: a full live window of silence — the lane is dead, not slow. */
+export const LIVE_EXTRACT_SEVERE_MINUTES = 360;

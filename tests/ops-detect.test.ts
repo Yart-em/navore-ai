@@ -594,6 +594,9 @@ test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22
     // X42.22: own-pool identity completeness below target — tab-only
     // (data quality, not a desk-facing outage).
     "pool_identity",
+    // X42.24(b): the live-lane SLA — oldest unextracted live inbound past
+    // 1 h. Tab-only: the desk's answer path is unaffected.
+    "live_extract_lag",
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });
