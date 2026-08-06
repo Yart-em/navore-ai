@@ -4973,3 +4973,24 @@ walkthrough proved, step by step — full detail in SOW X42.21:
    owner-fleet pivot, no enrichment chaining. X42.20 d+e now live-confirmed.
 6. matching_runs: 706 KB for limit=3 — needs a summary shape by default.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.22 — ROOT DEFECT found: the own tonnage pool is 98% anonymous (no imo / no name / no dwt)
+
+Resolving the Jorf Lasfar order to Chittagong (order eccb630f, run 6d5803dd, $42/mt) surfaced the
+cause under several defects we had been filing separately. `open_tonnage_current` — the OWN half
+of the pool, every position the desk's inbox heard — keeps identity ONLY in a text subject_key
+("name:mv snp pazar"); typed imo/vessel_name/dwt/vessel_class are NULL. Sampled 100 rows: 2 have
+imo, 2 have vessel_name, 2 have dwt.
+That single gap produces: (a) "no AIS fix and nothing heard" quarantines — 139 of 266 unresolved
+in that run, the largest bucket, because no IMO means no AIS lookup; (b) the copilot's
+class-typical 56,732 dwt substitution that then violates the order band (X42.19(b) is a SYMPTOM);
+(c) no join to vessel_contacts, so algorithm step 5 loses exactly the hulls we heard about.
+Cost, made concrete: MV SNP PAZAR — open tonnage at MOROCCO, 3 sources, 3 evidence, confidence
+0.97, last seen 05 Aug, open Safi ~100 nm from the load port — quarantined out of a Jorf Lasfar
+run for want of an IMO. The best candidate on the board was invisible to the board.
+Fix in SOW X42.22: the resolve/alias lane writes BACK into the fact row's typed columns; the pool
+builder reads typed columns and never parses subject_key; /ops carries identity-completeness as a
+first-class metric.
+Also noted this pass: search_messages v1 searches sender + thread_ref only (no content FTS index)
+— content search is the natural next typed read.
+→ `kimi` lane.
