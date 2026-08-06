@@ -10,6 +10,7 @@ import {
   twoDayWindows, isBlacklistCandidate, spreadSample, domainKill, subjectKill, folderPrior,
   isReadableDocument, normalizeChannelId, type ChatMessage,
 } from "@/lib/mining/cascade";
+import { linkCompanylessContacts } from "@/lib/mining/company-link";
 import { phoneType } from "@/lib/contacts/channels";
 import { pool, mergeMetrics, type PoolMetrics } from "@/lib/concurrency";
 
@@ -41,6 +42,10 @@ export interface MineStats {
   vcards_written: number;
   /** X30.4.3: judged-maritime senders materialized as contacts (the book) */
   contacts_materialized: number;
+  /** X42.10 second head: companyless contacts linked to a derived company,
+   *  and provisional companies created (company materialization gap). */
+  contacts_company_linked?: number;
+  companies_created?: number;
   messages_marked: number;
   model_calls: number;
   /** R8: scan+judge latency and observed concurrency (X38 — measurable). */
@@ -273,7 +278,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   const existingChannels = new Map<string, string>();
   const suppressedChannels = new Set<string>();
   {
-    const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(2000);
+    const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(10000);
     for (const c of contacts ?? []) {
       const ids = (c.channel_ids ?? {}) as { wa?: (string | { v: string })[]; email?: (string | { v: string })[] };
       for (const e of ids.wa ?? []) {
@@ -295,7 +300,7 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
       const digits = raw.replace(/[^\d]/g, "");
       if (digits.length >= 7) suppressedChannels.add(digits);
     }
-    if ((contacts ?? []).length >= 2000) stats.errors.push("contacts past the 2000-row materialization scan — dedupe is partial beyond it, stated not silent");
+    if ((contacts ?? []).length >= 10000) stats.errors.push("contacts past the 10000-row materialization scan — dedupe is partial beyond it, stated not silent");
   }
 
   const scannedList: (ScannedMessage | null)[] = new Array((rows ?? []).length).fill(null);
@@ -476,6 +481,21 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
   });
   scanMetrics.push(chatPool.metrics);
   stats.latency = mergeMetrics(scanMetrics);
+
+  // X42.10 second head: company materialization for mined senders —
+  // counterparty-resolve walks COMPANIES; a companyless contact never
+  // enters the candidate pool (copilot measured 811 email contacts
+  // companyless → no_history 25/25 honestly). Bounded per run, idempotent,
+  // continuous — the rotation then reaches them with history attached.
+  const clStats = { scanned: 0, linked: 0, companies_created: 0, freemail_skipped: 0, errors: [] as string[] };
+  try {
+    await linkCompanylessContacts(db, tenantId, clStats);
+    stats.contacts_company_linked = (stats.contacts_company_linked ?? 0) + clStats.linked;
+    stats.companies_created = (stats.companies_created ?? 0) + clStats.companies_created;
+  } catch (e) {
+    stats.errors.push(`company-link: ${(e as Error).message}`);
+  }
+  for (const e of clStats.errors) stats.errors.push(`company-link: ${e}`);
 
   // X42.10: every read row is marked mined ONCE, here, after all cascade
   // work — killed, judged, and SURVIVING rows alike (survivors unmarked was

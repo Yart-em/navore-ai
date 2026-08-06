@@ -548,11 +548,23 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
 
   // The gate is per-tenant and lazy-loaded once per run — a sender blessed
   // mid-run by a parallel miner is caught by the next run, not this one.
+  // Truncation is reported ONCE per tenant (the flag rides the gate) —
+  // senders past the scan cap read unmined (held, the safe direction),
+  // never silently.
+  const truncatedSeen = new Set<string>();
   const gates = new Map<string, Promise<SenderGate>>();
-  const gateFor = (tenantId: string) => {
+  const gateFor = async (tenantId: string) => {
     let g = gates.get(tenantId);
     if (!g) { g = loadSenderGate(db, tenantId); gates.set(tenantId, g); }
-    return g;
+    const gate = await g;
+    for (const t of gate.truncated) {
+      const k = `${tenantId}|${t}`;
+      if (!truncatedSeen.has(k)) {
+        truncatedSeen.add(k);
+        stats.errors.push(`gate truncated on ${t} (past the 10000-row scan) — senders beyond it read unmined (HELD, the safe direction), stated not silent`);
+      }
+    }
+    return gate;
   };
 
   const pageSize = Math.max(limit * 2, 10);
@@ -561,27 +573,30 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
   // moved past, stranding them unclaimed forever. Single-shot mode keeps the
   // old cap: unclaimed rows stay pending for the next run.
   const claimCap = loop ? pageSize : limit;
-  let cursor: { received_at: string; id: string } | null = null;
+  let cursor: { created_at: string; id: string } | null = null;
 
   for (;;) {
     if (Date.now() >= deadline) break;
     stats.pages = (stats.pages ?? 0) + 1;
     let q = db
       .from("messages")
-      .select("id, tenant_id, raw_ref, received_at, is_own_origin, sender, direction")
+      .select("id, tenant_id, raw_ref, received_at, created_at, is_own_origin, sender, direction")
       .is("processed_at", null)
       .eq("direction", "inbound")
-      .order("received_at", { ascending: true })
+      // X42.10 doctrine: INTAKE rides arrival (created_at) — "what have I
+      // not seen"; FACT ordering stays on received_at inside the batch
+      // (processMessage stamps observed_at from it, X42.1 untouched).
+      .order("created_at", { ascending: true })
       .order("id", { ascending: true })
       .limit(pageSize);
     if (cursor) {
       // Keyset pagination — held rows are paged PAST (re-evaluated next run,
       // after mining has judged their senders), never re-read in this run.
-      q = q.or(`received_at.gt.${cursor.received_at},and(received_at.eq.${cursor.received_at},id.gt.${cursor.id})`);
+      q = q.or(`created_at.gt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.gt.${cursor.id})`);
     }
     const { data: batch, error } = await q;
     if (error) throw new Error(`batch fetch failed: ${error.message}`);
-    const rows = (batch ?? []) as { id: string; tenant_id: string; raw_ref: string | null; received_at: string; is_own_origin: boolean; sender: string | null }[];
+    const rows = (batch ?? []) as { id: string; tenant_id: string; raw_ref: string | null; received_at: string; created_at: string; is_own_origin: boolean; sender: string | null }[];
     if (rows.length === 0) break;
 
     // ── X28.5 admission gate: checked at claim time, BEFORE any model call ──
@@ -649,7 +664,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       });
     }
 
-    cursor = { received_at: rows[rows.length - 1].received_at, id: rows[rows.length - 1].id };
+    cursor = { created_at: rows[rows.length - 1].created_at as string, id: rows[rows.length - 1].id };
     if (!loop) break;
     if (rows.length < pageSize) break; // the eligible queue is read to its end
   }

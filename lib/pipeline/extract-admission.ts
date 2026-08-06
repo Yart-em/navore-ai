@@ -38,6 +38,9 @@ export interface SenderGate {
   suppressed: Map<string, string>;
   /** contact channel keys (digit form for chat, lowercase for email). */
   blessed: Set<string>;
+  /** The load hit the scan cap — senders beyond it read unmined (HELD, the
+   *  safe direction) but the caller must say so loudly, not silently. */
+  truncated: string[];
 }
 
 /** Both lookup forms for a sender. */
@@ -71,7 +74,7 @@ export function admitSender(
   return { admit: false, action: "hold", reason: "unmined_sender" };
 }
 
-const GATE_SCAN_LIMIT = 5000;
+const GATE_SCAN_LIMIT = 10000; // copilot measured 5,043 contacts (2026-08-05) — the old 5000 truncated 43 ARBITRARILY (no order); ordered now, and truncation is a named flag, never silent
 
 /**
  * Load one tenant's gate — the SAME key construction the mining cascade
@@ -81,14 +84,17 @@ const GATE_SCAN_LIMIT = 5000;
 export async function loadSenderGate(db: SupabaseClient, tenantId: string): Promise<SenderGate> {
   const suppressed = new Map<string, string>();
   const blessed = new Set<string>();
+  const truncated: string[] = [];
 
   const { data: supRows, error: supErr } = await db
     .from("contact_suppression")
     .select("channel_id, reason")
     .eq("tenant_id", tenantId)
     .is("cleared_at", null)
+    .order("id", { ascending: true })
     .limit(GATE_SCAN_LIMIT);
   if (supErr) throw new Error(`gate suppression read: ${supErr.message}`);
+  if ((supRows ?? []).length >= GATE_SCAN_LIMIT) truncated.push("contact_suppression");
   for (const s of supRows ?? []) {
     const raw = String(s.channel_id).trim().toLowerCase();
     const reason = String(s.reason ?? "");
@@ -101,8 +107,10 @@ export async function loadSenderGate(db: SupabaseClient, tenantId: string): Prom
     .from("contacts")
     .select("id, channel_ids")
     .eq("tenant_id", tenantId)
+    .order("id", { ascending: true })
     .limit(GATE_SCAN_LIMIT);
   if (cErr) throw new Error(`gate contacts read: ${cErr.message}`);
+  if ((contacts ?? []).length >= GATE_SCAN_LIMIT) truncated.push("contacts");
   for (const c of contacts ?? []) {
     const ids = (c.channel_ids ?? {}) as {
       wa?: (string | { v: string })[];
@@ -118,5 +126,5 @@ export async function loadSenderGate(db: SupabaseClient, tenantId: string): Prom
       if (v) blessed.add(v);
     }
   }
-  return { suppressed, blessed };
+  return { suppressed, blessed, truncated };
 }

@@ -95,7 +95,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqu
 // ── the pure gate ──
 
 test("X28.5: the four-way admission — suppressed marked, non-maritime marked, unmined held, blessed admitted", () => {
-  const gate: SenderGate = {
+  const gate: SenderGate = { truncated: [],
     suppressed: new Map([
       ["spam@newsletter.io", "domain-scope junk sender"],
       ["cascade@judged.co", "cascade stage 3 — not maritime (a florist's newsletter)"],
@@ -115,7 +115,7 @@ test("X28.5: the four-way admission — suppressed marked, non-maritime marked, 
 });
 
 test("X28.5: own-origin bypasses the gate even when the sender is suppressed; no-sender admits apart", () => {
-  const gate: SenderGate = { suppressed: new Map([["desk@own.co", "fat-fingered suppression"]]), blessed: new Set() };
+  const gate: SenderGate = { suppressed: new Map([["desk@own.co", "fat-fingered suppression"]]), blessed: new Set(), truncated: [] };
   assert.deepEqual(admitSender({ sender: "desk@own.co", is_own_origin: true }, gate),
     { admit: true, reason: "own_origin" }, "the desk's own traffic is never gated — the X27.2 corpus");
   assert.deepEqual(admitSender({ sender: null, is_own_origin: false }, gate),
