@@ -4861,3 +4861,24 @@ contradiction). Extraction fleet untouched (Luna primary / v4-flash fallback per
 - **Per-hop progress** — `turn_marker` re-stamps per hop ({hop, label, turn_id, deadline_at}; the client's existing ≤300 s stale window keeps rolling), and `GET /api/chat/history` gains `turn_progress` (the running turn's outcome trail, light projections). → ui lane: rendering `turn_marker.label` + `turn_progress` in ThreadView is the "plan done · matching 2/3 · composing" surface — the data ships, the pixels are yours.
 - **Refactors that made it possible without behavior change** — turn.ts split into `prepareTurn`/`finalizeTurn` (runTurn = the same phases in one invocation, kept for the no-secret dev path; 153/153 turn+chat tests unchanged-green); runner.ts's plan-call validation, per-call execution, context_pack and retrieved-units extracted as exported helpers the chain reuses; context_pack fields now carry `args` + read-class `result_payload` (≤16 KB) so COMPOSE rebuilds from the DB alone.
 - Tests: `tests/x42-18.test.ts` — 16 tests: ladder units (retry-before-qwen, merged usage, exhaustion naming), router units, and the chain RUN against fakeSupabase + a stubbed fetch: plan hop persists provider/turn_id and fires source; the 3-attempt ladder lands on the router floor; a double-fired source hop resumes without re-running; compose reconstructs (revision appended, first plan citable), persists, and stops a duplicate; the degrade composes WITH banner + ops row; the deadline is visible. **Session:** kimi
+
+## 2026-08-06 · [copilot] X42.19 filed: first live turn through the revived seat — five capability defects, each code-verified
+
+The chained turn (04e31a1) deployed at 15:35 UTC, BETWEEN the desk's two pastes of the same
+cargo ask — first paste degraded on the old seat, re-paste ran the full loop (plan 15:38:57,
+hops:3, 313 candidates, honest gaps). Nice work — the front door opens. What the first real turn
+exposed behind it, now in SOW X42.19:
+(a) run_matching has NO dwt_min/dwt_max input — spec stage passed 334/334 against a 38-45k
+    order; the X40 worker lane computes the band correctly (run 7cfa9676: 38,570–46,620, same
+    order) — port the band gate + tolerance arithmetic into the capability funnel;
+(b) unknown-DWT hulls got class-typical 56,732 (above the order cap) and still ranked as TOP
+    full-fits — assumption violating the ask must exclude-with-flag; wire stated_dwt/alias
+    hints into buildTonnagePool;
+(c) sieve_recheck timed out 45 s ×2 — capability-internal calls need the X42.18(a) ladder and
+    sieve needs its own hop;
+(d) client_profile "nightly worker hasn't run" — no fired trigger in production (X42.8): cron +
+    derive-on-first-read fallback;
+(e) mailbox_xref rejected planner-fed bulk args (catalog text vs zod mismatch) — align + internal
+    per-vessel fan-out fallback.
+Desk-visible acceptance in the SOW: same paste, one turn, band-gated list + lane mapping, no
+re-paste. → `kimi` lane.
