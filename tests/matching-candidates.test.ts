@@ -17,6 +17,22 @@ test("port text matches the routing port table by exact normalized name only", (
   assert.equal(matchPortCode(""), null);
 });
 
+test("X40.5b.2 (202a2cb): an already-resolved UN/LOCODE resolves AS A CODE — the waypoint open-position bug", () => {
+  // the index maps NAMES, so vendor-coded destinations missed and rode into
+  // the ranking with no open port, no free date, no breakeven (27 of 28
+  // shortlisted hulls on the 5 Aug direct run; SEA ELLA's NAME was the one
+  // that scored). Codes resolve first, exact, either case.
+  assert.equal(matchPortCode("SGSIN"), "SGSIN");
+  assert.equal(matchPortCode("GIGIB"), "GIGIB");
+  assert.equal(matchPortCode("sgsin"), "SGSIN", "case-insensitive on the code path");
+  assert.equal(matchPortCode(" singapore "), "SGSIN", "names still resolve after the code check");
+  assert.equal(matchPortCode("SIN"), null, "a code PREFIX is not the artifact's port — never a guess");
+  // the collision guard the commit claims, recomputed: a name still resolves
+  // to its own code after the code-first check (Gibraltar's name is not a
+  // code; Singapore's code is not a name)
+  assert.equal(matchPortCode("gibraltar"), "GIGIB", "name resolution intact after the code-first check");
+});
+
 test("candidate assembly carries score, position and registry facts", () => {
   const c = toCandidate(
     { imo: 9123456, vessel_name: "OCEAN STAR", dwt: 56732, vessel_class: "supramax", current_score: 0.87, last_seen_at: "2026-07-24T10:00:00Z" },
