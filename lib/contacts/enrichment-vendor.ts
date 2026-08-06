@@ -113,7 +113,14 @@ export class BetterContactClient implements EnrichmentVendor {
       headers: {
         "content-type": "application/json",
         accept: "application/json",
-        authorization: `Bearer ${this.key}`,
+        // The vendor's OpenAPI declares exactly one scheme (verified against
+        // doc.bettercontact.rocks/api-reference/openapi.json, 2026-08-06):
+        //   securitySchemes.apiKey = {type: apiKey, in: header, name: X-API-Key}
+        // A `Bearer` header is NOT that scheme — it was sent for months and
+        // every call arrived unauthenticated, surfacing as a Lead Finder 401
+        // that read like a dead key while the account was healthy (987 credits
+        // at the time of diagnosis). The account was never the problem.
+        "x-api-key": this.key,
         // the Cloudflare 1010 trap: a bare client is rejected — browser UA always
         "user-agent": BROWSER_UA,
         ...(init.headers ?? {}),
