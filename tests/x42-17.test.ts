@@ -10,10 +10,14 @@ import { readFileSync } from "node:fs";
 import { OWN_IDENTITY_PHONES, REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "../lib/mcp/rules";
 import { extractThreadNow } from "../lib/pipeline/extract";
 
-const routeSrc = readFileSync(new URL("../app/api/mcp/route.ts", import.meta.url), "utf8");
+// the dispatch lives in lib/mcp/dispatch.ts (shared by both HTTP transports);
+// app/api/mcp/route.ts is the thin wrapper — pinned below
+const routeSrc = readFileSync(new URL("../lib/mcp/dispatch.ts", import.meta.url), "utf8");
+const jsonRouteSrc = readFileSync(new URL("../app/api/mcp/route.ts", import.meta.url), "utf8");
 const sendSrc = readFileSync(new URL("../lib/outreach/send.ts", import.meta.url), "utf8");
 const extractSrc = readFileSync(new URL("../lib/pipeline/extract.ts", import.meta.url), "utf8");
 const serverSrc = readFileSync(new URL("../tools/mcp/server.ts", import.meta.url), "utf8");
+const registrySrc = readFileSync(new URL("../lib/mcp/tools.ts", import.meta.url), "utf8");
 
 /* ── desk rules, pure ── */
 
@@ -59,10 +63,12 @@ const ACTIONS = [
 ];
 
 test("X42.17: every action is dispatched in the route AND registered as an MCP tool", () => {
+  assert.ok(jsonRouteSrc.includes("runMcpAction"), "the JSON route delegates to the shared dispatch");
   for (const a of ACTIONS) {
     assert.ok(routeSrc.includes(`case "${a}"`), `route dispatches ${a}`);
-    assert.ok(serverSrc.includes(`${a}: {`), `stdio server registers ${a}`);
+    assert.ok(registrySrc.includes(`${a}: {`), `the shared registry defines ${a}`);
   }
+  assert.ok(serverSrc.includes("Object.entries(MCP_TOOLS)"), "the stdio server registers from the shared registry (lib/mcp/tools)");
   // the unknown-action 400 lists the whole surface (the discovery path)
   const listBlock = routeSrc.slice(routeSrc.indexOf("unknown action"));
   for (const a of ACTIONS) assert.ok(listBlock.includes(`"${a}"`), `the 400 help lists ${a}`);
