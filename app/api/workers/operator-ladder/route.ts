@@ -125,19 +125,36 @@ export async function POST(req: NextRequest) {
             }
 
             // X42.15(d): book-first reconciliation — BEFORE any discovery
-            // spend, match the resolved company against the book (hard IMO,
-            // alias mirror, normalized name). A channel-bearing hit means the
+            // spend, match the resolved company across the three surfaces
+            // (hard IMO / alias+prefix name / channels+campaign recipients).
+            // A channel-bearing hit OR a campaign_send stub means the
             // contact EXISTS: link, stamp enriched_at, enrichment not-needed.
             try {
               const hit = await bookFirstLookup(db, parsed.data.tenant_id, { name: o.operator.name, company_imo: o.operator.company_imo });
-              if (hit && hit.channelContacts > 0) {
-                await db.from("companies").update({ enriched_at: new Date().toISOString() }).eq("id", hit.companyId);
+              if (hit && (hit.channelContacts > 0 || hit.stubContactIds.length > 0)) {
+                let companyId = hit.companyId;
+                if (hit.stubContactIds.length > 0) {
+                  // the stub gets its company — real company-linked contacts,
+                  // never another bare stub (the upstream prevention)
+                  const attached = await attachCompany(db, parsed.data.tenant_id, {
+                    name: o.operator.name,
+                    company_imo: o.operator.company_imo,
+                    domain: o.operator.domain,
+                    domain_source: "ladder_0b_lite",
+                  });
+                  companyId = attached.companyId;
+                  for (const cid of hit.stubContactIds) {
+                    await db.from("contacts").update({ company_id: companyId }).eq("id", cid).is("company_id", null);
+                  }
+                }
+                await db.from("companies").update({ enriched_at: new Date().toISOString() }).eq("id", companyId);
                 await appendAuditLog(db, "operator_ladder.book_first", {
                   tenant_id: parsed.data.tenant_id,
                   imo: hull.imo,
-                  company_id: hit.companyId,
+                  company_id: companyId,
                   matched_by: hit.matchedBy,
                   channel_contacts: hit.channelContacts,
+                  stubs_linked: hit.stubContactIds.length,
                   note: "existing contact linked — enrichment not needed (X42.15d)",
                 });
                 bookFirstLinks++;

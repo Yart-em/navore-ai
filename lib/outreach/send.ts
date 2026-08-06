@@ -294,6 +294,8 @@ export interface SendStats {
   wa_shadow_deferred?: number;
   /** X42.12(b): email-only contacts — the harvesting gap, not a finished contact. */
   harvest_gap?: number;
+  /** X42.15(d): campaign_send stubs linked to their company at send time. */
+  stubs_linked?: number;
   /** X25.3: proposals expired this run (terminal state, draft recorded). */
   expired?: number;
   /** H1: stale 'sending' claims recovered — bookkeeping completed vs requeued. */
@@ -653,13 +655,27 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
      */
     const [{ data: contact }, { data: account }] = await Promise.all([
       row.contact_id
-        ? db.from("contacts").select("id, channel_ids, reply_status").eq("id", row.contact_id).limit(1).maybeSingle()
-        : db.from("contacts").select("id, channel_ids, reply_status").eq("company_id", row.counterparty_id).limit(50)
+        ? db.from("contacts").select("id, company_id, channel_ids, reply_status").eq("id", row.contact_id).limit(1).maybeSingle()
+        : db.from("contacts").select("id, company_id, channel_ids, reply_status").eq("company_id", row.counterparty_id).limit(50)
             .then((r) => ({ data: (rankContactsForOutreach((r.data ?? []) as { id: string; channel_ids?: never; reply_status: string | null }[])[0] ?? null) as { id: string; channel_ids?: never } | null, error: r.error })),
       // every active account, not the first one Postgres happens to return:
       // resolveTarget needs the one whose channel matches the target
       db.from("channel_accounts").select("provider_account_id, channel").eq("tenant_id", row.tenant_id).eq("status", "active"),
     ]);
+
+    // X42.15(d) upstream prevention: a campaign_send stub gets its company
+    // AT SEND TIME — real company-linked contacts, never bare stubs. A
+    // contact that already has its company is untouched (is-null guard).
+    if (contact && !(contact as { company_id?: string | null }).company_id && row.counterparty_id) {
+      const { error: linkErr } = await db
+        .from("contacts")
+        .update({ company_id: row.counterparty_id })
+        .eq("id", contact.id as string)
+        .is("company_id", null);
+      if (linkErr) stats.errors.push(`stub link ${contact.id}: ${linkErr.message}`);
+      else stats.stubs_linked = (stats.stubs_linked ?? 0) + 1;
+    }
+
     const target = resolveTarget(contact, account);
     if (!target) {
       // Distinguish the deliberate product gate from a missing contact record:

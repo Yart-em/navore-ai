@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { runResolutionLoop, PerplexityNotConfigured } from "@/lib/discovery/operator-resolve";
 import { operatorTierDecision } from "@/lib/discovery/tier-guard";
+import { bookFirstLookup } from "@/lib/discovery/book-first";
 import { normalizeCompanyName } from "@/lib/companies/identity";
 import { phoneType } from "@/lib/contacts/channels";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
@@ -82,6 +83,7 @@ export async function POST(req: NextRequest) {
       runResolutionLoop({ imo, vesselName, registryHint: hint }), (o) => ({ claimed: 1, processed: o.status === "resolved" ? 1 : 0, errors: o.errors }));
 
     let companyId: string | null = null;
+    let bookFirst: { matched_by: string; channel_contacts: number; stubs_linked: number } | null = null;
     const contactsWritten: string[] = [];
     let dupSkips = 0;
     if (outcome.status === "resolved" && outcome.company) {
@@ -194,6 +196,35 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // X42.15(d): book-first, three surfaces, BEFORE any contact write —
+      // the campaign_send stubs this resolution's channels belong to get
+      // LINKED (company_id filled), and a book hit marks enrichment not-needed
+      {
+        const hit = await bookFirstLookup(db, tenantId, {
+          name: outcome.company.name,
+          company_imo: wantedImo,
+          contacts: {
+            emails: outcome.contacts.flatMap((c) => c.emails),
+            phones: outcome.contacts.flatMap((c) => c.phones),
+          },
+        });
+        if (hit && (hit.channelContacts > 0 || hit.stubContactIds.length > 0)) {
+          for (const cid of hit.stubContactIds) {
+            await db.from("contacts").update({ company_id: companyId }).eq("id", cid).is("company_id", null);
+          }
+          await db.from("companies").update({ enriched_at: new Date().toISOString() }).eq("id", hit.companyId || companyId!);
+          await appendAuditLog(db, "operator_resolve.book_first", {
+            tenant_id: tenantId,
+            company_id: hit.companyId || companyId,
+            matched_by: hit.matchedBy,
+            channel_contacts: hit.channelContacts,
+            stubs_linked: hit.stubContactIds.length,
+            note: "existing contact linked — enrichment not needed (X42.15d)",
+          }).catch(() => {});
+          bookFirst = { matched_by: hit.matchedBy, channel_contacts: hit.channelContacts, stubs_linked: hit.stubContactIds.length };
+        }
+      }
+
       // dedupe contacts by channel within the tenant — a re-resolve merges,
       // never duplicates (X16.2a: name similarity is not evidence; channels are)
       const { data: existingContacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", tenantId).limit(1000);
@@ -251,6 +282,7 @@ export async function POST(req: NextRequest) {
       contacts_written: contactsWritten,
       contacts_skipped_duplicates: dupSkips,
       contacts_capped: Math.max(0, outcome.contacts.length - contactsWritten.length - dupSkips),
+      book_first: bookFirst,
       rounds: outcome.rounds,
       rejections: outcome.rejections,
       errors: outcome.errors,

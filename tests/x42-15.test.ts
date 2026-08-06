@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolveOperatorDomain } from "../lib/discovery/operator-ladder";
-import { attachCompany, bookFirstLookup } from "../lib/discovery/book-first";
+import { attachCompany, bookFirstLookup, companyNameMatches } from "../lib/discovery/book-first";
 
 type Op = { op: string; table: string; payload?: unknown; filters: [string, string, unknown][]; matched?: { id: string }[] };
 function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
@@ -115,12 +115,74 @@ test("X42.15(d): book-first finds the held contact by hard IMO and by the alias 
   assert.equal(miss, null);
 });
 
-test("X42.15(c): the ladder route partitions slots — a web answer never overwrites the registry's commercial_manager", () => {
-  const src = readFileSync(new URL("../app/api/workers/operator-ladder/route.ts", import.meta.url), "utf8");
+test("X42.15(c): the ladder route partitions slots — a web answer never overwrites the registry's commercial_manager", () => {  const src = readFileSync(new URL("../app/api/workers/operator-ladder/route.ts", import.meta.url), "utf8");
   const webBranch = src.slice(src.indexOf("web_listed_operator: o.operator.name"), src.indexOf("web_listed_operator: o.operator.name") + 600);
   assert.doesNotMatch(webBranch, /commercial_manager/, "the web slot carries no registry slot writes (HIGHLAND-A: both parties coexist)");
   assert.match(src, /bookFirstLookup/, "book-first reconciliation rides the write-back");
   assert.match(src, /attachCompany/, "the 0b-lite domain persists to the company row");
   assert.match(src, /enriched_at: new Date\(\)\.toISOString\(\)/, "a book-first hit marks enrichment not-needed");
   assert.match(src, /operator_ladder\.book_first/, "the link is on the audit ledger");
+});
+
+test("X42.15(d) name rule: normalized prefix lead — the roster label IS the registry's long name", () => {
+  assert.equal(companyNameMatches("Cedar Marine", "Cedar Marine Services SAL"), true, "the roster label leads the registry name");
+  assert.equal(companyNameMatches("RIMAS SHIPPING LTD", "rimas shipping ltd"), true);
+  assert.equal(companyNameMatches("Sea", "Seas Land Ship Management"), false, "a 3-char lead never matches (substring-guess class)");
+  assert.equal(companyNameMatches("AJ Maritime", "Seas Land"), false);
+});
+
+test("X42.15(d) channel surface: the campaign_send stub is found by its phone — and reported for the link, never invisible", async () => {
+  const db = fakeDb({
+    companies: [],
+    company_aliases: [],
+    contacts: [
+      // the stub: phone held, no company, no title — invisible to a domain search, visible to its digits
+      { id: "ct-stub", tenant_id: "t-1", company_id: null, channel_ids: { wa: [{ v: "+961 81 725 325" }], email: [] } },
+      { id: "ct-linked", tenant_id: "t-1", company_id: "co-9", channel_ids: { email: [{ v: "ops@cedarmarine.lb" }], wa: [] } },
+    ],
+    outreach_log: [],
+  });
+  const hit = await bookFirstLookup(db.client as never, "t-1", {
+    name: "Cedar Marine Services SAL",
+    contacts: { phones: ["+961 81 725 325"] },
+  });
+  assert.equal(hit?.matchedBy, "channel");
+  assert.equal(hit?.companyId, "", "the stub carries no company — the caller attaches one");
+  assert.deepEqual(hit?.stubContactIds, ["ct-stub"], "the stub is reported for the link step");
+
+  const linked = await bookFirstLookup(db.client as never, "t-1", {
+    name: "Anything",
+    contacts: { emails: ["ops@cedarmarine.lb"] },
+  });
+  assert.equal(linked?.matchedBy, "channel");
+  assert.equal(linked?.companyId, "co-9", "a contact that already has its company resolves straight");
+});
+
+test("X42.15(d) campaign-recipient surface: the outreach row that carries the channel names the company", async () => {
+  const db = fakeDb({
+    // a name that does NOT prefix-match, so the name surface honestly misses and the campaign surface is what fires
+    companies: [{ id: "co-1", tenant_id: "t-1", name: "Cedar Holdings Group", company_imo: null }],
+    company_aliases: [],
+    contacts: [], // no contact carries the channel — the campaign row is the only surface with it
+    outreach_log: [{ id: "ol-1", tenant_id: "t-1", counterparty_id: "co-1", meta: { to: "+961 81 725 325" } }],
+  });
+  const hit = await bookFirstLookup(db.client as never, "t-1", {
+    name: "Cedar Marine Services SAL",
+    contacts: { phones: ["+96181725325"] },
+  });
+  assert.equal(hit?.matchedBy, "campaign_recipient");
+  assert.equal(hit?.companyId, "co-1");
+  assert.equal(hit?.channelContacts, 0);
+});
+
+test("X42.15(d): the routes wire the full chain — stub link, send-time prevention, the not-needed stamp", () => {
+  const ladder = readFileSync(new URL("../app/api/workers/operator-ladder/route.ts", import.meta.url), "utf8");
+  assert.match(ladder, /stubContactIds/, "the stub case is handled");
+  assert.match(ladder, /\.is\("company_id", null\)/, "the link never overwrites an existing company_id");
+  const resolve = readFileSync(new URL("../app/api/workers/operator-resolve/route.ts", import.meta.url), "utf8");
+  assert.match(resolve, /contacts: \{\s*emails: outcome\.contacts/, "the resolve outcome's channels ride surface 3");
+  assert.match(resolve, /book_first: bookFirst/, "the response carries the reconciliation");
+  const send = readFileSync(new URL("../lib/outreach/send.ts", import.meta.url), "utf8");
+  assert.match(send, /stubs_linked/, "the send path counts stub links");
+  assert.match(send, /\.update\(\{ company_id: row\.counterparty_id \}\)[\s\S]{0,120}\.is\("company_id", null\)/, "a stub gets its company AT SEND TIME — the upstream prevention");
 });
