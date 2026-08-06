@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { keepsForDryCargo, judgeProbe, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "../lib/ais/vendor-filters";
-import { runAisDiscoverySweep, SWEEP_MAX_AREAS_PER_RUN, allAnchors, WATCHED_BASINS, anchorsForRun } from "../lib/ais/sweep";
+import { runAisDiscoverySweep, circleTiles, anchorsForRun, SWEEP_MAX_AREAS_PER_RUN } from "../lib/ais/sweep";
 import { FixtureProvider, type DiscoveredVessel } from "../lib/ais/provider";
 import { fakeSupabase } from "./fake-supabase";
 
@@ -66,12 +66,12 @@ test("judgeProbe: identical sets pass; a count match with different members FAIL
 test("the verified registry starts EMPTY: no vendor param is sent unproven, and the stats say so", async () => {
   assert.equal(VERIFIED_VENDOR_PARAMS.length, 0);
   assert.deepEqual(verifiedSweepParams(), {});
-  const SWEPT = anchorsForRun(allAnchors(WATCHED_BASINS), SWEEP_MAX_AREAS_PER_RUN, new Date("2026-07-27T12:00:00Z")).sweep;
+  const SWEPT = anchorsForRun(circleTiles({ key: "test-constanta", lat: 44.2, lon: 28.7, radius_nm: 80 }), SWEEP_MAX_AREAS_PER_RUN, new Date("2026-07-27T12:00:00Z")).sweep;
   const provider = new FixtureProvider([], [
     dv({ lat: SWEPT[0].lat, lon: SWEPT[0].lon, typeSpecific: "General Cargo" }),
     dv({ imo: 1111111, lat: SWEPT[0].lat, lon: SWEPT[0].lon, typeSpecific: "Oil or Chemical Tanker", name: "TANKER" }),
   ]);
-  const { db } = fakeSupabase({});
+  const { db } = fakeSupabase({ sweep_geometry: [{ kind: "port_circle", key: "test-constanta", label: "t", lat: 44.2, lon: 28.7, radius_nm: 80, priority: 10, last_swept_at: null, enabled: true }] });
   const stats = await runAisDiscoverySweep(provider, { now: new Date("2026-07-27T12:00:00Z"), db, smallTonnageOnly: true });
   assert.equal(stats.vessels_discovered, 1, "the tanker is dropped by the CLIENT-side boundary");
   assert.equal(stats.filtered_out_type, 1);
@@ -79,11 +79,11 @@ test("the verified registry starts EMPTY: no vendor param is sent unproven, and 
 });
 
 test("without smallTonnageOnly the sweep keeps everything, boundary off, vendor_filters empty", async () => {
-  const SWEPT = anchorsForRun(allAnchors(WATCHED_BASINS), SWEEP_MAX_AREAS_PER_RUN, new Date("2026-07-27T12:00:00Z")).sweep;
+  const SWEPT = anchorsForRun(circleTiles({ key: "test-constanta", lat: 44.2, lon: 28.7, radius_nm: 80 }), SWEEP_MAX_AREAS_PER_RUN, new Date("2026-07-27T12:00:00Z")).sweep;
   const provider = new FixtureProvider([], [
     dv({ lat: SWEPT[0].lat, lon: SWEPT[0].lon, typeSpecific: "Oil or Chemical Tanker" }),
   ]);
-  const { db } = fakeSupabase({});
+  const { db } = fakeSupabase({ sweep_geometry: [{ kind: "port_circle", key: "test-constanta", label: "t", lat: 44.2, lon: 28.7, radius_nm: 80, priority: 10, last_swept_at: null, enabled: true }] });
   const stats = await runAisDiscoverySweep(provider, { now: new Date("2026-07-27T12:00:00Z"), db });
   assert.equal(stats.vessels_discovered, 1);
   assert.equal(stats.filtered_out_type, 0);

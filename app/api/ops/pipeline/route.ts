@@ -784,9 +784,10 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
   "ais-sweep": {
     kind: "none",
     note:
-      "No claim queue. The X14.1 discovery sweep rotates WATCHED_BASINS by day, capped at SWEEP_MAX_AREAS_PER_RUN " +
-      "per run (credit budget) — the basin rotation is the backlog, and it is a named constant, not a table. " +
-      "Basins skipped today are in basins_skipped_budget on the heartbeat stats.",
+      "No claim queue. The X14.1 discovery sweep rotates the sweep_geometry doctrine circles by day (X42.20f — " +
+      "WATCHED_BASINS is deleted), capped at SWEEP_MAX_AREAS_PER_RUN per run (credit budget) — the circle " +
+      "rotation is the backlog, and it is a named constant, not a table. Circles skipped today are in " +
+      "basins_skipped_budget on the heartbeat stats; order-commissioned sweeps (X42.20b) run beside it.",
   },
   "signals-fit": {
     kind: "none",

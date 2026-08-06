@@ -9,6 +9,7 @@ import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand, fetchDwtWindowReconciled } from "@/lib/engine/matching/x40";
+import { attachLanes } from "@/lib/engine/matching/lanes";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { x40Config } from "@/lib/engine/matching/x40-config";
 import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
@@ -399,6 +400,12 @@ export async function POST(req: NextRequest) {
       const lane = await runTonnageLane(order, fleet, env);
       const notes = [positionNote, dwellNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
+      // X42.20(d): every candidate carries its contact lane — direct, the
+      // owner-fleet pivot (X37.4 order), or enrichment-queued. Part of the
+      // run result, not a separate ask.
+      const laneInfos = await attachLanes(db, tenant_id, lane.candidates);
+      const laneOf = (i: number) => laneInfos[i] ?? { status: "enrichment-queued" as const, contact_ids: [], company_ids: [] };
+
       // ---- persist (matching_runs/candidates — the X2 tables, X40 detail in enrichment)
       let runId: string | null = null;
       if (persist) {
@@ -424,7 +431,7 @@ export async function POST(req: NextRequest) {
         runId = run.id as string;
         if (lane.candidates.length) {
           const { error: candErr } = await db.from("matching_candidates").insert(
-            lane.candidates.map((c) => ({
+            lane.candidates.map((c, i) => ({
               run_id: runId,
               tenant_id,
               imo: c.imo ?? null,
@@ -441,6 +448,9 @@ export async function POST(req: NextRequest) {
                 fixability: c.fixability, clearing_freight_usd_mt: c.clearing_freight_usd_mt,
                 be_freight_usd_mt: c.be_freight_usd_mt ?? null, tce_basis: c.tce_basis ?? null, cost_rank: c.cost_rank,
                 motivation: c.motivation, well: c.well,
+                // X42.20(d): the lane status rides the row
+                lane_status: laneOf(i).status,
+                lanes: { contact_ids: laneOf(i).contact_ids, company_ids: laneOf(i).company_ids, pivot: laneOf(i).pivot ?? null, note: laneOf(i).note ?? null },
               },
             })),
           );
@@ -448,10 +458,49 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // X42.20(e): zero-lane candidates enqueue to the operator ladder
+      // AUTOMATICALLY, tagged with the run id — the named trigger is the
+      // matching run itself (X42.8). The ladder's writeback flows the
+      // results back to the run's candidate rows.
+      let enrichmentQueued = 0;
+      let enrichmentDispatch: { dispatched: boolean; detail: string } = { dispatched: false, detail: "no zero-lane candidates" };
+      const zeroLane = lane.candidates.filter((_, i) => laneOf(i).status === "enrichment-queued");
+      if (zeroLane.length) {
+        enrichmentQueued = zeroLane.length;
+        try {
+          const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+          const res = await fetch(`${origin}/api/workers/operator-ladder`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-ingest-secret": secret },
+            body: JSON.stringify({
+              tenant_id,
+              hulls: zeroLane.slice(0, 25).map((c) => ({ imo: c.imo ?? null, vessel_name: c.name })),
+              ...(runId ? { run_id: runId } : {}),
+            }),
+            signal: AbortSignal.timeout(5_000),
+          });
+          enrichmentDispatch = { dispatched: true, detail: `http ${res.status}` };
+        } catch (e) {
+          const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+          enrichmentDispatch = timeout
+            ? { dispatched: true, detail: "dispatch confirmed by timeout — the ladder runs untethered" }
+            : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+        }
+        if (!enrichmentDispatch.dispatched) {
+          notes.push(`enrichment enqueue failed (${enrichmentDispatch.detail}) — the candidates carry enrichment-queued; the lane can be re-fired`);
+        }
+      }
+
       await appendAuditLog(db, "worker:tonnage-lane", {
         tenant_id, cargo_order_id, run_id: runId,
         fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length,
         reslices: resliceLog.length, candidates: lane.candidates.length, unresolved: lane.unresolved.length,
+        lane_statuses: {
+          direct: laneInfos.filter((l) => l.status === "direct").length,
+          owner_fleet: laneInfos.filter((l) => l.status === "owner-fleet").length,
+          enrichment_queued: enrichmentQueued,
+        },
+        enrichment_dispatch: enrichmentDispatch,
       });
 
       return NextResponse.json({
@@ -463,7 +512,13 @@ export async function POST(req: NextRequest) {
         risk: lane.risk,
         gear: lane.gear,
         resweep_dates: lane.resweep_dates,
-        candidates: lane.candidates,
+        candidates: lane.candidates.map((c, i) => ({ ...c, lane_status: laneOf(i).status, lanes: { contact_ids: laneOf(i).contact_ids, company_ids: laneOf(i).company_ids, pivot: laneOf(i).pivot ?? null, note: laneOf(i).note ?? null } })),
+        lane_statuses: {
+          direct: laneInfos.filter((l) => l.status === "direct").length,
+          owner_fleet: laneInfos.filter((l) => l.status === "owner-fleet").length,
+          enrichment_queued: enrichmentQueued,
+        },
+        enrichment: enrichmentDispatch,
         unresolved: lane.unresolved,
         dropped: lane.dropped,
         stages: lane.stages,

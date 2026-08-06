@@ -1,22 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { secretEquals } from "@/lib/secret-compare";
-import { runAisDiscoverySweep, type SweepStats } from "@/lib/ais/sweep";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+import { defaultProvider } from "@/lib/ais/provider";
+import { runAisDiscoverySweep, runCommissionedSweep, dueResweeps, type SweepStats } from "@/lib/ais/sweep";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 // X11.2 heartbeat projection: claimed = basins swept, processed = stubs
 // inserted+updated; budget-skipped basins are logged, not failures.
 const sweepMap = (s: SweepStats) => ({ claimed: s.basins_swept.length, processed: s.stubs_inserted + s.stubs_updated, errors: s.errors });
 
-const run = (req: NextRequest) => runAisDiscoverySweep(undefined, { smallTonnageOnly: req.nextUrl.searchParams.get("small") === "1" });
-
 /**
- * /api/workers/ais-sweep — the X14.1 discovery sweep: area queries over the
- * watched basins (credit-capped, rotating by day). Distinct from /api/workers/ais
- * (the per-IMO verifier) by design: different cadence, different budget,
- * different blast radius. Without DATALASTIC_API_KEY it fails closed loudly.
+ * /api/workers/ais-sweep — the X14.1 discovery sweep, X42.20 doctrine-driven:
+ * the standing run tiles the sweep_geometry circles (credit-capped, rotating
+ * by day). POST {order_id} commissions the order's OWN sweep (X42.20b): the
+ * order's reachability circle, fresh-coverage-skip, per-run cap with
+ * rotation — then the tonnage lane re-fires so the run's candidates include
+ * what the order just saw. The cron run also fires due T-5/T-2 re-sweeps.
+ * Distinct from /api/workers/ais (the per-IMO verifier) by design. Without
+ * DATALASTIC_API_KEY it fails closed loudly.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -24,8 +29,53 @@ export async function POST(req: NextRequest) {
   if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+  const Body = z.object({ order_id: z.string().uuid().optional(), kind: z.string().max(20).optional() });
+  const parsed = Body.safeParse(await req.json().catch(() => ({})));
+  if (!parsed.success) return NextResponse.json({ error: "invalid body" }, { status: 400 });
+
   try {
-    const stats = await withHeartbeat("ais-sweep", () => run(req), sweepMap);
+    if (parsed.data.order_id) {
+      // X42.20(b): the order pays for its own eyes, bounded
+      const db = supabaseAdmin();
+      const { data: order, error } = await db
+        .from("cargo_orders")
+        .select("id, tenant_id, load_port, laycan_from, laycan_to, terms, sweep_log, reach_radius_nm, reach_inputs, status")
+        .eq("id", parsed.data.order_id)
+        .maybeSingle();
+      if (error) throw new Error(`order read: ${error.message}`);
+      if (!order) return NextResponse.json({ error: `order ${parsed.data.order_id} not found` }, { status: 404 });
+      const provider = await defaultProvider();
+      const result = await withHeartbeat("ais-sweep", () => runCommissionedSweep(db, provider, order, { kind: parsed.data.kind ?? "register" }), (r) => ({
+        claimed: r.swept.length, processed: r.discovered, errors: [...r.stats.errors, ...r.notes].slice(0, 10),
+      }));
+      // then the lane re-runs — the matching run's candidates include hulls
+      // discovered MINUTES earlier (the acceptance criterion), dispatched with
+      // the 5s doctrine: a timeout means it runs untethered
+      let lane: { dispatched: boolean; detail: string } = { dispatched: false, detail: "not attempted" };
+      try {
+        const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+        const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ingest-secret": secret },
+          body: JSON.stringify({ tenant_id: order.tenant_id, cargo_order_id: order.id }),
+          signal: AbortSignal.timeout(5_000),
+        });
+        lane = { dispatched: true, detail: `http ${res.status}` };
+      } catch (e) {
+        const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+        lane = timeout
+          ? { dispatched: true, detail: "dispatch confirmed by timeout — the lane runs untethered" }
+          : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+      }
+      return NextResponse.json({
+        status: "ok", mode: "commissioned", kind: result.kind, order_id: result.order_id,
+        circle: result.circle, tiles_total: result.tiles_total, covered_fresh: result.covered_fresh,
+        swept: result.swept, deferred: result.deferred, discovered: result.discovered,
+        notes: result.notes, errors: result.stats.errors, lane_rerun: lane,
+      });
+    }
+
+    const stats = await withHeartbeat("ais-sweep", () => runAisDiscoverySweep(undefined, { smallTonnageOnly: req.nextUrl.searchParams.get("small") === "1" }), sweepMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
@@ -40,8 +90,24 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   try {
-    const stats = await withHeartbeat("ais-sweep", () => run(req), sweepMap);
-    return NextResponse.json({ status: "ok", ...stats });
+    const stats = await withHeartbeat("ais-sweep", () => runAisDiscoverySweep(undefined, { smallTonnageOnly: req.nextUrl.searchParams.get("small") === "1" }), sweepMap);
+    // X42.20(b): the cron's second job — the due T-5/T-2 re-sweeps, each
+    // (order, kind) exactly once, bounded per run and named
+    const db = supabaseAdmin();
+    const due = await dueResweeps(db, new Date(), 5).catch((e) => {
+      stats.errors.push(`due-resweep scan: ${(e as Error).message}`);
+      return [];
+    });
+    const commissioned: { order_id: string; kind: string; swept: number; discovered: number }[] = [];
+    if (due.length) {
+      const provider = await defaultProvider();
+      for (const d of due) {
+        const r = await runCommissionedSweep(db, provider, d.order, { kind: d.kind });
+        commissioned.push({ order_id: d.order.id, kind: d.kind, swept: r.swept.length, discovered: r.discovered });
+        stats.errors.push(...r.stats.errors.slice(0, 3));
+      }
+    }
+    return NextResponse.json({ status: "ok", ...stats, resweeps_commissioned: commissioned });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

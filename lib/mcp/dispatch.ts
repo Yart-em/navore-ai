@@ -11,6 +11,7 @@ import { buildEstimatePdf } from "@/lib/pdf/estimate-pdf";
 import { getRawObject } from "@/lib/r2";
 import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
+import { ensureReachRadius } from "@/lib/ais/reachability";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
@@ -308,6 +309,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         laycan_from: z.string().optional(),
         laycan_to: z.string().optional(),
         comm_total_pct: z.number().optional(),
+        vessel_class: z.string().optional(), // X42.20(a): the circle's service speed basis
       });
       const q = Q.parse(p);
       // port resolution BUILT IN: free text → UN/LOCODE, validated against
@@ -338,11 +340,35 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           load_text: q.load_text ?? null,
           disch_text: q.disch_text ?? null,
           comm_total_pct: q.comm_total_pct ?? null,
+          vessel_class: q.vessel_class ?? null,
         },
         status: "active",
       }).select("id").single();
       if (error) throw new Error(`register_order: ${error.message}`);
-      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, notes: [load.note, disch.note].filter(Boolean) }, status: 200 };
+
+      // X42.20(a)+(b): the order OWNS its reachability circle from this
+      // moment — computed here (recomputes on date change), and the order
+      // commissions its own sweep at registration: AIS eyes inside the
+      // circle, then the lane re-runs (the ais-sweep worker's order mode).
+      // Never blocks registration: a commissioning failure is a named note.
+      const notes = [load.note, disch.note].filter(Boolean);
+      let radius: number | null = null;
+      let sweep: { dispatched: boolean; detail: string } | null = null;
+      try {
+        const reach = await ensureReachRadius(db, {
+          id: created.id, laycan_to: q.laycan_to ?? null, load_port: load.code,
+          terms: { vessel_class: q.vessel_class ?? null },
+        });
+        radius = reach.radius_nm;
+        notes.push(...reach.notes);
+        if (radius != null) {
+          sweep = await fireWorker(ctx, "/api/workers/ais-sweep", { order_id: created.id, kind: "register" });
+          if (!sweep.dispatched) notes.push(`commissioned sweep failed to dispatch: ${sweep.detail} — the order row carries its circle; the cron's due-scan picks the sweep up`);
+        }
+      } catch (e) {
+        notes.push(`reach/sweep commissioning failed (${(e as Error).message.slice(0, 120)}) — the order is registered regardless; named, never silent`);
+      }
+      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, sweep_commissioned: sweep?.dispatched ?? false, notes }, status: 200 };
     }
     case "match_opens": {
       const t = needTenant();

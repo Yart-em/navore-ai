@@ -1,38 +1,72 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { defaultProvider, AisNotConfigured, anchorTiles, type AisProvider, type DiscoveredVessel, type SweepAnchor, type SweepArea } from "@/lib/ais/provider";
+import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
+import { RESWEEP_OFFSETS_D } from "@/lib/engine/matching/x40-config";
+import { ensureReachRadius, portCoords } from "@/lib/ais/reachability";
 
 /**
  * X14.1 — the discovery sweep. The AIS layer was a VERIFIER (per-IMO polling
  * of inbox-introduced vessels); this is the DISCOVERER: radius-50 anchor
- * queries tiling the named watched basins (the Datalastic surface is
+ * queries tiling the DOCTRINE circles (the Datalastic surface is
  * vessel_inradius — verified 2026-07-28; there is no bounding-box endpoint,
- * and the 50 NM radius cap means a basin is tiled, not called once).
+ * and the 50 NM radius cap means a circle is tiled, not called once).
  * A discovered vessel lands as an `ais_discovered` registry stub — trackable
  * from that moment like any other.
  *
+ * X42.20(f): the WATCHED_BASINS constant is DEAD. The sweep reads
+ * `sweep_geometry` rows (0089 — chokepoint/port/anchorage circles with
+ * provenance) and nothing else; the six basins' coverage re-entered as
+ * seeded rows ('migrated-from-WATCHED_BASINS') plus Atlantic Morocco (the
+ * lonMin=-6 lesson), and the hex tiler demoted to what it was specced as —
+ * the covering MECHANISM, never the driver. No hardcoded area constant
+ * survives in lib/ais.
+ *
  * Budget doctrine: sweeps are CAPPED per run and the cap is a named constant
  * (the cockpit displays it via worker_runs stats). Anchors rotate by day
- * across the whole tile set, so every basin cycles over days rather than one
- * hot basin eating the whole credit budget every run. Skipped anchors are
+ * across the whole tile set, so every circle cycles over days rather than one
+ * hot circle eating the whole credit budget every run. Skipped anchors are
  * logged by name — no silent caps.
  */
 
-export const WATCHED_BASINS: SweepArea[] = [
-  { key: "black-sea", latMin: 40, latMax: 47.5, lonMin: 27, lonMax: 42 },
-  { key: "azov", latMin: 45, latMax: 47.5, lonMin: 34.5, lonMax: 40 },
-  { key: "marmara", latMin: 40, latMax: 41.5, lonMin: 26, lonMax: 31 },
-  { key: "danube-mouth", latMin: 44, latMax: 46.5, lonMin: 28, lonMax: 30.5 },
-  { key: "caspian-gateway", latMin: 40, latMax: 43.5, lonMin: 47.5, lonMax: 51.5 },
-  { key: "med-short-sea", latMin: 30.5, latMax: 41.5, lonMin: -6, lonMax: 37 },
-];
+/** A doctrine row the sweep drives from (0089). */
+export interface SweepGeometryRow {
+  kind: "chokepoint" | "port_circle" | "anchorage";
+  key: string;
+  label: string;
+  lat: number;
+  lon: number;
+  radius_nm: number;
+  priority: number;
+  last_swept_at: string | null;
+}
 
 /** Credit budget guard (X14.1): ANCHOR tiles per run, rotating by day. */
 export const SWEEP_MAX_AREAS_PER_RUN = 3;
 
-/** Every anchor across the watched basins, basin order preserved. */
-export function allAnchors(basins: SweepArea[] = WATCHED_BASINS): SweepAnchor[] {
-  return basins.flatMap(anchorTiles);
+/** X42.20(f): one doctrine circle → ≤50 nm tiles. The hex tiler covers the
+ *  circle's bounding box and the great-circle filter keeps what the circle
+ *  actually covers — the mechanism, never the driver. */
+export function circleTiles(row: { key: string; lat: number; lon: number; radius_nm: number }): SweepAnchor[] {
+  const latSpan = row.radius_nm / 60;
+  // longitude degrees shrink with latitude; the guard keeps a polar circle sane
+  const cosLat = Math.max(0.087, Math.abs(Math.cos((row.lat * Math.PI) / 180)));
+  const lonSpan = row.radius_nm / (60 * cosLat);
+  const box: SweepArea = { key: row.key, latMin: row.lat - latSpan, latMax: row.lat + latSpan, lonMin: row.lon - lonSpan, lonMax: row.lon + lonSpan };
+  return anchorTiles(box).filter((a) => greatCircleNm([row.lat, row.lon], [a.lat, a.lon]) <= row.radius_nm);
+}
+
+/** The doctrine anchors: every enabled geometry row, priority order, tiled. */
+export async function geometryAnchors(db: ReturnType<typeof supabaseAdmin>): Promise<{ anchors: SweepAnchor[]; rows: SweepGeometryRow[] }> {
+  const { data, error } = await db
+    .from("sweep_geometry")
+    .select("kind, key, label, lat, lon, radius_nm, priority, last_swept_at")
+    .eq("enabled", true)
+    .order("priority", { ascending: true })
+    .limit(500);
+  if (error) throw new Error(`sweep_geometry fetch: ${error.message}`);
+  const rows = (data ?? []) as SweepGeometryRow[];
+  return { anchors: rows.flatMap(circleTiles), rows };
 }
 
 /** Today's anchor slice, rotating by day so every tile cycles. */
@@ -41,6 +75,30 @@ export function anchorsForRun(anchors: SweepAnchor[], cap: number, now: Date): {
   const start = dayNumber % anchors.length;
   const rotated = [...anchors.slice(start), ...anchors.slice(0, start)];
   return { sweep: rotated.slice(0, cap), skipped: rotated.slice(cap).map((a) => a.key) };
+}
+
+/**
+ * X42.20(b): the tiles an ORDER-commissioned sweep still needs — the order's
+ * circle minus what a FRESH standing sweep already covered (a geometry row
+ * whose circle contains the tile center and was swept within the freshness
+ * window). The standing layer's coverage is never re-bought on the order's
+ * budget.
+ */
+export function uncoveredTiles(
+  orderTiles: SweepAnchor[],
+  doctrine: SweepGeometryRow[],
+  now: Date,
+  freshMs = 24 * 3600_000,
+): { tiles: SweepAnchor[]; covered: string[] } {
+  const fresh = doctrine.filter((r) => r.last_swept_at && now.getTime() - Date.parse(r.last_swept_at) <= freshMs);
+  const tiles: SweepAnchor[] = [];
+  const covered: string[] = [];
+  for (const t of orderTiles) {
+    const hit = fresh.find((r) => greatCircleNm([r.lat, r.lon], [t.lat, t.lon]) <= r.radius_nm);
+    if (hit) covered.push(`${t.key} (covered by fresh ${hit.key})`);
+    else tiles.push(t);
+  }
+  return { tiles, covered };
 }
 
 /**
@@ -135,46 +193,35 @@ export interface SweepStats {
   vendor_filters: string[];
   errors: string[];
   budget_cap: number;
+  /** doctrine rows driving this run (0 = the table drives nothing — named) */
+  geometry_rows?: number;
 }
 
-export async function runAisDiscoverySweep(
-  provider?: AisProvider,
-  opts: { smallTonnageOnly?: boolean; now?: Date; db?: ReturnType<typeof supabaseAdmin> } = {},
-): Promise<SweepStats> {
-  provider = provider ?? (await defaultProvider());
-  const now = opts.now ?? new Date();
-  const stats: SweepStats = {
+export function emptySweepStats(): SweepStats {
+  return {
     basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,
     stubs_inserted: 0, stubs_updated: 0, positions_upserted: 0, skipped_mmsi_only: 0,
     filtered_out_type: 0, vendor_filters: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
   };
-  if (!provider.areaSweep) {
-    stats.errors.push(`provider ${provider.source} has no area endpoint — discovery is off, the per-IMO verifier path is unaffected (named, never faked)`);
-    return stats;
-  }
+}
 
-  // X14.1 vendor-filter doctrine: probe-verified params are sent as a cost
-  // optimization; the client-side boundary runs regardless. With an empty
-  // verified registry the pull is unfiltered and the filter is client-side
-  // ONLY — said out loud, because an empty registry must not read as a
-  // vendor-side filtered pull.
-  const vendorParams = opts.smallTonnageOnly ? verifiedSweepParams() : {};
-  stats.vendor_filters = Object.keys(vendorParams).length
-    ? Object.entries(vendorParams).map(([k, v]) => `${k}=${v}`)
-    : opts.smallTonnageOnly
-      ? [`none — client-side boundary only (${VERIFIED_VENDOR_PARAMS.length} probe-verified params adopted)`]
-      : [];
-
-  const { sweep, skipped } = anchorsForRun(allAnchors(), SWEEP_MAX_AREAS_PER_RUN, now);
-  stats.basins_skipped_budget = skipped;
-
-  const db = opts.db ?? supabaseAdmin();
-  for (const anchor of sweep) {
+/** The per-anchor engine, shared by the standing sweep and the X42.20(b)
+ *  order-commissioned sweep: one inradius call per anchor, the client-side
+ *  dry-cargo boundary ALWAYS applied, stub-first-then-position (the FK
+ *  demands the order), every failure named. */
+export async function sweepAnchors(
+  provider: AisProvider,
+  anchors: SweepAnchor[],
+  db: ReturnType<typeof supabaseAdmin>,
+  stats: SweepStats,
+  opts: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> } = {},
+): Promise<void> {
+  for (const anchor of anchors) {
     let batch;
     try {
-      batch = await provider.areaSweep(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams });
+      batch = await provider.areaSweep!(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams: opts.vendorParams });
     } catch (e) {
-      if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return stats; }
+      if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return; }
       stats.errors.push(`anchor ${anchor.key}: ${(e as Error).message}`);
       continue;
     }
@@ -224,5 +271,186 @@ export async function runAisDiscoverySweep(
       }
     }
   }
+}
+
+export async function runAisDiscoverySweep(
+  provider?: AisProvider,
+  opts: { smallTonnageOnly?: boolean; now?: Date; db?: ReturnType<typeof supabaseAdmin> } = {},
+): Promise<SweepStats> {
+  provider = provider ?? (await defaultProvider());
+  const now = opts.now ?? new Date();
+  const stats = emptySweepStats();
+  if (!provider.areaSweep) {
+    stats.errors.push(`provider ${provider.source} has no area endpoint — discovery is off, the per-IMO verifier path is unaffected (named, never faked)`);
+    return stats;
+  }
+
+  // X14.1 vendor-filter doctrine: probe-verified params are sent as a cost
+  // optimization; the client-side boundary runs regardless. With an empty
+  // verified registry the pull is unfiltered and the filter is client-side
+  // ONLY — said out loud, because an empty registry must not read as a
+  // vendor-side filtered pull.
+  const vendorParams = opts.smallTonnageOnly ? verifiedSweepParams() : {};
+  stats.vendor_filters = Object.keys(vendorParams).length
+    ? Object.entries(vendorParams).map(([k, v]) => `${k}=${v}`)
+    : opts.smallTonnageOnly
+      ? [`none — client-side boundary only (${VERIFIED_VENDOR_PARAMS.length} probe-verified params adopted)`]
+      : [];
+
+  const db = opts.db ?? supabaseAdmin();
+  // X42.20(f): the DOCTRINE drives the sweep — geometry rows and nothing else
+  const { anchors, rows } = await geometryAnchors(db);
+  stats.geometry_rows = rows.length;
+  if (anchors.length === 0) {
+    stats.errors.push("sweep_geometry has no enabled rows — nothing swept. The doctrine table is the sweep's only source (the old basin constants are deleted); seed rows or enable one.");
+    return stats;
+  }
+  const { sweep, skipped } = anchorsForRun(anchors, SWEEP_MAX_AREAS_PER_RUN, now);
+  stats.basins_skipped_budget = skipped;
+
+  await sweepAnchors(provider, sweep, db, stats, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams });
+
+  // stamp the doctrine: a row whose tiles were swept is FRESH — the
+  // order-commissioned sweep (X42.20b) never re-buys fresh coverage
+  const sweptRowKeys = [...new Set(sweep.map((a) => a.key.split("#")[0]))];
+  if (sweptRowKeys.length) {
+    const { error } = await db.from("sweep_geometry").update({ last_swept_at: now.toISOString() }).in("key", sweptRowKeys);
+    if (error) stats.errors.push(`last_swept_at stamp: ${error.message}`);
+  }
   return stats;
+}
+
+/* ───────────────── X42.20(b): the order-commissioned sweep ───────────────── */
+
+/** An order's own eyes, bounded: tiles per commissioned run. */
+export const COMMISSIONED_MAX_TILES_PER_RUN = 6;
+
+export interface CommissionedResult {
+  order_id: string;
+  kind: string;
+  circle: { lat: number; lon: number; radius_nm: number } | null;
+  tiles_total: number;
+  covered_fresh: string[];
+  swept: string[];
+  deferred: string[];
+  discovered: number;
+  stats: SweepStats;
+  notes: string[];
+}
+
+interface CommissionableOrder {
+  id: string;
+  tenant_id: string;
+  load_port: string | null;
+  laycan_to: string | null;
+  laycan_from?: string | null;
+  terms?: unknown;
+  sweep_log?: unknown;
+  reach_radius_nm?: number | null;
+  reach_inputs?: unknown;
+}
+
+/**
+ * One order commissions one sweep: the order's reachability circle (X42.20a,
+ * recomputed when dates moved) tiled by the hex machinery, minus what a FRESH
+ * standing sweep already covered, capped per run with rotation across
+ * re-sweeps (the log's length walks the tile set — every re-sweep sees new
+ * water before it repeats). The ledger entry lands on the order row.
+ */
+export async function runCommissionedSweep(
+  db: ReturnType<typeof supabaseAdmin>,
+  provider: AisProvider,
+  order: CommissionableOrder,
+  opts: { kind: string; now?: Date },
+): Promise<CommissionedResult> {
+  const now = opts.now ?? new Date();
+  const stats = emptySweepStats();
+  const notes: string[] = [];
+  const base: CommissionedResult = {
+    order_id: order.id, kind: opts.kind, circle: null,
+    tiles_total: 0, covered_fresh: [], swept: [], deferred: [],
+    discovered: 0, stats, notes,
+  };
+  if (!provider.areaSweep) {
+    stats.errors.push(`provider ${provider.source} has no area endpoint — commissioned discovery is off (named, never faked)`);
+    return base;
+  }
+
+  const reach = await ensureReachRadius(db, order);
+  notes.push(...reach.notes);
+  if (reach.radius_nm == null) return base;
+  if (!order.load_port) { notes.push("no load_port — no circle"); return base; }
+  const center = portCoords(order.load_port);
+  if (!center) {
+    notes.push(`load_port ${order.load_port} has no coordinates in the routing artifact — no circle, never a guessed center`);
+    return base;
+  }
+  const circle = { ...center, radius_nm: reach.radius_nm };
+  base.circle = circle;
+
+  const tiles = circleTiles({ key: `order:${order.id}`, ...circle });
+  base.tiles_total = tiles.length;
+  const { rows } = await geometryAnchors(db);
+  const { tiles: needed, covered } = uncoveredTiles(tiles, rows, now);
+  base.covered_fresh = covered;
+
+  const priorLog = Array.isArray(order.sweep_log) ? (order.sweep_log as unknown[]) : [];
+  const rotation = needed.length > 0 ? priorLog.length % needed.length : 0;
+  const rotated = [...needed.slice(rotation), ...needed.slice(0, rotation)];
+  const slice = rotated.slice(0, COMMISSIONED_MAX_TILES_PER_RUN);
+  base.deferred = rotated.slice(COMMISSIONED_MAX_TILES_PER_RUN).map((a) => a.key);
+
+  await sweepAnchors(provider, slice, db, stats, {});
+  base.swept = slice.map((a) => a.key);
+  base.discovered = stats.vessels_discovered;
+
+  // the ledger on the order row — register + T-5/T-2 all land here; the
+  // cron's due-scan reads it to fire each re-sweep exactly once
+  const entry = {
+    at: now.toISOString(), kind: opts.kind,
+    tiles: base.swept, covered_fresh: covered.length, deferred: base.deferred.length,
+    discovered: stats.vessels_discovered, radius_nm: circle.radius_nm,
+  };
+  const { error } = await db.from("cargo_orders")
+    .update({ sweep_log: [...priorLog, entry] })
+    .eq("id", order.id);
+  if (error) stats.errors.push(`sweep_log append: ${error.message}`);
+  return base;
+}
+
+/** X42.20(b)/X40.6: which commissioned re-sweeps are due NOW — active orders
+ *  whose laycan_from is within an offset window and whose sweep_log has no
+ *  entry of that kind yet. Each (order, kind) pair fires once, ever. */
+export async function dueResweeps(
+  db: ReturnType<typeof supabaseAdmin>,
+  now: Date,
+  limit = 5,
+): Promise<{ order: CommissionableOrder; kind: string }[]> {
+  const { data, error } = await db
+    .from("cargo_orders")
+    .select("id, tenant_id, load_port, laycan_from, laycan_to, terms, sweep_log, reach_radius_nm, reach_inputs, status")
+    .eq("status", "active")
+    .not("laycan_from", "is", null)
+    .not("laycan_to", "is", null)
+    .order("laycan_from", { ascending: true })
+    .limit(200);
+  if (error) throw new Error(`due-resweep scan: ${error.message}`);
+  const out: { order: CommissionableOrder; kind: string }[] = [];
+  for (const row of data ?? []) {
+    const order = row as CommissionableOrder;
+    const laycanFrom = Date.parse(order.laycan_from!);
+    if (!Number.isFinite(laycanFrom)) continue;
+    const log = Array.isArray(order.sweep_log) ? (order.sweep_log as { kind?: string }[]) : [];
+    const daysToLaycan = (laycanFrom - now.getTime()) / 86_400_000;
+    for (const offset of RESWEEP_OFFSETS_D) {
+      const kind = `T-${offset}`;
+      // due inside the window (T-offset, laycan]: past laycan the order is
+      // dead anyway; before the window it is early, not due. Each kind once.
+      if (daysToLaycan <= offset && daysToLaycan > -1 && !log.some((e) => e.kind === kind)) {
+        out.push({ order, kind });
+      }
+    }
+    if (out.length >= limit) break;
+  }
+  return out.slice(0, limit);
 }

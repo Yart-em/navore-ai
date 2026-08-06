@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runAisDiscoverySweep, anchorsForRun, allAnchors, WATCHED_BASINS, SWEEP_MAX_AREAS_PER_RUN } from "../lib/ais/sweep";
+import { runAisDiscoverySweep, anchorsForRun, circleTiles, SWEEP_MAX_AREAS_PER_RUN, type SweepGeometryRow } from "../lib/ais/sweep";
 import { FixtureProvider, type DiscoveredVessel } from "../lib/ais/provider";
 import { fakeSupabase } from "./fake-supabase";
 
@@ -11,7 +11,14 @@ import { fakeSupabase } from "./fake-supabase";
  */
 
 const NOW = new Date("2026-07-27T12:00:00Z");
-const SWEPT = anchorsForRun(allAnchors(WATCHED_BASINS), SWEEP_MAX_AREAS_PER_RUN, NOW).sweep;
+
+/** X42.20(f): the sweep reads the DOCTRINE table — tests seed one circle. */
+const TEST_GEOM: SweepGeometryRow[] = [
+  { kind: "port_circle", key: "test-constanta", label: "Constanța roads", lat: 44.2, lon: 28.7, radius_nm: 80, priority: 10, last_swept_at: null },
+  { kind: "chokepoint", key: "test-bosphorus", label: "Bosphorus", lat: 41.1, lon: 29.1, radius_nm: 60, priority: 20, last_swept_at: null },
+];
+const SWEPT = anchorsForRun(TEST_GEOM.flatMap(circleTiles), SWEEP_MAX_AREAS_PER_RUN, NOW).sweep;
+const sweepTables = (extra: Record<string, Record<string, unknown>[]> = {}) => ({ sweep_geometry: TEST_GEOM as unknown as Record<string, unknown>[], ...extra });
 
 const dv = (over: Partial<DiscoveredVessel>): DiscoveredVessel => ({
   imo: 9439566, mmsi: 271000001, name: "MV DISCOVERED", typeText: "Bulk Carrier",
@@ -20,7 +27,7 @@ const dv = (over: Partial<DiscoveredVessel>): DiscoveredVessel => ({
 });
 
 test("a discovered IMO vessel: stub inserted flagged, position upserted", async () => {
-  const { db, writes } = fakeSupabase({});
+  const { db, writes } = fakeSupabase(sweepTables());
   const provider = new FixtureProvider([], [dv({})]);
   const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
   assert.ok(stats.vessels_discovered >= 1);
@@ -36,7 +43,7 @@ test("a discovered IMO vessel: stub inserted flagged, position upserted", async 
 });
 
 test("an inradius row without draught writes NO draught_m key — a null would erase a pro-captured draught on conflict", async () => {
-  const { db, writes } = fakeSupabase({});
+  const { db, writes } = fakeSupabase(sweepTables());
   const provider = new FixtureProvider([], [dv({ draughtM: null, destinationText: null })]);
   const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
   assert.equal(stats.errors.length, 0);
@@ -46,9 +53,9 @@ test("an inradius row without draught writes NO draught_m key — a null would e
 });
 
 test("an existing vessel is updated, never duplicated, and stronger confidence is never downgraded", async () => {
-  const { db, writes } = fakeSupabase({
+  const { db, writes } = fakeSupabase(sweepTables({
     vessels: [{ imo: 9439566, mmsi: 271000001, name: "MV KNOWN", identity_confidence: "inbox_corroborated" }],
-  });
+  }));
   const provider = new FixtureProvider([], [dv({})]);
   const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
   assert.equal(stats.stubs_inserted, 0);
@@ -59,7 +66,7 @@ test("an existing vessel is updated, never duplicated, and stronger confidence i
 });
 
 test("budget guard: at most SWEEP_MAX_AREAS_PER_RUN anchors per run, every skip named, rotation cycles all tiles", () => {
-  const anchors = allAnchors(WATCHED_BASINS);
+  const anchors = TEST_GEOM.flatMap(circleTiles);
   // the rotation walks one anchor start per day — a FULL cycle is anchors.length days
   const days = Array.from({ length: anchors.length }, (_, d) => new Date(d * 86_400_000 + 1000));
   const swept = new Set<string>();
@@ -70,12 +77,12 @@ test("budget guard: at most SWEEP_MAX_AREAS_PER_RUN anchors per run, every skip 
     for (const a of sweep) swept.add(a.key);
   }
   assert.deepEqual([...swept].sort(), anchors.map((a) => a.key).sort(), "every anchor tile cycles over days");
-  // every watched basin is represented in the tile set
-  for (const b of WATCHED_BASINS) assert.ok(anchors.some((a) => a.basin === b.key), b.key);
+  // every doctrine circle is represented in the tile set
+  for (const g of TEST_GEOM) assert.ok(anchors.some((a: { basin: string }) => a.basin === g.key), g.key);
 });
 
 test("mmsi-only vessel: position skipped with a named entry, stub lands in vessel_mmsi_stubs (0055)", async () => {
-  const { db, writes } = fakeSupabase({});
+  const { db, writes } = fakeSupabase(sweepTables());
   const provider = new FixtureProvider([], [dv({ imo: null, name: null })]);
   const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
   assert.ok(stats.skipped_mmsi_only >= 1);
@@ -104,7 +111,7 @@ test("a row without a timestamp is dropped by the provider's own defense, never 
 });
 
 test("write order: the stub lands BEFORE the position (vessel_positions.imo references vessels)", async () => {
-  const { db, writes } = fakeSupabase({});
+  const { db, writes } = fakeSupabase(sweepTables());
   const provider = new FixtureProvider([], [dv({})]);
   await runAisDiscoverySweep(provider, { now: NOW, db });
   const vesselsInsert = writes.findIndex((w) => w.table === "vessels" && w.op === "insert");

@@ -18,6 +18,9 @@ const Body = z.object({
     vessel_name: z.string().min(1),
     registry_hint: z.string().nullable().optional(),
   })).min(1).max(50),
+  /** X42.20(e): the commissioning matching run — results flow BACK to its
+   *  candidate rows (lane_status + the ladder's outcome per hull). */
+  run_id: z.string().uuid().optional(),
 });
 
 /** X38: pooled, never serial — each hull is a search + verify round-trip. */
@@ -168,13 +171,53 @@ export async function POST(req: NextRequest) {
       });
       const outcomes = outcome.results.map((r, i) =>
         r.status === "fulfilled" ? r.value : { imo: parsed.data.hulls[i].imo, vessel_name: parsed.data.hulls[i].vessel_name, status: "error", error: String(r.reason).slice(0, 200) });
-      const out = { outcomes, writebacks, book_first_links: bookFirstLinks, model_calls: modelCalls, errors };
+
+      // X42.20(e): the run's candidate rows learn what the ladder found —
+      // lane_status re-read from vessel_contacts per hull, the ladder's own
+      // outcome named either way (a resolution that produced no contact edge
+      // yet is "resolved-pending-contact", never silently "enrichment-queued")
+      let candidatesUpdated = 0;
+      if (parsed.data.run_id) {
+        for (const o of outcomes as { imo: number | null; vessel_name: string; status?: string }[]) {
+          try {
+            const { data: lanes } = o.imo != null
+              ? await db.from("vessel_contacts").select("contact_id, company_id, access_kind").eq("tenant_id", parsed.data.tenant_id).eq("imo", o.imo).gt("sign", 0).limit(10)
+              : { data: [] as never[] };
+            const laneStatus = (lanes ?? []).length ? "direct" : o.status === "error" || o.status === "unresolved" ? "enrichment-queued" : "resolved-pending-contact";
+            const matchCol = o.imo != null ? "imo" : "name";
+            const matchVal = o.imo != null ? o.imo : o.vessel_name;
+            const { data: rows } = await db.from("matching_candidates")
+              .select("id, enrichment")
+              .eq("run_id", parsed.data.run_id)
+              .eq(matchCol, matchVal)
+              .limit(3);
+            for (const row of rows ?? []) {
+              const merged = {
+                ...((row.enrichment ?? {}) as Record<string, unknown>),
+                lane_status: laneStatus,
+                ...(lanes ?? []).length
+                  ? { lanes: { contact_ids: [...new Set((lanes ?? []).map((l) => l.contact_id as string))], company_ids: [...new Set((lanes ?? []).map((l) => l.company_id as string))], pivot: null, note: "resolved by the operator ladder (X42.20e writeback)" } }
+                  : {},
+                ladder_outcome: o.status ?? "unknown",
+              };
+              const { error: upErr } = await db.from("matching_candidates").update({ enrichment: merged }).eq("id", row.id);
+              if (upErr) errors.push(`candidate writeback ${row.id}: ${upErr.message}`);
+              else candidatesUpdated++;
+            }
+          } catch (e) {
+            errors.push(`candidate writeback ${o.vessel_name}: ${(e as Error).message}`);
+          }
+        }
+      }
+
+      const out = { outcomes, writebacks, book_first_links: bookFirstLinks, model_calls: modelCalls, errors, ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}) };
       result = out;
       await appendAuditLog(db, "worker:operator-ladder", {
         tenant_id: parsed.data.tenant_id,
         hulls: parsed.data.hulls.length,
         resolved: outcomes.filter((o) => (o as { status?: string }).status !== "unresolved" && (o as { status?: string }).status !== "error").length,
         writebacks, model_calls: modelCalls,
+        ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}),
       });
       return NextResponse.json(out);
     }, () => ({
