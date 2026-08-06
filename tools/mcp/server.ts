@@ -337,4 +337,8 @@ for (const [action, spec] of Object.entries(TOOLS)) {
   );
 }
 
-await server.connect(new StdioServerTransport());
+// no top-level await — tsx emits CJS for tools/ (smoke-test catch)
+server.connect(new StdioServerTransport()).catch((e) => {
+  console.error("mcp connect failed:", e);
+  process.exit(1);
+});
