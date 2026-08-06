@@ -217,6 +217,7 @@ test("the pipeline: discover → merge (corroboration) → filter (titled drops)
     client: vendor.client,
     screenImpl,
     adjudicateImpl,
+    peopleSearchImpl: (async () => ({ status: "no_pages", people: [], note: "", searches: 0, pages_fetched: 0, pdf_skipped: 0, model_calls: 0 })) as never,
     pollAttempts: 1,
   });
 
@@ -278,6 +279,7 @@ test("the screen's hold spends NOTHING (case 8 at zero cost); deterministic reje
     client: vendor.client,
     screenImpl,
     adjudicateImpl,
+    peopleSearchImpl: (async () => ({ status: "no_pages", people: [], note: "", searches: 0, pages_fetched: 0, pdf_skipped: 0, model_calls: 0 })) as never,
     pollAttempts: 1,
   });
   assert.equal(vendor.calls.filter((c) => c.method === "enrichBulk").length, 0, "a hold spends nothing — the screen's saving, measurable");
@@ -320,6 +322,7 @@ test("a deterministic reject is FINAL — the sentinel's accept cannot resurrect
     client: vendor.client,
     screenImpl,
     adjudicateImpl,
+    peopleSearchImpl: (async () => ({ status: "no_pages", people: [], note: "", searches: 0, pages_fetched: 0, pdf_skipped: 0, model_calls: 0 })) as never,
     pollAttempts: 1,
   });
   assert.equal(out.ingested, 0, "case 5: R4b rejected it — no model un-rejects code's own class");
@@ -346,6 +349,7 @@ test("a missing K3 verdict is never an accept; a vendor batch that has not termi
     client: vendor.client,
     screenImpl,
     adjudicateImpl,
+    peopleSearchImpl: (async () => ({ status: "no_pages", people: [], note: "", searches: 0, pages_fetched: 0, pdf_skipped: 0, model_calls: 0 })) as never,
     pollAttempts: 1,
   });
   assert.equal(out.state, "vendor_pending", "X40.12c.5: a slow poll is not an empty batch");  assert.equal(out.ingested, 0);

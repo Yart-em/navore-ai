@@ -28,6 +28,7 @@ import { pool } from "@/lib/concurrency";
 import { deterministicGate, roleFilter, type QualityInput } from "./quality";
 import { screenRecord, adjudicateBatch, type AdjudicationRecord } from "./adjudicate";
 import { BetterContactClient, type EnrichmentVendor, type EnrichRequestRecord, type EnrichResultRecord } from "./enrichment-vendor";
+import { searchPeople, type PeopleSearchOutcome } from "./people-search";
 import { parsePhone } from "./phones";
 
 export interface PipelineCompany {
@@ -43,7 +44,7 @@ export interface PipelineCompany {
 export interface PipelineStats {
   tenant_id: string;
   companies: number;
-  coverage: { company_id: string; name: string; domain: string | null; lead_finder: string; leads_found: number; people_after_filter: number; note?: string }[];
+  coverage: { company_id: string; name: string; domain: string | null; lead_finder: string; leads_found: number; people_after_filter: number; note?: string; people_search?: string; people_search_found?: number; pdf_skipped?: number }[];
   role_drops: { name: string; title: string; reason: string }[];
   deterministic: { pass: number; quarantine: number; reject: number };
   screen: { submit: number; submit_without_domain: number; hold: number; errors: number; skipped_deterministic_reject: number };
@@ -72,8 +73,11 @@ interface CandidatePerson {
   title: string | null;
   linkedin_url: string | null;
   email: string | null;
+  /** X42.16: a people_search record can carry the phone directly (verbatim
+   *  from the page) — it flows to ingest like a vendor phone does. */
+  phone?: string | null;
   name_source: QualityInput["name_source"];
-  sources: string[]; // operator_resolve | crm_import | lead_finder (both = corroborated)
+  sources: string[]; // operator_resolve | crm_import | lead_finder | people_search (two+ = corroborated)
 }
 
 /** The vendor-result key: self-describing rows are matched on linkedin_url
@@ -98,6 +102,9 @@ export async function runEnrichmentPipeline(
     /** injected gates for tests — the whole decision path runs without a vendor or a model */
     screenImpl?: typeof screenRecord;
     adjudicateImpl?: typeof adjudicateBatch;
+    /** X42.16: the people-search producer (test seam — production default
+     *  is the live Perplexity+fetch+model pipeline). */
+    peopleSearchImpl?: typeof searchPeople;
     dryCargo?: boolean;
     /** poll attempts before declaring vendor_pending (never a zero) */
     pollAttempts?: number;
@@ -302,6 +309,104 @@ export async function runEnrichmentPipeline(
     if (r.status === "fulfilled") lfByCompany.set(domainCompanies[i].id, r.value);
     else lfByCompany.set(domainCompanies[i].id, { status: "error", people: [], note: `lead finder rejected: ${String(r.reason).slice(0, 200)}` });
   });
+
+  // X42.16(a): the people-search producer, IN PARALLEL with Lead Finder per
+  // company (X38 fan-out) — for EVERY lane company, not just domain-holders:
+  // Lead Finder indexes LinkedIn-shaped B2B and returns nothing for small
+  // Med/Levant family firms — exactly the desk's counterparties; the web
+  // half is what finds them. Merge corroborates across sources for free.
+  const psByCompany = new Map<string, PeopleSearchOutcome>();
+  {
+    const psOutcome = await pool(laneCompanies, DISCOVER_POOL, async (co) => {
+      try {
+        return await (opts.peopleSearchImpl ?? searchPeople)({ name: co.name, domain: co.domain ?? null, country: co.country ?? null });
+      } catch (e) {
+        return { status: "error", people: [], note: `people search threw: ${(e as Error).message.slice(0, 200)}`, searches: 0, pages_fetched: 0, pdf_skipped: 0, model_calls: 0 } as PeopleSearchOutcome;
+      }
+    });
+    psOutcome.results.forEach((r, i) => {
+      if (r.status === "fulfilled") psByCompany.set(laneCompanies[i].id, r.value);
+      else psByCompany.set(laneCompanies[i].id, { status: "error", people: [], note: `people search rejected: ${String(r.reason).slice(0, 200)}`, searches: 0, pages_fetched: 0, pdf_skipped: 0, model_calls: 0 });
+    });
+  }
+  // book-first (X42.16c/X42.15d): a found person whose phone/email is
+  // already a desk channel LINKS — never re-buys, never re-enters.
+  // Channel-keyed lookups, shared by the lane map and the tenant scan.
+  const channelMatch = (channelIds: unknown, email: string | null, phoneDigits: string | null): boolean => {
+    const ch = (channelIds ?? {}) as { email?: (string | { v: string })[]; wa?: (string | { v: string })[] };
+    return Boolean(
+      (email && (ch.email ?? []).some((x) => (typeof x === "string" ? x : x.v).trim().toLowerCase() === email)) ||
+      (phoneDigits && (ch.wa ?? []).some((x) => (typeof x === "string" ? x : x.v).replace(/[^\d+]/g, "") === phoneDigits)),
+    );
+  };
+  const graphRowFor = (email: string | null, phoneDigits: string | null) =>
+    [...graphByIdentity.values()].find((v) => channelMatch(v.channel_ids, email, phoneDigits)) ?? null;
+  let peopleSearchLinked = 0;
+  for (const co of laneCompanies) {
+    const ps = psByCompany.get(co.id);
+    if (!ps) continue;
+    if (ps.status === "error") stats.errors.push(`people search ${co.name}: ${ps.note}`);
+    stats.model_calls += ps.model_calls;
+    const kept: typeof ps.people = [];
+    for (const p of ps.people) {
+      const email = p.email?.trim().toLowerCase() ?? null;
+      const phoneDigits = p.phone ? p.phone.replace(/[^\d+]/g, "") : null;
+      const held = (email && existingEmails.has(email)) || (phoneDigits && existingPhones.has(phoneDigits));
+      if (held) {
+        // LINK the found details onto the existing contact (title/name fill),
+        // exclude from candidates — the book already holds this person.
+        // The held check is TENANT-wide (the dedupe sets), so the link target
+        // lookup is too: the stub may sit under another company or none
+        // (the campaign_send case), never only in this run's lane companies.
+        let targetId: string | null = graphRowFor(email, phoneDigits)?.id ?? null;
+        if (!targetId) {
+          const { data: candidates } = await db
+            .from("contacts")
+            .select("id, name, title, channel_ids")
+            .eq("tenant_id", tenantId)
+            .limit(3000);
+          const found = (candidates ?? []).find((c) => channelMatch(c.channel_ids, email, phoneDigits));
+          targetId = (found?.id as string) ?? null;
+        }
+        if (targetId) {
+          const { data: cur } = await db.from("contacts").select("name, title").eq("id", targetId).maybeSingle();
+          const fill: Record<string, unknown> = {};
+          if (cur && !cur.name && p.name) fill.name = p.name;
+          if (cur && !cur.title && p.title) fill.title = p.title;
+          if (Object.keys(fill).length > 0) {
+            await db.from("contacts").update(fill).eq("id", targetId);
+          }
+        }
+        peopleSearchLinked++;
+        continue;
+      }
+      kept.push(p);
+    }
+    for (const p of kept) {
+      const key = personKey(p.name);
+      if (!key) continue;
+      const existingPerson = people.find((x) => x.company.id === co.id && personKey(x.name) === key);
+      if (existingPerson) {
+        // X16.2a: two independent sources named the same person — corroborated, free
+        if (!existingPerson.sources.includes("people_search")) existingPerson.sources.push("people_search");
+        existingPerson.linkedin_url = existingPerson.linkedin_url ?? p.linkedin_url;
+        existingPerson.email = existingPerson.email ?? p.email;
+        existingPerson.phone = existingPerson.phone ?? p.phone;
+        continue;
+      }
+      people.push({
+        company: co,
+        name: p.name,
+        title: p.title,
+        linkedin_url: p.linkedin_url,
+        email: p.email,
+        phone: p.phone,
+        name_source: "directory",
+        sources: ["people_search"],
+      });
+    }
+  }
+  (stats as unknown as { people_search_linked: number }).people_search_linked = peopleSearchLinked;
   for (const co of laneCompanies) {
     const seen = new Set(people.filter((p) => p.company.id === co.id).map((p) => personKey(p.name)));
     const lf = co.domain
@@ -333,12 +438,15 @@ export async function runEnrichmentPipeline(
       });
     }
     // X40.12c.2 — coverage per company: a domain with no attempt is a defect;
-    // an unavailable endpoint is loud, never a silent zero
+    // an unavailable endpoint is loud, never a silent zero. X42.16: the
+    // people-search lane's result rides the same row (both halves visible).
+    const ps = psByCompany.get(co.id);
     stats.coverage.push({
       company_id: co.id, name: co.name, domain: co.domain ?? null,
       lead_finder: lf.status, leads_found: lf.people.length,
       people_after_filter: 0, // set after filtering
       ...(lf.note ? { note: lf.note } : {}),
+      ...(ps ? { people_search: ps.status, people_search_found: ps.people.length, ...(ps.pdf_skipped ? { pdf_skipped: ps.pdf_skipped } : {}) } : {}),
     });
   }
 
@@ -621,11 +729,13 @@ export async function runEnrichmentPipeline(
     else {
       const email = vendorRow?.email ?? sp.p.email;
       // X40.12aa — phones land E.164-normalized with their classification, or
-      // not at all; a fixed line is a switchboard, never a WhatsApp route
-      const parsedPhone = vendorRow?.phone ? parsePhone(vendorRow.phone, sp.p.company.country ?? null) : null;
+      // not at all; a fixed line is a switchboard, never a WhatsApp route.
+      // X42.16: a people_search record's own phone flows the same path.
+      const phoneSource = vendorRow?.phone ?? sp.p.phone ?? null;
+      const parsedPhone = phoneSource ? parsePhone(phoneSource, sp.p.company.country ?? null) : null;
       const phone = parsedPhone?.e164 ?? null;
-      if (vendorRow?.phone && !parsedPhone) {
-        stats.errors.push(`unparseable vendor phone for ${sp.p.name}: "${vendorRow.phone}" — not stored (X40.12aa)`);
+      if (phoneSource && !parsedPhone) {
+        stats.errors.push(`unparseable phone for ${sp.p.name}: "${phoneSource}" — not stored (X40.12aa)`);
       }
       const identity = `${sp.p.company.id}|${personKey(sp.p.name)}`;
       const graphRow = graphByIdentity.get(identity);
