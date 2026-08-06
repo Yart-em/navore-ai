@@ -5050,3 +5050,21 @@ By eye in the same data: KOCIEWIE 38,981 dwt @ 5.8 m draught, MOORED, destinatio
 light handysize at the load port — quarantined as "uncertain trim". Also SIDER ONDA 38,695 @ 6.5 m
 (Agadir), FEDERAL SUTTON 37,168 @ 6.9 m (Tenerife).
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.23 census scale-up: 99 circles → 3,260 hulls → 31 in band → wired trim resolves THREE
+
+Artem: "why only 7 circles, during tests we were producing much more." Correct — 7 was a monitoring
+sample; the ask is a CENSUS (X14.1c). Re-ran at census scale: 99 circles across the whole
+reachability cone (Moroccan Atlantic range, Gibraltar gate, Iberia, Canaries, W-Med through
+Algeria/Tunisia, Sicily channel, NW Europe to Dover, West Africa to Lagos, Cape Verde/Madeira/
+Azores) → 7,166 cargo sightings → 3,260 unique hulls → 1,274 dry-cargo w/ IMO → 959 statics
+resolved → **31 in the 38-45k order band**.
+WIRED trim verdict on those 31: **3 ballast, 28 quarantined.** The 3 that resolve are the only
+hulls both ≥40,000 dwt and ≤8.0 m draught. Quarantined on identical evidence: KOCIEWIE 38,981 @
+5.8 m AT JORF LASFAR ROADS; SIDER ONDA 38,695 @ 6.5 m Agadir; TOMINI MISTRAL 39,100 @ 6.6 m; and
+RICARDA 39,949 @ 6.9 m at Antwerp anchorage — **unresolvable by 51 tonnes of deadweight.**
+STEP 4/5/6 at census scale: registry knows **0 of 31**; contact lanes **1 of 31**; 30 need
+enrichment. Circle-yield note for the geometry table: Rotterdam/Antwerp/Ghent/Amsterdam dominate
+raw counts (1,284/1,140/1,096/994) but are ~958 Rhine barges typed "Inland, Motor Freighter" —
+the productive circles for this cargo are the predicted ones (Gibraltar, Algeciras anch, Tanger
+Med, Ceuta, Cadiz). SOW X42.23 updated with all of it. → `kimi` lane.
