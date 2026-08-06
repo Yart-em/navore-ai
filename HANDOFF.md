@@ -4773,3 +4773,21 @@ require_parameters, no provider pins, the no-LLM fallback router, degrade visibi
 declared_opens read-plane join. The measured failures are provider stalls, not slow answers — the
 fallback hop is the part that converts them, the longer window is Artem's margin on top.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.18(a) rewritten: the CHAINED TURN — 300 s stops being the turn's ceiling
+
+Artem, on the amended spec: "I am 100% sure that 300 seconds will not be enough to resolve the
+big chunk of information. Maybe we can just orchestrate a few functions which should run one
+after another." He is right, and the product already contains the answer twice over: the X42.14
+coordinator self-chains, and the 2026-07-29 closed-tab split already detached the chat reply
+from the browser. X42.18(a) is now the chained turn: hop 1 PLAN (persist plan, re-invoke) →
+hops 2..n SOURCE (one heavy capability per hop, every result a persisted stage_outcome, killed
+hop resumes not restarts) → final hop COMPOSE (reply lands in thread). Each hop gets a fresh
+300 s, so per-call LLM timeouts go generous (~240 s) and **kimi-k3 stays the only model in the
+happy path** — a stalled call is first retried-as-kimi on the next hop; a second model exists
+only as a dead-man's switch after 2 failed hops. Thread shows per-hop progress read from
+stage_outcomes ("plan done · matching 2/3 · composing"); total chain deadline ~15 min, and
+hitting it is a visible in-thread failure. Acceptance updated to match: minutes are fine,
+silence is not. (b)(c)(d) unchanged: no-LLM router floor, degrade visibility + ops metric,
+declared_opens in the read plane.
+→ `kimi` lane.
