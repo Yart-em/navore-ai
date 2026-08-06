@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { appendAuditLog } from "@/lib/audit";
 import { runResolutionLoop, PerplexityNotConfigured } from "@/lib/discovery/operator-resolve";
+import { operatorTierDecision } from "@/lib/discovery/tier-guard";
 import { normalizeCompanyName } from "@/lib/companies/identity";
 import { phoneType } from "@/lib/contacts/channels";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
@@ -38,34 +40,107 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const db = supabaseAdmin();
+
+    /*
+     * X39.1 tier discipline (copilot triage, 2026-08-06): the hull's
+     * REGISTRY answer outranks anything the web loop concludes.
+     *  - a FRESH registry manager (≤30d) is returned as-is — the web loop
+     *    never spends against it (resolved today is free tomorrow);
+     *  - a web resolution minting a company while a registry company_imo
+     *    exists for the hull is checked for conflict BEFORE anything is
+     *    written: names agree → attach under the registry identity; names
+     *    or hard IMOs differ → NOT minted, the claim is recorded disputed;
+     *  - a verifier rejection never DOWNGRADES a registry answer — the
+     *    response then carries registry_answer, not a bare "unresolved".
+     */
+    const { data: ownership } = imo != null
+      ? await db.from("vessel_ownership")
+          .select("commercial_manager, operator, commercial_manager_imo, confirmation_tier, as_of, fetched_at")
+          .eq("imo", imo)
+          .limit(1)
+      : { data: null };
+    const own = (ownership ?? [])[0] as { commercial_manager?: string | null; operator?: string | null; commercial_manager_imo?: number | null; confirmation_tier?: string | null; as_of?: string | null; fetched_at?: string | null } | undefined;
+    const registryName = (own?.commercial_manager ?? own?.operator ?? null) as string | null;
+    const registryImo = (own?.commercial_manager_imo ?? null) as number | null;
+    const registryAnswer = registryName
+      ? { name: registryName, company_imo: registryImo, confirmation_tier: own?.confirmation_tier ?? null }
+      : null;
+    if (registryAnswer) {
+      const freshness = Date.parse((own?.as_of ?? own?.fetched_at ?? "") as string);
+      const fresh = Number.isFinite(freshness) && Date.now() - freshness <= 30 * 86_400_000;
+      if (fresh) {
+        return NextResponse.json({
+          status: "registry_answer",
+          registry_answer: registryAnswer,
+          note: "a registry answer under 30 days old stands — the web loop was not run (resolved today is free tomorrow; X39.1/X39.2 tier discipline)",
+        });
+      }
+    }
+
     const outcome = await withHeartbeat("operator-resolve", () =>
       runResolutionLoop({ imo, vesselName, registryHint: hint }), (o) => ({ claimed: 1, processed: o.status === "resolved" ? 1 : 0, errors: o.errors }));
 
-    const db = supabaseAdmin();
     let companyId: string | null = null;
     const contactsWritten: string[] = [];
     let dupSkips = 0;
     if (outcome.status === "resolved" && outcome.company) {
-      // company get-or-create by name (+ country when the loop found one —
-      // X16.2a's lesson: same-name shipping companies are the industry norm)
-      const { data: co } = await db.from("companies").select("id, name, company_imo, country").eq("tenant_id", tenantId).limit(500);
-      const wanted = outcome.company.name.trim().toLowerCase();
       // X39.1 rung 1 first: a company_imo the verify loop confirmed is HARD
       // evidence — it outranks the name string, and a name that differs under
       // the same company_imo is an ALIAS (Carkiroglu/Cakiroglu), recorded in
       // company_aliases with its source, never a fuzzy join and never a
       // duplicate entity.
-      const imoHit = outcome.company.company_imo != null
-        ? (co ?? []).find((x) => x.company_imo != null && x.company_imo === outcome.company!.company_imo)
+      const tier = operatorTierDecision({
+        registryName, registryImo,
+        webName: outcome.company.name, webImo: outcome.company.company_imo,
+      });
+      const wantedImo = tier.action === "attach" ? tier.wantedImo : null;
+      // TIER GUARD (copilot's HIGHLAND A/YALISSA triage): the web's answer
+      // conflicts with the hull's registry identity — hard IMO differs, or a
+      // different name under the registry's IMO. NO entity is minted, no
+      // contact is written under the wrong company: the claim is recorded
+      // disputed (audit + response), the registry answer stands.
+      if (tier.action === "conflict") {
+        const hardConflict = tier.kind === "hard_imo";
+        await appendAuditLog(db, "operator_resolve.tier_conflict", {
+          tenant_id: tenantId,
+          imo,
+          web_claim: { name: outcome.company.name, company_imo: outcome.company.company_imo, country: outcome.company.country },
+          registry_answer: registryAnswer,
+          reason: hardConflict ? "company_imo differs from the hull's registry identity" : "a different name under the registry's company_imo",
+        }).catch(() => {});
+        return NextResponse.json({
+          status: "tier_conflict",
+          not_minted: {
+            name: outcome.company.name,
+            company_imo: outcome.company.company_imo,
+            reason: `${hardConflict ? "company_imo conflicts" : "name conflicts"} with the hull's registry identity — attached as a disputed claim, never a clean entity (X39.1)`,
+          },
+          registry_answer: registryAnswer,
+          contacts_skipped: outcome.contacts.length,
+          rounds: outcome.rounds,
+          rejections: outcome.rejections,
+          errors: outcome.errors,
+          cost_note: outcome.cost_note,
+        });
+      }
+
+      // company get-or-create by name (+ country when the loop found one —
+      // X16.2a's lesson: same-name shipping companies are the industry norm)
+      const { data: co } = await db.from("companies").select("id, name, company_imo, country").eq("tenant_id", tenantId).limit(500);
+      const wanted = outcome.company.name.trim().toLowerCase();
+      const imoHit = wantedImo != null
+        ? (co ?? []).find((x) => x.company_imo != null && x.company_imo === wantedImo)
         : undefined;
-      const nameHit = (co ?? []).find((x) => (x.name as string).trim().toLowerCase() === wanted);
+      const nameHit = (co ?? []).find((x) => (x.name as string).trim().toLowerCase() === wanted ||
+        (registryName != null && (x.name as string).trim().toLowerCase() === registryName.trim().toLowerCase()));
       const hit = imoHit ?? nameHit;
       if (hit) {
         companyId = hit.id as string;
         // X39.1: stamp the identity fields the resolution loop verified —
         // fill-in only, an existing value is never overwritten by a later run
         const fill: Record<string, unknown> = {};
-        if (hit.company_imo == null && outcome.company.company_imo != null) fill.company_imo = outcome.company.company_imo;
+        if (hit.company_imo == null && wantedImo != null) fill.company_imo = wantedImo;
         if (hit.country == null && outcome.company.country != null) fill.country = outcome.company.country;
         if (Object.keys(fill).length > 0) {
           await db.from("companies").update(fill).eq("id", companyId);
@@ -74,7 +149,8 @@ export async function POST(req: NextRequest) {
         // sourced, and the ONLY way a spelling variant attaches (X39.1: the
         // model adjudicates language among candidates that already share
         // hard evidence, never the reverse)
-        if (imoHit && !nameHit) {
+        const differs = normalizeCompanyName(outcome.company.name) !== normalizeCompanyName(hit.name as string);
+        if (wantedImo != null && differs) {
           await db.from("company_aliases").insert({
             tenant_id: tenantId,
             company_id: companyId,
@@ -93,16 +169,29 @@ export async function POST(req: NextRequest) {
         const { data: created, error: coErr } = await db.from("companies")
           .insert({
             tenant_id: tenantId,
-            name: outcome.company.name,
+            // the registry's name wins when both exist — one entity, one
+            // canonical name, the web's spelling rides the alias below
+            name: registryName ?? outcome.company.name,
             sanctions_status: "unknown",
             // X39.1: the resolution loop verified these — the company is born
             // with its identity, not backfilled someday
-            company_imo: outcome.company.company_imo ?? null,
+            company_imo: wantedImo,
             country: outcome.company.country ?? null,
           })
           .select("id").single();
         if (coErr) throw new Error(`company insert: ${coErr.message}`);
         companyId = created.id as string;
+        if (registryName != null && normalizeCompanyName(outcome.company.name) !== normalizeCompanyName(registryName)) {
+          await db.from("company_aliases").insert({
+            tenant_id: tenantId,
+            company_id: companyId,
+            alias: normalizeCompanyName(outcome.company.name),
+            confidence: 0.9,
+            source: `operator_resolve: same company_imo, different spelling ("${outcome.company.name}")`,
+          }).then(({ error: aErr }) => {
+            if (aErr && aErr.code !== "23505") console.error(`[operator-resolve] alias write failed: ${aErr.message}`);
+          });
+        }
       }
 
       // dedupe contacts by channel within the tenant — a re-resolve merges,
@@ -141,6 +230,19 @@ export async function POST(req: NextRequest) {
         for (const v of c.emails) existingEmails.add(v.trim().toLowerCase());
         for (const v of c.phones) existingPhones.add(v.replace(/[^\d+]/g, ""));
       }
+    }
+
+    if (outcome.status !== "resolved" && registryAnswer) {
+      // YALISSA's rule (copilot): a verifier rejection NEVER downgrades a
+      // higher-tier answer — the registry's standing answer is the response,
+      // the web's rejection rides as context, never as the hull's state.
+      return NextResponse.json({
+        status: "registry_answer",
+        registry_answer: registryAnswer,
+        web_outcome: { status: outcome.status, rejections: outcome.rejections, rounds: outcome.rounds },
+        errors: outcome.errors,
+        cost_note: outcome.cost_note,
+      });
     }
 
     return NextResponse.json({

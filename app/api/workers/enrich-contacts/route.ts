@@ -13,8 +13,11 @@ export const maxDuration = 300;
 const Body = z.object({
   tenant_id: z.string().uuid(),
   /** explicit companies; absent → domain-holding companies, least-recently
-   *  covered FIRST (bounty #7: created_at-oldest re-bought the same 25
-   *  forever and starved the tail) */
+   *  enriched FIRST (bounty #7: created_at-oldest re-bought the same 25
+   *  forever and starved the tail — and `created_at` never existed on
+   *  companies, which killed EVERY call at the query (copilot, 2026-08-06:
+   *  the lane was dead since landing). The column is enriched_at, stamped
+   *  on coverage below) */
   company_ids: z.array(z.string().uuid()).max(25).optional(),
   dry_cargo: z.boolean().default(true),
   poll_attempts: z.number().int().min(1).max(20).default(3),
@@ -73,9 +76,13 @@ export async function POST(req: NextRequest) {
       }
       let q = db
         .from("companies")
-        .select("id, name, domain, country, sanctions_status, created_at")
+        // bounty #7's phantom column killed EVERY call since landing (copilot,
+        // 2026-08-06): companies has no created_at — the rotation rides
+        // enriched_at (never-enriched first), stamped on coverage below.
+        .select("id, name, domain, country, sanctions_status, enriched_at")
         .eq("tenant_id", tenant_id)
-        .order("created_at", { ascending: true })
+        .order("enriched_at", { ascending: true, nullsFirst: true })
+        .order("id", { ascending: true })
         .limit(COMPANY_UNIVERSE);
       if (company_ids?.length) q = q.in("id", company_ids);
       else q = q.not("domain", "is", null); // no domain, no discovery (X40.12.1)
@@ -87,7 +94,7 @@ export async function POST(req: NextRequest) {
       const ordered = (rows ?? []).sort((a, b) => {
         const ac = coveredRecently.has(a.id as string) ? 1 : 0;
         const bc = coveredRecently.has(b.id as string) ? 1 : 0;
-        return ac - bc || String(a.created_at).localeCompare(String(b.created_at));
+        return ac - bc || String(a.enriched_at ?? "").localeCompare(String(b.enriched_at ?? "")) || String(a.id).localeCompare(String(b.id));
       });
       const skippedCovered = ordered.filter((r) => coveredRecently.has(r.id as string)).length;
       const companies: PipelineCompany[] = ordered.slice(0, COMPANY_LIMIT).map((c) => ({
@@ -110,6 +117,18 @@ export async function POST(req: NextRequest) {
       result = out;
       if (universeNote) out.errors.push(universeNote);
       if (skippedCovered > 0) out.errors.push(`rotation: ${skippedCovered} recently-covered compan(ies) deferred to the tail`);
+
+      // stamp the coverage the rotation reads: covered companies move to the
+      // back of the next run's queue (a batch that died before covering
+      // stamps nothing and the same companies are retried first — the tail
+      // is still reached)
+      if (companies.length > 0 && (out.state === "adjudicated" || out.vendor.submitted > 0)) {
+        const { error: stampErr } = await db
+          .from("companies")
+          .update({ enriched_at: new Date().toISOString() })
+          .in("id", companies.map((c) => c.id));
+        if (stampErr) out.errors.push(`enriched_at stamp: ${stampErr.message} — the next run re-reads the same head`);
+      }
 
       await appendAuditLog(db, "worker:enrich-contacts", {
         tenant_id,

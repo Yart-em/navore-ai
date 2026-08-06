@@ -98,17 +98,21 @@ test("the SPV shape: name echoes vessel, flag suffix, no domain", () => {
 });
 
 test("the ladder: registry first; a silent registry re-asks before dark; the SPV pierces to its manager", async () => {
-  // 0a returns a real operator → no model call at all
+  // 0a returns a real operator → no FULL 0b shape, only the name-anchored
+  // 0b-lite domain lookup (the old "zero calls" spec was the defect itself:
+  // domain:null on every registry hit starved contact discovery)
   const r1 = await resolveOperatorLadder(
     { imo: 9876543, vesselName: "MV ALPHA" },
     {
       fetchOwnershipImpl: async () => ({ record: { commercial_manager: "Campbell Shipping", commercial_manager_imo: 5551234 } as never }),
-      search: (async () => { throw new Error("never called"); }) as never,
+      search: (async () => [{ title: "t", url: "u", snippet: "s", date: null }]) as never,
+      chat: (async () => ({ data: { domain: "campbellshipping.com" }, modelId: "t", usage: null })) as never,
     },
   );
   assert.equal(r1.status, "registry");
   assert.equal(r1.operator!.name, "Campbell Shipping");
-  assert.equal(r1.model_calls, 0, "the registry answer is free of model spend");
+  assert.equal(r1.operator!.domain, "campbellshipping.com", "0b-lite resolves the domain — enrich-contacts' gate is no longer starved");
+  assert.equal(r1.model_calls, 1, "one name-anchored ask, never the full 0b spend");
 
   // registry silent, shape 1 null, shape 2 resolves — re-ask before dark
   let searches = 0;
