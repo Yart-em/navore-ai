@@ -236,8 +236,12 @@ export function ThreadView({
   const [historyTruncated, setHistoryTruncated] = useState(false);
   /** X20.1: the thread's server-side pending-turn marker — "answer in
    *  progress" is a property of the THREAD, never of a tab. A reload reads
-   *  it here and keeps watching until the reply lands. */
-  const [marker, setMarker] = useState<{ status?: string; started_at?: string; finished_at?: string } | null>(null);
+   *  it here and keeps watching until the reply lands. X42.18: the chained
+   *  turn's hop + label ride it. */
+  const [marker, setMarker] = useState<{ status?: string; started_at?: string; finished_at?: string; hop?: string; label?: string; turn_id?: string } | null>(null);
+  /** X42.18: the running chain's hop trail (history's turn_progress) —
+   *  "plan done · matching 2/3 · composing", not silence. */
+  const [progress, setProgress] = useState<{ kind: string; created_at: string; summary: string }[]>([]);
   /** the history pull, reachable from send() — a 202 "accepted" starts
    *  watching immediately, not only on the next mount (X20.1/5a) */
   const pullRef = useRef<(() => Promise<void>) | null>(null);
@@ -265,15 +269,17 @@ export function ThreadView({
     const pull = async () => {
       try {
         const r = await api<{
-          thread?: { turn_marker?: { status?: string; started_at?: string; finished_at?: string } | null };
+          thread?: { turn_marker?: { status?: string; started_at?: string; finished_at?: string; hop?: string; label?: string; turn_id?: string } | null };
           messages: { id: string; role: string; content: string; created_at: string }[];
           truncated?: boolean;
+          turn_progress?: { kind: string; created_at: string; summary: string }[] | null;
         }>(`/api/chat/history?thread_id=${encodeURIComponent(threadId)}&limit=200`);
         if (!live) return;
         setHistory(r.messages ?? []);
         setHistoryTruncated(Boolean(r.truncated));
         const m = r.thread?.turn_marker ?? null;
         setMarker(m);
+        setProgress(r.turn_progress ?? []);
         // X20.1b: poll-until-arrival — while the worker's marker says running,
         // re-read the thread every ~4 s; the reply appears when it lands,
         // no resend, no orphaned "assembling" ghost. A stale marker (>300 s)
@@ -456,7 +462,21 @@ export function ThreadView({
               return <div className="note" style={{ marginBottom: 10, color: "var(--ink-err)" }}>the answer may have failed in the background — the memory work is saved; re-ask to retry (a fast re-ask reuses the turn, it does not duplicate it)</div>;
             }
             if (running) {
-              return <div className="note" style={{ marginBottom: 10 }}>answer in progress{marker?.started_at ? ` (started ${marker.started_at.slice(11, 19)} UTC)` : ""} — it lands here when ready; nothing needs to be resent</div>;
+              // X42.18: the chained turn speaks per hop — the marker's label
+              // ("sourcing: run_matching…") and the outcome trail behind it
+              // ("plan: tonnage_screening · 2 call(s) · Fireworks"), so a desk
+              // watching four minutes of work sees progress, not silence
+              const trail = progress.slice(-3);
+              return (
+                <div className="note" style={{ marginBottom: 10 }}>
+                  <div>{marker?.label ?? "answer in progress"}{marker?.started_at ? ` (started ${marker.started_at.slice(11, 19)} UTC)` : ""} — it lands here when ready; nothing needs to be resent</div>
+                  {trail.length > 0 && (
+                    <div style={{ marginTop: 4, opacity: 0.75, fontSize: 12 }}>
+                      {trail.map((p, i) => <div key={`${p.created_at}-${i}`}>· {p.summary}</div>)}
+                    </div>
+                  )}
+                </div>
+              );
             }
             return null;
           })()}

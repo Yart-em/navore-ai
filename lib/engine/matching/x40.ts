@@ -9,6 +9,7 @@
 import {
   TRIM_BANDS, x40Config, type X40Config,
 } from "./x40-config";
+import { matchOpenMarker } from "@/lib/discovery/open-markers";
 
 const DAYS = 86_400_000;
 
@@ -225,6 +226,89 @@ export function trimClass(draught_m: number | null | undefined, dwt: number | nu
 export function draughtMaxUsable(current_draught_m: number | null | undefined, draught_max_m: number | null | undefined): boolean {
   if (current_draught_m == null || draught_max_m == null) return false;
   return current_draught_m <= draught_max_m;
+}
+
+export interface TrimContext {
+  /** "anchored" | "moored" | "underway" — the speed-derived status */
+  status?: string | null;
+  destination_text?: string | null;
+  dest_port_code?: string | null;
+  days_stationary?: number | null;
+  /** her DESIGN (summer) draft — the registry's draft_m, the only denominator
+   *  the ratio rule may use (the vendor's draught_max is proven unusable) */
+  design_draft_m?: number | null;
+}
+
+export interface TrimVerdict {
+  trim: TrimClass;
+  /** which rule decided — rides the candidate row, re-derivable by the desk */
+  basis: string;
+  band: string | null;
+}
+
+/**
+ * X42.23(b) — the dead zone resolves from CONTEXT before it quarantines
+ * (X40.6b.1's first half, which never existed: a 3.5 m gap made quarantine
+ * the DEFAULT outcome — 20 of 20 swept hulls on 2026-08-06). The ladder,
+ * each step named on the row:
+ *
+ *   1. design-draft ratio (secondary): ≥0.90 of summer marks laden, ≤0.72
+ *      ballast — only when the current draught does not EXCEED the design
+ *      mark (a field that contradicts itself judges nothing);
+ *   2. moored ≥1 d in the dead zone: she is working cargo, so she arrived
+ *      laden — trim now is laden/discharging;
+ *   3. underway: a destination (a real one, not an open marker) means an
+ *      employed passage → laden; no destination → an open ship → ballast;
+ *   4. anchored with NO destination → an open ship waiting → ballast;
+ *   5. still unresolved → unknown, with the zone named — the quarantine
+ *      half survives intact.
+ */
+export function trimClassWithContext(
+  draught_m: number | null | undefined,
+  dwt: number | null | undefined,
+  ctx: TrimContext = {},
+): TrimVerdict {
+  const band = dwt != null ? TRIM_BANDS.find((b) => dwt >= b.min_dwt && dwt < b.max_dwt) : undefined;
+  const direct = trimClass(draught_m, dwt);
+  if (direct !== "unknown") {
+    return {
+      trim: direct,
+      basis: `draught ${draught_m} m vs ${band!.cls} bands (≤${band!.ballast_le_m} ballast / ≥${band!.laden_ge_m} laden)`,
+      band: band!.cls,
+    };
+  }
+  if (draught_m == null || dwt == null) {
+    return { trim: "unknown", basis: `no ${draught_m == null ? "draught" : "dwt"} — trim unresolvable`, band: null };
+  }
+  if (!band) {
+    return { trim: "unknown", basis: `dwt ${dwt.toLocaleString()} outside every trim band — claim nothing`, band: null };
+  }
+
+  // 1. the design-draft ratio — the SECONDARY rule
+  if (draughtMaxUsable(draught_m, ctx.design_draft_m)) {
+    const ratio = draught_m / ctx.design_draft_m!;
+    if (ratio >= 0.9) return { trim: "laden", basis: `dead-zone draught ${draught_m} m resolved LADEN — ${ratio.toFixed(2)} of her ${ctx.design_draft_m} m summer marks`, band: band.cls };
+    if (ratio <= 0.72) return { trim: "ballast", basis: `dead-zone draught ${draught_m} m resolved BALLAST — ${ratio.toFixed(2)} of her ${ctx.design_draft_m} m summer marks`, band: band.cls };
+  }
+
+  // 2. moored and stationary — working cargo, so she arrived laden
+  if (ctx.status === "moored" && (ctx.days_stationary ?? 0) >= 1) {
+    return { trim: "laden", basis: `dead-zone draught ${draught_m} m, moored ${ctx.days_stationary} d — working cargo; arrived laden (discharging)`, band: band.cls };
+  }
+
+  // 3/4. movement + destination
+  const hasDest = !!ctx.dest_port_code || (!!ctx.destination_text && !matchOpenMarker(ctx.destination_text));
+  if (ctx.status === "underway") {
+    return hasDest
+      ? { trim: "laden", basis: `dead-zone draught ${draught_m} m, underway to ${ctx.dest_port_code ?? ctx.destination_text} — an employed passage`, band: band.cls }
+      : { trim: "ballast", basis: `dead-zone draught ${draught_m} m, underway with NO destination — an open ship looking`, band: band.cls };
+  }
+  if (ctx.status === "anchored" && !hasDest) {
+    return { trim: "ballast", basis: `dead-zone draught ${draught_m} m, anchored destinationless — an open ship waiting`, band: band.cls };
+  }
+
+  // 5. the quarantine half, intact
+  return { trim: "unknown", basis: `dead-zone draught ${draught_m} m (${band.cls} ${band.ballast_le_m}–${band.laden_ge_m} m) — context cannot resolve her`, band: band.cls };
 }
 
 /* ───────────────────────── X40.5 — money weights, computed ───────────────────────── */

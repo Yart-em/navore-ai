@@ -222,6 +222,13 @@ export const MIN_DWT_WINDOW_MT = 1000;
  *  nothing, the same doctrine as the coaster ratio rule. Outside the banded
  *  classes: claim nothing either. */
 export const TRIM_BANDS = [
+  // X42.23(a): the classes below 40k — the census evidence: 28 of 31 in-band
+  // hulls quarantined in the gap between the ORDER's floor (38k) and the
+  // CLASSIFIER's floor (40k). RICARDA 39,949 dwt died unresolvable by 51 t.
+  // Values calibrated ≈ (X14.2 ballast ratio ≈0.65 of summer marks);
+  // the calibration lane owns the refinements.
+  { cls: "coaster", min_dwt: 3_000, max_dwt: 10_000, laden_ge_m: 7.0, ballast_le_m: 4.5 },
+  { cls: "handysize", min_dwt: 10_000, max_dwt: 40_000, laden_ge_m: 9.8, ballast_le_m: 7.0 },
   { cls: "handy_supra_ultra", min_dwt: 40_000, max_dwt: 65_000, laden_ge_m: 11.5, ballast_le_m: 8.0 },
   { cls: "panamax_kamsarmax", min_dwt: 65_000, max_dwt: 85_000, laden_ge_m: 12.5, ballast_le_m: 8.5 },
 ] as const;

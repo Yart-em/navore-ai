@@ -17,7 +17,7 @@ import { runMatchingFunnel, type TonnageCandidate, type ScoredCandidate } from "
 import { CLASS_PRESET } from "./cargo-funnel";
 import { pool } from "@/lib/concurrency";
 import {
-  deadweightBand, trimClass, dayRates, laycanWell, motivationDiscounts,
+  deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
   fixabilityScore, intakeFor, PENDING_OPS,
   type DeadweightBand, type DayRates, type Readiness, type TrimClass,
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
@@ -251,8 +251,20 @@ export async function runTonnageLane(
   const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean }[] = [];
   for (const row of fleet) {
     const pos = row.position ?? null;
-    const trim = trimClass(pos?.draught_m ?? null, row.dwt);
+    // X42.23(b): the dead zone resolves from CONTEXT before it quarantines —
+    // the basis rides the row either way (re-derivable by the desk)
+    const trimVerdict = trimClassWithContext(pos?.draught_m ?? null, row.dwt, {
+      status: pos?.status ?? null,
+      destination_text: pos?.destination_text ?? null,
+      dest_port_code: pos?.dest_port_code ?? null,
+      days_stationary: row.days_stationary ?? null,
+      design_draft_m: row.draft_m ?? null,
+    });
+    const trim = trimVerdict.trim;
     const flags: string[] = [];
+    if (trimVerdict.trim !== "unknown" && trimVerdict.basis.startsWith("dead-zone")) {
+      flags.push(`trim resolved from context: ${trimVerdict.basis} (X42.23b)`);
+    }
     let readiness: Readiness = "open";
     let openPort: string | null = null;
     let openDate: string | null = row.open_date ?? null;
@@ -363,12 +375,12 @@ export async function runTonnageLane(
       flags.push("no AIS fix — readiness rests on the heard open position, not on observed trim (X40.3 not applicable)");
     } else if (trim === "unknown") {
       // X40.6b.1 — moored or uncertain-trim: resolve from context (dep_port,
-      // days stationary, draught, port type) or QUARANTINE. The context the
-      // lane has cannot resolve her (28 of 95 took the default on 4 Aug;
-      // MACAW was one)
+      // days stationary, draught, port type) or QUARANTINE. X42.23(b): the
+      // context ladder RAN (trimClassWithContext above) — this row is what
+      // genuinely cannot be resolved, with the ladder's last word named
       unresolved.push({
         name: row.name,
-        reason: `uncertain trim (draught ${pos.draught_m != null ? `${pos.draught_m} m between the bands` : "absent"}) — no resolution from context (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
+        reason: `uncertain trim (${pos?.draught_m != null ? `draught ${pos.draught_m} m` : "draught absent"}${row.dwt != null ? `, dwt ${row.dwt.toLocaleString()}` : ""}) — ${trimVerdict.basis} (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
       });
       continue;
     } else if (trim === "laden") {

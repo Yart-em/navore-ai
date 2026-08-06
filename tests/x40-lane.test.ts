@@ -79,7 +79,11 @@ test("X40.3: trim reads from absolute draught banded by size class; between the 
   assert.equal(trimClass(12.6, 75000), "laden");
   assert.equal(trimClass(8.4, 75000), "ballast");
   assert.equal(trimClass(9.0, 75000), "unknown");
-  assert.equal(trimClass(13.0, 30000), "unknown", "outside the banded classes: claim nothing either");
+  assert.equal(trimClass(13.0, 30000), "laden", "X42.23(a): 30k is INSIDE the new handysize band — 13.0 m ≥ 9.8 m is laden (the 51-tonne RICARDA gap is closed)");
+  assert.equal(trimClass(6.5, 30000), "ballast", "the handy band's ballast edge");
+  assert.equal(trimClass(8.5, 30000), "unknown", "the handy dead zone still claims nothing at the BARE classifier — context resolves it (X42.23b)");
+  assert.equal(trimClass(5.0, 2000), "unknown", "below the coaster band: claim nothing still");
+  assert.equal(trimClass(4.4, 5000), "ballast", "the coaster band reads too");
   assert.equal(trimClass(null, 60000), "unknown");
   assert.equal(trimClass(12.0, null), "unknown");
 });
