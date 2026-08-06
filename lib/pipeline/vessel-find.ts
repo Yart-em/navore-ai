@@ -656,7 +656,7 @@ export async function runVesselFind(
   // due tail was never reached — deterministic starvation, self-reinforcing)
   const { data: queue, error: pErr } = await db
     .from("vessel_aliases")
-    .select("id, alias, confidence, find_attempted_at, find_attempts")
+    .select("id, alias, confidence, find_attempted_at, find_attempts, stated_dwt")
     .is("imo", null)
     .order("find_attempted_at", { ascending: true, nullsFirst: true })
     .limit(limit * 4);
@@ -732,17 +732,47 @@ export async function runVesselFind(
     const alias = a.alias as string;
     const attempts = ((a.find_attempts as number | null) ?? 0) + 1;
     const notes: string[] = [];
-    // the DWT the desk was told, from any evidence row naming this vessel
+    /*
+     * X42.11(b): the ±15% band reads ALL stated-dwt sources, in durability
+     * order — (1) the alias row's own stated_dwt (0087, written at
+     * extraction, part of the contract); (2) evidence payloads naming the
+     * vessel; (3) the declared_opens interim table (X42.6 — guarded: its
+     * absence is a note, never a failure). Evidence alone was the defect:
+     * a name-only vessel whose payload lacked dwt got no band, and a
+     * bandless name search is how the wrong hull wins.
+     */
+    let statedDwt: number | null = ((a.stated_dwt as number | null) ?? null);
+    if (statedDwt != null) notes.push(`band hint from the alias row (stated_dwt, 0087): ${statedDwt}`);
     const { data: ev } = await db
       .from("evidence")
       .select("id, payload")
       .contains("payload", { subject: alias })
       .limit(25);
-    let statedDwt: number | null = null;
-    for (const r of ev ?? []) {
-      const p = (r.payload ?? {}) as Record<string, unknown>;
-      if (typeof p.dwt === "number" && p.dwt > 0) { statedDwt = p.dwt; break; }
-      if (p.unit === "dwt" && typeof p.value === "number" && p.value > 0) { statedDwt = p.value; break; }
+    if (statedDwt == null) {
+      for (const r of ev ?? []) {
+        const p = (r.payload ?? {}) as Record<string, unknown>;
+        if (typeof p.dwt === "number" && p.dwt > 0) { statedDwt = p.dwt; break; }
+        if (p.unit === "dwt" && typeof p.value === "number" && p.value > 0) { statedDwt = p.value; break; }
+      }
+      if (statedDwt != null) notes.push(`band hint from evidence payloads: ${statedDwt}`);
+    }
+    if (statedDwt == null) {
+      try {
+        const { data: openRows, error: openErr } = await db
+          .from("declared_opens")
+          .select("vessel_name, dwt")
+          .ilike("vessel_name", alias)
+          .limit(1);
+        if (openErr) throw openErr;
+        const d = (openRows ?? [])[0]?.dwt;
+        if (typeof d === "number" && d > 0) {
+          statedDwt = d;
+          notes.push(`band hint from declared_opens (X42.6 interim): ${d}`);
+        }
+      } catch {
+        // X42.6's interim table — its absence is a note, never a failure.
+        notes.push("declared_opens unreadable (interim table absent or shape drift) — hint sources exhausted");
+      }
     }
     const context = (ev ?? [])
       .map((r) => JSON.stringify(r.payload ?? {}).slice(0, 400))

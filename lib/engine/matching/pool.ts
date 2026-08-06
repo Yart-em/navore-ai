@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { vesselKey } from "@/lib/market/identity";
+import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
@@ -35,7 +36,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   // ---- pool sources (X2: market-wide) ----
   const { data: openRows, error: openErr } = await db
     .from("open_tonnage_current")
-    .select("imo, vessel_name, dwt, vessel_class, current_score, last_seen_at")
+    .select("subject_key, imo, vessel_name, dwt, vessel_class, current_score, last_seen_at")
     .eq("tenant_id", tenantId)
     .order("current_score", { ascending: false })
     .limit(200);
@@ -108,6 +109,51 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     }
   }
 
+  /*
+   * X42.11(c) — IMO-completeness on the own rows. A name-keyed facet (imo
+   * NULL) carries its name in subject_key ("name:<normalized>"); the
+   * vessels join leaves vessel_name NULL and the imo-keyed payload recovery
+   * cannot reach it — that is how contactable inbox tonnage entered the
+   * pool as anonymous "unknown" rows while vendor AIS hulls (no contacts)
+   * filled the shortlists. Recover the name, recover the latest payload BY
+   * NAME, and mark the resolution state from the X35 lane's queue:
+   * "pending_alias" (named, resolution in flight) or "unresolved" (a
+   * defect, not a row).
+   */
+  const nameOf = (sk: string) => sk.slice("name:".length);
+  const nameKeyedKeys = [...new Set(
+    (openRows ?? [])
+      .map((r) => r.subject_key as string | null)
+      .filter((k): k is string => typeof k === "string" && k.startsWith("name:"))
+      .map((k) => nameOf(k)),
+  )];
+  const latestPayloadByName = new Map<string, Record<string, unknown>>();
+  const pendingAliases = new Set<string>();
+  if (nameKeyedKeys.length) {
+    const { data: evN, error: evNErr } = await db
+      .from("evidence")
+      .select("payload, observed_at")
+      .eq("tenant_id", tenantId)
+      .eq("fact_type", "open_tonnage")
+      .eq("quarantined", false)
+      .is("imo", null)
+      .order("observed_at", { ascending: false })
+      .limit(500);
+    if (evNErr) throw new Error(`evidence payload-by-name fetch: ${evNErr.message}`);
+    for (const row of evN ?? []) {
+      const p = (row.payload ?? {}) as { subject?: unknown };
+      const key = typeof p.subject === "string" ? normalizeName(p.subject) : null;
+      if (key && !latestPayloadByName.has(key)) latestPayloadByName.set(key, row.payload as Record<string, unknown>);
+    }
+    const { data: al, error: alErr } = await db
+      .from("vessel_aliases")
+      .select("alias")
+      .is("imo", null)
+      .in("alias", nameKeyedKeys);
+    if (alErr) throw new Error(`pending alias fetch: ${alErr.message}`);
+    for (const a of al ?? []) pendingAliases.add(a.alias as string);
+  }
+
   // ---- assemble the pool: own > market > ais_inferred, deduped by VESSEL
   // IDENTITY (imo when linked, else name+dwt-band — a name-only vessel must
   // not enter twice through two identity shapes)
@@ -121,8 +167,21 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   };
   const pool: TonnageCandidate[] = [];
   for (const r of openRows ?? []) {
-    const c = toCandidate(r as OpenTonnageRow, latestPayload.get(r.imo as number) ?? null, registry.get(r.imo as number) ?? null);
+    const sk = typeof r.subject_key === "string" && r.subject_key.startsWith("name:") ? r.subject_key : null;
+    const nameKey = r.imo == null && sk ? nameOf(sk) : null;
+    // X42.11(c): name-keyed rows recover their name from subject_key and
+    // their latest payload BY NAME (the imo-keyed recovery cannot reach them)
+    const latest = r.imo != null
+      ? (latestPayload.get(r.imo) ?? null)
+      : nameKey
+        ? ((latestPayloadByName.get(nameKey) ?? null) as { load_port?: string | null; subject?: string | null; laycan_from?: string | null } | null)
+        : null;
+    const row = nameKey && r.vessel_name == null ? { ...r, vessel_name: nameKey } : r;
+    const c = toCandidate(row as OpenTonnageRow, latest, registry.get(r.imo as number) ?? null);
     c.pool_source = "own";
+    // X42.11(c): a candidate surfaces with IMO or an explicit resolution
+    // state — "unknown" is a defect, not a row
+    c.resolution = c.imo != null ? "imo" : nameKey && pendingAliases.has(nameKey) ? "pending_alias" : "unresolved";
     if (seen(c)) continue;
     pool.push(c);
   }

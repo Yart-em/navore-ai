@@ -21,6 +21,10 @@ export interface OpenTonnageRow {
   vessel_class: string | null;
   current_score: number;
   last_seen_at: string;
+  /** X42.11(c): the facet's identity key — a name-keyed facet carries its
+   *  name here ("name:<normalized>") when the vessels join leaves
+   *  vessel_name NULL. */
+  subject_key?: string | null;
 }
 
 export interface EvidencePayload {

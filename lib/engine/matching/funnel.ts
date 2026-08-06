@@ -52,6 +52,10 @@ export interface TonnageCandidate {
   /** Where the pool found this candidate (X2/X2.7): the tenant's own facet, the
    *  released market plane, or an AIS-inferred opening. */
   pool_source?: "own" | "market" | "ais_inferred";
+  /** X42.11(c): IMO-completeness — a candidate surfaces with its IMO or an
+   *  EXPLICIT resolution state. "pending_alias" = named and in the X35
+   *  lane's queue; "unresolved" = no alias either — a defect, not a row. */
+  resolution?: "imo" | "pending_alias" | "unresolved";
   evidence_refs?: string[];
 }
 

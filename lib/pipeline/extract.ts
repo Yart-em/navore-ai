@@ -6,6 +6,7 @@ import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
 import { appendAuditLog } from "@/lib/audit";
 import { landMarketReport } from "@/lib/mining/reports";
 import { admitSender, loadSenderGate, type SenderGate } from "@/lib/pipeline/extract-admission";
+import { aliasForVesselSubject, upsertVesselAlias, VESSEL_FACT_TYPES } from "@/lib/pipeline/vessel-alias-upsert";
 
 /**
  * Zone 2 cold-path worker (SOW F2): injection screen → triage → extraction.
@@ -387,6 +388,8 @@ export interface BatchStats {
   admitted_own_origin?: number;
   /** X28.5: nothing to gate on — admitted, but counted apart. */
   admitted_no_sender?: number;
+  /** X42.11(a): vessel_aliases rows created or dwt-backfilled at extraction. */
+  aliases_upserted?: number;
   errors: string[];
 }
 
@@ -449,6 +452,9 @@ async function processMessage(
   // (App A #16): a 200-line position list is fully read, never half-cut.
   let evidenceCount = 0;
   let evidenceFailures = 0;
+  // X42.11(a): the alias upserts this message owes the X35 lane, deduped
+  // by alias within the message (a 200-line position list names some hulls twice).
+  const aliasHints = new Map<string, number | null>();
   const actionable = triage.labels.filter((l) => l in ACTIONABLE_LABELS);
   for (const label of actionable) {
     const factType = ACTIONABLE_LABELS[label];
@@ -476,7 +482,31 @@ async function processMessage(
       if (evErr) {
         stats.errors.push(`evidence ${message.id}: ${evErr.message}`);
         evidenceFailures++;
-      } else { stats.evidence_written++; evidenceCount++; }
+      } else {
+        stats.evidence_written++;
+        evidenceCount++;
+        // X42.11(a): alias creation rides the same write — a vessel named
+        // in extraction feeds the X35 lane, never an optional enrichment.
+        if (VESSEL_FACT_TYPES.has(factType)) {
+          const alias = aliasForVesselSubject(fact.subject);
+          if (alias && !aliasHints.has(alias)) {
+            aliasHints.set(alias, typeof fact.dwt === "number" && fact.dwt > 0 ? fact.dwt : null);
+          }
+        }
+      }
+    }
+  }
+
+  // X42.11(a) — every vessel fact upserts its alias (the X35 lane's feed).
+  // Failures are NAMED, never claim-fatal: the upsert is idempotent and the
+  // next extraction of the same vessel retries — releasing the claim over a
+  // supplementary write would re-buy the whole extraction.
+  for (const [alias, dwt] of aliasHints) {
+    try {
+      const r = await upsertVesselAlias(db, alias, dwt);
+      if (r !== "exists") stats.aliases_upserted = (stats.aliases_upserted ?? 0) + 1;
+    } catch (e) {
+      stats.errors.push(`alias ${alias}: ${(e as Error).message}`);
     }
   }
 
