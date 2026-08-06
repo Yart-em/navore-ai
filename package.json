@@ -11,9 +11,11 @@
     "test": "npm run typecheck && tsx --test tests/*.test.ts",
     "bake:fetch": "tsx tools/routing-bakery/fetch-data.ts",
     "bake": "tsx tools/routing-bakery/bake.ts",
-    "bake:dry": "tsx tools/routing-bakery/bake.ts --dry-run"
+    "bake:dry": "tsx tools/routing-bakery/bake.ts --dry-run",
+    "mcp": "tsx tools/mcp/server.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "@supabase/supabase-js": "^2.110.8",
     "aws4fetch": "^1.0.20",
     "libphonenumber-js": "^1.13.10",

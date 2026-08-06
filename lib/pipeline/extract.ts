@@ -1066,3 +1066,71 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
   await appendAuditLog(db, "worker:extract", { batch_limit: limit, loop, stats });
   return stats;
 }
+
+/**
+ * X42.17(h) — thread-targeted resolve NOW. The desk names a thread over the
+ * MCP ("what did they actually say / what came of it") and its unprocessed
+ * inbound messages go through the SAME claim → processMessage path as the
+ * batch worker, immediately, bounded by `limit`.
+ *
+ * This BYPASSES the X28.5 admission gate by design: the gate throttles
+ * unattended mining spend, but here a human pointed at one thread — the
+ * spend is explicit and bounded. Audited as "mcp:resolve_thread" so a
+ * gate-bypass is always explicable in one line.
+ */
+export async function extractThreadNow(
+  db: ReturnType<typeof supabaseAdmin>,
+  tenantId: string,
+  threadRef: string,
+  limit = 25,
+): Promise<BatchStats> {
+  const stats: BatchStats = {
+    scanned: 0, claimed: 0, quarantined: 0, triaged: 0, evidence_written: 0,
+    skipped_already: 0, missing_raw: 0, dead_letters: 0, zombies_repaired: 0,
+    pages: 0, gated_suppressed: 0, gated_nonmaritime: 0, held_unmined: 0,
+    admitted_own_origin: 0, admitted_no_sender: 0, errors: [],
+  };
+  const { data: rows, error } = await db
+    .from("messages")
+    .select("id, tenant_id, raw_ref, received_at, created_at, is_own_origin, sender, direction")
+    .eq("tenant_id", tenantId)
+    .eq("thread_ref", threadRef)
+    .eq("direction", "inbound")
+    .is("processed_at", null)
+    .order("received_at", { ascending: true })
+    .limit(limit);
+  if (error) throw new Error(`resolve_thread fetch failed: ${error.message}`);
+
+  // Same harvest context as the batch worker — one lazy contact map, the
+  // serial merge writer drains after processing (never raced).
+  const contactMaps = new Map<string, Promise<Map<string, { id: string; channel_ids: Record<string, unknown> }>>>();
+  const ctx: ProcessCtx = {
+    contactByChannel: (tid) => {
+      let m = contactMaps.get(tid);
+      if (!m) { m = loadContactChannelMap(db, tid); contactMaps.set(tid, m); }
+      return m;
+    },
+    harvest: new Map(),
+  };
+
+  for (const m of rows ?? []) {
+    stats.scanned++;
+    if (!(await claimMessage(db, m.id, stats))) { stats.skipped_already++; continue; }
+    stats.claimed++;
+    try {
+      await processMessage(db, m, stats, ctx);
+    } catch (e) {
+      stats.errors.push(`${m.id}: ${(e as Error).message}`);
+    }
+  }
+  if (ctx.harvest.size) {
+    try {
+      stats.channels_harvested = (stats.channels_harvested ?? 0) + await mergeHarvestedChannels(db, ctx.harvest);
+    } catch (e) {
+      stats.errors.push(`channel harvest: ${(e as Error).message}`);
+    }
+    ctx.harvest.clear();
+  }
+  await appendAuditLog(db, "mcp:resolve_thread", { tenant_id: tenantId, thread_ref: threadRef, limit, stats });
+  return stats;
+}

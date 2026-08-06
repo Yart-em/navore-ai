@@ -502,6 +502,12 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
   // then wave 2, then 3. A later wave unlocks when no earlier-wave row is due
   // OR the stagger (24 h since the LATEST wave-1 send) has passed.
   const WAVE_STAGGER_HOURS = 24;
+  // X42.17(c): the review buffer — an MCP-queued draft carries meta.send_after
+  // (default +30min) and is invisible to this claim until then. Rows without
+  // the key (every pre-MCP proposal) claim exactly as before. PostgREST ANDs
+  // the or= with the filters above, so this composes as
+  // (approved ∧ unsent) ∧ (send_after null ∨ send_after ≤ now).
+  const sendAfterNow = new Date().toISOString();
   const { data: rows, error } = await db
     .from("outreach_log")
     // outreach_log has created_at since 0064 — order by wave then id; uuid order
@@ -509,6 +515,7 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
     .select("id, tenant_id, counterparty_id, contact_id, imo, cargo_order_id, approved_by, wave")
     .eq("status", "approved")
     .is("sent_at", null)
+    .or(`meta->>send_after.is.null,meta->>send_after.lte.${sendAfterNow}`)
     .order("wave", { ascending: true })
     .order("id", { ascending: true })
     .limit(limit * 2);
