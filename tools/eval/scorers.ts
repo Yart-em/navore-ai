@@ -206,7 +206,7 @@ function extractionScorer(task: Task): Scorer {
       if (!exp) return r;
       const act = asRecord(o.output);
       const strict = new Set(c.expected_meta.strict_fields);
-      if (!o.json_valid || !act) {
+      if (!o.json_valid) {
         r.notes.push("unparseable output — all fields scored wrong");
         for (const f of Object.keys(exp)) {
           if (f === "confidence") continue;
@@ -214,17 +214,29 @@ function extractionScorer(task: Task): Scorer {
         }
         return r;
       }
+      /*
+       * output null with json_valid TRUE is NOT unparseable — it is the
+       * adapter's deliberate "the model answered: no fact" (tools/eval/
+       * adapters.ts:350). Blanket-failing it read every null expectation as
+       * WRONG (expected:null, actual:null → false), which is how the
+       * true_negative and random streams measured 0% for both models on the
+       * 2026-08-06 live run. Score against the EMPTY record instead:
+       * valueEquals(null, absent) is satisfied (null==null), a non-null
+       * expectation is a miss — and the strict set still decides the pass.
+       */
+      if (!act) r.notes.push("no fact returned (json_valid) — fields scored against the empty record: null expectations satisfy, non-null expectations miss");
+      const scored = act ?? {};
       let strictOk = true;
       for (const f of Object.keys(exp)) {
         if (f === "confidence") continue;
         const isStrict = strict.has(f);
         // numeric tolerance only for soft fields; strict fields are exact
-        const ok = valueEquals(exp[f], act[f], isStrict ? 0 : 0.01);
-        r.field_scores.push({ field: f, strict: isStrict, expected: exp[f], actual: act[f] ?? null, correct: ok });
+        const ok = valueEquals(exp[f], scored[f], isStrict ? 0 : 0.01);
+        r.field_scores.push({ field: f, strict: isStrict, expected: exp[f], actual: scored[f] ?? null, correct: ok });
         if (isStrict && !ok) strictOk = false;
       }
       r.passed = strictOk;
-      if (typeof act.confidence === "number") {
+      if (act && typeof act.confidence === "number") {
         r.confidence = act.confidence;
         r.confidence_correct = strictOk;
       }
