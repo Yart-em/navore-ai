@@ -260,6 +260,10 @@ export function deriveSideProfile(
  */
 export async function runClientProfileDerivation(
   dbOverride?: SupabaseClient,
+  /** X42.19(d): derive-on-first-read scopes the run to ONE desk (the copilot
+   *  capability's fallback when the nightly row is missing — a missing
+   *  profile computes now and caches, never "come back tomorrow") */
+  opts?: { onlyDeskId?: string },
 ): Promise<ProfileStats> {
   const db = dbOverride ?? supabaseAdmin();
   const stats: ProfileStats = {
@@ -271,7 +275,9 @@ export async function runClientProfileDerivation(
   const since = new Date(Date.now() - WINDOW_DAYS * 86400_000).toISOString();
   const sinceDate = since.slice(0, 10);
 
-  const { data: desks, error: desksErr } = await db.from("desks").select("id, tenant_id");
+  let desksQ = db.from("desks").select("id, tenant_id");
+  if (opts?.onlyDeskId) desksQ = desksQ.eq("id", opts.onlyDeskId);
+  const { data: desks, error: desksErr } = await desksQ;
   if (desksErr) throw new Error(`desk fetch failed: ${desksErr.message}`);
   if ((desks ?? []).length === 0) {
     stats.warnings.push("no desks — nothing to derive; the planner will run without a profile");

@@ -129,6 +129,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   )];
   const latestPayloadByName = new Map<string, Record<string, unknown>>();
   const pendingAliases = new Set<string>();
+  const statedDwtByName = new Map<string, number>();
   if (nameKeyedKeys.length) {
     const { data: evN, error: evNErr } = await db
       .from("evidence")
@@ -147,11 +148,34 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     }
     const { data: al, error: alErr } = await db
       .from("vessel_aliases")
-      .select("alias")
+      .select("alias, stated_dwt")
       .is("imo", null)
       .in("alias", nameKeyedKeys);
     if (alErr) throw new Error(`pending alias fetch: ${alErr.message}`);
-    for (const a of al ?? []) pendingAliases.add(a.alias as string);
+    for (const a of al ?? []) {
+      pendingAliases.add(a.alias as string);
+      // X42.19(b): the dwt the desk was TOLD (0087) — the pool's first dwt
+      // source for a name-keyed hull, so the class-typical assumption fires
+      // for fewer hulls
+      if ((a.stated_dwt as number | null) != null) statedDwtByName.set(a.alias as string, a.stated_dwt as number);
+    }
+  }
+
+  // X42.19(b): imo-linked hulls whose REGISTRY row lacks dwt fall back to the
+  // alias lane's stated dwt too (vessel-find reads it first for the same
+  // reason, lib/pipeline/vessel-find.ts)
+  const statedDwtByImo = new Map<number, number>();
+  const dwtLessImos = allImos.filter((i) => registry.get(i)?.dwt == null);
+  if (dwtLessImos.length) {
+    const { data: alI, error: alIErr } = await db
+      .from("vessel_aliases")
+      .select("imo, stated_dwt")
+      .in("imo", dwtLessImos)
+      .not("stated_dwt", "is", null);
+    if (alIErr) throw new Error(`stated-dwt alias fetch: ${alIErr.message}`);
+    for (const a of alI ?? []) {
+      if (!statedDwtByImo.has(a.imo as number)) statedDwtByImo.set(a.imo as number, a.stated_dwt as number);
+    }
   }
 
   // ---- assemble the pool: own > market > ais_inferred, deduped by VESSEL
@@ -178,6 +202,12 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
         : null;
     const row = nameKey && r.vessel_name == null ? { ...r, vessel_name: nameKey } : r;
     const c = toCandidate(row as OpenTonnageRow, latest, registry.get(r.imo as number) ?? null);
+    // X42.19(b): the alias lane's desk-stated dwt fills an unverified hull
+    // BEFORE the class-typical assumption would (vessel-find's read order)
+    if (c.dwt == null) {
+      const stated = (r.imo != null ? statedDwtByImo.get(r.imo as number) : undefined) ?? (nameKey ? statedDwtByName.get(nameKey) : undefined);
+      if (stated != null) c.dwt = stated;
+    }
     c.pool_source = "own";
     // X42.11(c): a candidate surfaces with IMO or an explicit resolution
     // state — "unknown" is a defect, not a row
@@ -194,7 +224,9 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     const candidate: TonnageCandidate = {
       imo: r.imo ?? undefined,
       name: r.vessel_name ?? "unknown",
-      dwt: r.dwt ?? null,
+      // X42.19(b): registry dwt, else the desk-stated alias dwt — never the
+      // silent class-typical assumption at the top of a banded list
+      dwt: (r.dwt ?? (r.imo != null ? statedDwtByImo.get(r.imo as number) : undefined)) ?? null,
       vessel_class: r.vessel_class ?? undefined,
       built_year: (reg?.built_year as number | undefined) ?? undefined,
       draft_m: ((reg?.summer_draft_m ?? reg?.draft_m) as number | undefined) ?? undefined,
@@ -253,7 +285,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     const candidate: TonnageCandidate = {
       imo: o.imo,
       name: (reg?.name as string | undefined) ?? `imo ${o.imo}`,
-      dwt: (reg?.dwt as number | undefined) ?? null,
+      dwt: ((reg?.dwt as number | undefined) ?? statedDwtByImo.get(o.imo)) ?? null,
       vessel_class: (reg?.vessel_class as string | undefined) ?? undefined,
       built_year: (reg?.built_year as number | undefined) ?? undefined,
       draft_m: ((reg?.summer_draft_m ?? reg?.draft_m) as number | undefined) ?? undefined,

@@ -140,6 +140,9 @@ const WORKERS: readonly WorkerReg[] = [
   { worker: "reply-resolve",   cron: "39 * * * *",      intervalMinutes: 60,    queue: null },
   // X29: counterparty role resolution (X38-pooled at RESOLVE_POOL=16).
   { worker: "counterparty-resolve", cron: "45 * * * *", intervalMinutes: 60,    queue: null },
+  // X42.19(d): F9's nightly derivation — the trigger that never fired until
+  // the cron landed (the capability's derive-on-first-read covers the day).
+  { worker: "client-profile",   cron: "47 3 * * *",     intervalMinutes: 1440,  queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

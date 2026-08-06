@@ -229,6 +229,10 @@ export async function runSieve(
     freeCure?: (imos: number[]) => Promise<number>;
     /** the calling tenant — own-ledger verdict rows carry it (0062 RLS) */
     tenantId?: string | null;
+    /** X42.19(c): the caller's wall-clock budget — the capability passes its
+     *  own hop's headroom so the sieve DEFERS (named) instead of being killed
+     *  by the wrapper mid-batch. Default SIEVE_TIME_BUDGET_MS. */
+    timeBudgetMs?: number;
   },
 ): Promise<SieveStats> {
   const split = deterministicSplit(rows, criteria);
@@ -247,9 +251,10 @@ export async function runSieve(
 
   const verdictRows: { row: SieveRow; v: SieveVerdict; modelId: string }[] = [];
   const startedAt = Date.now();
+  const timeBudget = opts.timeBudgetMs ?? SIEVE_TIME_BUDGET_MS;
   for (let i = 0; i < delta.length; i += SIEVE_BATCH) {
-    if (Date.now() - startedAt > SIEVE_TIME_BUDGET_MS) {
-      stats.errors.push(`sieve time budget (${SIEVE_TIME_BUDGET_MS / 1000}s) reached — ${delta.length - i} rows DEFERRED to the next run, named not rushed`);
+    if (Date.now() - startedAt > timeBudget) {
+      stats.errors.push(`sieve time budget (${Math.round(timeBudget / 1000)}s) reached — ${delta.length - i} rows DEFERRED to the next run, named not rushed`);
       break;
     }
     const batch = delta.slice(i, i + SIEVE_BATCH);

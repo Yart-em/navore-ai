@@ -110,6 +110,16 @@ const CLASS_PRESET: Record<string, () => EstimateInput> = {
   supramax: ecsa, ultramax: suez, panamax: suez, kamsarmax: suez, handysize: baltic,
 };
 
+/** X42.19(b): the class-typical dwt the pricing stage ASSUMES for an
+ *  unverified hull (the same preset table the intake/estimate path uses,
+ *  supramax default included). Exported so the funnel's spec stage can check
+ *  the assumption against the order's band BEFORE pricing ranks it — an
+ *  assumption that violates the ask excludes-with-flag, never ranks first. */
+export function classTypicalDwt(vesselClass: string | null | undefined): number {
+  const cls = (vesselClass ?? "supramax").toLowerCase();
+  return (CLASS_PRESET[cls] ?? ecsa)().v.dwt;
+}
+
 export interface LiftableResult {
   /** what she actually lifts on this itinerary, mt */
   liftable_mt: number;

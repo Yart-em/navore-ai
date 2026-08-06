@@ -10,7 +10,7 @@
 
 import { routeBetween, riverSegment, RoutingError } from "@/lib/engine/routing";
 import { buildMiniEstimateInput, miniEstimate } from "./tce";
-import { restrictiveDraft, liftableIntake, RIVER_WATER_DENSITY, SULINA_BAR_DRAFT_M, SEA_RIVER_CLASSES, BALLAST_DRAFT_RATIO } from "./intake";
+import { restrictiveDraft, liftableIntake, classTypicalDwt, RIVER_WATER_DENSITY, SULINA_BAR_DRAFT_M, SEA_RIVER_CLASSES, BALLAST_DRAFT_RATIO } from "./intake";
 
 export interface CargoRequirement {
   qty_mt: number;
@@ -133,6 +133,21 @@ function specDrop(c: TonnageCandidate, req: CargoRequirement, now: Date): string
   // never spec-dropped as "dwt 0 below minimum".
   if (req.min_dwt != null && c.dwt != null && c.dwt < req.min_dwt) return `dwt ${c.dwt} below minimum ${req.min_dwt}`;
   if (req.max_dwt != null && c.dwt != null && c.dwt > req.max_dwt) return `dwt ${c.dwt} above maximum ${req.max_dwt}`;
+  // X42.19(b): the ASSUMED dwt is checked against the same band. Pricing an
+  // unverified hull at class-typical and letting it RANK first when that
+  // assumption violates the order is how 56,732-dwt supramaxes topped a 45k
+  // order's list. Excluded with the reason named — never ranked on a
+  // violating assumption; a stated/registry dwt (X42.11 hints wired into the
+  // pool) is how the hull earns its way back in.
+  if (c.dwt == null && (req.min_dwt != null || req.max_dwt != null)) {
+    const assumed = classTypicalDwt(c.vessel_class ?? null);
+    if (req.min_dwt != null && assumed < req.min_dwt) {
+      return `dwt unverified; class-typical ${assumed.toLocaleString()} sits below the order's band (min ${req.min_dwt.toLocaleString()}) — excluded, not ranked on an assumption (X42.19b)`;
+    }
+    if (req.max_dwt != null && assumed > req.max_dwt) {
+      return `dwt unverified; class-typical ${assumed.toLocaleString()} sits above the order's band (max ${req.max_dwt.toLocaleString()}) — excluded, not ranked on an assumption (X42.19b)`;
+    }
+  }
   // X19.2: draft is NOT a spec rejection — it binds INTAKE, and "part-fit at
   // N mt" is a verdict, not a refusal. The intake stage prices it.
   if (req.max_age_y != null && c.built_year != null && now.getUTCFullYear() - c.built_year > req.max_age_y)

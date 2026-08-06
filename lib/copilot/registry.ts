@@ -1153,13 +1153,36 @@ const client_profile: Capability = {
       .eq("desk_id", ctx.deskId)
       .maybeSingle();
     qErr("client_profiles", error);
-    if (!data) {
-      return { summary: "no derived profile yet — the profile worker derives one from the desk's traffic", payload: { found: false }, evidence_refs: [], gaps: ["profile not derived yet (nightly worker)"] };
+    let row = data as Record<string, unknown> | null;
+    let derivedNow = false;
+    if (!row) {
+      // X42.19(d): derive-on-first-read — a missing profile computes NOW and
+      // caches (the nightly cron owns the steady state; X42.8: a capability
+      // without a fired trigger counts as not shipped, and this desk asked).
+      // A derivation failure is a named gap, never a thrown turn.
+      try {
+        const { runClientProfileDerivation } = await import("@/lib/pipeline/client-profile");
+        await runClientProfileDerivation(ctx.db, { onlyDeskId: ctx.deskId });
+        const { data: derived } = await ctx.db.from("client_profiles")
+          .select("lanes, cargoes, active_inquiries, watched_ports, watched_cells, vocabulary, derived_at")
+          .eq("desk_id", ctx.deskId)
+          .maybeSingle();
+        row = (derived as Record<string, unknown> | null) ?? null;
+        derivedNow = row != null;
+      } catch (e) {
+        return {
+          summary: "no derived profile yet — the profile worker derives one from the desk's traffic",
+          payload: { found: false }, evidence_refs: [],
+          gaps: [`profile not derived yet, and the derive-on-first-read failed (${(e as Error).message.slice(0, 120)}) — named, not silent`],
+        };
+      }
+    }
+    if (!row) {
+      return { summary: "no derived profile yet — the desk's traffic holds too little to derive one (the floors refused to invent a pattern)", payload: { found: false }, evidence_refs: [], gaps: ["profile derivation produced nothing — not enough attributed traffic yet"] };
     }
     // renderProfileDigest expects the normalized digest shape — raw columns
     // are nullable, and an un-normalized row throws TypeError inside the
     // digest (round-1 MEDIUM). Normalize exactly as the turn's loader does.
-    const row = data as Record<string, unknown>;
     const digest = renderProfileDigest({
       desk_id: ctx.deskId,
       lanes: Array.isArray(row.lanes) ? row.lanes : [],
@@ -1171,9 +1194,9 @@ const client_profile: Capability = {
     } as never);
     return {
       summary: digest || "profile present but empty",
-      payload: { found: true, profile: data as Record<string, unknown>, digest },
+      payload: { found: true, profile: row, digest, derived_on_first_read: derivedNow },
       evidence_refs: [],
-      gaps: [],
+      gaps: derivedNow ? ["profile derived on first read just now (cached — the nightly cron owns it from here)"] : [],
     };
   },
 };
@@ -1231,18 +1254,52 @@ const mailbox_xref: Capability = {
   input: z.object({
     imo: z.number().int().positive().nullish(),
     name: z.string().nullish(),
+    /** X42.19(e): the planner thinks in candidate SETS — bulk shapes are
+     *  accepted and fanned out per vessel internally (a bulk miss used to be
+     *  a zod rejection: 'Invalid input' and zero sightings). Cap 10 per call. */
+    imos: z.array(z.number().int().positive()).max(10).nullish(),
+    names: z.array(z.string().min(2)).max(10).nullish(),
     limit: z.number().int().min(1).max(20).default(5),
   }),
   handler: async (args, ctx) => {
-    const a = mailbox_xref.input.parse(args) as { imo?: number | null; name?: string | null; limit: number };
-    const r = await mailboxXref(ctx.db, { imo: a.imo ?? null, vesselName: a.name ?? null, limit: a.limit });
+    const a = mailbox_xref.input.parse(args) as { imo?: number | null; name?: string | null; imos?: number[] | null; names?: string[] | null; limit: number };
+    // the fan-out targets: singles first, then the bulk arrays — one vessel
+    // per lookup, merged after (a bulk-shape miss degrades to slower, never
+    // to nothing)
+    const targets: { imo: number | null; vesselName: string | null }[] = [];
+    if (a.imo || a.name) targets.push({ imo: a.imo ?? null, vesselName: a.name ?? null });
+    for (const imo of a.imos ?? []) targets.push({ imo, vesselName: null });
+    for (const name of a.names ?? []) targets.push({ imo: null, vesselName: name });
+    if (targets.length === 0) throw new CapabilityError("mailbox_xref needs a vessel — imo/name, or imos/names (bulk, ≤10)");
+    const gaps: string[] = [];
+    if (targets.length > 10) gaps.push(`bulk call trimmed to 10 vessels (got ${targets.length}) — re-ask for the rest`);
+    const perVessel: { imo: number | null; name: string | null; mailbox_known: boolean; sightings: number; best_contact: unknown }[] = [];
+    const evidence_refs: string[] = [];
+    let singleFull: Record<string, unknown> | null = null;
+    for (const t of targets.slice(0, 10)) {
+      try {
+        const r = await mailboxXref(ctx.db, { imo: t.imo, vesselName: t.vesselName, limit: a.limit });
+        perVessel.push({ imo: t.imo, name: t.vesselName, mailbox_known: r.mailbox_known, sightings: r.sightings.length, best_contact: r.best_contact ?? null });
+        if (targets.length === 1) singleFull = r as unknown as Record<string, unknown>;
+        evidence_refs.push(...r.sightings.map((s) => s.evidence_id));
+        gaps.push(...r.gaps);
+      } catch (e) {
+        // one vessel's failure must not zero the set — named beside its row
+        perVessel.push({ imo: t.imo, name: t.vesselName, mailbox_known: false, sightings: 0, best_contact: null });
+        gaps.push(`${t.vesselName ?? `imo ${t.imo}`}: xref failed (${(e as Error).message.slice(0, 100)})`);
+      }
+    }
+    const known = perVessel.filter((v) => v.mailbox_known);
+    const summary = perVessel.length === 1
+      ? (known.length
+          ? `seen ${perVessel[0].sightings} time(s) in the ledger${perVessel[0].best_contact ? ` — strongest contact: ${(perVessel[0].best_contact as { name?: string }).name ?? "unnamed"}` : ""}`
+          : "cold — the desk's ledger has never seen this vessel")
+      : `${known.length} of ${perVessel.length} vessels are mailbox-known (${perVessel.filter((v) => !v.mailbox_known).map((v) => v.name ?? `imo ${v.imo}`).join(", ") || "none cold"})`;
     return {
-      summary: r.mailbox_known
-        ? `seen ${r.sightings.length} time(s) in the ledger${r.best_contact ? ` — strongest contact: ${r.best_contact.name ?? "unnamed"} (${r.best_contact.seen_at.slice(0, 10)})` : ""}`
-        : "cold — the desk's ledger has never seen this vessel",
-      payload: r as unknown as Record<string, unknown>,
-      evidence_refs: r.sightings.map((s) => s.evidence_id),
-      gaps: r.gaps,
+      summary,
+      payload: perVessel.length === 1 ? singleFull! : { vessels: perVessel, bulk: true },
+      evidence_refs,
+      gaps,
     };
   },
 };
@@ -1418,7 +1475,11 @@ const vessel_ownership: Capability = {
 
 const sieve_recheck: Capability = {
   name: "sieve_recheck",
-  class: "read",
+  // X42.19(c): ENGINE class — it drives model batches, not a ledger read.
+  // The chain gives engine calls a hop of their own with a fresh 240 s (the
+  // 45 s shared-wrapper arithmetic is what killed it twice in one turn), and
+  // its outcome persists as engine_run with 12 h reuse.
+  class: "engine",
   freshnessHours: 12,
   description:
     "the X18.2a sieve — RECALL RECOVERY over rows the deterministic filters dropped: the typed criteria are the rubric, " +
@@ -1484,12 +1545,17 @@ const sieve_recheck: Capability = {
     const judged = await judgedHashesFor(ctx.db, cHash);
     const store = await sieveStoreLive();
     const stats = await runSieve(store, criteria, rows, {
-      chat: (o) => chatJson({ ...o }),
+      // X42.19(c): the extraction fleet's own ladder — Luna primary with the
+      // v4-flash fallback chain (X42.13 shape), never a single-shot model
+      // call, and the hop's headroom passed down so rows DEFER named rather
+      // than die at the wrapper
+      chat: (o) => chatJson({ ...o, fallbackModels: [MODELS.extractionFallback] }),
       model: MODELS.extractionBulk,
       judgedHashes: judged,
       now: ctx.now,
       freeCure: async (imos) => (await syncOwnershipLive(imos)).stored,
       tenantId: ctx.tenantId,
+      timeBudgetMs: 200_000,
     });
 
     // the REPLAY (X18.2a reporting contract): a re-run must not forget the
@@ -1586,6 +1652,7 @@ import { ecsa, suez, baltic } from "@/lib/engine/voyage-v2/fixtures";
 import { routeBetween } from "@/lib/engine/routing";
 import { runMatchingFunnel } from "@/lib/engine/matching/funnel";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
+import { deadweightBand } from "@/lib/engine/matching/x40";
 import { runCargoFunnel, CLASS_PRESET, type VesselSpec, type CargoStem } from "@/lib/engine/matching/cargo-funnel";
 import { toCandidate } from "@/lib/engine/matching/candidates";
 import { computeLaytime, LaytimeError } from "@/lib/engine/laytime";
@@ -1681,11 +1748,23 @@ const run_matching: Capability = {
     commodity: z.string().nullish(),
     max_age_y: z.number().int().positive().nullish(),
     needs_geared: z.boolean().nullish(),
+    /** X42.19(a): the DWT band the spec stage enforces. Explicit bounds win;
+     *  absent them, tolerance (+option_direction) DERIVES the band with the
+     *  X40.1 arithmetic — the same numbers the worker lane computes. */
+    dwt_min: z.number().positive().nullish(),
+    dwt_max: z.number().positive().nullish(),
+    tolerance: z.number().min(0).max(0.5).nullish(),
+    option_direction: z.enum(["owners", "charterers"]).nullish(),
+    /** m³/mt (or cft — normalized inside the band rule) — decides the
+     *  deadweight-vs-cubic regime and feeds the intake check */
+    stowage_factor: z.number().positive().nullish(),
   }),
   handler: async (args, ctx) => {
     const a = run_matching.input.parse(args) as {
       qty_mt: number; load_port: string; disch_port?: string | null; laycan_from: string; laycan_to: string;
       commodity?: string | null; max_age_y?: number | null; needs_geared?: boolean | null;
+      dwt_min?: number | null; dwt_max?: number | null; tolerance?: number | null;
+      option_direction?: "owners" | "charterers" | null; stowage_factor?: number | null;
     };
     const load = matchPortCode(a.load_port) ?? a.load_port.toUpperCase();
     const disch = a.disch_port ? (matchPortCode(a.disch_port) ?? a.disch_port.toUpperCase()) : undefined;
@@ -1699,6 +1778,26 @@ const run_matching: Capability = {
       qErr("ports", portErr);
       for (const p of portRows ?? []) if (p.max_draft_m != null) draftByPort.set(p.unlocode as string, Number(p.max_draft_m));
     }
+    // X42.19(a): the DWT band. Explicit bounds win outright; otherwise the
+    // X40.1 rule derives it from the stem (tolerance regime anchors the cap
+    // to max-declarable × 1.11, the floor to min-declarable × 1.015 — the
+    // 3-Aug lesson), and every derivation note is a named gap.
+    const gaps: string[] = [];
+    let minDwt = a.dwt_min ?? null;
+    let maxDwt = a.dwt_max ?? null;
+    if (minDwt == null || maxDwt == null) {
+      const band = deadweightBand({
+        qty_mt: a.qty_mt,
+        tolerance: a.tolerance ?? null,
+        option_direction: a.option_direction ?? null,
+        stowage_factor: a.stowage_factor ?? null,
+        geared: a.needs_geared ?? undefined,
+      });
+      if (minDwt == null) minDwt = Math.round(band.min_dwt);
+      if (maxDwt == null) maxDwt = band.max_dwt;
+      gaps.push(...band.notes);
+      gaps.push(`dwt band derived (X40.1): ${minDwt.toLocaleString()}–${maxDwt.toLocaleString()} — the spec stage drops out-of-band hulls loudly, stage+reason named`);
+    }
     // the shared market-wide pool — the SAME builder the matching route uses
     // (own ∪ released ∪ AIS-inferred, registry-enriched, positions resolved)
     const { pool, counts } = await buildTonnagePool(ctx.db, ctx.tenantId);
@@ -1706,12 +1805,13 @@ const run_matching: Capability = {
       {
         qty_mt: a.qty_mt, load_port: load, disch_port: disch,
         laycan_from: a.laycan_from, laycan_to: a.laycan_to,
+        stowage_factor: a.stowage_factor ?? undefined,
+        min_dwt: minDwt ?? undefined, max_dwt: maxDwt ?? undefined,
         max_age_y: a.max_age_y ?? undefined, needs_geared: a.needs_geared ?? undefined,
       },
       pool,
       { portDraft: (code) => draftByPort.get(code) ?? null },
     );
-    const gaps: string[] = [];
     if (pool.length === 0) gaps.push("the tonnage pool is empty — nothing to rank (own positions ∪ market ∪ AIS all empty)");
     const partFits = funnel.survivors.filter((s) => s.part_fit_mt != null);
     if (partFits.length) {

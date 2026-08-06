@@ -79,6 +79,10 @@
     {
       "path": "/api/workers/vessel-find",
       "schedule": "51 * * * *"
+    },
+    {
+      "path": "/api/workers/client-profile",
+      "schedule": "47 3 * * *"
     }
   ]
 }

@@ -596,6 +596,12 @@ async function sumCounts(parts: { depth: number | null; error?: string }[]): Pro
 const MARKET_TABLES = ["market_tonnage", "market_cargoes", "market_negos", "market_fixtures"] as const;
 
 const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter }> = {
+  "client-profile": {
+    kind: "none",
+    note:
+      "No queue. The nightly derivation sweeps every desk and rewrites its row; a desk with no row is " +
+      "covered by the copilot capability's derive-on-first-read (X42.19d). depth is null, not 0.",
+  },
   extract: {
     kind: "claim",
     note: "messages awaiting extraction: direction=inbound, processed_at is null (lib/pipeline/extract.ts's own claim filter).",
