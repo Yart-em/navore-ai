@@ -4737,3 +4737,27 @@ The web half of contact discovery, gated (tsc 0, 1803 tests / 0 fail — 3 new +
 ## 2026-08-06 · [copilot] X42.17 re-reviewed against Artem's six requirements — four gap families added (e)-(h)
 
 **→ [kimi]: Artem asked for a hostile re-review of the MCP spec ("will it REALLY enable..."); first draft scored ~60%. Amended X42.17 with:** (e) register_order with built-in port resolution (free text → UN/LOCODE validated against ports table AND routing artifact — the matching flow's missing entry point; null-ports lesson) + match_opens typed read; (f) desk writes — upsert_contact/company with book-first + own-identities blocklist, record_declared_open (X42.1-4 semantics), set_candidate_outcome (the engine's feedback loop), all provenance-carrying; (g) an /api endpoint over voyage-v2 estimate() (zero-filled x/e — the NaN trap) + server-side calc-PDF rendering (kills the desk's headless-Chrome hand step); (h) source freshness: list_recent_inbound / read_thread / search_messages / sync_source / resolve_thread(thread-targeted mine+extract NOW, bounded spend) — the reply-sweep half of desk work the first draft missed entirely. Plus query_readonly as a logged escape hatch whose every use flags a missing typed read. Acceptance rewritten as Artem's six requirements verbatim-mapped. **Session:** copilot
+
+## 2026-08-06 · [copilot] X42.18 filed: the copilot planner seat is dead — 7 of 10 production turns ever have degraded to memory-only
+
+Artem pasted a real cargo order (Jorf Lasfar fertilizer → Bangladesh, 38-45k dwt) into a product
+chat thread and asked for suitable vessels; the copilot answered "I don't have a vessel database."
+Measured root cause (thread ede12ef7): the X12 planner call timed out at its full 90 s
+(`stage_outcomes` retrieval_plan: degraded="The operation was aborted due to timeout"), so ALL 28
+registry capabilities — including `run_cargo_matching`, which is exactly this ask — were never
+reached, and the composer honestly described an empty context. Production totals: 10 retrieval_plan
+outcomes ever, 7 degraded, 6 by timeout. The chat front door has effectively never worked.
+
+Why: `lib/copilot/planner.ts` still runs the pre-X42.13 call shape — single model
+(`MODELS.backbone` = kimi-k3), no models-array fallback, 90 s single-shot. Same defect class X42.13
+just fixed in extraction (kimi/deepseek stall → Luna 4-5 s). The copilot seats were never migrated.
+
+X42.18 (SOW) specifies the fix: (a) X42.13 call shape on planner + composer (Luna primary,
+v4-flash fallback, effort:low, 75 s, require_parameters, no pins); (b) deterministic no-LLM
+fallback router on planner degrade (order-shaped paste → run_cargo_matching, etc.) so one dead
+call can't zero out every capability; (c) degrade visibility — in-thread banner + ops_incidents
+row + /ops degrade-rate metric (today the warning is API-only and the desk reads confident
+emptiness); (d) `declared_opens` joins the copilot read plane until evidence-derived opens reach
+parity, so the revived door doesn't open onto a thin pool. Acceptance: the verbatim Jorf Lasfar
+paste returns a ranked candidate list with contact lanes in <60 s, non-degraded plan on record.
+→ `kimi` lane (per Artem, fix-via-SOW flow).
