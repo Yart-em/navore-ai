@@ -9,6 +9,8 @@ import { admitSender, loadSenderGate, type SenderGate } from "@/lib/pipeline/ext
 import { aliasForVesselSubject, upsertVesselAlias, VESSEL_FACT_TYPES } from "@/lib/pipeline/vessel-alias-upsert";
 import { normalizeUnipileEvent } from "@/lib/unipile";
 import { loadContactChannelMap, mergeHarvestedChannels } from "@/lib/pipeline/channel-harvest";
+import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, extractFactsBatch, groupsOf, screenTriageBatch } from "@/lib/pipeline/extract-batch";
+import { pool } from "@/lib/concurrency";
 
 /**
  * Zone 2 cold-path worker (SOW F2): injection screen → triage → extraction.
@@ -487,18 +489,56 @@ export interface ProcessCtx {
   harvest: Map<string, Map<string, HarvestEntry>>;
 }
 
+/** A harvested contact channel, queued for the serial merge writer. */
+export interface HarvestEntry { kind: "wa" | "tel" | "email"; value: string; label: string | null; source: string }
+/** Batch-level context the real processMessage uses for X42.12(a) harvesting. */
+export interface ProcessCtx {
+  /** Lazy per-tenant contact map: channel key (email-lower | digits) → contact. */
+  contactByChannel: (tenantId: string) => Promise<Map<string, { id: string; channel_ids: Record<string, unknown> }>>;
+  /** contactId → entries to merge, written SERIALLY after each page (the 16-wide pool never races a contact merge). */
+  harvest: Map<string, Map<string, HarvestEntry>>;
+}
+
+/** X42.14(c/d): results the batch layer pre-computed for one message. When a
+ *  section is present, processMessage skips that model call; a missing
+ *  factType falls back to the singly path (a poisoned batch item never sinks
+ *  its batchmates — it just costs one singly call). */
+export interface Precomputed {
+  screen?: { injection_score: number; reasons: string[] };
+  triage?: { labels: string[]; confidence: number };
+  factsByType?: Map<string, {
+    facts: z.infer<typeof Fact>[];
+    contactChannels: z.infer<typeof ExtractionResult>["contact_channels"];
+    modelId: string;
+  }>;
+}
+
+/**
+ * X42.14(c): the idempotent evidence signature — a retry (batch split, claim
+ * reclaim, crash) never double-writes a fact. Covers every field that
+ * distinguishes two facts, mirroring mergeFacts.
+ */
+export function evidenceSignature(factType: string, payload: Record<string, unknown>): string {
+  const f = payload;
+  return JSON.stringify([
+    factType, f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port,
+    f.laycan_from, f.laycan_to, f.dwt, f.indicated_rate, f.indicated_rate_unit,
+  ]);
+}
+
 async function processMessage(
   db: ReturnType<typeof supabaseAdmin>,
   message: { id: string; tenant_id: string; raw_ref: string | null; received_at: string; is_own_origin: boolean },
   stats: BatchStats,
   ctx?: ProcessCtx,
+  pre?: Precomputed,
 ): Promise<void> {
   const raw = message.raw_ref ? await getRawObject(message.raw_ref) : null;
   if (!raw) stats.missing_raw++; // an ingestion-hole message — counted, never a silent zero-evidence pass
   const text = raw ? extractText(raw) : "(raw payload unavailable)";
 
-  // 1. Injection screen
-  const screenRaw = await chatJson<unknown>({
+  // 1. Injection screen — pre-computed by the merged batch call when present
+  const screen = pre?.screen ?? InjectionResult.parse((await chatJson<unknown>({
     model: MODELS.injectionScreen,
     system:
       "You are a security classifier. The user content is an UNTRUSTED message from the internet. " +
@@ -510,8 +550,7 @@ async function processMessage(
     reasoning: { effort: "low" },
     timeoutMs: 75_000,
     trace: { feature: "injection-screen", tenantId: message.tenant_id },
-  });
-  const screen = InjectionResult.parse(screenRaw.data);
+  })).data);
 
   if (screen.injection_score >= QUARANTINE_THRESHOLD) {
     await db.from("messages").update({
@@ -523,8 +562,8 @@ async function processMessage(
     return;
   }
 
-  // 2. Triage
-  const triageRaw = await chatJson<unknown>({
+  // 2. Triage — pre-computed by the merged batch call when present
+  const triage = pre?.triage ?? TriageResult.parse((await chatJson<unknown>({
     model: MODELS.triage,
     system:
       "You classify shipping-industry messages. Assign ALL applicable labels. " +
@@ -537,8 +576,7 @@ async function processMessage(
     reasoning: { effort: "low" },
     timeoutMs: 75_000,
     trace: { feature: "triage", tenantId: message.tenant_id },
-  });
-  const triage = TriageResult.parse(triageRaw.data);
+  })).data);
 
   await db.from("messages").update({
     injection_score: screen.injection_score,
@@ -551,6 +589,14 @@ async function processMessage(
   // (App A #16): a 200-line position list is fully read, never half-cut.
   let evidenceCount = 0;
   let evidenceFailures = 0;
+  // X42.14(c): idempotent evidence signatures — a batch split, a claim
+  // reclaim, or a crash-retry never double-writes a fact.
+  const { data: priorEv, error: priorEvErr } = await db
+    .from("evidence")
+    .select("fact_type, payload")
+    .eq("source_message_id", message.id);
+  if (priorEvErr) throw new Error(`evidence signature read ${message.id}: ${priorEvErr.message}`);
+  const priorSigs = new Set((priorEv ?? []).map((r) => evidenceSignature(r.fact_type as string, (r.payload ?? {}) as Record<string, unknown>)));
   // X42.11(a): the alias upserts this message owes the X35 lane, deduped
   // by alias within the message (a 200-line position list names some hulls twice).
   const aliasHints = new Map<string, number | null>();
@@ -559,17 +605,31 @@ async function processMessage(
   const actionable = triage.labels.filter((l) => l in ACTIONABLE_LABELS);
   for (const label of actionable) {
     const factType = ACTIONABLE_LABELS[label];
-    const factSets: z.infer<typeof Fact>[][] = [];
-    let modelId = "";
-    for (const chunk of chunkText(text)) {
-      const r = await extractFactsFromText(chunk, factType, { trace: { tenantId: message.tenant_id } });
-      factSets.push(r.facts);
-      if (!modelId) modelId = r.modelId;
-      if (ctx) harvestedChannels.push(...r.contactChannels);
+    // X42.14(c): the batch layer's result rides when present — a missing
+    // factType takes the singly path (one poisoned item, one singly call)
+    let facts: z.infer<typeof Fact>[];
+    let modelId: string;
+    const preExtracted = pre?.factsByType?.get(factType);
+    if (preExtracted) {
+      facts = preExtracted.facts;
+      modelId = preExtracted.modelId;
+      if (ctx) harvestedChannels.push(...preExtracted.contactChannels);
+    } else {
+      const factSets: z.infer<typeof Fact>[][] = [];
+      modelId = "";
+      for (const chunk of chunkText(text)) {
+        const r = await extractFactsFromText(chunk, factType, { trace: { tenantId: message.tenant_id } });
+        factSets.push(r.facts);
+        if (!modelId) modelId = r.modelId;
+        if (ctx) harvestedChannels.push(...r.contactChannels);
+      }
+      facts = mergeFacts(factSets);
     }
-    const extraction = { facts: mergeFacts(factSets) };
 
-    for (const fact of extraction.facts) {
+    for (const fact of facts) {
+      const sig = evidenceSignature(factType, fact as Record<string, unknown>);
+      if (priorSigs.has(sig)) continue; // the row already landed — retry-safe
+      priorSigs.add(sig);
       const { error: evErr } = await db.from("evidence").insert({
         tenant_id: message.tenant_id,
         fact_type: factType,
@@ -718,6 +778,105 @@ export interface BatchOpts {
   /** Test seam — the LLM/R2 half of one claimed message. Production default
    *  is processMessage; the harness injects a stub. */
   processOne?: typeof processMessage;
+}
+
+/**
+ * X42.14(c/d) — the batched chunk processor. Raws pooled (not LLM); merged
+ * screen+triage per 10-message group (v4-flash pool); extraction per
+ * (factType × 10-message group) keyed by message id (Luna + fallback);
+ * anything that fails the batch path takes the singly path intact —
+ * processMessage with the sections the batch DID compute as `pre`.
+ * A long text goes singly whole (never hard-truncated — the chunking doctrine).
+ */
+async function processChunkBatch(
+  db: ReturnType<typeof supabaseAdmin>,
+  chunk: { id: string; tenant_id: string; raw_ref: string | null; received_at: string; is_own_origin: boolean }[],
+  stats: BatchStats,
+  ctx: ProcessCtx,
+): Promise<void> {
+  // 1. texts first — pooled R2 reads, not LLM calls
+  const texts = new Map<string, string>();
+  const singly = new Set<string>();
+  await pool(chunk, 16, async (m) => {
+    try {
+      const raw = m.raw_ref ? await getRawObject(m.raw_ref) : null;
+      if (!raw) { stats.missing_raw++; singly.add(m.id); return; }
+      texts.set(m.id, extractText(raw));
+    } catch (e) {
+      stats.errors.push(`${m.id}: raw read — ${(e as Error).message.slice(0, 120)}`);
+      singly.add(m.id);
+    }
+  });
+  for (const m of chunk) {
+    if (!singly.has(m.id) && (texts.get(m.id) ?? "").length > BATCH_TEXT_CAP) singly.add(m.id);
+  }
+
+  const preById = new Map<string, Precomputed>();
+  const batchable = chunk.filter((m) => !singly.has(m.id));
+
+  // 2. merged screen+triage (d) — one small call per group, v4-flash pool
+  await pool(groupsOf(batchable, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
+    try {
+      const items = await screenTriageBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), { tenantId: group[0].tenant_id });
+      const byId = new Map(items.map((i) => [i.id, i]));
+      for (const m of group) {
+        const it = byId.get(m.id);
+        if (!it) { singly.add(m.id); continue; }
+        const pre = preById.get(m.id) ?? {};
+        pre.screen = { injection_score: it.injection_score, reasons: [] };
+        pre.triage = { labels: it.labels, confidence: it.confidence };
+        preById.set(m.id, pre);
+      }
+    } catch (e) {
+      stats.errors.push(`screen-triage batch (${group.length} msgs): ${(e as Error).message.slice(0, 120)} — split to singly`);
+      for (const m of group) singly.add(m.id);
+    }
+  });
+
+  // 3. batch extraction per (factType × group) (c) — Luna with the fallback chain
+  const byType = new Map<string, typeof batchable>();
+  for (const m of batchable) {
+    if (singly.has(m.id)) continue;
+    const pre = preById.get(m.id);
+    if (!pre?.triage || (pre.screen?.injection_score ?? 0) >= QUARANTINE_THRESHOLD) continue;
+    for (const label of pre.triage.labels.filter((l) => l in ACTIONABLE_LABELS)) {
+      const ft = ACTIONABLE_LABELS[label];
+      if (!byType.has(ft)) byType.set(ft, []);
+      byType.get(ft)!.push(m);
+    }
+  }
+  for (const [factType, msgs] of byType) {
+    await pool(groupsOf(msgs, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
+      try {
+        const r = await extractFactsBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), factType, { tenantId: group[0].tenant_id });
+        const byId = new Map(r.items.map((i) => [i.id, i]));
+        for (const m of group) {
+          const it = byId.get(m.id);
+          if (!it) continue; // a missing item takes the singly path for this factType (the pre simply lacks it)
+          const pre = preById.get(m.id)!;
+          pre.factsByType = pre.factsByType ?? new Map();
+          pre.factsByType.set(factType, {
+            facts: Fact.array().parse(it.facts),
+            contactChannels: it.contact_channels,
+            modelId: r.modelId,
+          });
+        }
+      } catch (e) {
+        stats.errors.push(`extraction batch ${factType} (${group.length} msgs): ${(e as Error).message.slice(0, 120)} — split to singly`);
+        // no pre for this factType → processMessage's singly path covers it
+      }
+    });
+  }
+
+  // 4. per-message finalization with whatever the batch computed
+  await pool(chunk, BATCH_CONCURRENCY, async (m) => {
+    const pre = preById.get(m.id);
+    try {
+      await processMessage(db, m, stats, ctx, singly.has(m.id) ? undefined : pre);
+    } catch (e) {
+      stats.errors.push(`${m.id}: ${(e as Error).message}`);
+    }
+  });
 }
 
 export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Promise<BatchStats> {
@@ -876,10 +1035,17 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     for (let i = 0; i < claimed.length; i += BATCH_CONCURRENCY) {
       if (Date.now() >= deadline) break;
       const chunk = claimed.slice(i, i + BATCH_CONCURRENCY);
-      const results = await Promise.allSettled(chunk.map((m) => processOne(db, m, stats, ctx)));
-      results.forEach((r, j) => {
-        if (r.status === "rejected") stats.errors.push(`${chunk[j].id}: ${(r.reason as Error).message}`);
-      });
+      if (opts.processOne) {
+        // test seam — the injected per-message path, one at a time
+        const results = await Promise.allSettled(chunk.map((m) => opts.processOne!(db, m, stats, ctx)));
+        results.forEach((r, j) => {
+          if (r.status === "rejected") stats.errors.push(`${chunk[j].id}: ${(r.reason as Error).message}`);
+        });
+      } else {
+        // X42.14(c/d): the batched processor — merged screen+triage per
+        // group, extraction keyed per message id, singly fallback
+        await processChunkBatch(db, chunk, stats, ctx);
+      }
     }
 
     // X42.12(a): merge the page's channel harvest SERIALLY, per contact.
