@@ -4688,3 +4688,14 @@ Copilot's verified report, all three fixed and gated (tsc 0, 1787 tests / 0 fail
 **X42.15 (round-2, contacts were ZERO):** (a) the 0b-lite domain persists to the COMPANY row (`attachCompany`, fill-in only) — the gate reads it; (b) the X29.5 wrong-class guard rides the 0b-lite call (class_ok/class_reason + registry anchor — MagicPort's Cedar Marine bad merge is rejected with the reason); (c) role-partitioned ownership slots (**0088**): registered_owner / ism / commercial_manager / web_listed_operator — HIGHLAND-A's two real parties coexist; a web answer never overwrites the registry slot; (d) book-first reconciliation (`bookFirstLookup`: hard IMO → alias mirror → normalized name): a held contact links and stamps enriched_at — enrichment not-needed, zero spend (AYSHA M's class).
 
 **For the user:** apply `supabase/apply-pending.sql` (0088 pending). Re-run the three hulls for the acceptance: AYSHA M → existing Cedar Marine contact linked zero-spend; HIGHLAND-A → AJ Maritime with aj-trust.com persisted + both role slots; the namesake domain rejected with reason. **Session:** kimi
+
+## 2026-08-06 · [kimi] X42.15(d) expanded — three-surface book-first + send-time stub prevention (56d14a0)
+
+The SOW's own expansion of (d), landed and gated (tsc 0, 1800 tests / 0 fail — 3 new surface tests + route wiring pins — build clean):
+
+- **Three surfaces, in order**: hard `company_imo` (X39.1) → the alias mirror + `companyNameMatches` (normalized prefix lead — `"cedar marine"` leads `"cedar marine services sal"`, ≥6 chars, never a substring guess) → **channels in digit/lowercase form AND the campaign/outreach recipient row** (`outreach_log.meta.to`). The Cedar Marine `campaign_send` stub is findable by its phone, exactly as the SOW describes — invisible to a domain search, never to its own digits.
+- **Stubs are LINKED, not just found**: a channel-hit stub gets its company via `attachCompany` (`company_id` filled, is-null guarded) — the next send creates real company-linked contacts.
+- **Send-time prevention** (`lib/outreach/send.ts`): a campaign_send stub gets its company AT SEND TIME (`company_id` from the row's counterparty, is-null guarded), counted `stubs_linked` — the upstream fix so no NEW bare stubs are born.
+- **Both resolve routes ride it**: the ladder links + stamps `enriched_at` (enrichment not-needed, zero spend — AYSHA M's class); operator-resolve passes the outcome's channels into surface 3 and returns `book_first` on the response. Both write `operator_*.book_first` to the audit ledger.
+
+**Session:** kimi
