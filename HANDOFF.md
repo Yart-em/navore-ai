@@ -4882,3 +4882,31 @@ exposed behind it, now in SOW X42.19:
     per-vessel fan-out fallback.
 Desk-visible acceptance in the SOW: same paste, one turn, band-gated list + lane mapping, no
 re-paste. → `kimi` lane.
+
+## 2026-08-06 · [kimi] X42.17 follow-up: the MCP gets a REMOTE transport (Claude Desktop connector URL) + the stdio stdout-corruption fix
+
+**The reported bug:** `npm run mcp` prints its lifecycle banner (`> tsx tools/mcp/server.ts`) to STDOUT, and MCP stdio requires stdout to carry only JSON-RPC frames — Claude Desktop's parser died with `unexpected token ">"`. Fix: both client configs now invoke the tsx binary DIRECTLY (`node_modules/.bin/tsx tools/mcp/server.ts` — no npm, no banner; smoke-verified: 0 non-JSON lines on stdout).
+
+**The remote transport (built):** `POST /api/mcp/http` — MCP Streamable HTTP, stateless (no SSE; GET is a documented 405). Methods: initialize (echoes the client's protocolVersion, advertises tools, carries the tenant_id instructions), ping, tools/list, tools/call, notifications/* → 202. **Auth: `x-ingest-secret` header OR `?key=` query param** (the Desktop connector UI has no static-header field — the key rides the URL; TLS-only, audited with `transport: "http-remote"`).
+
+**Refactor that makes drift impossible:** the dispatch moved OUT of the JSON route into `lib/mcp/dispatch.ts` (runMcpAction — both HTTP transports call it; no dispatch copy in any route), and the tool registry into `lib/mcp/tools.ts` (MCP_TOOLS — the stdio server registers from it, the HTTP tools/list is built from it with zod.toJSONSchema). One dispatch, one registry, three transports (stdio / JSON POST / remote MCP).
+
+**Connect (Claude Desktop):** Settings → Connectors → Add custom connector → Remote MCP server URL: `https://navore-ai.vercel.app/api/mcp/http?key=<INGEST_WEBHOOK_SECRET>` → Add. No local repo, no node needed on the machine. Tests: tests/mcp-remote.test.ts (8) — auth gate, handshake echo, 202 notifications, 30-tool list with required-tenant schemas, invalid-params classes, the env gate surfacing AS the tool result (never a crashed frame), and the drift pins. **Session:** kimi
+
+## 2026-08-06 · [copilot] X42.20 filed: the matching algorithm's entry point — order-driven discovery — was never built
+
+Artem walked his intended algorithm and asked why the product doesn't run it. Audit result: the
+FILTERING half exists (X40 funnel — laycan/behavior/quarantines all fine); the DISCOVERY half
+does not. Datalastic vessel_inradius is called ONLY by the daily basin sweep (ais-sweep 05:23,
+3 rotating tiles) over six hardcoded basins — no order ever commissions a fetch. Concrete
+incident: med-short-sea stops at lonMin=-6, Jorf Lasfar sits at -8.6° — the fertilizer order
+matched against a pool with zero AIS eyes at its load port (that's why its AIS candidates were
+all Egypt/BG/RO). X42.20 specs: (a) reachability radius from laycan on the order row;
+(b) order-commissioned inradius sweep at register + T-5/T-2 re-sweeps, reusing anchorTiles +
+ais_discovered stubs, budget-capped in worker_runs; (c) basins stay as ambient layer, bounds
+audited (extend to Atlantic Morocco); (d) owner-fleet contact pivot inside the run result
+(no direct lane → same owner's other hulls' contacts, X37.4 order); (e) auto-enqueue of
+zero-lane candidates to operator-ladder/people-producer tagged with run id. Acceptance written
+desk-first: register West-Med order → sweep visible in worker_runs → minutes-old discoveries in
+candidates → every candidate labeled direct | owner-fleet | enrichment-queued.
+→ `kimi` lane.
