@@ -4791,3 +4791,20 @@ hitting it is a visible in-thread failure. Acceptance updated to match: minutes 
 silence is not. (b)(c)(d) unchanged: no-LLM router floor, degrade visibility + ops metric,
 declared_opens in the read plane.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.18(a) sharpened after code read: the moonshotai pin was the trigger; the re-plan stage gets its own hop
+
+Two findings from walking Artem through the planner internals:
+1. The seat is not just single-model — it is PROVIDER-PINNED: `COPILOT_PROVIDER = { order:
+   ["moonshotai"], allow_fallbacks: false }` in lib/copilot/planner.ts (D1, canary determinism).
+   One provider's stalled queue was therefore the entire chat front door — that plus the single
+   90 s shot IS the 70% degrade rate. Under the chained turn the pin stays per-call (determinism
+   kept, pure kimi in the happy path); the hop-2 retry relaxes it to any kimi-k3-serving
+   provider before any dead-man's model switch.
+2. The existing X12.2 step-3 RE-PLAN (capability error or nothing-usable → one planner revision
+   with the first plan's outcomes appended, "route around the failure or narrow the ask";
+   results append, first plan stays citable; MAX_REPLANS=1) must survive the split as a HOP OF
+   ITS OWN between source and compose. Nuance preserved: empty-but-successful results do NOT
+   trigger it — only errors / nothing usable.
+SOW X42.18(a) updated with both.
+→ `kimi` lane.
