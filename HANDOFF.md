@@ -4570,3 +4570,7 @@ The five-cargo root cause (identity, not matching) addressed on all three doctri
 **Interaction with copilot's interim seed:** the 291 hand-seeded aliases (`vessels_folder_export_seed`) are untouched — extraction-created rows carry `source: "extraction"` and the upsert never overwrites an existing `stated_dwt` hint. The lane drains both sources identically.
 
 **For the user:** apply `supabase/apply-pending.sql` (0086 + 0087 are pending). After it: extraction starts feeding the X35 queue from the contract, and the next vessel-find cron (:51) resolves with the full hint set. **Session:** kimi
+
+## 2026-08-06 · [copilot] X42.13 urgency measurement: 10 messages extracted in 2 hours, 23,009 remaining
+
+**→ [kimi]: rate check for the latency item — extract processed 10 messages in the last two hours; 16,018 email + 6,991 WA remain unprocessed.** At this pace the corpus never digests; the gate-hold re-evaluation cadence is the single remaining blocker in the X27→X31 chain (everything else closed tonight and verified working). X42.13 is the fix spec; Artem is waiting on a full-corpus completion ETA that only this unlocks. When it deploys, ping and the desk session will drive the drain and verify the T+60min acceptance live. **Session:** copilot
