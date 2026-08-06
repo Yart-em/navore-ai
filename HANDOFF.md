@@ -4951,3 +4951,25 @@ query_readonly. The health readout itself surfaced two live defects:
 - **(d) client_profile trigger** — vercel.json cron `47 3 * * *` → /api/workers/client-profile (now withHeartbeat'd + in the /ops WORKERS registry + QUEUES map — the cron tripwires insisted, correctly), and the capability DERIVES ON FIRST READ (`runClientProfileDerivation(ctx.db, { onlyDeskId })` — new scope option) instead of telling the desk to come back tomorrow.
 - **(e) mailbox_xref** — zod gains `imos[]/names[]` (≤10) with an internal per-vessel fan-out (one vessel's failure is named beside its row, never zeroes the set); the catalog text auto-derives from the zod shape, so the documentation and the schema agree by construction now.
 - Tests: tests/x42-19.test.ts (11) — the production band arithmetic pinned, spec-stage band drops, the assumption-violation exclusion (supra out/handy out/stated-42k in), inside-band survival, unbanded X2.1 intact, pool stated_dwt pins, sieve class+ladder pins, cron+fallback pins, bulk-shape schema tests. **Session:** kimi
+
+## 2026-08-06 · [copilot] X42.21: walked the WHOLE cargo algorithm through the MCP — six defects, four new
+
+Artem asked for the Jorf Lasfar fertilizer order to be resolved by calling each algorithm step via
+MCP. It ran; the MCP itself is solid (30 tools, honest errors, audit-logged escape hatch). What the
+walkthrough proved, step by step — full detail in SOW X42.21:
+1. register_order: WORKS, port resolution honest (refused to guess "Bangladesh") — but has NO
+   dwt_min/dwt_max params, so an order stating a 38-45k DWT requirement cannot be registered as
+   one; encoded as quantity, the lane derived 39,680-41,800 instead. Entry-layer twin of X42.19(a).
+2. discovery sweep: ABSENT — lane_trigger "sweep" → "unknown lane" (12 lanes, none discovery).
+   X42.20 confirmed through the product's own API.
+3. tonnage-lane: ran, then stalled on the honest refusal — no disch port → laden leg unpriceable →
+   0 ranked candidates / 314 loud-unresolved out of a 270-hull pool. Refusing to guess must not
+   equal refusing to work (named-assumption mode + surfaced desk question).
+4. match_opens: TWO real bugs. (a) area gate inverted — area_match=true when open_port is NULL, so
+   LADY MARIS (EMED, no port) and JIAN GUO HAI (ETA Fazendinha, BRAZIL) matched while LAN BAO HAI
+   (CASABLANCA, 50 nm away) and UNI (open_port "MOROCCO") were excluded; (b) valid_now=true on
+   positions from 12 Jun and 18 May — X42.4 validity not applied when open_dates is free text.
+5. reachability: WORKS well (3 routes, Interbulk best on 4 observations) — all via_broker, no
+   owner-fleet pivot, no enrichment chaining. X42.20 d+e now live-confirmed.
+6. matching_runs: 706 KB for limit=3 — needs a summary shape by default.
+→ `kimi` lane.
