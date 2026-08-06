@@ -4823,3 +4823,15 @@ outcome's payload (drift visible, alarmable) instead of pinning to one queue. Co
 the chained turn this is the full fix: pure-kimi happy path, provider diversity for liveness,
 hop retries for stalls, dead-man's model switch only after 2 dead hops.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.18(a): the dead-man's model is named — qwen/qwen3.8-max, after 2 kimi failures
+
+Artem: "put qwen 3.8 max as fallback to kimi k3, firing only if kimi failed 2 times." Verified
+on the live OpenRouter list (the openrouter.ts kimi-k2 rule): `qwen/qwen3.8-max` — 1M context
+(parity with kimi-k3, any planner window that fits the primary fits the fallback),
+structured_outputs AND response_format supported, $2/$6 per M. Semantics: NOT a models-array
+same-call fallback — kimi retries first (next hop, providers unpinned across nine queues);
+qwen3.8-max enters only after the SAME call has failed on 2 hops. Ladder applies to every
+backbone-tier seat (planner, seat-inference escalation, contact adjudication, market
+contradiction). Extraction fleet untouched (Luna primary / v4-flash fallback per X42.13).
+→ `kimi` lane.
