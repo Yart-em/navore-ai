@@ -4994,3 +4994,24 @@ first-class metric.
 Also noted this pass: search_messages v1 searches sender + thread_ref only (no content FTS index)
 — content search is the natural next typed read.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.22 addendum: the anonymous pool also STARVES THE AIS TRACKER — and a live probe rewrote the whole shortlist
+
+Artem: "why would we rely on mid-July dates if we can just see where the vessel is currently?"
+Correct, and the reason we weren't is the same X42.22 defect one step further along: the `ais`
+worker tracks "IMOs from recent open-tonnage claims" — and open_tonnage_current is 98% imo-NULL,
+so the tracker has almost nothing to watch. Verified: vessel_positions holds ZERO rows for all 10
+shortlist IMOs. So the product literally cannot answer "where is she now" for hulls it heard about.
+Also missing: any MCP verb for a live position/fleet probe (had to use the ais-probe route).
+The live probe (Datalastic vessel_pro, 8 IMOs) inverted the stale-position shortlist:
+- LAN BAO HAI 9738105 — my "best re-probe" from a Casablanca July open — is LADEN mid-Atlantic
+  (29.8N 31.1W, drt 10.4, 12.6 kn) bound Fort-de-France. Wrong way. OUT.
+- CHUMERNA 9621871 laden → Paranaguá; HTK SYMPHONY 9668271 laden rounding the Cape → Port Louis;
+  QUEEN 9425928 off Sri Lanka → Karaikal. All OUT on live evidence.
+- HU PO HAI 9738090 (39,780) — AT Barranquilla NOW, draught 6.4 (light), speed 0.1: the best
+  candidate on the board, and she was NOT on the stale list as a live one.
+- VESLETS 9621883 stopped at Salvador; LADY MARIS 9228071 laden off Portugal → Rotterdam (turn-
+  round makes the laycan). Both live candidates the stale view mis-ranked.
+Fix follows X42.22 (write identity back so the tracker can watch them) + add an MCP live-position
+verb (`vessel_position` / `fleet_positions` by imo list) so a session can ask "where is she now"
+without the probe route. → `kimi` lane.
