@@ -4910,3 +4910,19 @@ zero-lane candidates to operator-ladder/people-producer tagged with run id. Acce
 desk-first: register West-Med order → sweep visible in worker_runs → minutes-old discoveries in
 candidates → every candidate labeled direct | owner-fleet | enrichment-queued.
 → `kimi` lane.
+
+## 2026-08-06 · [copilot] X42.20 REVISED after Artem's correction: this was all specced on 07-29 — it's an implementation gap + cleanup, not new design
+
+Artem: "we already faced this and we already put it into the plan... we already deleted all these
+hard-coded areas, so check again." Checked. He's right about the plan: X14.1a (sweep-geometry
+doctrine table, chokepoint/port/anchorage circle classes, ask-led ranking — including his verbatim
+07-29 line that WATCHED_BASINS is six hardcoded boxes nobody reasons about), the reachability-cone
+scaffold (laycan→banded cone + economic ballast radius), X14.1c (census/monitoring modes,
+sweep_basin instrument, two-dim sufficiency), and the fleet-mate rule all EXIST AS SPEC. What was
+never true: the delete. Implementation audit today: no sweep_geometry/doctrine relation in the DB
+(zero matches), no cone code (routing geodesy primitives sit uncalled), WATCHED_BASINS +
+anchorTiles hex-tiling STILL run the daily sweep as primary — hex was specced as last-resort
+fallback. X42.20 rewritten as gap-closure per the existing specs + an explicit cleanup clause (f):
+WATCHED_BASINS deleted, sweep worker reads geometry rows only, hex demoted to fallback, lib/ais
+grep-clean of area constants, six basins re-seeded as geometry rows with provenance
+'migrated-from-WATCHED_BASINS'. → `kimi` lane.
