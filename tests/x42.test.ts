@@ -157,7 +157,7 @@ const cargoEv = (id: string, observedAt: string, over: Record<string, unknown> =
   observed_at: observedAt, source_message_id: `msg-${id}`, ...over,
 });
 
-const foStats = (): FreshOrderStats => ({ fresh_orders_written: 0, fresh_orders_refreshed: 0, fresh_orders_skipped_stale: 0 });
+const foStats = (): FreshOrderStats => ({ fresh_orders_written: 0, fresh_orders_refreshed: 0, fresh_orders_skipped_stale: 0, fresh_orders_skipped_offer: 0 });
 const senders = new Map([["msg-ev-1", { sender: "charterer@cargo.co", channel: "email", received_at: "2026-08-04T09:00:00Z" }]]);
 
 test("X42.5 at write time: a >10-day-old circular never materializes an order (it still maps the graph)", async () => {

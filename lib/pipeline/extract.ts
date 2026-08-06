@@ -119,6 +119,15 @@ const Fact = z.object({
   comm_adcom_pct: z.number().nullable().default(null),
   comm_broker_pct: z.number().nullable().default(null),
   comm_total_pct: z.number().nullable().default(null),
+  /**
+   * X42.7 — the desk's reference rows carry quantity RANGES ("23,000-35,000
+   * MT"): `value` is the lower bound, qty_max the upper. And gear specs
+   * ("GEARED TNNG MIN SWL 25 MTS", "crane 200mt") are properties of the
+   * cargo, never a subject of their own. `.default(null)` keeps pre-X42.7
+   * payloads parseable.
+   */
+  qty_max: z.number().nullable().default(null),
+  gear_required: z.boolean().nullable().default(null),
   confidence: z.number(),
   null_reason: z.string().nullable(),
 });
@@ -186,6 +195,8 @@ const FACT_PROPERTIES = {
   comm_adcom_pct: { type: ["number", "null"], description: "Address commission % when stated (X42.9)" },
   comm_broker_pct: { type: ["number", "null"], description: "Brokerage % when stated, e.g. '+1.25% to Interbulk' → 1.25 (X42.9)" },
   comm_total_pct: { type: ["number", "null"], description: "Total commission % when stated; the sum when both parts are stated and no total is given (X42.9)" },
+  qty_max: { type: ["number", "null"], description: "Upper bound of a stated quantity range (X42.7: value is the lower bound)" },
+  gear_required: { type: ["boolean", "null"], description: "Crane/gear requirement stated on the cargo (X42.7) — a property of the cargo fact, never its own subject" },
   confidence: { type: "number" },
   null_reason: { type: ["string", "null"] },
 };
@@ -318,6 +329,7 @@ export function mergeFacts<T extends Record<string, unknown>>(factSets: T[][]): 
         f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port,
         f.laycan_from, f.laycan_to, f.dwt, f.indicated_rate, f.indicated_rate_unit,
         f.eta_port, f.eta_date, f.comm_adcom_pct, f.comm_broker_pct, f.comm_total_pct,
+        f.qty_max, f.gear_required,
       ]);
       const existing = bySig.get(sig);
       const conf = typeof f.confidence === "number" ? f.confidence : 0;
@@ -396,6 +408,18 @@ export async function extractFactsFromText(
       "per-fact confidence 0-1; never invent vessels, ports, or dates; 'ideas'/indications are NOT firm offers — " +
       "but they ARE price signals: an indicated/idea rate goes to indicated_rate + indicated_rate_unit, never into value. " +
       "For cargo facts, value is the stem's quantity in mt. " +
+      "A cargo offer also carries ROUTE and DATES: load_port and disch_port as the offer's ports or areas, exactly as " +
+      "written (a multi-port range like 'Constantza; Varna; Burgas' stays one string); laycan_from/laycan_to as ISO " +
+      "dates when the year is stated ('8-11 AUG 2026' → 2026-08-08/2026-08-11), or as the bare month/day when it is " +
+      "not (never a guessed year — the deterministic layer completes it against the message date). " +
+      "Commission lines ('2.5 pct adcom', 'ADC: 3.75', 'COMM: 2.5% TTL', '+1.25% to Interbulk') go to comm_adcom_pct " +
+      "(address commission), comm_broker_pct (a named broker's cut), comm_total_pct (the stated total, else the sum). " +
+      "A vessel SEEKING cargo ('MV X 56,800 dwt open Santos for employment', a deadweight line about one hull) is " +
+      "NOT a cargo order — that is open tonnage; cargo_order facts are CARGO stems (commodity + quantity + route) " +
+      "offered for shipment. " +
+      "A quantity RANGE ('23,000-35,000 MT') goes to value as the LOWER bound and qty_max as the upper — never null " +
+      "with the range buried in null_reason. Gear/crane requirements ('GEARED TNNG MIN SWL 25 MTS', 'crane 200mt') " +
+      "are a property of the cargo fact (gear_required), never a subject of their own. " +
       "If the message states the vessel's deadweight (e.g. '56,800 dwt', 'ABT 63K DWT'), put it in `dwt` " +
       "in tonnes — it identifies the vessel and does not belong in value/unit, which carry the fact itself. " +
       "If the message states an ETA ('ETA Kozmino 18 Aug'), put the port in eta_port and the date in eta_date — " +

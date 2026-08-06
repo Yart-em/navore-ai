@@ -6,6 +6,7 @@ import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { pool } from "@/lib/concurrency";
 import { resolveOperatorLadder } from "@/lib/discovery/operator-ladder";
+import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -44,11 +45,12 @@ export async function POST(req: NextRequest) {
   const db = supabaseAdmin();
 
   try {
-    let result: { outcomes: unknown[]; writebacks: number; model_calls: number; errors: string[] } | null = null;
+    let result: { outcomes: unknown[]; writebacks: number; book_first_links: number; model_calls: number; errors: string[] } | null = null;
     return await withHeartbeat("operator-ladder", async () => {
       const errors: string[] = [];
       let writebacks = 0;
       let modelCalls = 0;
+      let bookFirstLinks = 0;
 
       const outcome = await pool(parsed.data.hulls, LADDER_POOL, async (hull) => {
         const o = await resolveOperatorLadder(
@@ -73,27 +75,83 @@ export async function POST(req: NextRequest) {
             if (!exists) {
               await db.from("vessels").upsert({ imo: hull.imo, name: hull.vessel_name }, { onConflict: "imo", ignoreDuplicates: true });
             }
+            // X42.15(c): role-partitioned write-back. A REGISTRY answer fills
+            // the commercial_manager slot (plus the vendor's other slots);
+            // a WEB answer fills ONLY web_listed_operator — never the
+            // registry's slot (HIGHLAND-A: both parties are real, one job each).
+            const isRegistry = o.status === "registry";
             const { error } = await db.from("vessel_ownership").upsert({
               imo: hull.imo,
-              commercial_manager: o.operator.name,
-              ...(o.operator.company_imo != null ? { commercial_manager_imo: o.operator.company_imo } : {}),
-              source: o.status === "registry" ? "datalastic_ownership_addon" : "operator_ladder",
-              source_tier: o.status === "registry" ? "registry" : "web_resolution",
+              ...(isRegistry
+                ? {
+                    commercial_manager: o.operator.name,
+                    ...(o.operator.company_imo != null ? { commercial_manager_imo: o.operator.company_imo } : {}),
+                    ...(o.slots?.registered_owner ? { registered_owner: o.slots.registered_owner } : {}),
+                    ...(o.slots?.registered_owner_imo != null ? { registered_owner_imo: o.slots.registered_owner_imo } : {}),
+                    ...(o.slots?.registered_owner_country ? { registered_owner_country: o.slots.registered_owner_country } : {}),
+                    ...(o.slots?.ism_manager ? { ism_manager: o.slots.ism_manager } : {}),
+                    ...(o.slots?.ism_manager_imo != null ? { ism_manager_imo: o.slots.ism_manager_imo } : {}),
+                    ...(o.slots?.ism_manager_country ? { ism_manager_country: o.slots.ism_manager_country } : {}),
+                  }
+                : {
+                    web_listed_operator: o.operator.name,
+                    ...(o.operator.company_imo != null ? { web_listed_operator_imo: o.operator.company_imo } : {}),
+                    ...(o.operator.domain ? { web_listed_operator_domain: o.operator.domain } : {}),
+                  }),
+              source: isRegistry ? "datalastic_ownership_addon" : "operator_ladder",
+              source_tier: isRegistry ? "registry" : "web_resolution",
               // the registry's tier belongs to the vendor add-on; a web
               // resolution wears its own name and never the registry's
-              confirmation_tier: o.status === "registry" ? "registry_confirmed" : "web_resolved",
+              confirmation_tier: isRegistry ? "registry_confirmed" : "web_resolved",
               as_of: new Date().toISOString(),
               fetched_at: new Date().toISOString(),
             }, { onConflict: "imo" });
             if (error) errors.push(`writeback ${hull.imo}: ${error.message}`);
             else writebacks++;
+
+            // X42.15(a): the 0b-lite domain is PERSISTED where the
+            // enrich-contacts gate reads it — the company row, fill-in only
+            if (o.operator.domain) {
+              try {
+                await attachCompany(db, parsed.data.tenant_id, {
+                  name: o.operator.name,
+                  company_imo: o.operator.company_imo,
+                  domain: o.operator.domain,
+                  domain_source: "ladder_0b_lite",
+                });
+              } catch (e) {
+                errors.push(`domain persist ${hull.vessel_name}: ${(e as Error).message}`);
+              }
+            }
+
+            // X42.15(d): book-first reconciliation — BEFORE any discovery
+            // spend, match the resolved company against the book (hard IMO,
+            // alias mirror, normalized name). A channel-bearing hit means the
+            // contact EXISTS: link, stamp enriched_at, enrichment not-needed.
+            try {
+              const hit = await bookFirstLookup(db, parsed.data.tenant_id, { name: o.operator.name, company_imo: o.operator.company_imo });
+              if (hit && hit.channelContacts > 0) {
+                await db.from("companies").update({ enriched_at: new Date().toISOString() }).eq("id", hit.companyId);
+                await appendAuditLog(db, "operator_ladder.book_first", {
+                  tenant_id: parsed.data.tenant_id,
+                  imo: hull.imo,
+                  company_id: hit.companyId,
+                  matched_by: hit.matchedBy,
+                  channel_contacts: hit.channelContacts,
+                  note: "existing contact linked — enrichment not needed (X42.15d)",
+                });
+                bookFirstLinks++;
+              }
+            } catch (e) {
+              errors.push(`book-first ${hull.vessel_name}: ${(e as Error).message}`);
+            }
           }
         }
         return { imo: hull.imo, vessel_name: hull.vessel_name, ...o };
       });
       const outcomes = outcome.results.map((r, i) =>
         r.status === "fulfilled" ? r.value : { imo: parsed.data.hulls[i].imo, vessel_name: parsed.data.hulls[i].vessel_name, status: "error", error: String(r.reason).slice(0, 200) });
-      const out = { outcomes, writebacks, model_calls: modelCalls, errors };
+      const out = { outcomes, writebacks, book_first_links: bookFirstLinks, model_calls: modelCalls, errors };
       result = out;
       await appendAuditLog(db, "worker:operator-ladder", {
         tenant_id: parsed.data.tenant_id,

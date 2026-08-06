@@ -13,6 +13,7 @@
  */
 
 import { traceLlmGeneration } from "@/lib/telemetry";
+import { llmBudget } from "@/lib/concurrency-budget";
 
 export const MODELS = {
   /*
@@ -217,6 +218,11 @@ async function postChat(body: Record<string, unknown>, apiKey: string, deadline:
 
     if (res.status !== 429) return res;
 
+    // X42.14(b): the FIRST 429 halves the global budget (AIMD multiplicative
+    // back-off) — a saturation signal even when the retry succeeds. The trace
+    // the SOW asks for is a back-off, never a stall.
+    llmBudget.rateLimited();
+
     // Read it here rather than returning it: the body is single-use, and a 429
     // we hand back would be read again by the ladder above and come up empty.
     const text = await res.text();
@@ -320,6 +326,11 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error("OPENROUTER_API_KEY not configured");
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+  // X42.14(b): every LLM call in the process passes the shared AIMD budget
+  // first (the provider ceiling is the bound, not the invocation count). The
+  // queue wait rides the same budget as the call itself; the finally at the
+  // end of this function releases the slot on every path.
+  const release = await llmBudget.acquire(timeoutMs);
   // ONE budget for the whole call — every retry, every rung of the 404 ladder
   // and every backoff spends from it. See `postChat`.
   const deadline = Date.now() + timeoutMs;
@@ -588,6 +599,8 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     // tolerant — markdown fences and wrapping prose are stripped first (a
     // reply must never be discarded over three backticks).
     const data = extractJson(content) as T;
+    // AIMD additive ramp: a completed call earns the budget a slot back over time.
+    llmBudget.success();
     if (opts.trace) {
       void traceLlmGeneration({
         feature: opts.trace.feature, model: modelId, startedAt,
@@ -608,6 +621,8 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     // understates by exactly this much when it only counts survivors (X21.7)
     (e as Error & { usage?: ModelUsage | null }).usage = normalizeUsage(actualUsage);
     throw e;
+  } finally {
+    release();
   }
 }
 

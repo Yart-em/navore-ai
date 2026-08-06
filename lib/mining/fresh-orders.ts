@@ -54,6 +54,8 @@ export interface FreshOrderStats {
   fresh_orders_written: number;
   fresh_orders_refreshed: number;
   fresh_orders_skipped_stale: number;
+  /** X42.7: vessel offers (a hull seeking cargo) refused — never minted as orders. */
+  fresh_orders_skipped_offer: number;
 }
 
 export interface FreshOrderEvidence {
@@ -63,6 +65,43 @@ export interface FreshOrderEvidence {
   payload: Record<string, unknown>;
   observed_at: string;
   source_message_id: string | null;
+}
+
+/* ── X42.7: the vessel-offer guard ── */
+
+/** MV-shaped subject prefixes (a vessel convention, not cargo). */
+const VESSEL_PREFIX = /^(m\/v|mv|m\.v\.|m\/t|mt|m\.t\.|ss|s\/s|st)\s/i;
+
+/**
+ * Is this cargo_order subject actually a VESSEL seeking cargo? Vessel-shaped
+ * by prefix, or the normalized name is on the identity plane (vessels.name or
+ * vessel_aliases.alias — the cache is loaded once per materialize call).
+ */
+export async function isVesselOfferSubject(
+  db: SupabaseClient,
+  subject: string,
+  cache?: Map<string, true>,
+): Promise<boolean> {
+  const s = subject.trim();
+  if (VESSEL_PREFIX.test(s)) return true;
+  const names = cache ?? (await loadVesselNameSet(db));
+  const norm = s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return names.has(norm);
+}
+
+/** The normalized-name set of every hull the identity plane knows. */
+export async function loadVesselNameSet(db: SupabaseClient): Promise<Map<string, true>> {
+  const names = new Map<string, true>();
+  const norm = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const [{ data: vs, error: vErr }, { data: al, error: aErr }] = await Promise.all([
+    db.from("vessels").select("name").limit(5000),
+    db.from("vessel_aliases").select("alias").limit(5000),
+  ]);
+  if (vErr) throw new Error(`vessel-name set (vessels): ${vErr.message}`);
+  if (aErr) throw new Error(`vessel-name set (aliases): ${aErr.message}`);
+  for (const v of vs ?? []) { const n = norm(v.name); if (n) names.set(n, true); }
+  for (const a of al ?? []) { const n = norm(a.alias); if (n) names.set(n, true); }
+  return names;
 }
 
 /** The X42.1 dedup key: (kind, cargo, load, disch, account). */
@@ -87,6 +126,40 @@ const asDate = (v: unknown): string | null => {
   return Number.isFinite(t) ? v.slice(0, 10) : null;
 };
 
+const MONTHS: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+/**
+ * X42.7 — the broker laycan formats, parsed DETERMINISTICALLY (no LLM in
+ * date math, the doctrine): ISO first ("2026-08-10"), then "8 AUG [2026]" /
+ * "8-11 AUG [2026]" day-ranges. A bare month/day completes against the
+ * MESSAGE date: the laycan is future-looking, so a month already past rolls
+ * to next year — never a guessed year from a model, a rule you can read.
+ * Returns ISO "YYYY-MM-DD" or null.
+ */
+export function parseLaycanDate(v: unknown, messageDate: string): string | null {
+  const iso = asDate(v);
+  if (iso) return iso;
+  if (typeof v !== "string" || !v.trim()) return null;
+  const m = /(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*([A-Za-z]{3,})\.?(?:\s*,?\s*(\d{4}))?/.exec(v.trim());
+  if (!m) return null;
+  const month = MONTHS[m[3].slice(0, 3).toLowerCase()];
+  if (!month) return null;
+  const day = Number(m[2] ?? m[1]); // a range takes its LAST date
+  if (day < 1 || day > 31) return null;
+  const baseYear = Number(m[4]) || null;
+  let year = baseYear ?? new Date(messageDate).getUTCFullYear();
+  if (!baseYear) {
+    // bare month/day: future-looking from the message date — a month already
+    // past rolls forward a year (heard in March, laycan "5-9 JAN" → next Jan)
+    const msgMonth = new Date(messageDate).getUTCMonth() + 1;
+    if (month < msgMonth || (month === msgMonth && day < new Date(messageDate).getUTCDate())) year += 1;
+  }
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
 export async function materializeFreshOrders(
   db: SupabaseClient,
   tenantId: string,
@@ -102,11 +175,27 @@ export async function materializeFreshOrders(
 ): Promise<void> {
   const now = opts.now ?? (() => new Date());
   const cutoff = now().getTime() - FRESH_ORDER_MAX_AGE_DAYS * 86_400_000;
+  // X42.7's vessel-name plane, loaded lazily on the first cargo_order fact.
+  let vesselNames: Map<string, true> | null = null;
+  const names = async () => (vesselNames ??= await loadVesselNameSet(db));
 
   for (const ev of evidence) {
     if (ev.fact_type !== "cargo_order") continue;
     // X42.5 at write time — stale evidence maps the graph but never orders.
     if (Date.parse(ev.observed_at) <= cutoff) { stats.fresh_orders_skipped_stale++; continue; }
+
+    // X42.7: order-vs-offer discrimination. "ANTARI vessel deadweight" rows
+    // are a hull SEEKING cargo — a tonnage offer, never an order (the desk's
+    // own verify pass caught 30 of these). The rule rides the identity layer:
+    // the subject is vessel-shaped (an MV/M.T./SS prefix) or names a vessel
+    // the registry/alias plane already knows.
+    {
+      const subj = typeof ev.payload?.subject === "string" ? ev.payload.subject : null;
+      if (subj && (await isVesselOfferSubject(db, subj, await names()))) {
+        stats.fresh_orders_skipped_offer++;
+        continue;
+      }
+    }
 
     const msg = ev.source_message_id ? senderByMessageId.get(ev.source_message_id) : undefined;
     const sender = msg?.sender ?? null;
@@ -143,6 +232,8 @@ export async function materializeFreshOrders(
       comm_adcom_pct: typeof p.comm_adcom_pct === "number" ? p.comm_adcom_pct : null,
       comm_broker_pct: typeof p.comm_broker_pct === "number" ? p.comm_broker_pct : null,
       comm_total_pct: typeof p.comm_total_pct === "number" ? p.comm_total_pct : null,
+      qty_max: typeof p.qty_max === "number" ? p.qty_max : null, // X42.7: the range's upper bound
+      gear_required: typeof p.gear_required === "boolean" ? p.gear_required : null,
       load_text: typeof p.load_port === "string" ? p.load_port.trim() : null,
       disch_text: typeof p.disch_port === "string" ? p.disch_port.trim() : null,
       indicated_rate: typeof p.indicated_rate === "number" ? p.indicated_rate : null,
@@ -151,8 +242,8 @@ export async function materializeFreshOrders(
     const row = {
       tenant_id: tenantId,
       stem_qty: typeof p.value === "number" && (p.unit == null || /^(mt|mtons?|metric)/i.test(String(p.unit))) ? Math.round(p.value) : null,
-      laycan_from: asDate(p.laycan_from),
-      laycan_to: asDate(p.laycan_to),
+      laycan_from: parseLaycanDate(p.laycan_from, heardAt),
+      laycan_to: parseLaycanDate(p.laycan_to, heardAt),
       load_port: null, // FK to ports(unlocode) — free text rides terms, never a guessed code
       disch_port: null,
       terms,

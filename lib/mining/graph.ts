@@ -41,6 +41,8 @@ export interface GraphStats {
   fresh_orders_written?: number;
   fresh_orders_refreshed?: number;
   fresh_orders_skipped_stale?: number;
+  /** X42.7: vessel offers refused at the materializer (never minted as orders). */
+  fresh_orders_skipped_offer?: number;
   model_calls: 0;         // this worker is deterministic — it spends nothing
   errors: string[];
 }
@@ -373,6 +375,7 @@ export async function runGraphUpdate(
       fresh_orders_written: stats.fresh_orders_written ?? 0,
       fresh_orders_refreshed: stats.fresh_orders_refreshed ?? 0,
       fresh_orders_skipped_stale: stats.fresh_orders_skipped_stale ?? 0,
+      fresh_orders_skipped_offer: stats.fresh_orders_skipped_offer ?? 0,
     };
     await materializeFreshOrders(db, tenantId, rows, msgById, foStats, { roleForSender });
     stats.fresh_orders_written = foStats.fresh_orders_written;
