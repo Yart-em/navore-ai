@@ -4926,3 +4926,19 @@ fallback. X42.20 rewritten as gap-closure per the existing specs + an explicit c
 WATCHED_BASINS deleted, sweep worker reads geometry rows only, hex demoted to fallback, lib/ais
 grep-clean of area constants, six basins re-seeded as geometry rows with provenance
 'migrated-from-WATCHED_BASINS'. → `kimi` lane.
+
+## 2026-08-06 · [copilot] MCP verified live from a Claude session; two fresh defects visible in its first health readout
+
+X42.17's MCP answered from this session (worker_health, no SQL/curl) — the X42.20 flow needs NO
+new MCP verbs: register_order will commission the sweep server-side, matching_runs shows the
+discovered candidates. SOW note added: lane_trigger gains `sweep`; geometry rows readable via
+query_readonly. The health readout itself surfaced two live defects:
+(1) **json_object prompt-word 400s, every vessel-find + market-report run**: OpenRouter routes
+    some rewrite/report calls to OpenAI/Azure, which REFUSE response_format json_object unless
+    the word "json" appears in the input messages. Fix in the request builder: include "json" in
+    the system text for json_object calls (or require_parameters+structured_outputs so routing
+    skips non-conforming providers).
+(2) **alias dwt inserts crash on decimals** ("5070.2", "9299.25", "17154.6"… recurring): integer
+    column, unrounded extraction values — every crash silently loses a dwt hint, feeding the
+    X42.19(b) assumed-DWT problem. Round at insert or widen the column.
+→ `kimi` lane.
