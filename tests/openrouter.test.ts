@@ -222,6 +222,49 @@ test("the downgrade happens at most once", async () => {
   assert.equal(calls.length, 2, "two attempts, never three");
 });
 
+test("X42.13 call shape: the models array carries the fallback, bounded reasoning rides, and Luna never sees temperature (pre-seeded from the bench)", async () => {
+  const { calls, error } = await withFetch([ok({ text: "hi" })], () =>
+    chatJson({
+      model: "openai/gpt-5.6-luna", system: "s", user: "u", jsonSchema: SCHEMA,
+      fallbackModels: ["deepseek/deepseek-v4-flash"], reasoning: { effort: "low" },
+    }));
+  assert.equal(error, null);
+  assert.equal(calls.length, 1, "the pre-seed means NO learning round-trip for Luna's temperature rejection");
+  assert.deepEqual(calls[0].body.models, ["openai/gpt-5.6-luna", "deepseek/deepseek-v4-flash"], "the native fallback chain rides the body");
+  assert.equal("model" in calls[0].body, false, "`model` is absent when the array rides");
+  assert.equal("temperature" in calls[0].body, false, "pre-seeded from Artem's bench: the GPT-5.x family rejects temperature outright");
+  assert.deepEqual(calls[0].body.reasoning, { effort: "low" }, "reasoning STAYS, bounded (Artem: bound it, don't disable it)");
+  assert.deepEqual(calls[0].body.provider, { require_parameters: true }, "no pin — the capability filter does the pin's old job");
+});
+
+test("X42.13: a 404 drops reasoning after temperature and remembers it — the learn-and-omit rule covers the new hint", async () => {
+  const noEndpoints = {
+    status: 404,
+    body: JSON.stringify({ error: { message: "No endpoints found that can handle the requested parameters.", code: 404 } }),
+  };
+  const { calls, error } = await withFetch([noEndpoints, noEndpoints, ok({ text: "hi" })], () =>
+    chatJson({
+      model: "probe/rejects-both-hints", system: "s", user: "u", jsonSchema: SCHEMA,
+      temperature: 0.2, reasoning: { effort: "medium" },
+    }));
+  assert.equal(error, null);
+  assert.equal(calls.length, 3);
+  assert.equal("temperature" in calls[1].body, false, "the optional hint goes first");
+  assert.deepEqual(calls[1].body.reasoning, { effort: "medium" }, "reasoning survives the first drop");
+  assert.equal("reasoning" in calls[2].body, false, "then reasoning goes — the capability filter stays to the end");
+  assert.deepEqual(calls[2].body.provider, { require_parameters: true });
+  // and the NEXT call remembers both drops — one round-trip, not three
+  const again = await withFetch([ok({ text: "hi" })], () =>
+    chatJson({
+      model: "probe/rejects-both-hints", system: "s", user: "u", jsonSchema: SCHEMA,
+      temperature: 0.2, reasoning: { effort: "medium" },
+    }));
+  assert.equal(again.error, null);
+  assert.equal(again.calls.length, 1);
+  assert.equal("temperature" in again.calls[0].body, false);
+  assert.equal("reasoning" in again.calls[0].body, false);
+});
+
 test("a 404 drops the cheapest parameter first, and the capability filter LAST", async () => {
   /*
    * THE OUTAGE, AND ITS REAL CAUSE.
@@ -408,25 +451,30 @@ test("every model default really supports what we ask of it (live)", async (t) =
     );
   }
 
-  // THE PINS THEMSELVES (X20.3/X15): a pin is only as good as its members —
+  // THE PINS THEMSELVES (X20.3): a pin is only as good as its members —
   // if every pinned provider drops the model, the "some endpoint serves it"
   // check above stays green while every pinned call 404s. Assert at least
   // one member of each pin serves the pinned model with structured outputs.
-  const { COMPOSER_PROVIDER_ORDER, EXTRACTION_PROVIDER_ORDER } = await import("../lib/openrouter");
+  // (X42.13/Artem: the EXTRACTION pin is DELETED — require_parameters covers
+  // the schema hazard; only the composer pin remains to check here.)
+  const { COMPOSER_PROVIDER_ORDER } = await import("../lib/openrouter");
   const epsForComposer = await endpointsOf(COPILOT_MODEL);
   assert.ok(
     epsForComposer.some((e) =>
-      COMPOSER_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase().replace(/\s+/g, "-") === p.toLowerCase()) &&
+      COMPOSER_PROVIDER_ORDER.some((p: string) => (e.provider_name ?? "").toLowerCase().replace(/\s+/g, "-") === p.toLowerCase()) &&
       (e.supported_parameters ?? []).includes("structured_outputs")),
     `COMPOSER_PROVIDER pin (${COMPOSER_PROVIDER_ORDER}) serves no structured-outputs endpoint for ${COPILOT_MODEL} — the pin is wrong, not the model`,
   );
-  const epsForBulk = await endpointsOf(MODELS.extractionBulk);
-  assert.ok(
-    epsForBulk.some((e) =>
-      EXTRACTION_PROVIDER_ORDER.some((p) => (e.provider_name ?? "").toLowerCase().replace(/\s+/g, "-") === p.toLowerCase()) &&
-      (e.supported_parameters ?? []).includes("structured_outputs")),
-    `EXTRACTION_PROVIDER pin (${EXTRACTION_PROVIDER_ORDER}) serves no structured-outputs endpoint for ${MODELS.extractionBulk}`,
-  );
+  // the extraction fleet's models (Luna primary + v4-flash fallback) each
+  // need at least one structured-outputs endpoint ANYWHERE — routing decides
+  // the provider, the capability filter keeps the call servable
+  for (const id of [MODELS.extractionBulk, MODELS.extractionFallback]) {
+    const eps = await endpointsOf(id);
+    assert.ok(
+      eps.some((e) => (e.supported_parameters ?? []).includes("structured_outputs")),
+      `${id}: no structured-outputs endpoint — the per-message fleet cannot serve a schema call from it`,
+    );
+  }
 
   // The SoF readers additionally have to SEE. A text-only model here fails at
   // runtime on the first scanned statement of facts, which is the worst place

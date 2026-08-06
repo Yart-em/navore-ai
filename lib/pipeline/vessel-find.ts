@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS } from "@/lib/openrouter";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { perplexitySearch } from "@/lib/discovery/operator-resolve";
@@ -200,7 +200,6 @@ export async function adjudicateNames(
         required: ["imo", "reason"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "vessel-find-adjudicate", tenantId },
   });
   const parsed = Pick.parse(raw.data);
@@ -260,7 +259,6 @@ export async function verifyMerge(input: {
         required: ["confirm", "reason"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "vessel-find-gate", tenantId: input.tenantId },
   });
   const v = GateVerdict.parse(raw.data);
@@ -347,7 +345,6 @@ export async function rewriteQuery(
         required: ["note"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "vessel-find-rewrite", tenantId },
   });
   const parsed = Rewrite.parse(raw.data);
@@ -427,7 +424,6 @@ export async function webIdentity(
         required: ["correctedName", "claimedImo", "reason"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "vessel-find-web", tenantId },
   });
   const parsed = WebIdentity.safeParse(raw.data);
@@ -463,7 +459,6 @@ async function namesAgree(statedName: string, vendorName: string, tenantId: stri
         required: ["agree", "reason"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "vessel-find-names", tenantId },
   });
   return z.object({ agree: z.boolean(), reason: z.string() }).parse(raw.data);

@@ -4,7 +4,7 @@ import { appendAuditLog } from "@/lib/audit";
 import { getRawObject } from "@/lib/r2";
 import { normalizeUnipileEvent } from "@/lib/unipile";
 import { extractText } from "@/lib/pipeline/extract";
-import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
 import {
   twoDayWindows, isBlacklistCandidate, spreadSample, domainKill, subjectKill, folderPrior,
@@ -91,7 +91,9 @@ async function judgeCounterparty(
         required: ["maritime", "evidence"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
+    fallbackModels: [MODELS.extractionFallback],
+    reasoning: { effort: "low" },
+    timeoutMs: 75_000,
     trace: { feature: "mining-cascade", tenantId },
   });
   return CounterpartyVerdict.parse(raw.data);

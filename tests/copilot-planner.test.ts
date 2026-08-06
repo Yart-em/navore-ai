@@ -82,14 +82,17 @@ test("prompts are versioned and carry the non-negotiable rules", () => {
   assert.match(P_COMPOSE, /Lead with the verdict/i);
 });
 
-test("X15 model routing table: every lane's default is the decided slug", async () => {
-  const { MODELS, EXTRACTION_PROVIDER_ORDER, EXTRACTION_PROVIDER } = await import("../lib/openrouter");
-  assert.equal(MODELS.extractionBulk, "deepseek/deepseek-v4-flash");
-  assert.equal(MODELS.injectionScreen, "deepseek/deepseek-v4-flash");
-  assert.equal(MODELS.triage, "deepseek/deepseek-v4-flash");
+test("X42.13 model routing table: Luna primary, v4-flash fallback, no extraction pin (Artem 2026-08-06)", async () => {
+  const { MODELS } = await import("../lib/openrouter");
+  assert.equal(MODELS.extractionBulk, "openai/gpt-5.6-luna");
+  assert.equal(MODELS.injectionScreen, "openai/gpt-5.6-luna");
+  assert.equal(MODELS.triage, "openai/gpt-5.6-luna");
+  assert.equal(MODELS.extractionFallback, "deepseek/deepseek-v4-flash", "the bench-confirmed fallback stays");
   assert.equal(MODELS.backbone, "moonshotai/kimi-k3"); // planner = backbone, unchanged
-  assert.ok(EXTRACTION_PROVIDER_ORDER.length >= 2, "allowlist pins schema-capable upstreams, never naked routing");
-  assert.equal((EXTRACTION_PROVIDER as { allow_fallbacks: boolean }).allow_fallbacks, false);
+  // Artem: NO pins for the extraction fleet — require_parameters covers the
+  // schema hazard natively; the constant is gone, not just unused
+  const mod = await import("../lib/openrouter");
+  assert.ok(!("EXTRACTION_PROVIDER" in mod), "the extraction pin is deleted (Artem: let OpenRouter decide)");
   const { COPILOT_MODEL } = await import("../lib/chat/reply");
   assert.equal(COPILOT_MODEL, "z-ai/glm-5.2"); // composer
 });

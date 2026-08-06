@@ -1171,7 +1171,7 @@ const updates_read: Capability = {
 import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
 import { runSieve, judgedHashesFor, storedFitsFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
-import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS } from "@/lib/openrouter";
 import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, UA_CREDIT_PORTS, BLACK_SEA_MARMARA_PORTS, DANUBE_CORRIDOR_PORTS, danubeCode } from "@/lib/discovery/rings";
 import { riverSegment } from "@/lib/engine/routing/river-segments";
 import { scoreWillingness } from "@/lib/discovery/willingness";
@@ -1441,7 +1441,7 @@ const sieve_recheck: Capability = {
     const judged = await judgedHashesFor(ctx.db, cHash);
     const store = await sieveStoreLive();
     const stats = await runSieve(store, criteria, rows, {
-      chat: (o) => chatJson({ ...o, provider: EXTRACTION_PROVIDER }),
+      chat: (o) => chatJson({ ...o }),
       model: MODELS.extractionBulk,
       judgedHashes: judged,
       now: ctx.now,

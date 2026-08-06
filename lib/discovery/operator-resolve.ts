@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chatJson, MODELS, EXTRACTION_PROVIDER, type ModelUsage } from "@/lib/openrouter";
+import { chatJson, MODELS, type ModelUsage } from "@/lib/openrouter";
 
 /**
  * X24.3 — the operator-resolution loop, codified from the live 14-of-16 run:
@@ -145,7 +145,7 @@ export async function runResolutionLoop(
   },
 ): Promise<ResolveOutcome> {
   const search = opts?.search ?? perplexitySearch;
-  const chat = opts?.chat ?? ((o: Parameters<typeof chatJson>[0]) => chatJson({ ...o, provider: EXTRACTION_PROVIDER }));
+  const chat = opts?.chat ?? ((o: Parameters<typeof chatJson>[0]) => chatJson({ ...o }));
   const out: ResolveOutcome = { status: "unresolved", company: null, contacts: [], rounds: 0, rejections: [], errors: [], cost_note: "" };
 
   const subject = input.imo != null ? `IMO ${input.imo}` : `"${input.vesselName}"`;

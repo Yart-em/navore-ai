@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
 
 /**
@@ -65,7 +65,6 @@ export async function landMarketReport(
         required: ["indices"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "market-report", tenantId: message.tenant_id },
   });
   const read = ReportRead.parse(raw.data);

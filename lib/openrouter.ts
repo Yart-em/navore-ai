@@ -15,32 +15,22 @@
 import { traceLlmGeneration } from "@/lib/telemetry";
 
 export const MODELS = {
-  // X15 (2026-07-28): the sub-backbone fleet consolidates on deepseek-v4-flash
-  // ($0.14/$0.28, 1M ctx, structured outputs) — full strict-schema decode, so
-  // the parse-failure threat class on the security lane is eliminated, not managed.
-  injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "deepseek/deepseek-v4-flash",
-  triage: process.env.MODEL_TRIAGE ?? "deepseek/deepseek-v4-flash",
   /*
-   * v3.2 over v3.1 for HEADROOM, not for cleverness. Read per endpoint:
-   *
-   *   v3.1  8 endpoints, 7 do structured outputs, worst usable cap 32 768
-   *   v3.2  3 endpoints, 3 do structured outputs, worst usable cap 65 536
-   *
-   * Two things follow. The output cap doubles, which matters because this is
-   * the BULK path — a long recap extracting many facts is exactly where a
-   * completion cap truncates, and a truncated JSON body fails to parse rather
-   * than failing loudly. And 3/3 rather than 7/8 removes the hazard in the
-   * 404 ladder below: v3.1's odd endpoint out is SambaNova, which advertises
-   * no structured outputs AND caps completions at 7 168, so the rung that
-   * drops the capability filter could route a bulk extraction straight at it.
-   *
-   * Cheaper on output too — $0.41/M against $0.95/M.
-   *
-   * `-exp` is Deepseek's own label and the reason to keep this reversible:
-   * MODEL_EXTRACTION_BULK moves it back to v3.1 without a deploy if the
-   * endpoint is withdrawn or its behaviour shifts.
+   * X42.13 (Artem, 2026-08-06, bench-confirmed): gpt-5.6-luna is PRIMARY for
+   * the per-message fleet — 4.4s/call vs v4-flash's 31.1s avg (69.5s max) on
+   * identical folder circulars, SAME 21 facts, ~equal cost (extraction is
+   * input-heavy). At v4-flash's latency the T+60min connect-time digestion
+   * budget was aspiration; at Luna's it is arithmetic. v4-flash stays as the
+   * fallback (OpenRouter's models array — see chatJson's fallbackModels).
+   * Every MODEL_* env var moves its lane back without a deploy.
    */
-  extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "deepseek/deepseek-v4-flash",
+  injectionScreen: process.env.MODEL_INJECTION_SCREEN ?? "openai/gpt-5.6-luna",
+  triage: process.env.MODEL_TRIAGE ?? "openai/gpt-5.6-luna",
+  extractionBulk: process.env.MODEL_EXTRACTION_BULK ?? "openai/gpt-5.6-luna",
+  /** The per-message fleet's fallback, ridden via the models array. v4-flash
+   *  kept per Artem — its spikes (~70s on 2.4k bodies, effort:low) are why
+   *  the lane timeout is 75s, not 30s. */
+  extractionFallback: process.env.MODEL_EXTRACTION_FALLBACK ?? "deepseek/deepseek-v4-flash",
   /*
    * VERIFY EVERY ID AGAINST THE LIVE MODEL LIST BEFORE CHANGING IT.
    *
@@ -101,6 +91,15 @@ interface ChatJsonOptions {
    *  allow_fallbacks: false }` pins the copilot to one upstream so a silent
    *  reroute cannot change planner behavior between identical asks. */
   provider?: Record<string, unknown>;
+  /** X42.13: OpenRouter's native fallback chain — `models: [primary, …]`
+   *  replaces `model` in the body; the served id comes back in payload.model
+   *  and is what we stamp (never the requested id). */
+  fallbackModels?: string[];
+  /** X42.13/Artem: reasoning STAYS, bounded — `{effort: "low"}` for the
+   *  per-message fleet ("it needs to be resolved by reasoning" — bound it,
+   *  don't disable it). Models that reject the parameter are learned by the
+   *  same 404-drop mechanism as temperature. */
+  reasoning?: { effort: "low" | "medium" | "high" };
   /** X11.5: presence opts the call into Langfuse generation tracing
    *  (model/latency/tokens/tenant — never content). Absent = untraced. */
   trace?: { feature: string; tenantId?: string };
@@ -129,6 +128,15 @@ interface ChatJsonOptions {
  * between releases. Losing it on restart costs one extra call.
  */
 const droppedParams = new Map<string, Set<string>>();
+
+/*
+ * Pre-seeded from Artem's 2026-08-06 bench: the GPT-5.x family REJECTS
+ * `temperature` outright (with require_parameters the call 404s and
+ * OpenRouter reports no endpoint). A measured fact should not cost one
+ * production 404 per instance per deploy to re-learn. Everything else still
+ * learns at runtime, per the note above.
+ */
+droppedParams.set("openai/gpt-5.6-luna", new Set(["temperature"]));
 
 function knownUnsupported(model: string, param: string): boolean {
   return droppedParams.get(model)?.has(param) ?? false;
@@ -320,7 +328,6 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
   let actualUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
 
   const body: Record<string, unknown> = {
-    model: opts.model,
     messages: [
       { role: "system", content: opts.system },
       { role: "user", content: opts.user },
@@ -344,13 +351,26 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
      * and is the only one that does not depend on guessing a provider name.
      * Without it the failure is INTERMITTENT and looks like a model problem —
      * the worst shape to debug, because retrying often "fixes" it.
+     *
+     * Artem, 2026-08-06: NO provider pins for the extraction fleet — "I just
+     * let OpenRouter decide what is the best." The pin's job (never route a
+     * schema call to a schema-incapable endpoint) is this filter's job, and
+     * the filter needs no provider name to do it.
      */
     provider: { require_parameters: true, ...(opts.provider ?? {}) },
   };
+  // The fallback chain replaces `model`: OpenRouter tries the array in order.
+  if (opts.fallbackModels?.length) body.models = [opts.model, ...opts.fallbackModels];
+  else body.model = opts.model;
   // Omitted from the start once we have learned this model rejects it — see
   // `droppedParams`. Sending it anyway costs a guaranteed extra round-trip.
   if (!knownUnsupported(opts.model, "temperature")) {
     body.temperature = opts.temperature ?? 0;
+  }
+  // X42.13: bounded reasoning (Artem: "bound it, don't disable it") — same
+  // learn-and-omit mechanism as temperature for models that reject it.
+  if (opts.reasoning && !knownUnsupported(opts.model, "reasoning")) {
+    body.reasoning = opts.reasoning;
   }
 
   try {
@@ -455,6 +475,16 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
           res = await postChat(body, apiKey, deadline);
         }
 
+        // Rung 2b — `reasoning` is the next optional hint (X42.13's bounded
+        // thinking): thinking-model endpoints can reject it, and the same
+        // learn-and-omit rule applies. Dropped before the capability filter,
+        // which is the guarantee, never the hint.
+        if (res.status === 404 && "reasoning" in body) {
+          delete body.reasoning;
+          rememberUnsupported(opts.model, "reasoning");
+          res = await postChat(body, apiKey, deadline);
+        }
+
         if (res.status === 404 && pinned) {
           // Pinned: the provider is the POINT — never delete it. The format
           // may still downgrade WITHIN the same provider (the pin governs
@@ -494,8 +524,8 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
           }
           throw new Error(
             `OpenRouter ${res.status}: no provider serves "${opts.model}" with the request this ` +
-            `call makes, even after dropping temperature, the capability filter and the JSON ` +
-            `schema. That is a property of the model, not an outage — check its endpoints for ` +
+            `call makes, even after dropping ${["temperature", ...(opts.reasoning ? ["reasoning"] : []), "the capability filter and the JSON schema"].join(", ")}. ` +
+            `That is a property of the model, not an outage — check its endpoints for ` +
             `response_format/structured_outputs and set the matching MODEL_* env var.`,
           );
         }
@@ -580,24 +610,6 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<{ data: T; mod
     throw e;
   }
 }
-
-/**
- * X15: the extraction/security fleet's provider allowlist. 4 of v4-flash's
- * ~21 endpoints lack structured outputs (incl. first-party), so naked routing
- * can land a schema call on an endpoint that cannot serve it — the allowlist
- * pins schema-capable big-cap upstreams, and a wrong pin fails LOUDLY (the
- * pinned-404 rule), never silently reroutes. Env override moves it without a
- * deploy: comma-separated OpenRouter provider slugs.
- */
-export const EXTRACTION_PROVIDER_ORDER: string[] = (process.env.EXTRACTION_PROVIDER_ORDER ?? "fireworks,alibaba")
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
-
-export const EXTRACTION_PROVIDER: Record<string, unknown> = {
-  order: EXTRACTION_PROVIDER_ORDER,
-  allow_fallbacks: false,
-};
 
 /**
  * COMPOSER pin (X20.3, live-verified 2026-07-29): z-ai/glm-5.2 has 33

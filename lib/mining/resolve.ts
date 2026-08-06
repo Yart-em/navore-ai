@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
 import { spreadSample } from "@/lib/mining/cascade";
 import { getRawObject } from "@/lib/r2";
@@ -81,7 +81,6 @@ async function resolveOne(
         required: ["role", "can_supply_tonnage", "evidence", "artifact_note"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "counterparty-resolve", tenantId },
   });
   return Verdict.parse(raw.data);

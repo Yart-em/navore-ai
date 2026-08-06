@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { chatJson, MODELS, EXTRACTION_PROVIDER } from "@/lib/openrouter";
+import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
 import { normalizeChannelIds } from "@/lib/contacts/channels";
 
@@ -94,7 +94,6 @@ export async function judgeReply(input: {
         required: ["verdict", "quoted_line", "has_business_content", "referral"],
       },
     },
-    provider: EXTRACTION_PROVIDER,
     trace: { feature: "reply-verdict", tenantId: input.tenantId },
   });
   return { ...ReplyJudgment.parse(raw.data), modelId: raw.modelId };
