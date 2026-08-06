@@ -5026,3 +5026,27 @@ without the probe route. → `kimi` lane.
 - **(d) the owner-fleet pivot** — `lib/engine/matching/lanes.ts`: every candidate of a tonnage-lane run gets `lane_status` + `lanes` ON THE ROW (enrichment jsonb): direct (vessel_contacts sign>0, access-ordered) → owner-fleet (same commercial_manager_imo/operator_imo's other hulls' edges, pivot basis named, X37.4 order preserved) → enrichment-queued (reason named). Response + audit carry the counts.
 - **(e) the enrichment chain-fires** — zero-lane candidates auto-POST to operator-ladder tagged `run_id` (new optional body field); the ladder's writeback re-reads vessel_contacts per hull and updates the run's matching_candidates (direct | resolved-pending-contact | still queued, ladder_outcome named). X42.8: the named trigger is the matching run itself.
 - Tests: tests/x42-20.test.ts (12) — grep-clean guard, 0089 contents, circleTiles geometry, empty-doctrine refusal, last_swept_at stamp, radius arithmetic (10.5 d × class speed, caps/floors/EOD), ensureReachRadius freshness, covered-skip fresh-vs-stale, commissioned cap+rotation+ledger, dueResweeps T-5/T-2/never-past-laycan, lane pivot three-state, and the wiring pins. Existing sweep suites migrated to the doctrine API. **Session:** kimi
+
+## 2026-08-06 · [copilot] X42.23 — ran the algorithm sweep-first end-to-end: 258 hulls in, ZERO out, three rules named
+
+Artem's architectural correction, which inverts the current design: the AREA SWEEP is the universe;
+the database is the IDENTIFICATION layer over it, not a parallel candidate source. Ran his six steps
+on the Jorf Lasfar → Chittagong order against the WIRED rules (no invention):
+  radius 14 d ≈ 4,200 nm geometric → 7 circles (load-port roads, Gibraltar chokepoint, Las
+  Palmas/Lisbon hubs) → 258 cargo hulls → 161 dry w/ IMO → 138 statics → 20 in 36-47k, 9 in the
+  exact 38-45k band → WIRED trim resolution: **20/20 "unknown" → 20/20 quarantined** → registry
+  knows **0/20** → contact lanes **0/20**.
+Three rules did it, all now in SOW X42.23:
+(a) TRIM_BANDS covers 40,000-85,000 dwt ONLY, and "outside the banded classes: claim nothing" makes
+    every hull under 40k permanently unresolvable — 8 of our 9 in-band hulls die in the gap between
+    the ORDER's 38k floor and the CLASSIFIER's 40k floor. Needs a handysize band (and a coaster one).
+(b) The 8.0-11.5 m dead zone is 3.5 m wide, so "unknown" is the DEFAULT, not the edge: both hulls
+    that were in a banded class landed in it. X40.6b.1 says "resolve from context OR quarantine" —
+    only the quarantine half is implemented.
+(c) Zero registry overlap is the empirical case for X42.20: none of the 20 hulls physically at/near
+    Jorf Lasfar today is known to us, because discovery never runs and the registry only holds what
+    the inbox named. The inbox is not a proxy for who is there.
+By eye in the same data: KOCIEWIE 38,981 dwt @ 5.8 m draught, MOORED, destination JORF LASFAR — a
+light handysize at the load port — quarantined as "uncertain trim". Also SIDER ONDA 38,695 @ 6.5 m
+(Agadir), FEDERAL SUTTON 37,168 @ 6.9 m (Tenerife).
+→ `kimi` lane.
