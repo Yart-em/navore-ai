@@ -10,7 +10,7 @@ export const maxDuration = 300;
 
 const Body = z.object({
   account_id: z.string().min(1),
-  stage: z.enum(["backfill", "mine", "resolve"]).optional(),
+  stage: z.enum(["backfill", "mine", "extract", "graph", "resolve"]).optional(),
   run_id: z.string().uuid().optional(),
   depth: z.number().int().min(0).max(CASCADE_MAX_DEPTH + 5).optional(),
   force: z.boolean().optional(),

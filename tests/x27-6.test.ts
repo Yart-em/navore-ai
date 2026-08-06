@@ -77,6 +77,8 @@ function harness(opts: {
   const runners: CascadeRunners = {
     backfill: () => Promise.resolve(backfillStats({ reached_since: true })),
     mine: () => Promise.resolve(mineStats({})),
+    extract: () => Promise.resolve({ claimed: 0, evidence_written: 0, held_unmined: 0, queue_empty: true } as never),
+    graph: () => Promise.resolve({ evidence_scanned: 0, links_written: 0, links_refreshed: 0 } as never),
     resolve: () => Promise.resolve(resolveStats({})),
     ...opts.runners,
   };
@@ -113,21 +115,38 @@ test("X27.6: backfill chains to ITSELF until reached_since, then to mine — run
   assert.ok(h2.audits.some((a) => a.actor.endsWith(".stage") && a.tool_call.next === "mine"), "the transition is on the ledger");
 });
 
-test("X27.6: mine chains while progressing, then resolve; resolve chains while full, then completes", async () => {
+test("X27.6/X42.13: mine → extract → graph → resolve, the whole chain in order", async () => {
   const h = harness({ runners: { mine: () => Promise.resolve(mineStats({ messages_scanned: 120, survivors: 9 })) } });
   const s = await h.run({ stage: "mine", runId: crypto.randomUUID(), depth: 3 });
   assert.equal(s.chained, "mine", "progress means the cursor has more");
 
   const h2 = harness({ runners: { mine: () => Promise.resolve(mineStats({ messages_scanned: 0 })) } });
   const s2 = await h2.run({ stage: "mine", runId: crypto.randomUUID(), depth: 4 });
-  assert.equal(s2.chained, "resolve", "a caught-up cursor hands over to resolution");
+  assert.equal(s2.chained, "extract", "a mined corpus hands to the gate/extract stage (X42.13) — mining judged every sender first");
+
+  // extract chains while the queue has rows the budget didn't reach
+  const hX = harness({ runners: { extract: () => Promise.resolve({ claimed: 80, evidence_written: 140, held_unmined: 12, queue_empty: false } as never) } });
+  const sX = await hX.run({ stage: "extract", runId: crypto.randomUUID(), depth: 5 });
+  assert.equal(sX.chained, "extract", "queue not empty — the digestion continues");
+  assert.equal(sX.extract?.held_unmined, 12);
+  const hX2 = harness({ runners: { extract: () => Promise.resolve({ claimed: 6, evidence_written: 11, held_unmined: 3, queue_empty: true } as never) } });
+  const sX2 = await hX2.run({ stage: "extract", runId: crypto.randomUUID(), depth: 6 });
+  assert.equal(sX2.chained, "graph", "an empty eligible queue hands to graph");
+
+  // graph chains while evidence flows, then resolve
+  const hG = harness({ runners: { graph: () => Promise.resolve({ evidence_scanned: 95, links_written: 40, links_refreshed: 9 } as never) } });
+  const sG = await hG.run({ stage: "graph", runId: crypto.randomUUID(), depth: 7 });
+  assert.equal(sG.chained, "graph");
+  const hG2 = harness({ runners: { graph: () => Promise.resolve({ evidence_scanned: 0, links_written: 0, links_refreshed: 0 } as never) } });
+  const sG2 = await hG2.run({ stage: "graph", runId: crypto.randomUUID(), depth: 8 });
+  assert.equal(sG2.chained, "resolve");
 
   const h3 = harness({ runners: { resolve: () => Promise.resolve(resolveStats({ candidates: 30, resolved: CASCADE_RESOLVE_LIMIT })) } });
-  const s3 = await h3.run({ stage: "resolve", runId: crypto.randomUUID(), depth: 5 });
+  const s3 = await h3.run({ stage: "resolve", runId: crypto.randomUUID(), depth: 9 });
   assert.equal(s3.chained, "resolve", "a full slice means more candidates are waiting");
 
   const h4 = harness({ runners: { resolve: () => Promise.resolve(resolveStats({ candidates: 7, resolved: 7 })) } });
-  const s4 = await h4.run({ stage: "resolve", runId: crypto.randomUUID(), depth: 6 });
+  const s4 = await h4.run({ stage: "resolve", runId: crypto.randomUUID(), depth: 10 });
   assert.equal(s4.chained, null);
   assert.equal(s4.interrupted, null);
   assert.ok(h4.audits.some((a) => a.actor.endsWith(".completed")), "the cascade ends on the ledger");

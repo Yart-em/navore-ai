@@ -35,9 +35,17 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqu
             // the keyset cursor: `received_at.gt.X,and(received_at.eq.X,id.gt.Y)`
             const s = String(col);
             const mm = /id\.gt\.([^\s,)]+)/i.exec(s);
-            if (!mm) return true;
-            const idx = rows.findIndex((x) => x.id === mm[1]);
-            return rows.indexOf(r) > idx;
+            if (mm) {
+              const idx = rows.findIndex((x) => x.id === mm[1]);
+              return rows.indexOf(r) > idx;
+            }
+            // the X42.13 hold window: `gate_held_until.is.null,gate_held_until.lte.ISO`
+            const hm = /gate_held_until\.lte\.([^\s,)]+)/.exec(s);
+            if (hm) {
+              const v2 = (r.triage_labels as { gate_held_until?: string } | null)?.gate_held_until;
+              return v2 == null || v2 <= hm[1];
+            }
+            return true;
           }
           return true;
         }));
@@ -195,13 +203,19 @@ test("X28.5 batch: gate marks zero-LLM, holds the unmined, admits blessed/own/no
   assert.equal(stats.admitted_no_sender, 1);
   assert.deepEqual(h.processed.sort(), ["m4", "m5", "m6"], "only the admitted reach the model");
   const rows = h.db.ops.filter((o) => o.table === "messages" && o.op === "update");
-  const gated = rows.map((r) => (r.payload as { triage_labels: { labels: string[] } }).triage_labels.labels[0]).sort();
+  const gated = rows
+    .map((r) => (r.payload as { triage_labels: { labels?: string[] } }).triage_labels.labels?.[0])
+    .filter(Boolean)
+    .sort();
   assert.deepEqual(gated, ["nonmaritime_sender", "suppressed_sender"]);
-  // the held row is untouched — still pending for the post-mining run
-  const m3 = (h.db as never as { ops: Op[] }).ops && undefined;
-  void m3;
+  // X42.13: the held row gets a HOLD MARK (re-evaluates within the hour) —
+  // never processed_at, so extraction still owns it once the sender is blessed
   const heldUpdates = rows.filter((r) => (r as Op & { matched?: { id: string }[] }).matched?.some((x) => x.id === "m3"));
-  assert.equal(heldUpdates.length, 0, "an unmined sender is HELD, never marked");
+  assert.equal(heldUpdates.length, 1, "the held row carries its hold window");
+  const heldPayload = heldUpdates[0].payload as { triage_labels: { gate: string; gate_held_until: string }; processed_at?: string };
+  assert.equal(heldPayload.triage_labels.gate, "held_unmined");
+  assert.ok(Date.parse(heldPayload.triage_labels.gate_held_until) > Date.now(), "the hold is in the future");
+  assert.equal(heldPayload.processed_at, undefined, "a hold is NOT a terminal mark — extraction still owns the row");
 });
 
 test("X28.5 batch: loop mode pages until the eligible queue is empty — every admitted row is claimed, none stranded", async () => {
@@ -217,8 +231,7 @@ test("X28.5 batch: loop mode pages until the eligible queue is empty — every a
   assert.equal(stats.skipped_already, 0);
 });
 
-test("X28.5 batch: single-shot mode keeps the old cap — the unclaimed stay pending for the next run", async () => {
-  const h = batchHarness([
+test("X28.5 batch: single-shot mode keeps the old cap — the unclaimed stay pending for the next run", async () => {  const h = batchHarness([
     msg("m1", { received_at: "2026-08-01T10:00:00Z" }),
     msg("m2", { received_at: "2026-08-01T11:00:00Z" }),
     msg("m3", { received_at: "2026-08-01T12:00:00Z" }),
@@ -239,6 +252,33 @@ test("X28.5 batch: a spent deadline does no work — named, not silent", async (
   assert.equal(stats.pages, 0);
   assert.equal(stats.scanned, 0);
   assert.equal(h.processed.length, 0);
+});
+
+test("X42.13: the hold window takes held rows OUT of the next run's scan — the queue advances", async () => {
+  const rows = [
+    msg("m1", { sender: "stranger@unknown.co", received_at: "2026-08-01T10:00:00Z", created_at: "2026-08-05T10:00:00Z" }),
+    msg("m2", { sender: "broker@grain.co", received_at: "2026-08-01T11:00:00Z", created_at: "2026-08-05T10:01:00Z" }),
+  ];
+  const h = batchHarness(rows, {
+    contacts: [{ id: "c1", tenant_id: "t-1", channel_ids: { email: [{ v: "broker@grain.co" }], wa: [] } }],
+  });
+  // first run: m1 is held (unmined) + hold-marked; m2 is blessed and claimed
+  const s1 = await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
+  assert.equal(s1.held_unmined, 1);
+  assert.deepEqual(h.processed, ["m2"]);
+  // the table now carries the hold — a second run must NOT rescan m1
+  const h2 = batchHarness(rows, {
+    contacts: [{ id: "c1", tenant_id: "t-1", channel_ids: { email: [{ v: "broker@grain.co" }], wa: [] } }],
+  });
+  // simulate the post-mark table state for the second run
+  const m1Row = h2.db.tables.messages.find((r) => r.id === "m1")!;
+  m1Row.triage_labels = { gate: "held_unmined", gate_held_until: new Date(Date.now() + 3600_000).toISOString() };
+  m1Row.processed_at = null;
+  const m2Row = h2.db.tables.messages.find((r) => r.id === "m2")!;
+  m2Row.processed_at = new Date().toISOString(); // claimed and processed by run 1
+  const s2 = await runExtractionBatch(25, { dbOverride: h2.db.client as never, processOne: h2.processOne as never });
+  assert.equal(s2.scanned, 0, "the held row is inside its window and m2 is processed — nothing eligible (the 10-in-2-hours re-walk is dead)");
+  assert.equal(s2.queue_empty, true, "an empty eligible queue is NAMED — the cascade's chain decision reads it");
 });
 
 test("X28.5 batch: cross-tenant isolation — one tenant's suppression never gates another tenant's sender", async () => {

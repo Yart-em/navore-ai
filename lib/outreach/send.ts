@@ -85,8 +85,46 @@ export interface SendTarget {
  * for anything sent from the connected account — including what the broker
  * typed on their own phone — so the chat half of the record has value on day
  * one with sending still off.
+ *
+ * X42.12(b) — the flag is now ENV-driven (Vercel var
+ * WHATSAPP_OUTBOUND_ENABLED=true) so the pilot can enable it deliberately,
+ * still as a product decision, without a redeploy: while false, the
+ * WA-shadow on every email is counted as DEFERRED (named on the run stats,
+ * never silent).
  */
-export const WHATSAPP_OUTBOUND_ENABLED = false;
+export const WHATSAPP_OUTBOUND_ENABLED = process.env.WHATSAPP_OUTBOUND_ENABLED === "true";
+
+/** The WA-shadow target for an email send (X42.12(b)): the desk's PRIMARY
+ *  lane is WhatsApp — when the counterparty's number is known, the email
+ *  carries the terms and a short WA message carries the nudge. */
+export function waShadowTarget(
+  contact: { channel_ids?: { email?: unknown[]; wa?: (string | { v: string; type?: string })[]; tg?: unknown[] } } | null,
+  accounts: { provider_account_id: string; channel?: string }[] | { provider_account_id: string; channel?: string } | null,
+): SendTarget | null {
+  if (!contact || !accounts) return null;
+  const list = Array.isArray(accounts) ? accounts : [accounts];
+  const waAccount = list.find((a) => a.channel === "whatsapp") ?? null;
+  if (!waAccount) return null;
+  const pick = selectSendChannel(contact.channel_ids as never, "wa");
+  if (!pick) return null;
+  return { account_id: waAccount.provider_account_id, to: pick.value, via: "whatsapp" };
+}
+
+/** X42.12(b): email channels but NO wa channel — a harvesting gap to close,
+ *  not a finished contact. */
+export function emailOnlyHarvestGap(
+  contact: { channel_ids?: { email?: unknown[]; wa?: unknown[] } } | null,
+): boolean {
+  if (!contact?.channel_ids) return false;
+  return (contact.channel_ids.email?.length ?? 0) > 0 && (contact.channel_ids.wa?.length ?? 0) === 0;
+}
+
+/** The v1 shadow text — the email carries the quotable terms, this carries
+ *  the nudge (the composer lane can replace the template later). */
+export function waShadowText(subject: string): string {
+  const s = subject.trim().replace(/\s+/g, " ").slice(0, 120);
+  return `Re: ${s} — just emailed you the details. Any questions, I'm here.`;
+}
 
 /**
  * Resolve the counterparty's contact into a sendable channel.
@@ -250,6 +288,12 @@ export interface SendStats {
   already_sent: number;
   /** Skipped because WHATSAPP_OUTBOUND_ENABLED is off, not because of missing data. */
   skipped_whatsapp_gated?: number;
+  /** X42.12(b): the WA shadow went out (outbound enabled). */
+  wa_shadow_sent?: number;
+  /** X42.12(b): a WA number was known but outbound is disabled — counted, never silent. */
+  wa_shadow_deferred?: number;
+  /** X42.12(b): email-only contacts — the harvesting gap, not a finished contact. */
+  harvest_gap?: number;
   /** X25.3: proposals expired this run (terminal state, draft recorded). */
   expired?: number;
   /** H1: stale 'sending' claims recovered — bookkeeping completed vs requeued. */
@@ -695,6 +739,47 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
         .eq("status", "sending"); // we own the claim — a contested row never reaches here
       if (upErr) throw new Error(`mark sent: ${upErr.message}`);
       stats.sent++;
+
+      /*
+       * X42.12(b) — WhatsApp is the desk's PRIMARY lane: an email to a
+       * counterparty whose number is known carries a short WA shadow (the
+       * email has the quotable terms; the WA is the nudge and the
+       * relationship). While outbound WA is disabled the shadow is counted
+       * as DEFERRED — named, never silent — and an email-only contact is
+       * counted as the harvesting gap it is.
+       */
+      if (target.via === "email") {
+        try {
+          const shadow = waShadowTarget(contact, account);
+          if (shadow) {
+            if (WHATSAPP_OUTBOUND_ENABLED) {
+              const shadowText = waShadowText(subject);
+              const sIds = await sendViaUnipile(shadow, "", shadowText, null);
+              await recordOutboundMessage(db, {
+                tenantId: row.tenant_id as string,
+                outreachId: row.id as string,
+                contactId: (contact?.id as string | undefined) ?? null,
+                channel: "whatsapp",
+                proposed: { subject: "", text: shadowText },
+                sent: { subject: "", text: shadowText },
+                providerIds: sIds as unknown as Record<string, string>,
+                generatedBy: { kind: "wa_shadow_template", version: "v1" },
+                editedByHuman: false,
+                terminal: "sent",
+                at: new Date().toISOString(),
+              });
+              stats.wa_shadow_sent = (stats.wa_shadow_sent ?? 0) + 1;
+            } else {
+              stats.wa_shadow_deferred = (stats.wa_shadow_deferred ?? 0) + 1;
+            }
+          } else if (emailOnlyHarvestGap(contact)) {
+            stats.harvest_gap = (stats.harvest_gap ?? 0) + 1;
+          }
+        } catch (e) {
+          // a shadow failure never un-sends the email — named, counted
+          stats.errors.push(`wa-shadow ${row.id}: ${(e as Error).message.slice(0, 120)}`);
+        }
+      }
     } catch (e) {
       await unclaim(`send_failed: ${(e as Error).message.slice(0, 120)}`);
       if (e instanceof SendNotConfigured) {

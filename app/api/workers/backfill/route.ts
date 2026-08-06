@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { secretEquals } from "@/lib/secret-compare";
 import { BackfillNotConfigured, runBackfill } from "@/lib/backfill/unipile-history";
+import { triggerConnectCascade } from "@/lib/backfill/connect-cascade";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -32,7 +33,24 @@ export async function POST(req: NextRequest) {
       sinceDays: parsed.data.since_days,
       maxPages: parsed.data.max_pages,
     });
-    return NextResponse.json({ status: "ok", ...stats });
+    /*
+     * X42.13 — the pull is only the first stage. ANY backfill (not just a
+     * connect) kicks the digestion chain: mine → gate/extract → graph →
+     * resolve, self-chained within the hour. Fired at stage=mine (the pull
+     * just ran); the cascade's own 30-min dedup absorbs a double-fire when
+     * this backfill was itself a cascade link. Dispatch doctrine per
+     * chat-turn: a timeout means the chain is running untethered; an
+     * immediate error is named in the response, never silent.
+     */
+    const origin = process.env.APP_ORIGIN;
+    const workerSecret = process.env.INGEST_WEBHOOK_SECRET;
+    let cascade: { dispatched: boolean; detail: string } | null = null;
+    if (origin && workerSecret) {
+      cascade = await triggerConnectCascade({ origin, secret: workerSecret, accountId: parsed.data.account_id, stage: "mine" });
+    } else {
+      cascade = { dispatched: false, detail: "APP_ORIGIN or INGEST_WEBHOOK_SECRET unset" };
+    }
+    return NextResponse.json({ status: "ok", ...stats, cascade });
   } catch (e) {
     if (e instanceof BackfillNotConfigured) {
       return NextResponse.json({ error: e.message, type: e.name }, { status: 500 });

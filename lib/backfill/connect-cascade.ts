@@ -28,13 +28,20 @@ import { randomUUID } from "crypto";
 import { appendAuditLog } from "@/lib/audit";
 import { runBackfill, type BackfillStats } from "@/lib/backfill/unipile-history";
 import { runMining, type MineStats } from "@/lib/mining/mine";
+import { runExtractionBatch, type BatchStats as ExtractBatchStats } from "@/lib/pipeline/extract";
+import { runGraphUpdate, type GraphStats } from "@/lib/mining/graph";
 import { runCounterpartyResolve, type ResolveStats } from "@/lib/mining/resolve";
 
-export type CascadeStage = "backfill" | "mine" | "resolve";
+export type CascadeStage = "backfill" | "mine" | "extract" | "graph" | "resolve";
 
 export const CASCADE_BACKFILL_PAGES = 10; // 1,000 events per slice
 export const CASCADE_RESOLVE_LIMIT = 25;
-export const CASCADE_MAX_DEPTH = 30; // runaway guard — a busy desk's year is ~10 slices
+/**
+ * X42.13: the corpus defines the bound, not the cap — a 16k-message mailbox
+ * is ~55 mine slices plus extract/graph/resolve slices, all within the
+ * connect-time hour. The cap stays only as the runaway guard, at 200.
+ */
+export const CASCADE_MAX_DEPTH = 200;
 export const CASCADE_DEDUP_MINUTES = 30; // one chain per account per window
 export const CASCADE_PATH = "/api/workers/connect-cascade";
 /** See the dispatch doctrine above: within the window an answer means the
@@ -55,12 +62,18 @@ export interface CascadeStats {
   interrupted: string | null;
   backfill: BackfillStats | null;
   mine: { messages_scanned: number; survivors: number; model_calls: number } | null;
+  /** X42.13: the extract stage's slice (chains until the eligible queue is empty). */
+  extract: { claimed: number; evidence_written: number; held_unmined: number; queue_empty: boolean } | null;
+  graph: { evidence_scanned: number; links_written: number; fresh_orders: number } | null;
   resolve: { candidates: number; resolved: number; model_calls: number } | null;
 }
 
 export interface CascadeRunners {
   backfill: (accountId: string, o: { maxPages: number }) => Promise<BackfillStats>;
   mine: (tenantId: string) => Promise<MineStats>;
+  /** X42.13: one loop-mode slice of the gated extract lane, tenant-scoped. */
+  extract: (tenantId: string) => Promise<ExtractBatchStats>;
+  graph: (tenantId: string) => Promise<GraphStats>;
   resolve: (tenantId: string, limit: number) => Promise<ResolveStats>;
 }
 
@@ -84,6 +97,10 @@ export interface CascadeOpts {
 const realRunners: CascadeRunners = {
   backfill: (accountId, o) => runBackfill(accountId, { maxPages: o.maxPages }),
   mine: (tenantId) => runMining(tenantId),
+  // X42.13: loop-mode slice, tenant-scoped, 16-wide inside the 240 s budget —
+  // the connect-time digestion engine, not the hourly trickle's pace.
+  extract: (tenantId) => runExtractionBatch(25, { loop: true, deadlineMs: 240_000, tenantId }),
+  graph: (tenantId) => runGraphUpdate(tenantId, undefined, { deadlineMs: 240_000 }),
   resolve: (tenantId, limit) => runCounterpartyResolve(tenantId, limit),
 };
 
@@ -123,7 +140,7 @@ export async function runConnectCascade(db: SupabaseClient, opts: CascadeOpts): 
   const stats: CascadeStats = {
     run_id: runId, account_id: opts.accountId, tenant_id: null,
     stage, depth, skipped: null, chained: null, interrupted: null,
-    backfill: null, mine: null, resolve: null,
+    backfill: null, mine: null, extract: null, graph: null, resolve: null,
   };
 
   // The account decides the tenant — and whether it may cascade at all.
@@ -171,7 +188,7 @@ export async function runConnectCascade(db: SupabaseClient, opts: CascadeOpts): 
     });
   }
 
-  // ── stage work ──
+  // ── stage work (X42.13: mine → gate/extract → graph → resolve, self-chained) ──
   let next: CascadeStage | null = null;
   if (stage === "backfill") {
     stats.backfill = await runners.backfill(opts.accountId, { maxPages: CASCADE_BACKFILL_PAGES });
@@ -180,8 +197,26 @@ export async function runConnectCascade(db: SupabaseClient, opts: CascadeOpts): 
     const m = await runners.mine(stats.tenant_id);
     stats.mine = { messages_scanned: m.messages_scanned, survivors: m.survivors, model_calls: m.model_calls };
     // The cursor persists progress — another slice while there is progress,
-    // resolve once the corpus is caught up.
-    next = m.messages_scanned > 0 ? "mine" : "resolve";
+    // the gate/extract stage once the corpus is mined (mining has judged
+    // every sender BEFORE extraction runs — the X27.6 ordering, and the
+    // gate-hold re-evaluation at connect time falls out of it for free).
+    next = m.messages_scanned > 0 ? "mine" : "extract";
+  } else if (stage === "extract") {
+    const x = await runners.extract(stats.tenant_id);
+    stats.extract = {
+      claimed: x.claimed, evidence_written: x.evidence_written,
+      held_unmined: x.held_unmined ?? 0, queue_empty: x.queue_empty === true,
+    };
+    // chain while the eligible queue has rows the budget didn't reach
+    next = x.queue_empty === true ? "graph" : "extract";
+  } else if (stage === "graph") {
+    const g = await runners.graph(stats.tenant_id);
+    stats.graph = {
+      evidence_scanned: g.evidence_scanned,
+      links_written: g.links_written + g.links_refreshed,
+      fresh_orders: (g.fresh_orders_written ?? 0) + (g.fresh_orders_refreshed ?? 0),
+    };
+    next = g.evidence_scanned > 0 ? "graph" : "resolve";
   } else {
     const r = await runners.resolve(stats.tenant_id, CASCADE_RESOLVE_LIMIT);
     stats.resolve = { candidates: r.candidates, resolved: r.resolved, model_calls: r.model_calls };
@@ -232,10 +267,12 @@ export async function triggerConnectCascade(opts: {
   origin: string;
   secret: string;
   accountId: string;
+  /** X42.13: any backfill fires the chain at mine (its pull just ran). */
+  stage?: CascadeStage;
   fetchImpl?: typeof fetch;
 }): Promise<{ dispatched: boolean; detail: string }> {
   return fireChainLink(
     { origin: opts.origin, secret: opts.secret, accountId: opts.accountId, fetchImpl: opts.fetchImpl },
-    { account_id: opts.accountId, stage: "backfill", run_id: randomUUID(), depth: 0 },
+    { account_id: opts.accountId, stage: opts.stage ?? "backfill", run_id: randomUUID(), depth: 0 },
   );
 }
