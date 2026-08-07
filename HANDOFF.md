@@ -5122,3 +5122,24 @@ product's, but it means the backlog has only had the hourly cron since. Restarti
 - **(b) the live-lane SLA on /ops** — new `live_extract_lag` detector (tab-only): oldest unextracted live inbound per tenant past `LIVE_EXTRACT_LAG_MINUTES = 60` → sev 2; 6 h → sev 3. The note points at the extract heartbeat's errors and the AIMD budget, not the queue.
 - **(c) the email hot path** — `lib/ingest/hot-email.ts`: inbound + email + thread_ref + ACTIVE thread (a desk outbound within 14 d, one indexed read) → fires the new `/api/workers/extract-thread` worker (the X42.17 `extractThreadNow`, heartbeat'd as `extract-thread`) with the 5 s dispatch doctrine. The unipile route returns `hot_path: {fired, reason}` on the 201 so the decision is auditable per message. The ingest outcome now carries tenant_id/thread_ref/channel/direction for the trigger.
 - Tests: tests/x42-24.test.ts (5) — the slice order/remainder/dedupe pins, the detector's SLA ladder, the active-thread rule against a fake db, the ingest-edge wiring, the worker's heartbeat. The X42.13 tenant-scope test caught the slice duplication before the dedupe landed. **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.25 — the standing pipeline is INERT: mine-mailbox runs on the WRONG TENANT, extraction deadlocks behind it
+
+Overnight check after the manual cascade ended. Extraction rate: 1,127/h → **0**. Not a failure —
+the extract cron runs on time (01:23/02:23/03:23) and every run reports `scanned 8749, claimed 2,
+held_unmined 8747, queue_empty true`: it sees every workable row and holds it because THE SENDERS
+ARE UNMINED. And the hourly mine-mailbox — the only worker that judges senders — reports
+`tenant_id: 9081d369-917e-4b03-9c99-5cdcc56d315c` on every run. That is NOT this desk
+(997f5ebd-…): 0 chats, 0 senders, 0 messages, every hour. So extraction waits on mining and mining
+never looks at our tenant; the corpus has only ever moved when a cascade was hand-fired with
+explicit account ids.
+X42.25 specs: (a) tenant/account scoping on the standing crons — iterate ACTIVE channel_accounts,
+never a single found tenant; (b) make the deadlock loud — held_unmined>0 with claimed≈0 across
+runs raises `extract_starved_by_mining`, and STOP reporting `queue_empty: true` when 8,747 rows
+are held (it reads as "done" on every dashboard); (c) cascade parity so the standing lanes do what
+the hand-fired chain does. X42.8 restated: a lane that only advances when a human fires it has no
+working trigger.
+Meanwhile: overnight cascade restarted (70 rounds, stage mine→extract on both accounts) so the
+backlog moves tonight. Note for whoever fixes this — `queue_empty: true` alongside
+`held_unmined: 8747` is the single most misleading field in the system right now.
+→ `kimi` lane.
