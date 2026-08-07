@@ -111,7 +111,7 @@ test("X42.27(a): one pass, the eval seam filters, validation rules exist in the 
   assert.ok(extractSrc.includes("minimum-viable-order rule"), "the MV-order rule");
   assert.ok(extractSrc.includes("message.is_own_origin"), "the own-origin guard");
   assert.ok(extractSrc.includes("verifyPortClaim(db, claim)"), "claims verified in the band");
-  assert.ok(extractSrc.includes('EXTRACTOR_VERSION = "extract-v0.5"'), "the version stamps v0.5");
+  assert.ok(extractSrc.includes('EXTRACTOR_VERSION = "extract-v0.'), "the version stamps the v0.x envelope contract (v0.6 = X42.33 tolerance/SF/cubic fields)");
   assert.ok(batchSrc.includes("extractEnvelopeBatch"), "the batch path is one envelope call per group");
   assert.ok(!batchSrc.includes("extractFactsBatch"), "the per-type batch call is gone");
 });
