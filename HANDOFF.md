@@ -5524,3 +5524,22 @@ gazetteer names → artifact as residual alias source; routable_via = artifact c
 separated and loud; ambiguity rules carried over. Acceptance: ESVLC prices via Valencia coords;
 zero valid-UN/LOCODE rows in unresolved_discharge_port; grep-clean of artifact-only callers.
 → `kimi` lane — cheap, and it un-quarantines laden hulls across every run.
+
+## 2026-08-07 · [copilot] X42.33 (o)-(s) — five more from the Mundra session, missed on first pass
+
+Artem asked what else the session held. Five items + one fold-in, now in SOW X42.33:
+(o) SPOT→laycan mapping is doctrine-store data and every INFERRED laycan is labelled as such
+    (the run minted 07–17 Aug from "SPOT" silently);
+(p) market-implied freight idea: never an unpriced board — derive from the quote/benchmark
+    plane with basis+staleness labelled; desk number wins when given;
+(q) HRA gates re-route, never just kill: Cape alternative priced on gate-failed rows
+    (+days/+$/mt shown) — Jorf's empty board was partly kill-don't-reroute; also split
+    "unproven in HRA" from "observed diverting";
+(r) enrichment spends by board value: queue ordered by candidate rank, and company-known
+    candidates trigger people-search with their domain (BARANEE NAREE class — today only
+    zero-lane rows enqueue);
+(s) company-link backfill over the EXISTING book by message volume — Interbulk (2,296 msgs) is
+    a company_id-null stub, Cedar at scale; X42.15(d) stopped new stubs, nothing repaired stock;
+(f-note) the run-intent row doubles as instant run visibility at dispatch (kills the session's
+    "wrong order ran" false alarm class).
+→ `kimi` lane.
