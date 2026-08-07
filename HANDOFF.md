@@ -5271,3 +5271,23 @@ neither inbox/trash/spam of the target 20+ min later — likely M365 quarantine;
 deliverability (Gmail→Outlook) is its own flag. Tier2 side-check while in there: campaign copies
 on thenavore.com are CC house-copies (to: real counterparties) — no incident.
 → `kimi` lane.
+
+## 2026-08-07 · [copilot] X42.29 — the BUILD SPEC for the email delta-sync (X42.28 was the diagnosis; this is the construction drawing)
+
+Artem asked whether the report prescribed as deeply as it diagnosed — fair catch, it didn't.
+X42.29 closes that. The load-bearing design derivation: ingestEvent is ALREADY idempotent
+(ingested_events dedup + event-keyed R2), so the sync may over-fetch freely — cursors are an
+efficiency device, never a correctness device; and /emails items carry from_attendee + thread ids
++ folders, so synced rows land sender/thread/folder correct BY CONSTRUCTION. The sync is the
+superior primary source, not a webhook workaround; the webhook demotes to a free accelerator.
+Spec highlights: email-sync worker cron */1 self-chaining, tiered sweep (flat listing + spam
+folder every cycle — the flat listing EXCLUDES spam, measured; full 93-folder rotation every
+10th), folder_id= param (folder= 422s), per-folder HWM in channel_accounts.sync_state (lost
+cursor = safe), items ride the SAME ingestEvent path, messages.folder column + index, hot-path
+trigger MOVES into the sync loop, null-cohort repair via GET /emails/{id} (~230 one-off calls —
+the webhook raws may themselves lack from_attendee, so repair from the API object), costs ~4k
+calls/day/account, failure modes enumerated (rename/move/delete/quarantine — quarantine is an
+ADMIN task for Artem, live today between house identities per probe 2), acceptance incl. "webhook
+disabled for a day changes latency, never coverage."
+→ `kimi` lane — build this before the X42.28(b) normalizer fix; the normalizer fix shrinks to a
+test-pinned cleanup once the sync is primary.
