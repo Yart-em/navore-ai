@@ -5487,3 +5487,14 @@ per candidate); (j) IMO-less flow verified post-re-read; (k) re-poll before quar
 (l) shared vendor rate pool. Global acceptance: the verbatim WCI order fresh through MCP → true
 band, full coverage, zero no-statics unresolveds, one run, truthful lanes — no hand-SQL anywhere.
 → `kimi` lane. Priority: (a)(b)(f)(e)(h)(c)(d)(i) then hardening.
+
+## 2026-08-07 · [copilot] X42.33(a2) — floor convention unified (Artem-approved): min declarable + regional constants, both branches
+
+The two band branches answered "can she lift the minimum" differently (fixed: +1,300/1,680
+additive; tolerance: ×1.015 ≈ 825 t on 55k — under-provisioned for ocean bunkers). Unified rule
+now in SOW: floor = min declarable + REGIONAL constants (1,300) in BOTH branches on every leg —
+additive (non-cargo weight is absolute tonnes), regional even on ocean legs (a floor asks "at
+all": tank light, top up en route — the Kamsar lesson kept). Ocean 1,680 stays for laden-leg
+intake math. Cap already unified (max × 1.10-1.11). Acceptance: same min → same floor from both
+branches; band notes name the constant.
+→ `kimi` lane (fold into the (a) build).
