@@ -86,6 +86,7 @@ export async function POST(req: NextRequest) {
         .eq("channel", "email")
         .eq("direction", "inbound")
         .is("sender", null)
+        .is("processed_at", null) // already-reclassified rows never re-scan (a reclassified receipt KEEPS sender null)
         .order("received_at", { ascending: true })
         .limit(limit);
       if (parsed.data.tenant_id) q = q.eq("tenant_id", parsed.data.tenant_id);
