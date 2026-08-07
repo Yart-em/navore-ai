@@ -5333,3 +5333,24 @@ cargo_orders rows quarantined by status, not deleted. Sequence AFTER X42.28 repa
 land so the pass runs over a sender-stamped corpus once. Acceptance pinned to the two named
 cases: Kiana's circular → open_tonnage only; msg 4cf45787 → exactly one order.
 → `kimi` lane.
+
+## 2026-08-07 · [copilot] X42.30 EXECUTED AS OPS, not built as code (Artem's correction: one-time = orchestrate, don't engineer)
+
+Artem's push-back was right: a one-time migration needs an operator, not machinery — and the
+supersede design I specced was over-engineering (observed_at derives from received_at, so
+re-extracted facts carry identical first-heard times BY CONSTRUCTION; an archive table covers
+audit). X42.30 in the SOW stands as the RECORD of the reasoning, but the supersede build is
+CANCELLED — do not build it. What was executed instead (all counts verified):
+  A. evidence_v04_archive created — 12,136 rows archived = 12,136 v0.4 source rows;
+  B. 88 junk cargo_orders → status='junk_v04' (routeless/laycanless 'heard' rows from the
+     folder export + evidence fragments);
+  C. v0.4 evidence DELETED (evidence now 323 rows, pure v0.5) — facets can never double-count;
+  D. 4,961 messages requeued (processed_at→null; gate terminals kept terminal) WITH their
+     extraction_runs claims deleted — without that, the zombie-repair path re-stamps
+     processed_at from completed claims and silently un-requeues everything;
+  E. evidence_facets wiped for the tenant + mining_cursor graph keyset reset → the graph
+     keep-up loop rebuilds from surviving evidence only;
+  F. re-read cascade loop running (90 rounds, both accounts, graph-update every 5th).
+For the record, the one code-side nicety that WOULD have mattered if this were recurring:
+extractor-version-aware facet building. If a v0.6 ever ships, reread this entry.
+→ FYI all lanes; no build requested.
