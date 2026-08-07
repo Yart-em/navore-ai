@@ -15,7 +15,7 @@ import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
 import { inferLaycanFromTerms } from "@/lib/engine/matching/laycan-inference";
 import { vendorFetch } from "@/lib/ais/vendor-pool";
-import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
+import { areaMatch, loadCountryPorts, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
@@ -503,9 +503,10 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       // range grammar, country sets from the ports table, a 250 nm coastal
       // rule. A null position FAILS the gate named (it used to PASS — the
       // inversion that matched EMED/Brazil hulls and excluded the Moroccan ones)
-      const { data: portRows, error: portErr } = await db.from("ports").select("unlocode, country").limit(2000);
-      if (portErr) throw new Error(`match_opens ports: ${portErr.message}`);
-      const countryPorts = countryPortMap((portRows ?? []) as { unlocode: string; country: string | null }[]);
+      // the gazetteer is 17,525 rows (X42.27b) — a .limit(2000) here meant
+      // the country gate silently saw an eighth of the world, and a country
+      // that resolved to nothing looked exactly like a country with no ports
+      const { map: countryPorts } = await loadCountryPorts(db);
       const loadTarget = loadText ? geoTargetOf(loadText, countryPorts) : null;
       if (loadText && !loadTarget) {
         return { body: { error: `load_text "${loadText}" resolves to no port/range/country — the gate refuses to guess (name a port, a range in the grammar, or a country)` }, status: 400 };

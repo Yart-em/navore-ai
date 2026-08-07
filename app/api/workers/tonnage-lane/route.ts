@@ -10,7 +10,7 @@ import { ensureStatics } from "@/lib/ais/statics";
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
-import { countryPortMap } from "@/lib/engine/matching/geo-match";
+import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
@@ -181,9 +181,7 @@ export async function POST(req: NextRequest) {
       if (order.freight_idea_usd_mt != null) {
         ideaNote = deskIdea(order.freight_idea_usd_mt).basis;
       } else {
-        const { data: cpRows, error: cpErr } = await db.from("ports").select("unlocode, country").limit(20000);
-        if (cpErr) throw new Error(`implied-idea ports read: ${cpErr.message}`);
-        const countryPorts = countryPortMap((cpRows ?? []) as { unlocode: string; country: string | null }[]);
+        const { map: countryPorts } = await loadCountryPorts(db);
         const implied = await marketImpliedIdea(db, {
           tenant_id,
           load_port: order.load_port,

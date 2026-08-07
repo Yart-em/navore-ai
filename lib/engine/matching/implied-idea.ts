@@ -26,7 +26,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { geoTargetOf } from "@/lib/engine/matching/geo-match";
-import { coordsOf, decayStatus, retrieve, type Coords, type VaultRow } from "@/lib/market/vault";
+import { coordDeltas, coordsOf, decayStatus, retrieve, type Coords, type VaultRow } from "@/lib/market/vault";
 
 /** Quotes older than this stop informing the price of money at all. */
 export const IDEA_MAX_AGE_D = 45;
@@ -40,6 +40,9 @@ export const IDEA_HALF_LIFE_D = 21;
 export const MAX_DISTANCE_RATIO = 2.0;
 /** Same rule for parcel size: a 12k handy quote does not price a 75k stem. */
 export const MAX_INTAKE_RATIO = 2.5;
+/** Vault rows read per call AFTER the coordinate narrowing. Hitting it is
+ *  reported in the basis — a cap the desk cannot see is a cap that lies. */
+export const VAULT_READ_CAP = 400;
 
 export type IdeaSource = "desk" | "vault" | "quotes";
 
@@ -118,6 +121,28 @@ function stalenessWeight(ageDays: number): number {
   return Math.pow(0.5, Math.max(0, ageDays) / IDEA_HALF_LIFE_D);
 }
 
+/** Units the extractor writes for a MASS quantity. `unit` is free text on the
+ *  fact schema, so the set is explicit rather than a substring guess. */
+const MASS_UNITS = new Set(["mt", "t", "tonnes", "tonne", "tons", "ton", "metric_tons", "metric tons", "mts"]);
+
+/**
+ * The cargo tonnage a quote fact states, or null.
+ *
+ * The fact schema has NO `qty_mt` field: quantity rides the generic
+ * {value, unit} pair (`qty_max` is the range's upper bound, X42.7). Reading
+ * `value` without checking `unit` means any number the extractor parked
+ * there — a rate, a draft, a percentage — becomes a parcel size, and the
+ * parcel scaling then silently drops or distorts the quote. So: a tonnage
+ * only when the unit SAYS tonnes.
+ */
+function quotedTonnes(p: Record<string, unknown>): number | null {
+  const v = p.value;
+  if (typeof v !== "number" || !(v > 0)) return null;
+  const unit = typeof p.unit === "string" ? p.unit.trim().toLowerCase() : null;
+  if (!unit || !MASS_UNITS.has(unit)) return null;
+  return v;
+}
+
 /**
  * The vault leg — coordinate-strict. `unit` is pinned to $/mt on the QUERY
  * side so a $/day period print can never answer; everything else the caller
@@ -129,19 +154,26 @@ async function fromVault(
   now: Date,
   basinOf: (side: "load" | "disch") => string,
 ): Promise<ImpliedIdea | null> {
-  const { data, error } = await db
+  // the read is NARROWED at the database, not truncated in memory: a plain
+  // "newest 400" would drop the exact-coordinate row a desk with a big vault
+  // actually wants and never say it had (the silent-cap class)
+  let q = db
     .from("market_benchmarks")
     .select("source, source_type, unit, value_lo, value_hi, effective_from, effective_to, segment, load_basin, discharge_basin, parcel_band, cargo, war_risk_regime, decay_class, state")
     .eq("tenant_id", args.tenant_id)
     .eq("state", "active")
-    .order("effective_to", { ascending: false })
-    .limit(400);
+    .eq("unit", "$/mt")            // HARD coordinate — a $/day print never answers
+    .not("value_lo", "is", null);  // text-grade sentiment carries no arithmetic
+  const lb = basinOf("load"), db_ = basinOf("disch");
+  // when the caller COULD name a basin, only that basin (or an unspecified
+  // row) may answer — the Rotterdam-price-for-Istanbul ban, applied in SQL
+  if (lb !== "unspecified") q = q.in("load_basin", [lb, "unspecified"]);
+  if (db_ !== "unspecified") q = q.in("discharge_basin", [db_, "unspecified"]);
+  const { data, error } = await q.order("effective_to", { ascending: false }).limit(VAULT_READ_CAP);
   if (error) throw new Error(`implied-idea vault read: ${error.message}`);
-  const rows = (data ?? [])
-    // a text-grade sentiment row carries no number — it can inform a human,
-    // never arithmetic (X41.2: never invented precision)
-    .filter((r) => typeof r.value_lo === "number") as unknown as VaultRow[];
+  const rows = (data ?? []) as unknown as VaultRow[];
   if (!rows.length) return null;
+  const capped = rows.length >= VAULT_READ_CAP;
 
   const query: Coords = {
     load_basin: basinOf("load"),
@@ -152,12 +184,18 @@ async function fromVault(
     war_risk_regime: args.war_risk_regime ?? "unspecified",
     unit: "$/mt", // HARD: never converted implicitly
   };
-  // only $/mt rows may answer — the unit coordinate is not a wildcard here
-  const priced = rows.filter((r) => coordsOf(r as unknown as Record<string, unknown>).unit === "$/mt");
-  if (!priced.length) return null;
-
-  const hit = retrieve(priced, query, now);
+  const hit = retrieve(rows, query, now);
   if (hit.kind === "none" || !hit.row) return null;
+  // X41.5, literally: "a Rotterdam price never answers an Istanbul bunker
+  // query (hub is a coordinate)". A NEAREST hit is allowed to differ on
+  // segment or cargo — the desk reads those deltas and judges. It is NOT
+  // allowed to differ on GEOGRAPHY: that is a different trade wearing this
+  // one's number, and naming the delta does not make it comparable. Such a
+  // hit falls through to the quote plane rather than pricing the board.
+  if (hit.kind === "nearest") {
+    const deltas = coordDeltas(query, coordsOf(hit.row as unknown as Record<string, unknown>));
+    if (deltas.includes("basin") || deltas.includes("discharge basin")) return null;
+  }
   const r = hit.row;
   const lo = r.value_lo as number;
   const hi = typeof r.value_hi === "number" ? r.value_hi : lo;
@@ -172,6 +210,7 @@ async function fromVault(
     basis:
       `market-implied from the VAULT (${hit.kind}): ${hit.note}` +
       (d.state !== "fresh" ? ` · ${d.state.toUpperCase()} (${d.age_d} d past window end) — quotable only with its age named` : "") +
+      (capped ? ` · NOTE: the vault read filled its ${VAULT_READ_CAP}-row window even after coordinate narrowing — older rows at these coordinates were not seen` : "") +
       ` — a derived idea, never an observation; the desk's number wins when given (X42.33p)`,
   };
 }
@@ -252,7 +291,7 @@ async function fromQuotes(
       ageD,
       loadHit: overlaps(p.load_port, loadSet),
       dischHit: overlaps(p.disch_port, dischSet),
-      qty: typeof p.qty_mt === "number" && p.qty_mt > 0 ? p.qty_mt : (typeof p.value === "number" && p.value > 0 ? p.value : null),
+      qty: quotedTonnes(p),
       nm: quoteNm(p.load_port, p.disch_port),
     });
   }
@@ -312,6 +351,12 @@ async function fromQuotes(
   if (classScaled) scaleNotes.push(`${classScaled} parcel-scaled`);
   if (distanceScaled) scaleNotes.push(`${distanceScaled} distance-scaled`);
   if (outOfBand) scaleNotes.push(`${outOfBand} dropped as out-of-band (>${MAX_DISTANCE_RATIO}× distance or >${MAX_INTAKE_RATIO}× parcel — not the same trade)`);
+  // wrong-unit quotes were counted at the door; reporting them is the
+  // difference between "3 quotes agreed" and "3 of 11 were even in $/mt"
+  if (dropped.length) {
+    const kinds = [...new Set(dropped)].slice(0, 4).join(", ");
+    scaleNotes.push(`${dropped.length} quote(s) excluded for unit (${kinds}) — never converted implicitly`);
+  }
   // the honest gap, whichever side is missing — an unscaled figure never
   // passes itself off as a scaled one
   if (distanceScaled < priced.length) {

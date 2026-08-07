@@ -99,3 +99,30 @@ $$;
 comment on function company_link_backlog is 'X42.33(s): unlinked contacts ordered by lane size. msgs = the DOMAIN traffic (the lane, e.g. Interbulk 2,294 across several people); own_msgs = this address own traffic. Rank company lanes on msgs, judge a freemail contact on own_msgs — a shared domain aggregate is not one person volume.';
 
 notify pgrst, 'reload schema';
+
+-- Raising a question must be an INCREMENT, not an overwrite. An upsert
+-- cannot read the row it is replacing, so raised_count would sit at 1
+-- forever and "asked three weeks running" — the signal that tells a desk
+-- this one is not going away — would never appear.
+create or replace function raise_desk_question(
+  p_tenant uuid, p_kind text, p_subject text, p_question text, p_evidence jsonb default '{}'
+) returns void
+language sql
+security invoker
+set search_path = public
+as $$
+  insert into desk_questions (tenant_id, kind, subject, question, evidence)
+  values (p_tenant, p_kind, p_subject, p_question, p_evidence)
+  on conflict (tenant_id, kind, subject) do update
+    set question      = excluded.question,
+        evidence      = excluded.evidence,
+        last_raised_at = now(),
+        raised_count  = desk_questions.raised_count + 1,
+        -- an ANSWERED question that recurs is open again: the answer did not
+        -- hold, and silently leaving it closed is the same failure as never
+        -- asking (status stays 'dismissed' when a human dismissed it on purpose)
+        status        = case when desk_questions.status = 'answered' then 'open' else desk_questions.status end;
+$$;
+comment on function raise_desk_question is 'X42.33(s): idempotent ask. First raise inserts; every repeat increments raised_count and re-opens a question whose previous answer did not hold. A dismissed question stays dismissed.';
+
+notify pgrst, 'reload schema';

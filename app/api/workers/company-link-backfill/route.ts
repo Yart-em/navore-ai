@@ -106,15 +106,18 @@ async function runBackfill(
       if (verdict.action === "skip") {
         out.skipped++;
       } else if (verdict.action === "ask") {
-        // an existing open question BUMPS rather than duplicating
-        const { error } = await db.from("desk_questions").upsert({
-          tenant_id: args.tenant_id,
-          kind: "company_link",
-          subject: verdict.domain ?? `contact:${row.contact_id}`,
-          question: verdict.question,
-          evidence: { contact_id: row.contact_id, contact_name: row.contact_name, msgs: row.msgs, own_msgs: row.own_msgs ?? null, domains: row.domains, reason: verdict.reason },
-          last_raised_at: new Date().toISOString(),
-        }, { onConflict: "tenant_id,kind,subject" });
+        // An existing question BUMPS rather than duplicating — and the bump
+        // has to be a real increment. An upsert cannot read the current
+        // raised_count, so it would silently pin every question at 1 and the
+        // "asked N weeks running" signal (the thing that tells a desk this
+        // one is not going away) would never appear.
+        const { error } = await db.rpc("raise_desk_question", {
+          p_tenant: args.tenant_id,
+          p_kind: "company_link",
+          p_subject: verdict.domain ?? `contact:${row.contact_id}`,
+          p_question: verdict.question,
+          p_evidence: { contact_id: row.contact_id, contact_name: row.contact_name, msgs: row.msgs, own_msgs: row.own_msgs ?? null, domains: row.domains, reason: verdict.reason },
+        });
         if (error) throw new Error(error.message);
         out.asked++;
       } else {

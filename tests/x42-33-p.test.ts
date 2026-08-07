@@ -11,24 +11,33 @@ import { countryPortMap } from "../lib/engine/matching/geo-match";
 
 type Row = Record<string, unknown>;
 
-/** Chainable fake: eq / gte / order / limit, thenable at the end. */
+/** Chainable fake: eq / in / not / gte / order / limit / range, thenable. */
 function fakeDb(tables: Record<string, Row[]>) {
   return {
     from(table: string) {
       const rows = tables[table] ?? [];
       const eqs: [string, unknown][] = [];
+      const ins: [string, unknown[]][] = [];
+      const notNull: string[] = [];
       const gtes: [string, unknown][] = [];
+      let rangeFrom = 0, rangeTo = Infinity;
       const b: Record<string, unknown> = {};
       const chain = () => b;
       b.select = () => chain();
       b.eq = (c: string, v: unknown) => { eqs.push([c, v]); return chain(); };
+      b.in = (c: string, v: unknown[]) => { ins.push([c, v]); return chain(); };
+      b.not = (c: string) => { notNull.push(c); return chain(); };
       b.gte = (c: string, v: unknown) => { gtes.push([c, v]); return chain(); };
       b.order = () => chain();
       b.limit = () => chain();
+      b.range = (a: number, z: number) => { rangeFrom = a; rangeTo = z; return chain(); };
       b.then = (ok: (v: unknown) => unknown) => {
-        const out = rows.filter((r) =>
+        let out = rows.filter((r) =>
           eqs.every(([c, v]) => r[c] === v) &&
+          ins.every(([c, v]) => v.includes(r[c])) &&
+          notNull.every((c) => r[c] != null) &&
           gtes.every(([c, v]) => String(r[c]) >= String(v)));
+        if (rangeTo !== Infinity) out = out.slice(rangeFrom, rangeTo + 1);
         return Promise.resolve({ data: out, error: null }).then(ok);
       };
       return b;
@@ -57,7 +66,9 @@ const quote = (o: Partial<Row> & { rate: number }): Row => ({
     indicated_rate_unit: "usd_per_mt",
     load_port: o.load_port ?? null,
     disch_port: o.disch_port ?? null,
-    ...(o.qty_mt != null ? { qty_mt: o.qty_mt } : {}),
+    // quantity rides the generic {value, unit} pair — the fact schema has
+    // no qty_mt field, and reading `value` without its unit is BOUNTY 1
+    ...(o.qty_mt != null ? { value: o.qty_mt, unit: "mt" } : {}),
   },
 });
 

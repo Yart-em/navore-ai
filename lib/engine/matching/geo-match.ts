@@ -137,6 +137,48 @@ export function areaMatch(load: GeoTarget | null, open: GeoTarget | null): AreaV
   };
 }
 
+/**
+ * The country map, read ONCE per process-minute.
+ *
+ * Two defects this replaces. (1) The gazetteer is 17,525 rows since X42.27b,
+ * but callers read it with `.limit(2000)` — the country gate silently saw an
+ * eighth of the world, and "MOROCCO" resolving to nothing looks identical to
+ * "MOROCCO has no ports". (2) Re-reading all 17.5k rows per lane run is the
+ * same per-call round trip that saturated the pool on 2026-08-07; the ports
+ * table changes at gazetteer-seed pace, not at run pace.
+ */
+const PORTS_TTL_MS = 60_000;
+const PORTS_PAGE = 1000;
+let portsCache: { at: number; map: Map<string, string[]>; rows: number } | null = null;
+
+/** Test seam. */
+export function __resetCountryPortsCache() {
+  portsCache = null;
+}
+
+export async function loadCountryPorts(
+  db: { from: (t: string) => any }, // eslint-disable-line @typescript-eslint/no-explicit-any
+): Promise<{ map: Map<string, string[]>; rows: number }> {
+  const now = Date.now();
+  if (portsCache && now - portsCache.at < PORTS_TTL_MS) return { map: portsCache.map, rows: portsCache.rows };
+  // paged to the FULL table — PostgREST caps a request at its own ceiling, so
+  // a single big `limit` is a truncation waiting to happen
+  const all: { unlocode: string; country: string | null }[] = [];
+  for (let from = 0; ; from += PORTS_PAGE) {
+    const { data, error } = await db
+      .from("ports").select("unlocode, country")
+      .order("unlocode", { ascending: true })
+      .range(from, from + PORTS_PAGE - 1);
+    if (error) throw new Error(`country ports read: ${error.message}`);
+    const page = (data ?? []) as { unlocode: string; country: string | null }[];
+    all.push(...page);
+    if (page.length < PORTS_PAGE) break;
+  }
+  const map = countryPortMap(all);
+  portsCache = { at: now, map, rows: all.length };
+  return { map, rows: all.length };
+}
+
 /** ports table → country map (lowercase country → port codes). */
 export function countryPortMap(rows: { unlocode: string; country: string | null }[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
