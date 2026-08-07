@@ -5152,3 +5152,27 @@ backlog moves tonight. Note for whoever fixes this — `queue_empty: true` along
 - **(b) the deadlock is loud** — the extract lane counts the held population every run (`held_rows_total`) and `queue_empty` is now `scan_exhausted && held_rows_total === 0`: "empty" beside 8,747 held can never print again; the starvation note rides the heartbeat errors where the dashboard reads it. New `/ops` detector `extract_starved_by_mining` (≥100 held + 2 consecutive claimed-≈0 runs → sev 2; ≥1,000 held → sev 3), wired into the cockpit with the per-tenant mining coverage (the mine heartbeat's tenant list).
 - **(c) cascade parity** — the extract route accepts `tenant_id`; the mine lane fires a tenant-scoped extract for every tenant that saw new work (5 s dispatch doctrine, named on the response as `extract_fired`). The hand-fired cascade's mine→extract chain is the standing behaviour; the pipeline no longer needs a human push.
 - Tests: tests/x42-25.test.ts (5) — the rotation over a fake db (revoked excluded, longest-waiting first), the starvation signature's four shapes, the queue_empty truth rule, the parity wiring. **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.26 — INVERT THE GATE (Artem): process everything except the ignore list. Supersedes X28.5's allowlist default
+
+Artem: "only ignore the contacts which are in ignore list and process everything else. even the
+new email comes from fresh address which is not in contacts — we should process."
+Two independent reasons, both now in SOW X42.26:
+(a) commercial — a first mail from an unseen address IS the new business (new counterparty, new
+    order); an allowlist makes new business invisible until a human adds the contact;
+(b) structural — the allowlist was silently INCOMPLETE. `loadSenderGate` reads contacts with a
+    single `.limit(10000)`; PostgREST caps at 1,000 rows; 5,053 contacts exist → only the first
+    1,000 by id were ever blessed, and the truncation check `length >= GATE_SCAN_LIMIT` (10000)
+    can never fire on a 1,000-row cap. PROOF: of all held email, ZERO from contacts ranked ≤1000,
+    ALL 15,208 from rank >1000 — Interbulk rank 3,462 (2,253 msgs), Zygos 4,363 (1,290),
+    Oceanrobin 3,278 (1,572), Exodus 3,595 (833). The desk has been deaf to its best brokers since
+    the book passed 1,000 contacts. Same class as the dwt_max lesson: a limit that looks honoured
+    and isn't.
+New rule: admitSender admits BY DEFAULT, refuses only on an explicit suppression hit; `blessed`
+stops being an admission input; `held_unmined` and its hourly re-hold loop are DELETED. Learn-once:
+an unknown sender's FIRST message runs the cheap domain→subject→body kill stages before any
+expensive call, and a non-maritime verdict writes the SENDER to contact_suppression so msgs 2..n
+die free. The ignore list becomes the only correctness-critical set → must be read with .range()
+pagination, and every other single-.limit() read >1000 rows gets the same audit.
+Cost to unblock now: ~15,200 msgs ≈ $4-9 one-time at measured rates.
+→ `kimi` lane — this is the highest-value fix outstanding; it unblocks the order flow itself.
