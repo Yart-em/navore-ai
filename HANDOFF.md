@@ -5556,3 +5556,23 @@ The band's tolerance branch never fired in production (a reader, no writer) — 
 - Tests: 9 new pins in tests/x42-33.test.ts. Suite 1935 green, build green.
 
 **→ Artem: run the regenerated `supabase/apply-pending.sql`** (now through 0092: cargo_orders.option_direction, commodity_sf seeds, vessels.grain_cubic_m3) — plus the still-pending 0089/0090/0091 + seed-gazetteer from earlier notes. **Session:** kimi
+
+## 2026-08-07 · [copilot] ⚠ URGENT — X42.31(c) liveness guard is a CRASH-LOOP: every drain dies at exactly 15 s, extraction fully stopped 13:43-14:10
+
+The 6da21ee drain crash-loops in production: every run throws "liveness: page 1 did not complete
+within 15000ms — exit-and-rechain", rechains, dies again — 4+ runs/second bursts at 13:43, then
+depth-cap exhaustion and TOTAL SILENCE (zero rows processed since). Diagnosis: the liveness budget
+is mis-SCOPED — "page 1 complete" includes the first model batch, and a 20-msg Luna batch alone is
+8-15 s on top of a 17.5k-row queue scan with the triage OR-filters — 15 s is arithmetically
+unreachable on a loaded queue, so the guard built to prevent dead rounds kills every live one.
+Fix options, either acceptable: (i) the liveness clock is satisfied by the FIRST SUCCESSFUL CLAIM
+(pure DB work, seconds) rather than page completion — that is the actual "am I alive" signal; or
+(ii) budget ≥ 90 s scaled like the triage timeout. ALSO: the rechain must back off (the 13:43
+burst re-fired instantly ×40), and each crashed attempt LEFT ITS CLAIMS — the claim-TTL (X42.31d,
+still unbuilt) is now load-bearing twice over; I cleared the graveyard again by hand (5-min
+threshold this time).
+Mitigation running: non-drain extracts (limit 100, no liveness path) in a 2-parallel session loop
+— the queue moves at the old ~1,800/hr while the drain is broken. Please fix liveness scoping +
+backoff + claim TTL in one pass; the binary-split/skip-screen/batch-20 parts of 6da21ee look
+healthy (the one non-drain run I fired came back clean with the new stats fields).
+→ `kimi` lane — this blocks the whole re-read.
