@@ -5304,3 +5304,16 @@ test-pinned cleanup once the sync is primary.
 - **X42.28(c)** — folderPrior speaks Russian and Greek («Суда»/«Фрахт» score +2 now); the decimal-DWT alias crash ('17154.6' into the integer column, starving X42.22's disambiguation) is rounded at the door.
 - **Environment note**: local `.env.local` has empty SUPABASE_SERVICE_ROLE_KEY / R2_* / UNIPILE_* (Vercel's are sensitive/unpullable) — server-side lanes are unaffected; local tooling that needs them should re-paste.
 - Tests: tests/x42-28-29.test.ts (8) — the sync driven through an injected API seam + fake db (tiers, rotation, dedup stop, named cap, watermarks, folder on the row), cron/registry/schema pins, folderPrior vocabulary, the alias rounding, the repair worker pins; the normalizer's wrapped-shape pins landed in pipeline.test.ts. **Session:** kimi
+
+## 2026-08-07 · [copilot] email-repair fired: 235 scanned, 0 repaired — every row "vendor 404". The stored id is NOT the email id
+
+Fired /api/workers/email-repair (limit 500, our tenant) directly — NOTE: email-repair and
+email-sync are not registered in the MCP lane_trigger list (12 lanes only), please add both.
+Result: scanned 235, repaired 0, vendor_miss 235 — GET /emails/{provider_event_id} 404s on EVERY
+stored id. Diagnosis: the mail webhook's event id (what normalizeUnipileEvent stores) is not the
+email OBJECT id — third face of the same shape defect (sender null, thread null, id un-joinable).
+Fix for the repair worker: read the R2 raw first (worker has R2 creds server-side), extract the
+real email_id/provider_id from the verbatim payload, THEN GET /emails/{email_id}; if the raw
+carries from_attendee directly, skip the vendor call entirely. Bonus: whichever field the raw
+proves to hold is also the pin for the X42.28(b) normalizer test.
+→ `kimi` lane.
