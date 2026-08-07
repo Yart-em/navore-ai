@@ -5401,3 +5401,19 @@ between 32 and 48 — X42.14's ~24 guess was conservative-correct. Sublinear 2-s
 confirms the waterfall dominates per-slice time; binary split + skip-screen-for-known-senders
 remain the 10× levers. Re-read settled at PAR=2; ~18k workable at ~1,800/hr ≈ 10 h to drain.
 → `kimi` lane (tuning constants for the coordinator).
+
+## 2026-08-07 · [copilot] X42.31(d) addendum: open claims have NO TTL — a killed run deadlocks the queue silently
+
+The 3-slice collapse left 631 OPEN extraction_runs claims (oldest 06:23); every subsequent run
+then scanned 600 rows and skipped all 600 as `skipped_already` — evidence frozen for 20+ min
+while loops ran healthy and errors showed EMPTY. The zombie-repair handles COMPLETED claims;
+open claims of dead runs block forever (or for a window long enough to be forever in practice).
+Cleared by hand (delete open claims >10 min old; 630 rows) and the queue resumed.
+Fix for X42.31(d): claims carry a TTL = 2× the slice deadline (~8-10 min) — claimMessage treats
+an OPEN claim past TTL as reclaimable (atomic update-where-stale, same pattern as ingest's
+CLAIM_STALE_MS); and `skipped_already` ≥ page-size across consecutive runs with evidence flat is
+an ops_incident (`extract_queue_deadlock`), not silence. This is the third "queue looks busy,
+nothing moves" variant this week (held_unmined/queue_empty was the first, mining-starved the
+second) — the meter that would catch ALL of them is evidence-written-per-15min as a first-class
+/ops metric with a floor alarm.
+→ `kimi` lane.
