@@ -26,11 +26,39 @@ import { normalizeName } from "@/lib/pipeline/normalize-name";
 /** Fact classes whose subject is a vessel (cargo facts carry no vessel subject). */
 export const VESSEL_FACT_TYPES = new Set(["open_tonnage", "quote", "fixture_report", "sale_listing"]);
 
+/**
+ * X42.32(a) — a vessel name is not a phrase. The v0.4 era upserted shredded
+ * cargo subjects as vessel names; one ghost alias literally named
+ * "harmless bulk cargo" outlived the evidence wipe and ATE a real order via
+ * the X42.7 offer-skip (1,520 junk aliases were purged as ops — this guard
+ * stops them at the door). Reject:
+ *  - any alias containing a cargo-document token (a name with "cargo" or
+ *    "tonnage" in it is a shredded fact, not a hull);
+ *  - a bare commodity word as the WHOLE alias ("wheat" is never a vessel —
+ *    a multi-word name containing one still can be: "STEEL QUEEN" stays);
+ *  - prefixes stay: m/t, mv, mt, ss normalize to tokens and are NOT junk.
+ */
+const JUNK_TOKENS = new Set([
+  "cargo", "cargoes", "order", "orders", "quantity", "tonnage", "deadweight",
+  "dwt", "stem", "stems", "laycan", "shipment", "freight", "commodity",
+  "harmless", "tonnes", "loading", "discharge", "discharging",
+]);
+const BARE_COMMODITIES = new Set([
+  "wheat", "barley", "corn", "maize", "clinker", "cement", "coal", "coke",
+  "fertilizer", "fertilizers", "urea", "sugar", "rice", "scrap", "bauxite",
+  "alumina", "grain", "grains", "soya", "soybean", "soybeans", "rapeseed",
+  "salt", "gypsum", "limestone", "aggregates", "sand", "steel", "logs",
+  "timber", "pellets", "ore", "iron ore",
+]);
+
 /** The alias key for a fact's vessel subject, or null when it's extraction noise. */
 export function aliasForVesselSubject(subject: unknown): string | null {
   if (typeof subject !== "string" || !subject.trim()) return null;
   const alias = normalizeName(subject);
   if (alias.length < 3 || !/[a-z]/.test(alias)) return null;
+  // X42.32(a): the name-shape gate — junk never enters the identity plane again
+  if (BARE_COMMODITIES.has(alias)) return null;
+  if (alias.split(" ").some((t) => JUNK_TOKENS.has(t))) return null;
   return alias;
 }
 

@@ -56,6 +56,10 @@ export interface FreshOrderStats {
   fresh_orders_skipped_stale: number;
   /** X42.7: vessel offers (a hull seeking cargo) refused — never minted as orders. */
   fresh_orders_skipped_offer: number;
+  /** X42.32(c): every offer-skip NAMES its matched vessel-plane name — the
+   *  ghost-alias investigation cost four queries because the gate said
+   *  "skipped_offer" and named nothing. Capped; worker_runs carries it. */
+  notes?: string[];
 }
 
 export interface FreshOrderEvidence {
@@ -73,34 +77,62 @@ export interface FreshOrderEvidence {
 const VESSEL_PREFIX = /^(m\/v|mv|m\.v\.|m\/t|mt|m\.t\.|ss|s\/s|st)\s/i;
 
 /**
+ * X42.32(b): the offer-skip's trust floor for UNRESOLVED aliases. An
+ * imo-null alias may drive the X35 resolution lane, but a low-confidence one
+ * must not VETO an order (the "harmless bulk cargo" ghost did exactly that).
+ * Registry-resolved aliases (imo set) and high-confidence ones still veto;
+ * vessels.name always does.
+ */
+export const OFFER_SKIP_ALIAS_CONFIDENCE = 0.6;
+
+/**
+ * Which vessel-plane name does this cargo_order subject match, if any?
+ * Vessel-shaped by prefix, or the normalized name is on the TRUSTED identity
+ * plane (vessels.name, resolved aliases, confident aliases). Returns the
+ * matched name (or the prefix) so the skip can NAME it — X42.32(c).
+ */
+export async function vesselOfferMatch(
+  db: SupabaseClient,
+  subject: string,
+  cache?: Map<string, true>,
+): Promise<string | null> {
+  const s = subject.trim();
+  const prefix = VESSEL_PREFIX.exec(s);
+  if (prefix) return `prefix:${prefix[1].toLowerCase()}`;
+  const names = cache ?? (await loadVesselNameSet(db));
+  const norm = s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return names.has(norm) ? norm : null;
+}
+
+/**
  * Is this cargo_order subject actually a VESSEL seeking cargo? Vessel-shaped
- * by prefix, or the normalized name is on the identity plane (vessels.name or
- * vessel_aliases.alias — the cache is loaded once per materialize call).
+ * by prefix, or the normalized name is on the trusted identity plane.
  */
 export async function isVesselOfferSubject(
   db: SupabaseClient,
   subject: string,
   cache?: Map<string, true>,
 ): Promise<boolean> {
-  const s = subject.trim();
-  if (VESSEL_PREFIX.test(s)) return true;
-  const names = cache ?? (await loadVesselNameSet(db));
-  const norm = s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  return names.has(norm);
+  return (await vesselOfferMatch(db, subject, cache)) != null;
 }
 
-/** The normalized-name set of every hull the identity plane knows. */
+/** The normalized-name set of every hull the TRUSTED identity plane knows
+ *  (X42.32(b): unresolved aliases only above the confidence floor). */
 export async function loadVesselNameSet(db: SupabaseClient): Promise<Map<string, true>> {
   const names = new Map<string, true>();
   const norm = (s: unknown) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const [{ data: vs, error: vErr }, { data: al, error: aErr }] = await Promise.all([
     db.from("vessels").select("name").limit(5000),
-    db.from("vessel_aliases").select("alias").limit(5000),
+    db.from("vessel_aliases").select("alias, imo, confidence").limit(5000),
   ]);
   if (vErr) throw new Error(`vessel-name set (vessels): ${vErr.message}`);
   if (aErr) throw new Error(`vessel-name set (aliases): ${aErr.message}`);
   for (const v of vs ?? []) { const n = norm(v.name); if (n) names.set(n, true); }
-  for (const a of al ?? []) { const n = norm(a.alias); if (n) names.set(n, true); }
+  for (const a of al ?? []) {
+    // X42.32(b): imo-null below the floor may drive resolution, never veto an order
+    if (a.imo == null && !((a.confidence as number | null) != null && (a.confidence as number) >= OFFER_SKIP_ALIAS_CONFIDENCE)) continue;
+    const n = norm(a.alias); if (n) names.set(n, true);
+  }
   return names;
 }
 
@@ -191,8 +223,13 @@ export async function materializeFreshOrders(
     // the registry/alias plane already knows.
     {
       const subj = typeof ev.payload?.subject === "string" ? ev.payload.subject : null;
-      if (subj && (await isVesselOfferSubject(db, subj, await names()))) {
+      const matched = subj ? await vesselOfferMatch(db, subj, await names()) : null;
+      if (subj && matched) {
         stats.fresh_orders_skipped_offer++;
+        // X42.32(c): the skip NAMES its match — the next investigation reads
+        // the reason off the run, never four queries into the identity plane
+        const notes = (stats.notes ??= []);
+        if (notes.length < 25) notes.push(`offer-skip: "${subj.slice(0, 80)}" matched vessel-plane "${matched}"`);
         continue;
       }
     }
