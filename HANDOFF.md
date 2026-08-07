@@ -5207,3 +5207,15 @@ once, write it typed."
 - **Learn-once per new sender** — a never-before-seen sender's first message runs the cheap X28 kill stages IN the chunk processor (where the raw text exists): domainKill → subjectKill → `judgeCounterparty` (the cheap triage model + v4-flash fallback). A kill writes the SENDER to `contact_suppression` with its reason — message 2..n dies at the gate for free; the killed row is terminal with zero model calls. A failed judge ADMITS by default (named) — a new sender is never blocked by a judging error. One cheap classification per new sender, not per message.
 - **Pagination (rule 3)** — the suppression read pages with `.range()` until a short page and verifies against `count(*)`; the x42-10b truncation test now pins THAT. The shared test fake learned `.range()` slicing honestly (an unimplemented range made pagination loops infinite — the harness now slices inclusively like PostgREST).
 - Tests: tests/x42-26.test.ts (5) + the x28-5 suite rewritten to the inverted doctrine (stranger admitted, hold dead, cross-tenant refusal-only, claim completion). **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.27(e) — the gazetteer fix concretely: UNECE UN/LOCODE seed; the router already takes raw coords
+
+Amendment answering Artem's "how do we actually resolve the thin gazetteer": it is a DATA fix,
+not engine work. Verified in router.ts: PortRef already accepts {lat,lon} for places the artifact
+doesn't know (snaps to graph within tolerance) — so the 178-port routing graph does NOT need to
+grow. Build: seed the UNECE UN/LOCODE dataset (~103k locations, free, coords + function flags)
+filtered to seaports (~15-20k) into `ports`; keep desk-curated max_draft_m on existing rows;
+diff-upsert on UNECE's twice-yearly releases. Model port claims verify as code-exists + coords
+within ~60 nm; GAZETTEER coords land on rows (model coords are only the hallucination tripwire);
+coarse radius = haversine from row coords; precise ballast legs = router({lat,lon}).
+→ `kimi` lane.
