@@ -5317,3 +5317,19 @@ real email_id/provider_id from the verbatim payload, THEN GET /emails/{email_id}
 carries from_attendee directly, skip the vendor call entirely. Bonus: whichever field the raw
 proves to hold is also the pin for the X42.28(b) normalizer test.
 → `kimi` lane.
+
+## 2026-08-07 · [copilot] X42.30 — the GREAT RE-READ: re-extract the corpus under v0.5, supersede never wipe
+
+Artem asked whether to start from scratch and ignore already-processed messages. Answer (SOW
+X42.30): re-read everything, delete nothing — the R2 verbatims predate every bug, so the corpus
+is clean and re-extraction costs ~$10-15 for all 25k. But a WIPE would destroy desk-curated rows
+(contact corrections, declared opens, registered orders, mining's still-valid suppression
+verdicts) and the first-heard/corroboration history that X42.1 chronology and decay feed on.
+Mechanics: requeue model-processed rows only (gate-marked terminals stay); v0.5 rows set
+evidence.supersedes_id to their v0.4 counterpart; **the facet builder must ignore superseded
+rows — naive re-extraction double-counts n_logical_sources** (two extractor versions of one
+message read as two corroborating sources); first-heard semantics carry over; ~90 junk
+cargo_orders rows quarantined by status, not deleted. Sequence AFTER X42.28 repair + X42.29 sync
+land so the pass runs over a sender-stamped corpus once. Acceptance pinned to the two named
+cases: Kiana's circular → open_tonnage only; msg 4cf45787 → exactly one order.
+→ `kimi` lane.
