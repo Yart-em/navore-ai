@@ -22,12 +22,18 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
       for (const m of ["eq", "neq", "is", "in", "not", "order", "select", "or", "gt", "gte", "lt", "lte", "like", "ilike", "contains"]) {
         b[m] = (a?: unknown, c?: unknown) => { if (!["order", "select"].includes(m)) rec.filters.push([m, String(a), c]); return chain(); };
       }
+      // .not(col, "is", null) is THREE args — the loop above would drop the value
+      b.not = (a?: unknown, _op?: unknown, d?: unknown) => { rec.filters.push(["not", String(a), d]); return chain(); };
       b.limit = (n: number) => { limitN = n; return chain(); };
       b.range = () => chain(); // pagination is a no-op in the fake — the fake serves the whole table
       const filtered = () => {
         const out = rows.filter((r) => rec.filters.every(([m, col, v]) => {
           if (m === "eq") return String(r[col]) === String(v);
           if (m === "is") return v === null ? r[col] == null : r[col] != null;
+          // X42.31: .not(col,"is",null) is the seen-set query — evaluate it
+          // honestly or every sender reads as "known" and the screen-skip
+          // tests lie
+          if (m === "not") return v === null ? r[col] != null : String(r[col]) !== String(v);
           if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[col])) : true;
           if (m === "or") {
             const s = String(col);
@@ -157,7 +163,7 @@ test("X42.14(c/d): one merged screen+triage call per group; extraction keyed per
   stub.restore();
 });
 
-test("X42.14(c): a batch failure splits to singly — one poisoned group never sinks its messages", async () => {
+test("X42.14(c) + X42.31(a-i): a batch failure splits BINARY — one poisoned group never sinks its messages, never straight to singles", async () => {
   let stFails = 0;
   const handlers: Record<string, unknown> = {
     screen_triage_batch: () => { stFails++; return new Response("this is not json", { status: 200 }); },
@@ -167,9 +173,10 @@ test("X42.14(c): a batch failure splits to singly — one poisoned group never s
   };
   const { db, stub } = harness([msg("m-1"), msg("m-2")], handlers);
   const stats = await runExtractionBatch(25, { dbOverride: db.client as never });
-  assert.equal(stFails, 1);
+  assert.equal(stFails, 3, "the group fails, then each HALF (size 1) is retried — log2(N) extra calls, never N");
+  assert.equal(stats.binary_splits, 1, "the halving is counted");
   assert.equal(stats.evidence_written, 2, "both messages landed through the singly fallback");
-  assert.ok(stats.errors.some((e) => e.includes("split to singly")), "the split is named");
+  assert.ok(stats.errors.some((e) => e.includes("binary split")), "the split is named");
   assert.ok(stub.calls.some((c) => c.schema === "injection_screen"), "the singly path's own screen call ran");
   stub.restore();
 });

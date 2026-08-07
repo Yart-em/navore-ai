@@ -4,12 +4,16 @@
  * Field data (copilot, 2026-08-06): the ceiling is the PROVIDER, not the
  * invocation count. 1 drain invocation at 16-wide = ~85 msgs/300s; 4 parallel
  * invocations (~64 concurrent Luna calls) = TOTAL STALL — twenty minutes of
- * zero completions, instant recovery on kill. So every LLM call in this
- * process passes one shared gate:
+ * zero completions, instant recovery on kill. The 2026-08-07 curve (X42.31):
+ * 1 slice ≈ 16 calls → ~1,100 msgs/hr; 2 slices ≈ 32 calls → ~1,800 msgs/hr
+ * (PEAK); 3 slices ≈ 48 calls → ~1,165 (congestion collapse). So every LLM
+ * call in this process passes one shared gate:
  *
- *   - start at START slots (~24 — today's measured provider ceiling);
+ *   - start at START slots (32 — the measured healthy point; 24 was the
+ *     conservative guess, 48 is the measured cliff);
  *   - additive ramp: +1 slot per RAMP_EVERY consecutive successful calls,
- *     capped at CEIL (latency holding = headroom);
+ *     capped at CEIL 40 — deliberately BELOW the 48 cliff (latency holding =
+ *     headroom);
  *   - multiplicative back-off on the FIRST 429 seen: limit halves, floor
  *     FLOOR. Never a stall, always a back-off trace (the SOW's acceptance
  *     asks for traces, not stalls).
@@ -44,7 +48,7 @@ export class AimdBudget {
       rampEvery?: number;
     } = {},
   ) {
-    this.limit = opts.start ?? 24;
+    this.limit = opts.start ?? 32;
   }
 
   snapshot(): BudgetSnapshot {
@@ -103,5 +107,6 @@ export class AimdBudget {
   }
 }
 
-/** The process-global instance every LLM call shares. */
-export const llmBudget = new AimdBudget({ start: 24, floor: 4, ceil: 48, rampEvery: 10 });
+/** The process-global instance every LLM call shares. Constants from the
+ *  2026-08-07 measured curve: 32 healthy, 48 the cliff — ceil stays below. */
+export const llmBudget = new AimdBudget({ start: 32, floor: 4, ceil: 40, rampEvery: 10 });

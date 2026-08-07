@@ -24,6 +24,8 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
       for (const m of ["eq", "neq", "is", "in", "not", "order", "select", "or", "gt", "gte", "lt", "lte", "like", "ilike", "contains"]) {
         b[m] = (a?: unknown, c?: unknown) => { if (!["order", "select"].includes(m)) rec.filters.push([m, String(a), c]); return chain(); };
       }
+      // .not(col, "is", null) is THREE args — the loop above would drop the value
+      b.not = (a?: unknown, _op?: unknown, d?: unknown) => { rec.filters.push(["not", String(a), d]); return chain(); };
       b.limit = (n: number) => { limitN = n; return chain(); };
       b.range = () => chain(); // pagination is a no-op in the fake — the fake serves the whole table
       const filtered = () => {
@@ -31,6 +33,10 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
           if (m === "eq") return String(r[col]) === String(v);
           if (m === "ilike") return String(r[col] ?? "").toLowerCase() === String(v).toLowerCase();
           if (m === "is") return v === null ? r[col] == null : r[col] != null;
+          // X42.31: .not(col,"is",null) is the seen-set query — evaluate it
+          // honestly or every sender reads as "known" and the screen-skip
+          // tests lie
+          if (m === "not") return v === null ? r[col] != null : String(r[col]) !== String(v);
           if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[col])) : true;
           if (m === "or") {
             const s = String(col);

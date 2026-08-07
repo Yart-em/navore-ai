@@ -9,7 +9,7 @@ import { admitSender, loadSenderGate, type SenderGate } from "@/lib/pipeline/ext
 import { aliasForVesselSubject, upsertVesselAlias, VESSEL_FACT_TYPES } from "@/lib/pipeline/vessel-alias-upsert";
 import { normalizeUnipileEvent } from "@/lib/unipile";
 import { loadContactChannelMap, mergeHarvestedChannels } from "@/lib/pipeline/channel-harvest";
-import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, extractEnvelopeBatch, groupsOf, screenTriageBatch } from "@/lib/pipeline/extract-batch";
+import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, EXTRACTION_GROUP_SIZE, extractEnvelopeBatch, groupsOf, screenTriageBatch, withBinarySplit } from "@/lib/pipeline/extract-batch";
 import { domainKill, subjectKill } from "@/lib/mining/cascade";
 import { judgeCounterparty, suppress } from "@/lib/mining/mine";
 import { verifyPortClaim } from "@/lib/engine/matching/port-verify";
@@ -558,6 +558,11 @@ export interface BatchStats {
   /** X42.26 learn-once: rows terminated because their NEW sender was killed
    *  (the sender joined the ignore list with its reason). */
   learn_once_killed?: number;
+  /** X42.31(a-ii): screen-triage SKIPPED for already-judged senders — the
+   *  screen exists for unknown senders; ~95% of the corpus is known. */
+  screen_skipped_known_sender?: number;
+  /** X42.31(a-i): batch failures halved instead of split-to-singly. */
+  binary_splits?: number;
   /** X42.27(a): facts dropped loudly — no/unknown model-assigned fact_type. */
   facts_rejected?: number;
   /** X42.27(a): cargo_order fragments rejected by the minimum-viable-order
@@ -594,7 +599,7 @@ export interface ProcessCtx {
  *  its batchmates — it just costs one singly call). */
 export interface Precomputed {
   screen?: { injection_score: number; reasons: string[] };
-  triage?: { labels: string[]; confidence: number };
+  triage?: { labels: string[]; confidence: number; gate?: string };
   /** X42.27(a): the single-pass envelope — one call computed ALL types. */
   envelope?: {
     facts: z.infer<typeof Fact>[];
@@ -652,8 +657,9 @@ async function processMessage(
     return;
   }
 
-  // 2. Triage — pre-computed by the merged batch call when present
-  const triage = pre?.triage ?? TriageResult.parse((await chatJson<unknown>({
+  // 2. Triage — pre-computed by the merged batch call when present (the
+  // X42.31 known-sender skip's synthetic verdict carries a gate marker)
+  const triage: { labels: string[]; confidence: number; gate?: string } = pre?.triage ?? TriageResult.parse((await chatJson<unknown>({
     model: MODELS.triage,
     system:
       "You classify shipping-industry messages. Assign ALL applicable labels. " +
@@ -670,7 +676,7 @@ async function processMessage(
 
   await db.from("messages").update({
     injection_score: screen.injection_score,
-    triage_labels: { labels: triage.labels, confidence: triage.confidence },
+    triage_labels: { labels: triage.labels, confidence: triage.confidence, ...(triage.gate ? { gate: triage.gate } : {}) },
   }).eq("id", message.id);
   stats.triaged++;
 
@@ -914,15 +920,20 @@ export interface BatchOpts {
   /** Test seam — the LLM/R2 half of one claimed message. Production default
    *  is processMessage; the harness injects a stub. */
   processOne?: typeof processMessage;
+  /** X42.31(c): dead-round guard — page 1 must COMPLETE (fetch + claim
+   *  phase) within this budget or the invocation throws for exit-and-rechain
+   *  instead of burning the whole slice silently (NONJSON platform rounds). */
+  livenessMs?: number;
 }
 
 /**
  * X42.14(c/d) — the batched chunk processor. Raws pooled (not LLM); merged
  * screen+triage per 10-message group (v4-flash pool); extraction per
- * (factType × 10-message group) keyed by message id (Luna + fallback);
- * anything that fails the batch path takes the singly path intact —
- * processMessage with the sections the batch DID compute as `pre`.
- * A long text goes singly whole (never hard-truncated — the chunking doctrine).
+ * 20-message group keyed by message id (Luna + fallback). X42.31: a failed
+ * batch splits BINARY to a singly fallback for the poisoned item only —
+ * processMessage with the sections the batch DID compute as `pre`; senders
+ * with processed history skip screen-triage entirely (a-ii). A long text
+ * goes singly whole (never hard-truncated — the chunking doctrine).
  */
 async function processChunkBatch(
   db: ReturnType<typeof supabaseAdmin>,
@@ -933,6 +944,11 @@ async function processChunkBatch(
    *  (the raw text exists only at this depth); verdicts ride `judged`. */
   newSenders?: Set<string>,
   judged?: Map<string, { kill: string | null }>,
+  /** X42.31(a-ii): senders with processed history — the merged screen-triage
+   *  call is SKIPPED for them (the screen exists for unknown senders; ~95% of
+   *  the corpus is known). Their messages go straight to envelope extraction
+   *  with a synthetic all-actionable triage, gate-marked for the audit. */
+  knownSenders?: Set<string>,
 ): Promise<void> {
   // 1. texts first — pooled R2 reads, not LLM calls
   const texts = new Map<string, string>();
@@ -1021,51 +1037,88 @@ async function processChunkBatch(
   const preById = new Map<string, Precomputed>();
   const batchable = chunk.filter((m) => !singly.has(m.id));
 
-  // 2. merged screen+triage (d) — one small call per group, v4-flash pool
-  await pool(groupsOf(batchable, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
-    try {
-      const items = await screenTriageBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), { tenantId: group[0].tenant_id });
-      const byId = new Map(items.map((i) => [i.id, i]));
-      for (const m of group) {
-        const it = byId.get(m.id);
-        if (!it) { singly.add(m.id); continue; }
-        const pre = preById.get(m.id) ?? {};
-        pre.screen = { injection_score: it.injection_score, reasons: [] };
-        pre.triage = { labels: it.labels, confidence: it.confidence };
-        preById.set(m.id, pre);
-      }
-    } catch (e) {
-      stats.errors.push(`screen-triage batch (${group.length} msgs): ${(e as Error).message.slice(0, 120)} — split to singly`);
-      for (const m of group) singly.add(m.id);
+  // X42.31(a-ii): judged senders skip the merged screen-triage call entirely.
+  // The synthetic verdict: injection 0 (a known counterparty, not an unknown
+  // sender), all actionable labels (the envelope assigns fact_type itself —
+  // chatter simply yields zero facts), gate-marked so the row's triage_labels
+  // say WHY no model judged it. KNOWN TRADE-OFF, stated not silent: a market
+  // report from a known sender no longer lands via landMarketReport (that
+  // needs the real triage label) — its fixtures/quotes land as evidence
+  // stamped to the message date instead.
+  const needsScreen: typeof batchable = [];
+  for (const m of batchable) {
+    const key = m.sender?.trim().toLowerCase();
+    if (key && knownSenders?.has(key)) {
+      preById.set(m.id, {
+        screen: { injection_score: 0, reasons: ["skipped — judged sender (X42.31a-ii)"] },
+        triage: { labels: Object.keys(ACTIONABLE_LABELS), confidence: 1, gate: "x42.31_known_sender" },
+      });
+      stats.screen_skipped_known_sender = (stats.screen_skipped_known_sender ?? 0) + 1;
+    } else {
+      needsScreen.push(m);
     }
+  }
+
+  // 2. merged screen+triage (d) — one small call per group, v4-flash pool.
+  // X42.31(a-i): a failed group splits BINARY (10→5+5→2+3…), never straight
+  // to singles — the timeout→singly waterfall was the measured top sink.
+  const runScreenGroup = async (group: typeof batchable) => {
+    const items = await screenTriageBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), { tenantId: group[0].tenant_id });
+    const byId = new Map(items.map((i) => [i.id, i]));
+    for (const m of group) {
+      const it = byId.get(m.id);
+      if (!it) { singly.add(m.id); continue; }
+      const pre = preById.get(m.id) ?? {};
+      pre.screen = { injection_score: it.injection_score, reasons: [] };
+      pre.triage = { labels: it.labels, confidence: it.confidence };
+      preById.set(m.id, pre);
+    }
+  };
+  await pool(groupsOf(needsScreen, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
+    await withBinarySplit(
+      group,
+      runScreenGroup,
+      (item) => singly.add(item.id),
+      (size, err) => {
+        stats.binary_splits = (stats.binary_splits ?? 0) + 1;
+        stats.errors.push(`screen-triage batch (${size} msgs): ${err.message.slice(0, 120)} — binary split`);
+      },
+    );
   });
 
   // 3. batch extraction (c) — ONE envelope call per group (X42.27a): the
   // model assigns fact_type per fact; the per-(factType × group) passes are
-  // dead. Luna with the fallback chain.
+  // dead. Luna with the fallback chain. X42.31: 20-message groups (Luna's 1M
+  // context yawns at 20 circulars) with the binary-split backstop.
   const extractable = batchable.filter((m) => {
     if (singly.has(m.id)) return false;
     const pre = preById.get(m.id);
     return pre?.triage != null && (pre.screen?.injection_score ?? 0) < QUARANTINE_THRESHOLD && pre.triage.labels.some((l) => l in ACTIONABLE_LABELS);
   });
-  await pool(groupsOf(extractable, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
-    try {
-      const r = await extractEnvelopeBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), { tenantId: group[0].tenant_id });
-      const byId = new Map(r.items.map((i) => [i.id, i]));
-      for (const m of group) {
-        const it = byId.get(m.id);
-        if (!it) continue; // a missing item takes the singly path (the pre simply lacks the envelope)
-        const pre = preById.get(m.id)!;
-        pre.envelope = {
-          facts: Fact.array().parse(it.facts),
-          contactChannels: it.contact_channels,
-          modelId: r.modelId,
-        };
-      }
-    } catch (e) {
-      stats.errors.push(`extraction batch (${group.length} msgs): ${(e as Error).message.slice(0, 120)} — split to singly`);
-      // no pre for the group → processMessage's singly path covers it
+  const runExtractGroup = async (group: typeof batchable) => {
+    const r = await extractEnvelopeBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), { tenantId: group[0].tenant_id });
+    const byId = new Map(r.items.map((i) => [i.id, i]));
+    for (const m of group) {
+      const it = byId.get(m.id);
+      if (!it) continue; // a missing item takes the singly path (the pre simply lacks the envelope)
+      const pre = preById.get(m.id)!;
+      pre.envelope = {
+        facts: Fact.array().parse(it.facts),
+        contactChannels: it.contact_channels,
+        modelId: r.modelId,
+      };
     }
+  };
+  await pool(groupsOf(extractable, EXTRACTION_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
+    await withBinarySplit(
+      group,
+      runExtractGroup,
+      () => { /* no pre for the item → processMessage's singly path covers it */ },
+      (size, err) => {
+        stats.binary_splits = (stats.binary_splits ?? 0) + 1;
+        stats.errors.push(`extraction batch (${size} msgs): ${err.message.slice(0, 120)} — binary split`);
+      },
+    );
   });
 
   // 4. per-message finalization with whatever the batch computed — a
@@ -1130,6 +1183,23 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
   // cheap judgement fires ONCE per new sender, never per message
   const judgedSenders = new Map<string, { kill: string | null }>();
 
+  // X42.31(c): the dead-round guard. Armed for PAGE 1 only — a page that
+  // completes (fetch + claim phase, even with zero claims under a parallel
+  // slice) proves the invocation is alive; a page that cannot complete inside
+  // the budget is a NONJSON/cold-start round and dies NOW, not at 300 s.
+  const livenessMs = opts.livenessMs ?? 0;
+  let livenessArmed = livenessMs > 0;
+  const livenessExpired = { value: false };
+  const livenessTimer = livenessArmed
+    ? setTimeout(() => { livenessExpired.value = true; }, livenessMs)
+    : null;
+  livenessTimer?.unref?.();
+  const livenessCheck = () => {
+    if (livenessArmed && livenessExpired.value) {
+      throw new Error(`liveness: page 1 did not complete within ${livenessMs}ms — exit-and-rechain (X42.31c), never a silent 300s burn`);
+    }
+  };
+
   const pageSize = Math.max(limit * 2, 10);
   // Loop mode claims EVERY admitted row in the page (the page is the batch) —
   // capping below admission would skip admitted rows the keyset has already
@@ -1182,6 +1252,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       liveRows.push(...((data ?? []) as BatchRow[]));
       if (liveRows.length) liveCursor = { created_at: liveRows[liveRows.length - 1].created_at as string, id: liveRows[liveRows.length - 1].id };
       if (liveRows.length < pageSize) liveExhausted = true;
+      livenessCheck();
     }
 
     // slice 2: the backfill fills only the REMAINDER of the batch
@@ -1202,6 +1273,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       // received_at moved between them (and test fakes don't evaluate ranges)
       const seen = new Set(rows.map((r) => r.id));
       rows.push(...backfillRows.filter((r) => !seen.has(r.id)));
+      livenessCheck();
     }
     stats.live_rows_seen = (stats.live_rows_seen ?? 0) + liveRows.length;
     if (rows.length === 0) { stats.scan_exhausted = true; break; }
@@ -1252,12 +1324,22 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     }
 
     // ── claim + process the admitted (the pre-X28.5 mechanics, unchanged) ──
+    // X42.31(c): claims are POOLED (8-wide) — 200 sequential inserts took
+    // ~10 s of a cold round's liveness budget on their own. The cap is a
+    // synchronous RESERVATION (no await between check and take, so it is
+    // exact); a failed claim releases its slot for the next row.
     const claimed: typeof rows = [];
-    for (const message of admitted) {
-      if (claimed.length >= claimCap) { stats.skipped_already++; continue; }
+    let claimReserved = 0;
+    const claimOut = await pool(admitted, 8, async (message) => {
+      if (claimReserved >= claimCap) { stats.skipped_already++; return; }
+      claimReserved++;
       if (await claimMessage(db, message.id, stats)) { claimed.push(message); stats.claimed++; }
-      else stats.skipped_already++;
-    }
+      else { claimReserved--; stats.skipped_already++; }
+    });
+    // pool() settles per-item; a REAL claim failure (not a 23505 race) must
+    // stay loud — rethrow, never let a DB outage pass as a quiet skip
+    for (const r of claimOut.results) if (r.status === "rejected") throw r.reason;
+    livenessCheck();
 
     // X42.26 learn-once: which senders on this page have NEVER had a message
     // processed — the cheap kill-stage judgement fires for exactly those,
@@ -1269,6 +1351,9 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       if (!judgedSenders.has(k) && !rawByKey.has(k)) rawByKey.set(k, m.sender);
     }
     const newSenders = new Set<string>();
+    // X42.31(a-ii): the complement — senders with processed history skip the
+    // merged screen-triage call inside the batch (extraction runs directly).
+    const knownSenders = new Set<string>();
     if (rawByKey.size && !opts.processOne) {
       const { data: seenRows, error: seenErr } = await db
         .from("messages")
@@ -1278,7 +1363,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
         .limit(1000);
       if (seenErr) stats.errors.push(`learn-once history check: ${seenErr.message} — new senders re-judge this run (a duplicate cheap call, never a block)`);
       const seen = new Set((seenRows ?? []).map((r) => String(r.sender).trim().toLowerCase()));
-      for (const k of rawByKey.keys()) if (!seen.has(k)) newSenders.add(k);
+      for (const k of rawByKey.keys()) (seen.has(k) ? knownSenders : newSenders).add(k);
     }
 
     // modest parallelism within the maxDuration budget (fix #11)
@@ -1295,7 +1380,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
         // X42.14(c/d): the batched processor — merged screen+triage per
         // group, extraction keyed per message id, singly fallback.
         // X42.26: the learn-once judge runs inside, where the raw text exists
-        await processChunkBatch(db, chunk, stats, ctx, newSenders, judgedSenders);
+        await processChunkBatch(db, chunk, stats, ctx, newSenders, judgedSenders, knownSenders);
       }
     }
 
@@ -1309,6 +1394,13 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       ctx.harvest.clear();
     }
 
+    // X42.31(c): page 1 completed — the invocation has proven itself alive;
+    // the dead-round guard disarms for the rest of the loop.
+    if (livenessArmed) {
+      livenessArmed = false;
+      if (livenessTimer) clearTimeout(livenessTimer);
+    }
+
     // the cursors advanced per-slice at fetch time; the loop ends when BOTH
     // queues are drained (loop mode), never when one is
     if (!loop) break;
@@ -1316,6 +1408,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
   }
 
   // X42.25(b): "queue_empty" must never read as DONE while rows sit HELD.
+  if (livenessTimer) clearTimeout(livenessTimer);
   // The scan excludes gate-held rows by construction, so an exhausted scan
   // with 8,747 held used to report queue_empty: true — the single most
   // misleading field in the system (measured in production). Count the held

@@ -34,6 +34,11 @@ const extractMap = (s: BatchStats) => ({
  * just-started concurrency chunk can overrun by one LLM call, and the buffer
  * is what keeps that under 300). Admission is gated by sender resolution at
  * claim time, before any model call (lib/pipeline/extract-admission.ts).
+ *
+ * X42.31: a drain runs TWO parallel slices by default (copilot's measured
+ * peak: 2 slices ≈ 32 in-flight calls ≈ 1,800 msgs/hr; 3 slices collapses —
+ * 2 is the hard cap), self-chains (depth-capped at 40) while the queue is
+ * non-empty, and carries the 15 s dead-round liveness guard.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -44,16 +49,80 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean; tenant_id?: string };
+  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean; tenant_id?: string; slices?: number; depth?: number };
   const drain = body.drain === true;
   const limit = Math.min(Math.max(body.limit ?? (drain ? 100 : 25), 1), 100);
   // X42.25(c): tenant-scoped drains (the cascade parity — the mine lane fires
   // a per-tenant extract after judging its senders)
   const tenantId = typeof body.tenant_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.tenant_id) ? body.tenant_id : undefined;
 
+  // X42.31(b): PARALLEL DRAIN SLICES. Claims are atomic (claimMessage), so
+  // concurrent slices are safe by construction; the shared AIMD budget gates
+  // the actual in-flight call count. Copilot's measured curve (2026-08-07):
+  // 1 slice ≈ 1,100 msgs/hr, 2 slices ≈ 1,800 (PEAK), 3 slices ≈ collapse —
+  // the default is 2 and 2 is the hard cap, never "one more for luck".
+  const slices = drain ? Math.min(Math.max(body.slices ?? 2, 1), 2) : 1;
+  const depth = typeof body.depth === "number" && body.depth >= 0 ? Math.floor(body.depth) : 0;
+  const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+  // X42.31(c): the chain fires the next slice when the queue isn't empty
+  // (cascade doctrine: an awaited fetch that TIMES OUT is a confirmed
+  // dispatch — the next slice runs untethered; fire-and-forget void fetches
+  // die with the frozen instance, so the dispatch is AWAITED).
+  const fireNext = async (reason: string) => {
+    if (!drain || depth >= 40) return null;
+    const link = { limit, drain: true, slices, depth: depth + 1, ...(tenantId ? { tenant_id: tenantId } : {}) };
+    let detail = "dispatch confirmed by timeout — the next slice runs untethered";
+    try {
+      const res = await fetch(`${origin}/api/workers/extract`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify(link),
+        signal: AbortSignal.timeout(15_000),
+      });
+      detail = `http ${res.status}`;
+    } catch (e) {
+      if (!/abort|timeout/i.test((e as Error).name + " " + (e as Error).message)) {
+        return { chained: null, chain_error: (e as Error).message.slice(0, 200) };
+      }
+    }
+    return { chained: `depth ${depth + 1} dispatched (${reason}; ${detail})` };
+  };
+
   try {
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(limit, { ...(drain ? { loop: true, deadlineMs: 240_000 } : {}), ...(tenantId ? { tenantId } : {}) }), extractMap);
-    return NextResponse.json({ status: "ok", ...stats });
+    let livenessRestart = false;
+    const stats = await withHeartbeat("extract", async () => {
+      const run = () => runExtractionBatch(limit, {
+        ...(drain ? { loop: true, deadlineMs: 240_000, livenessMs: 15_000 } : {}),
+        ...(tenantId ? { tenantId } : {}),
+      });
+      if (slices === 1) return run();
+      const parts = await Promise.all(Array.from({ length: slices }, run));
+      // merge: numerics sum, errors concatenate (capped), queue_empty only
+      // when EVERY slice drained — one starving slice is not an empty queue
+      const merged = parts[0];
+      for (const p of parts.slice(1)) {
+        for (const [k, v] of Object.entries(p)) {
+          if (typeof v === "number") (merged as unknown as Record<string, number>)[k] = ((merged as unknown as Record<string, number>)[k] ?? 0) + v;
+        }
+        merged.errors.push(...p.errors);
+        merged.queue_empty = merged.queue_empty === true && p.queue_empty === true;
+        merged.scan_exhausted = merged.scan_exhausted === true && p.scan_exhausted === true;
+        merged.held_rows_total = Math.max(merged.held_rows_total ?? 0, p.held_rows_total ?? 0);
+      }
+      merged.errors = merged.errors.slice(0, 50);
+      return merged;
+    }, extractMap).catch((e: unknown) => {
+      // X42.31(c): the dead-round guard fired — rechain IMMEDIATELY instead of
+      // returning a burned slice. The next invocation starts fresh.
+      if (drain && /liveness:/.test((e as Error).message)) { livenessRestart = true; return null; }
+      throw e;
+    });
+    if (livenessRestart || stats === null) {
+      const chained = await fireNext("liveness restart");
+      return NextResponse.json({ status: "liveness_restart", depth, chained });
+    }
+    const chained = stats.queue_empty === true ? null : await fireNext("queue not empty");
+    return NextResponse.json({ status: "ok", slices, depth, ...stats, ...(chained ? chained : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -70,8 +139,9 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    // X28.5 keep-up: loop until the eligible queue is empty, inside the budget.
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(25, { loop: true, deadlineMs: 240_000 }), extractMap);
+    // X28.5 keep-up: loop until the eligible queue is empty, inside the
+    // budget; X42.31(c): the dead-round guard rides it too.
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(25, { loop: true, deadlineMs: 240_000, livenessMs: 15_000 }), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

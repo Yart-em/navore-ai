@@ -21,12 +21,57 @@ import { chatJson, MODELS } from "@/lib/openrouter";
 
 export const BATCH_TEXT_CAP = 6000;
 export const BATCH_GROUP_SIZE = 10;
+/** X42.31 cheapness lever: extraction rides 20-message groups (Luna's 1M
+ *  context yawns at 20 circulars); the failure blast radius is what the
+ *  binary split solves. Screen-triage stays at BATCH_GROUP_SIZE — it is the
+ *  small pool and, post-X42.31(a-ii), only NEW senders pay it at all. */
+export const EXTRACTION_GROUP_SIZE = 20;
 
 /** Even groups for the batch calls. */
 export function groupsOf<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/**
+ * X42.31(a-iii): the triage timeout scales with the batch's total chars, not
+ * one flat number — a 10×6000-char group and a 10×200-char group are not the
+ * same call. Floor 45 s, +3 ms per char, capped at 150 s (measured healthy
+ * batches answer in 5-8 s; this bounds only the pathological tail).
+ */
+export function screenTriageTimeoutMs(totalChars: number): number {
+  return Math.min(150_000, Math.max(45_000, 30_000 + Math.ceil(totalChars) * 3));
+}
+
+/**
+ * X42.31(a-i): BINARY split on batch failure, never straight to singles. A
+ * poisoned group of N used to cost N singly calls (the timeout→split-to-singly
+ * waterfall in nearly every worker_run); halving recursively costs ~log2(N)
+ * extra calls and isolates the poisoned item to one singly fallback.
+ *
+ * `run(batch)` throws on failure. A size-1 failure goes to `onSingly` (the
+ * caller's per-item fallback); every split is named via `onSplit`.
+ */
+export async function withBinarySplit<T>(
+  items: T[],
+  run: (batch: T[]) => Promise<void>,
+  onSingly: (item: T, err: Error) => void,
+  onSplit: (size: number, err: Error) => void,
+): Promise<void> {
+  try {
+    await run(items);
+  } catch (e) {
+    const err = e as Error;
+    if (items.length <= 1) {
+      for (const item of items) onSingly(item, err);
+      return;
+    }
+    onSplit(items.length, err);
+    const mid = Math.ceil(items.length / 2);
+    await withBinarySplit(items.slice(0, mid), run, onSingly, onSplit);
+    await withBinarySplit(items.slice(mid), run, onSingly, onSplit);
+  }
 }
 
 const TRIAGE_LABEL_ENUM = [
@@ -87,7 +132,7 @@ export async function screenTriageBatch(
     user: JSON.stringify(items.map((m) => ({ id: m.id, text: m.text }))),
     jsonSchema: SCREEN_TRIAGE_BATCH_SCHEMA,
     reasoning: { effort: "low" },
-    timeoutMs: 90_000,
+    timeoutMs: screenTriageTimeoutMs(items.reduce((s, m) => s + m.text.length, 0)),
     ...(opts?.tenantId ? { trace: { feature: "screen-triage-batch", tenantId: opts.tenantId } } : {}),
   });
   return ScreenTriageBatchResult.parse(raw.data).items;

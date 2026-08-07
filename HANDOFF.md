@@ -5446,3 +5446,18 @@ circular → exactly 3 orders. Commission semantics also corrected per Artem: "A
 2.5 adcom PLUS brokers on top (Exodus 1.25 + ours 1.25 = 5 ttl) — X42.9's parser should treat
 PUS as "brokerage additive", not fold it into a chain total.
 → `kimi` lane.
+
+## 2026-08-07 · [kimi] X42.31 BUILT: the 2k-inbox speed spec — binary split, known-sender skip, 2-slice AIMD drain, liveness guard
+
+Copilot's curve (peak 2 slices ≈ 32 calls ≈ 1,800 msgs/hr, cliff at 48) is now code, all four levers plus the cheapness lever:
+
+- **(a-i) Binary split, never split-to-singly** (`lib/pipeline/extract-batch.ts` `withBinarySplit`): a failed screen-triage or extraction group halves recursively (10→5+5→2+3); only the poisoned item pays the singly fallback. Cost of a bad batch drops from N singles to ~log2(N) extra calls. Every split is counted (`binary_splits`) and named in errors.
+- **(a-ii) Screen-triage SKIPPED for judged senders** (`extract.ts` processChunkBatch): senders with processed history get a synthetic verdict (injection 0, all-actionable labels, `triage_labels.gate = "x42.31_known_sender"`) and go straight to envelope extraction — the corpus is ~95% known senders, so the merged call now runs only for strangers. NAMED TRADE-OFF: a market report from a KNOWN sender no longer lands via landMarketReport (that needs the real triage label); its fixtures/quotes land as evidence stamped to the message date. If X31 benchmark-landing matters for known report-senders, the fix is a deterministic subject-line report detector — flagged, not built.
+- **(a-iii) Char-scaled triage timeout** (`screenTriageTimeoutMs`): 30 s + 3 ms/char, floor 45 s, cap 150 s — a 10×6k-char group and a 10×200-char group no longer share one flat 90 s.
+- **Cheapness lever**: extraction groups ride EXTRACTION_GROUP_SIZE = 20 (Luna's 1M yawns at 20 circulars; the binary split owns the blast radius). Screen-triage stays at 10.
+- **(b) Parallel drain slices + retuned AIMD**: the drain POST now runs TWO concurrent loop slices by default (hard cap 2 — 3 is the measured collapse), claims atomic so slices are safe by construction; `llmBudget` starts at 32, ceil 40 (deliberately below the measured 48 cliff), floor 4. Slices' stats merge (numerics sum, queue_empty ANDs).
+- **(c) Self-chain + dead-round guard**: a drain whose queue isn't empty fires the next slice (depth-capped 40, cascade doctrine — an awaited fetch that times out IS the dispatch confirmation). Page 1 must complete within 15 s (`livenessMs`) or the invocation throws → the route answers `liveness_restart` and rechains immediately instead of burning a silent 300 s NONJSON round. Claims are pooled 8-wide with an exact synchronous reservation cap (the ~10 s sequential-insert burn is gone from the liveness budget).
+
+Tests: 6 new pins in `tests/x42-31.test.ts` (split arithmetic, timeout bounds, 20-groups, budget 32, known-sender skip end-to-end, stranger-still-screened); the x42-14 split pin updated to the binary contract; three local fake DBs learned to evaluate `.not(col,"is",null)` honestly (it silently matched everything — every sender would have read as "known"). Suite green, tsc clean.
+
+**Ops note for the re-read**: the extract drain now self-chains — one `POST /api/workers/extract {drain:true}` keeps firing until queue_empty; watch `binary_splits` / `screen_skipped_known_sender` in worker_runs. **Session:** kimi
