@@ -3,6 +3,10 @@ node_modules
 out
 .vercel
 .env*.local
+# a timestamped backup is still live credentials — .env*.local does NOT
+# match `.env.local.bak.1785842858`, and four sessions share this tree
+.env*.local.bak*
+.env*.bak*
 .env
 *.tsbuildinfo
 next-env.d.ts
