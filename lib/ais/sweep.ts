@@ -3,7 +3,7 @@ import { defaultProvider, AisNotConfigured, anchorTiles, type AisProvider, type 
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
 import { RESWEEP_OFFSETS_D } from "@/lib/engine/matching/x40-config";
-import { ensureReachRadius, portCoords } from "@/lib/ais/reachability";
+import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 
 /**
  * X14.1 — the discovery sweep. The AIS layer was a VERIFIER (per-IMO polling
@@ -380,7 +380,7 @@ export async function runCommissionedSweep(
   notes.push(...reach.notes);
   if (reach.radius_nm == null) return base;
   if (!order.load_port) { notes.push("no load_port — no circle"); return base; }
-  const center = portCoords(order.load_port);
+  const center = await portCoordsAny(db, order.load_port); // X42.27(c): gazetteer fallback — a centre for any port on earth
   if (!center) {
     notes.push(`load_port ${order.load_port} has no coordinates in the routing artifact — no circle, never a guessed center`);
     return base;

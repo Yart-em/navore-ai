@@ -131,10 +131,12 @@ test("X42.11(a): the extraction lane upserts the alias with the stated dwt — t
     injection_screen: { injection_score: 0.05, reasons: [] },
     triage: { labels: ["position_list"], confidence: 0.9 },
     shipping_facts: { facts: [{
+      fact_type: "open_tonnage",
       subject: "MV HIZIR", value: null, unit: null, currency: null, dwt: 63000,
       laycan_from: "2026-08-12", laycan_to: "2026-08-14", load_port: "spain med", disch_port: null,
       indicated_rate: null, indicated_rate_unit: null, eta_port: null, eta_date: null,
       comm_adcom_pct: null, comm_broker_pct: null, comm_total_pct: null,
+      qty_max: null, gear_required: null, ports: [],
       confidence: 0.85, null_reason: null,
     }] },
   }, rawMail);

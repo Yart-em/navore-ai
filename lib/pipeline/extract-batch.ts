@@ -94,6 +94,7 @@ export async function screenTriageBatch(
 }
 
 const FACT_PROPERTIES = {
+  fact_type: { type: ["string", "null"], enum: ["open_tonnage", "cargo_order", "quote", "fixture_report", null], description: "the fact's type, assigned by YOU (X42.27a)" },
   subject: { type: ["string", "null"] },
   value: { type: ["number", "null"] },
   unit: { type: ["string", "null"] },
@@ -112,6 +113,23 @@ const FACT_PROPERTIES = {
   comm_total_pct: { type: ["number", "null"] },
   qty_max: { type: ["number", "null"] },
   gear_required: { type: ["boolean", "null"] },
+  ports: {
+    type: "array",
+    description: "X42.27(b): every port/place mention as a normalisation claim (text + best name/country/unlocode/lat/lon — gazetteer-verified downstream)",
+    items: {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        name: { type: ["string", "null"] },
+        country: { type: ["string", "null"] },
+        unlocode: { type: ["string", "null"] },
+        lat: { type: ["number", "null"] },
+        lon: { type: ["number", "null"] },
+      },
+      required: ["text", "name", "country", "unlocode", "lat", "lon"],
+      additionalProperties: false,
+    },
+  },
   confidence: { type: "number" },
   null_reason: { type: ["string", "null"] },
 };
@@ -171,10 +189,15 @@ export const ExtractionBatchResult = z.object({ items: z.array(FactBatchItem) })
 export type ExtractionBatchItem = z.infer<typeof FactBatchItem>;
 
 /** The batch extraction prompt, shared by the batch call and the singly path
- *  (one wording, or the two paths drift — the fiction-scoring defect class). */
-export function extractionSystemPrompt(factType: string): string {
+ *  (one wording, or the two paths drift — the fiction-scoring defect class).
+ *  X42.27(a): ONE pass per message — the model assigns fact_type per fact. */
+export function extractionSystemPrompt(): string {
   return (
-    `Extract structured ${factType} facts from each shipping message (each has an id; answer EVERY id exactly once). ` +
+    "Extract structured shipping facts from each message (each has an id; answer EVERY id exactly once), ONE pass per message. " +
+    "For EVERY fact assign fact_type yourself: open_tonnage (a vessel seeking employment), cargo_order (a CARGO stem — " +
+    "commodity + quantity + route — offered for shipment), quote (a rate/offer level), fixture_report (a concluded fixture). " +
+    "A vessel SEEKING cargo ('MV X 56,800 dwt open Santos for employment', a deadweight line about one hull) is " +
+    "NOT a cargo order — that is open tonnage; a message may hold several types — emit them all, each fact complete. " +
     "Numbers always as value+unit+currency; null with null_reason rather than guessing; per-fact confidence 0-1; " +
     "never invent vessels, ports, or dates; 'ideas'/indications are NOT firm offers — but they ARE price signals: " +
     "an indicated/idea rate goes to indicated_rate + indicated_rate_unit, never into value. " +
@@ -185,9 +208,6 @@ export function extractionSystemPrompt(factType: string): string {
     "not (never a guessed year — the deterministic layer completes it against the message date). " +
     "Commission lines ('2.5 pct adcom', 'ADC: 3.75', 'COMM: 2.5% TTL', '+1.25% to Interbulk') go to comm_adcom_pct " +
     "(address commission), comm_broker_pct (a named broker's cut), comm_total_pct (the stated total, else the sum). " +
-    "A vessel SEEKING cargo ('MV X 56,800 dwt open Santos for employment', a deadweight line about one hull) is " +
-    "NOT a cargo order — that is open tonnage; cargo_order facts are CARGO stems (commodity + quantity + route) " +
-    "offered for shipment. " +
     "A quantity RANGE ('23,000-35,000 MT') goes to value as the LOWER bound and qty_max as the upper — never null " +
     "with the range buried in null_reason. Gear/crane requirements ('GEARED TNNG MIN SWL 25 MTS', 'crane 200mt') " +
     "are a property of the cargo fact (gear_required), never a subject of their own. " +
@@ -195,6 +215,9 @@ export function extractionSystemPrompt(factType: string): string {
     "in tonnes — it identifies the vessel and does not belong in value/unit, which carry the fact itself. " +
     "If the message states an ETA ('ETA Kozmino 18 Aug'), put the port in eta_port and the date in eta_date — " +
     "an ETA is a forward position claim, distinct from the laycan window. " +
+    "PORTS (X42.27b): for EVERY port or place mention, emit a claim in ports[] with the text as written plus your best " +
+    "name, country, unlocode, lat and lon — a deterministic gazetteer verifies every claim, so mark your best reading " +
+    "and never leave a mention unclaimed. " +
     "Contact channels: harvest signature phone numbers (kind 'wa' when the text says whatsapp/wa next to them, 'tel' otherwise) " +
     "and desk email addresses at the sender's own domain (kind 'email') into contact_channels; " +
     "label carries the person or role when stated. Never harvest the sender's own from-address. " +
@@ -202,16 +225,15 @@ export function extractionSystemPrompt(factType: string): string {
   );
 }
 
-/** (c) the batch extraction call for one (factType, group of 8-10 messages). */
-export async function extractFactsBatch(
+/** (c) the batch extraction call — ONE envelope call per group (X42.27a). */
+export async function extractEnvelopeBatch(
   items: { id: string; text: string }[],
-  factType: string,
   opts?: { tenantId?: string },
 ): Promise<{ items: ExtractionBatchItem[]; modelId: string }> {
   const raw = await chatJson<unknown>({
     model: MODELS.extractionBulk,
     fallbackModels: [MODELS.extractionFallback],
-    system: extractionSystemPrompt(factType),
+    system: extractionSystemPrompt(),
     user: JSON.stringify(items.map((m) => ({ id: m.id, text: m.text }))),
     jsonSchema: EXTRACTION_BATCH_SCHEMA,
     reasoning: { effort: "low" },

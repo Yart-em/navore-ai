@@ -9,9 +9,10 @@ import { admitSender, loadSenderGate, type SenderGate } from "@/lib/pipeline/ext
 import { aliasForVesselSubject, upsertVesselAlias, VESSEL_FACT_TYPES } from "@/lib/pipeline/vessel-alias-upsert";
 import { normalizeUnipileEvent } from "@/lib/unipile";
 import { loadContactChannelMap, mergeHarvestedChannels } from "@/lib/pipeline/channel-harvest";
-import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, extractFactsBatch, groupsOf, screenTriageBatch } from "@/lib/pipeline/extract-batch";
+import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, extractEnvelopeBatch, groupsOf, screenTriageBatch } from "@/lib/pipeline/extract-batch";
 import { domainKill, subjectKill } from "@/lib/mining/cascade";
 import { judgeCounterparty, suppress } from "@/lib/mining/mine";
+import { verifyPortClaim } from "@/lib/engine/matching/port-verify";
 import { pool } from "@/lib/concurrency";
 
 /**
@@ -31,7 +32,7 @@ import { pool } from "@/lib/concurrency";
  */
 
 const QUARANTINE_THRESHOLD = 0.7;
-const EXTRACTOR_VERSION = "extract-v0.4";
+const EXTRACTOR_VERSION = "extract-v0.5"; // X42.27: single-pass envelope, model-assigned fact_type, gazetteer-verified ports
 const CLAIM_STALE_MS = 3600_000;
 /** X42.13/X38: fan out, never queue up — the connect-time budget is minutes,
  *  max one hour; provider rate limits are the bound, not a constant. */
@@ -67,7 +68,23 @@ const TriageResult = z.object({
   confidence: z.number(),
 });
 
+const FACT_TYPES = ["open_tonnage", "cargo_order", "quote", "fixture_report"] as const;
+
+const PortClaim = z.object({
+  text: z.string(),
+  name: z.string().nullable().default(null),
+  country: z.string().nullable().default(null),
+  unlocode: z.string().nullable().default(null),
+  lat: z.number().nullable().default(null),
+  lon: z.number().nullable().default(null),
+});
+
 const Fact = z.object({
+  /** X42.27(a): the MODEL assigns the type — the pipeline no longer asks
+   *  per-type questions and ignores the verdict. Null (a pre-v0.5 payload or
+   *  a model refusal) is rejected loudly at the deterministic band, never
+   *  filed under a guessed type. */
+  fact_type: z.enum(FACT_TYPES).nullable().default(null),
   subject: z.string().nullable(),
   value: z.number().nullable(),
   unit: z.string().nullable(),
@@ -125,6 +142,10 @@ const Fact = z.object({
    */
   qty_max: z.number().nullable().default(null),
   gear_required: z.boolean().nullable().default(null),
+  /** X42.27(b): the model's port normalisation CLAIMS — verified against the
+   *  UNECE gazetteer by the deterministic band (code exists + coords within
+   *  the sanity band), never trusted alone. */
+  ports: z.array(PortClaim).default([]),
   confidence: z.number(),
   null_reason: z.string().nullable(),
 });
@@ -176,6 +197,7 @@ const TRIAGE_SCHEMA = {
 };
 
 const FACT_PROPERTIES = {
+  fact_type: { type: ["string", "null"], enum: [...FACT_TYPES, null], description: "X42.27(a): the fact's type, assigned by YOU — open_tonnage (a vessel seeking employment), cargo_order (a cargo stem offered for shipment), quote, fixture_report" },
   subject: { type: ["string", "null"] },
   value: { type: ["number", "null"] },
   unit: { type: ["string", "null"] },
@@ -194,6 +216,23 @@ const FACT_PROPERTIES = {
   comm_total_pct: { type: ["number", "null"], description: "Total commission % when stated; the sum when both parts are stated and no total is given (X42.9)" },
   qty_max: { type: ["number", "null"], description: "Upper bound of a stated quantity range (X42.7: value is the lower bound)" },
   gear_required: { type: ["boolean", "null"], description: "Crane/gear requirement stated on the cargo (X42.7) — a property of the cargo fact, never its own subject" },
+  ports: {
+    type: "array",
+    description: "X42.27(b): EVERY port/place mention as a normalisation claim — your best name/country/unlocode/lat/lon; a deterministic gazetteer verifies (a wrong code is caught there, never trusted here)",
+    items: {
+      type: "object",
+      properties: {
+        text: { type: "string" },
+        name: { type: ["string", "null"] },
+        country: { type: ["string", "null"] },
+        unlocode: { type: ["string", "null"] },
+        lat: { type: ["number", "null"] },
+        lon: { type: ["number", "null"] },
+      },
+      required: ["text", "name", "country", "unlocode", "lat", "lon"],
+      additionalProperties: false,
+    },
+  },
   confidence: { type: "number" },
   null_reason: { type: ["string", "null"] },
 };
@@ -323,7 +362,7 @@ export function mergeFacts<T extends Record<string, unknown>>(factSets: T[][]): 
   for (const facts of factSets) {
     for (const f of facts) {
       const sig = JSON.stringify([
-        f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port,
+        f.fact_type, f.subject, f.value, f.unit, f.currency, f.load_port, f.disch_port,
         f.laycan_from, f.laycan_to, f.dwt, f.indicated_rate, f.indicated_rate_unit,
         f.eta_port, f.eta_date, f.comm_adcom_pct, f.comm_broker_pct, f.comm_total_pct,
         f.qty_max, f.gear_required,
@@ -383,16 +422,20 @@ export async function claimMessage(db: ReturnType<typeof supabaseAdmin>, message
  * worker path — the eval harness scores THIS function, so the gate measures
  * the rule, never a copy of it (the fiction-harness defect class).
  * Chunking stays in processMessage — callers pass one chunk at a time.
+ *
+ * X42.27(a): ONE call, model-assigned fact_type. The per-type passes are
+ * dead — asking a vessel circular "what cargo orders are here" returned
+ * honest null_reasons the pipeline then IGNORED, filing tonnage as orders
+ * (the Kiana case) and shredding one order into field-fragments. The model
+ * was right; the deterministic layer discarded its verdict. Now the model
+ * classifies, and the band validates (minimum-viable-order) instead of
+ * prompting.
  */
-export async function extractFactsFromText(
+export async function extractEnvelopeFromText(
   text: string,
-  factType: string,
-  /** X11.5: optional tracing context — additive; the eval-facing signature
-   *  (text, factType) and behavior without it are unchanged. */
   opts?: { trace?: { tenantId?: string } },
 ): Promise<{
   facts: z.infer<typeof Fact>[];
-  /** X42.12(a): signature/body contact channels (empty on pre-X42.12 payloads). */
   contactChannels: z.infer<typeof ExtractionResult>["contact_channels"];
   modelId: string;
   extractorVersion: string;
@@ -400,7 +443,10 @@ export async function extractFactsFromText(
   const raw = await chatJson<unknown>({
     model: MODELS.extractionBulk,
     system:
-      `Extract structured ${factType} facts from this shipping message. ` +
+      "Extract structured shipping facts from this message, ONE pass. " +
+      "For EVERY fact assign fact_type yourself: open_tonnage (a vessel seeking employment — 'MV X 56,800 dwt open Santos for employment', a deadweight line about one hull), " +
+      "cargo_order (a CARGO stem — commodity + quantity + route — offered for shipment), quote (a rate/offer level), fixture_report (a concluded fixture). " +
+      "A vessel seeking cargo is NEVER a cargo_order. A message may hold several types — emit them all, each fact complete (never one field per fragment). " +
       "Numbers always as value+unit+currency; null with null_reason rather than guessing; " +
       "per-fact confidence 0-1; never invent vessels, ports, or dates; 'ideas'/indications are NOT firm offers — " +
       "but they ARE price signals: an indicated/idea rate goes to indicated_rate + indicated_rate_unit, never into value. " +
@@ -411,9 +457,6 @@ export async function extractFactsFromText(
       "not (never a guessed year — the deterministic layer completes it against the message date). " +
       "Commission lines ('2.5 pct adcom', 'ADC: 3.75', 'COMM: 2.5% TTL', '+1.25% to Interbulk') go to comm_adcom_pct " +
       "(address commission), comm_broker_pct (a named broker's cut), comm_total_pct (the stated total, else the sum). " +
-      "A vessel SEEKING cargo ('MV X 56,800 dwt open Santos for employment', a deadweight line about one hull) is " +
-      "NOT a cargo order — that is open tonnage; cargo_order facts are CARGO stems (commodity + quantity + route) " +
-      "offered for shipment. " +
       "A quantity RANGE ('23,000-35,000 MT') goes to value as the LOWER bound and qty_max as the upper — never null " +
       "with the range buried in null_reason. Gear/crane requirements ('GEARED TNNG MIN SWL 25 MTS', 'crane 200mt') " +
       "are a property of the cargo fact (gear_required), never a subject of their own. " +
@@ -421,6 +464,9 @@ export async function extractFactsFromText(
       "in tonnes — it identifies the vessel and does not belong in value/unit, which carry the fact itself. " +
       "If the message states an ETA ('ETA Kozmino 18 Aug'), put the port in eta_port and the date in eta_date — " +
       "an ETA is a forward position claim, distinct from the laycan window. " +
+      "PORTS (X42.27b): for EVERY port or place mention, emit a claim in ports[] with the text as written plus your " +
+      "best name, country, unlocode, lat and lon. A deterministic gazetteer verifies every claim — a wrong code is " +
+      "rejected there, so mark your best reading and never leave a mention unclaimed. " +
       "Commissions: 'adcom 2.5%' → comm_adcom_pct 2.5; brokerage ('+1.25% to Interbulk') → comm_broker_pct 1.25; " +
       "comm_total_pct is the stated total, else the sum when both parts are stated. " +
       "Contact channels: harvest signature phone numbers (kind 'wa' when the text says whatsapp/wa next to them, 'tel' otherwise) " +
@@ -444,6 +490,27 @@ export async function extractFactsFromText(
     modelId: raw.modelId,
     extractorVersion: EXTRACTOR_VERSION,
   };
+}
+
+/**
+ * The eval seam (X42.27 keeps ONE code path): the envelope run, filtered to
+ * the asked type. The harness scores the real extraction rule — never a copy.
+ */
+export async function extractFactsFromText(
+  text: string,
+  factType: string,
+  /** X11.5: optional tracing context — additive; the eval-facing signature
+   *  (text, factType) and behavior without it are unchanged. */
+  opts?: { trace?: { tenantId?: string } },
+): Promise<{
+  facts: z.infer<typeof Fact>[];
+  /** X42.12(a): signature/body contact channels (empty on pre-X42.12 payloads). */
+  contactChannels: z.infer<typeof ExtractionResult>["contact_channels"];
+  modelId: string;
+  extractorVersion: string;
+}> {
+  const env = await extractEnvelopeFromText(text, opts);
+  return { ...env, facts: env.facts.filter((f) => f.fact_type === factType) };
 }
 
 export interface BatchStats {
@@ -489,6 +556,13 @@ export interface BatchStats {
   /** X42.26 learn-once: rows terminated because their NEW sender was killed
    *  (the sender joined the ignore list with its reason). */
   learn_once_killed?: number;
+  /** X42.27(a): facts dropped loudly — no/unknown model-assigned fact_type. */
+  facts_rejected?: number;
+  /** X42.27(a): cargo_order fragments rejected by the minimum-viable-order
+   *  rule (commodity + ≥1 of route/qty/laycan). */
+  fragments_rejected?: number;
+  /** X42.27(a): own-origin cargo_order facts never land (the echo corpus). */
+  own_origin_orders_skipped?: number;
   errors: string[];
 }
 
@@ -519,11 +593,12 @@ export interface ProcessCtx {
 export interface Precomputed {
   screen?: { injection_score: number; reasons: string[] };
   triage?: { labels: string[]; confidence: number };
-  factsByType?: Map<string, {
+  /** X42.27(a): the single-pass envelope — one call computed ALL types. */
+  envelope?: {
     facts: z.infer<typeof Fact>[];
     contactChannels: z.infer<typeof ExtractionResult>["contact_channels"];
     modelId: string;
-  }>;
+  };
 }
 
 /**
@@ -616,22 +691,21 @@ async function processMessage(
   // X42.12(a): the LLM's signature/body channel harvest, collected per chunk.
   const harvestedChannels: z.infer<typeof ExtractionResult>["contact_channels"] = [];
   const actionable = triage.labels.filter((l) => l in ACTIONABLE_LABELS);
-  for (const label of actionable) {
-    const factType = ACTIONABLE_LABELS[label];
-    // X42.14(c): the batch layer's result rides when present — a missing
-    // factType takes the singly path (one poisoned item, one singly call)
-    let facts: z.infer<typeof Fact>[];
-    let modelId: string;
-    const preExtracted = pre?.factsByType?.get(factType);
-    if (preExtracted) {
-      facts = preExtracted.facts;
-      modelId = preExtracted.modelId;
-      if (ctx) harvestedChannels.push(...preExtracted.contactChannels);
+  // X42.27(a): ONE pass per chunk — the model assigns fact_type; triage only
+  // decided WHETHER extraction runs. The deterministic band validates the
+  // verdicts (minimum-viable-order; own-origin never writes cargo_orders)
+  // and verifies every port claim against the gazetteer.
+  if (actionable.length > 0) {
+    let facts: z.infer<typeof Fact>[] = [];
+    let modelId = "";
+    if (pre?.envelope) {
+      facts = pre.envelope.facts;
+      modelId = pre.envelope.modelId;
+      if (ctx) harvestedChannels.push(...pre.envelope.contactChannels);
     } else {
       const factSets: z.infer<typeof Fact>[][] = [];
-      modelId = "";
       for (const chunk of chunkText(text)) {
-        const r = await extractFactsFromText(chunk, factType, { trace: { tenantId: message.tenant_id } });
+        const r = await extractEnvelopeFromText(chunk, { trace: { tenantId: message.tenant_id } });
         factSets.push(r.facts);
         if (!modelId) modelId = r.modelId;
         if (ctx) harvestedChannels.push(...r.contactChannels);
@@ -640,13 +714,60 @@ async function processMessage(
     }
 
     for (const fact of facts) {
-      const sig = evidenceSignature(factType, fact as Record<string, unknown>);
+      const factType = fact.fact_type;
+      if (!factType || !(FACT_TYPES as readonly string[]).includes(factType)) {
+        stats.facts_rejected = (stats.facts_rejected ?? 0) + 1;
+        stats.errors.push(`${message.id}: fact with no/unknown fact_type dropped loudly (${String(factType)})`);
+        continue;
+      }
+      // the minimum-viable-order rule: a cargo_order needs a commodity and at
+      // least one of route / quantity / laycan — field-fragments die here
+      // (msg 4cf45787's 8-"orders"-from-one lesson), named per rejection
+      if (factType === "cargo_order") {
+        const hasCommodity = !!fact.subject?.trim();
+        const hasRoute = !!(fact.load_port?.trim() || fact.disch_port?.trim());
+        const hasQty = fact.value != null;
+        const hasLaycan = !!(fact.laycan_from || fact.laycan_to);
+        if (!hasCommodity || !(hasRoute || hasQty || hasLaycan)) {
+          stats.fragments_rejected = (stats.fragments_rejected ?? 0) + 1;
+          stats.errors.push(`${message.id}: cargo_order fragment rejected (commodity:${hasCommodity} route:${hasRoute} qty:${hasQty} laycan:${hasLaycan}) — minimum-viable-order rule (X42.27a)`);
+          continue;
+        }
+      }
+      // own-origin traffic never lands in cargo_orders — the desk's own recap
+      // is the X27.2 echo corpus, not a market order
+      if (factType === "cargo_order" && message.is_own_origin) {
+        stats.own_origin_orders_skipped = (stats.own_origin_orders_skipped ?? 0) + 1;
+        continue;
+      }
+
+      // X42.27(b): every port claim verified against the gazetteer; a verified
+      // claim TRANSLATES the fact's port text to the code (the deterministic
+      // band translates, never overrules — text survives on failure, flagged)
+      const portsVerified: Record<string, unknown>[] = [];
+      for (const claim of fact.ports ?? []) {
+        try {
+          const v = await verifyPortClaim(db, claim);
+          portsVerified.push({ text: claim.text, verdict: v.status, ...(v.status === "verified" ? { code: v.code, lat: v.lat, lon: v.lon, basis: v.basis } : { reason: v.reason }) });
+          if (v.status === "verified") {
+            const t = claim.text.trim().toLowerCase();
+            if (fact.load_port && fact.load_port.trim().toLowerCase() === t) fact.load_port = v.code;
+            if (fact.disch_port && fact.disch_port.trim().toLowerCase() === t) fact.disch_port = v.code;
+            if (fact.eta_port && fact.eta_port.trim().toLowerCase() === t) fact.eta_port = v.code;
+          }
+        } catch (e) {
+          portsVerified.push({ text: claim.text, verdict: "verify_error", reason: (e as Error).message.slice(0, 120) });
+        }
+      }
+      const payload = { ...fact, ports: undefined, ports_verified: portsVerified.length ? portsVerified : undefined };
+
+      const sig = evidenceSignature(factType, payload as Record<string, unknown>);
       if (priorSigs.has(sig)) continue; // the row already landed — retry-safe
       priorSigs.add(sig);
       const { error: evErr } = await db.from("evidence").insert({
         tenant_id: message.tenant_id,
         fact_type: factType,
-        payload: fact,
+        payload,
         observed_at: message.received_at,
         source_message_id: message.id,
         extractor_version: EXTRACTOR_VERSION,
@@ -917,40 +1038,33 @@ async function processChunkBatch(
     }
   });
 
-  // 3. batch extraction per (factType × group) (c) — Luna with the fallback chain
-  const byType = new Map<string, typeof batchable>();
-  for (const m of batchable) {
-    if (singly.has(m.id)) continue;
+  // 3. batch extraction (c) — ONE envelope call per group (X42.27a): the
+  // model assigns fact_type per fact; the per-(factType × group) passes are
+  // dead. Luna with the fallback chain.
+  const extractable = batchable.filter((m) => {
+    if (singly.has(m.id)) return false;
     const pre = preById.get(m.id);
-    if (!pre?.triage || (pre.screen?.injection_score ?? 0) >= QUARANTINE_THRESHOLD) continue;
-    for (const label of pre.triage.labels.filter((l) => l in ACTIONABLE_LABELS)) {
-      const ft = ACTIONABLE_LABELS[label];
-      if (!byType.has(ft)) byType.set(ft, []);
-      byType.get(ft)!.push(m);
-    }
-  }
-  for (const [factType, msgs] of byType) {
-    await pool(groupsOf(msgs, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
-      try {
-        const r = await extractFactsBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), factType, { tenantId: group[0].tenant_id });
-        const byId = new Map(r.items.map((i) => [i.id, i]));
-        for (const m of group) {
-          const it = byId.get(m.id);
-          if (!it) continue; // a missing item takes the singly path for this factType (the pre simply lacks it)
-          const pre = preById.get(m.id)!;
-          pre.factsByType = pre.factsByType ?? new Map();
-          pre.factsByType.set(factType, {
-            facts: Fact.array().parse(it.facts),
-            contactChannels: it.contact_channels,
-            modelId: r.modelId,
-          });
-        }
-      } catch (e) {
-        stats.errors.push(`extraction batch ${factType} (${group.length} msgs): ${(e as Error).message.slice(0, 120)} — split to singly`);
-        // no pre for this factType → processMessage's singly path covers it
+    return pre?.triage != null && (pre.screen?.injection_score ?? 0) < QUARANTINE_THRESHOLD && pre.triage.labels.some((l) => l in ACTIONABLE_LABELS);
+  });
+  await pool(groupsOf(extractable, BATCH_GROUP_SIZE), BATCH_CONCURRENCY, async (group) => {
+    try {
+      const r = await extractEnvelopeBatch(group.map((m) => ({ id: m.id, text: texts.get(m.id)! })), { tenantId: group[0].tenant_id });
+      const byId = new Map(r.items.map((i) => [i.id, i]));
+      for (const m of group) {
+        const it = byId.get(m.id);
+        if (!it) continue; // a missing item takes the singly path (the pre simply lacks the envelope)
+        const pre = preById.get(m.id)!;
+        pre.envelope = {
+          facts: Fact.array().parse(it.facts),
+          contactChannels: it.contact_channels,
+          modelId: r.modelId,
+        };
       }
-    });
-  }
+    } catch (e) {
+      stats.errors.push(`extraction batch (${group.length} msgs): ${(e as Error).message.slice(0, 120)} — split to singly`);
+      // no pre for the group → processMessage's singly path covers it
+    }
+  });
 
   // 4. per-message finalization with whatever the batch computed — a
   // learn-once-KILLED row is already terminal (marked, claim completed); it

@@ -332,6 +332,16 @@ export function fakeSupabase(
           if (prop === "not" && typeof args[0] === "string" && args[1] === "is") {
             keep(args[0], (v) => (args[2] === null ? v !== null && v !== undefined : v !== args[2]));
           }
+          // ilike, as PostgREST does it: % wildcards, case-insensitive
+          if ((prop === "ilike" || prop === "like") && typeof args[0] === "string") {
+            const col = args[0];
+            const pattern = String(args[1] ?? "");
+            const re = new RegExp(
+              "^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*") + "$",
+              prop === "ilike" ? "i" : "",
+            );
+            keep(col, (v) => typeof v === "string" && re.test(v));
+          }
 
           // ORDER AND LIMIT ARE HONOURED, unlike every other filter here.
           //

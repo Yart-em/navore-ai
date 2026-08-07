@@ -11,7 +11,7 @@ import { buildEstimatePdf } from "@/lib/pdf/estimate-pdf";
 import { getRawObject } from "@/lib/r2";
 import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
-import { ensureReachRadius } from "@/lib/ais/reachability";
+import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
@@ -374,6 +374,11 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       };
       const load = await resolvePort(q.load_text);
       const disch = await resolvePort(q.disch_text);
+      // X42.27(c): coordinates ON the row — gazetteer/artifact geo at
+      // registration, so the reachability circle has a centre for any port
+      // on earth and in-radius reads as one haversine
+      const loadGeo = load.code ? await portCoordsAny(db, load.code) : null;
+      const dischGeo = disch.code ? await portCoordsAny(db, disch.code) : null;
       const { data: created, error } = await db.from("cargo_orders").insert({
         tenant_id: t,
         stem_qty: q.qty_mt != null ? Math.round(q.qty_mt) : null,
@@ -381,6 +386,10 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         laycan_to: q.laycan_to ?? null,
         load_port: load.code,
         disch_port: disch.code,
+        load_lat: loadGeo?.lat ?? null,
+        load_lon: loadGeo?.lon ?? null,
+        disch_lat: dischGeo?.lat ?? null,
+        disch_lon: dischGeo?.lon ?? null,
         terms: {
           source: "mcp_desk",
           raw: q.terms_text,

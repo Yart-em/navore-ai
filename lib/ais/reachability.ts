@@ -72,6 +72,17 @@ export function portCoords(code: string): { lat: number; lon: number } | null {
   return p ? { lat: p.lat, lon: p.lon } : null;
 }
 
+/** X42.27(c): the artifact first (in-memory, curated), then the UNECE
+ *  gazetteer in `ports` — a center for any seaport on earth. */
+export async function portCoordsAny(db: { from: (t: string) => any }, code: string): Promise<{ lat: number; lon: number } | null> {
+  const baked = portCoords(code);
+  if (baked) return baked;
+  const { data, error } = await db.from("ports").select("geo").eq("unlocode", code).maybeSingle();
+  if (error || !data) return null;
+  const m = typeof data.geo === "string" ? data.geo.match(/^\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/) : null;
+  return m ? { lon: Number(m[1]), lat: Number(m[2]) } : null;
+}
+
 /** The inputs a stored radius was computed from — a mismatch means recompute. */
 export function reachInputsOf(order: { laycan_to?: string | null; load_port?: string | null; vessel_class?: string | null }): { laycan_to: string | null; load_port: string | null; vessel_class: string | null } {
   return {

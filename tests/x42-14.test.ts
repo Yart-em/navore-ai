@@ -95,11 +95,13 @@ function stubModels(handlers: Record<string, unknown>, raws: Record<string, unkn
 }
 
 const fact = (over: Record<string, unknown> = {}) => ({
+  // X42.27(a): the model assigns the type — the v0.5 contract
+  fact_type: "open_tonnage",
   subject: "MV HIZIR", value: null, unit: null, currency: null, dwt: 63000,
   laycan_from: null, laycan_to: null, load_port: "spain med", disch_port: null,
   indicated_rate: null, indicated_rate_unit: null, eta_port: null, eta_date: null,
   comm_adcom_pct: null, comm_broker_pct: null, comm_total_pct: null,
-  qty_max: null, gear_required: null, confidence: 0.9, null_reason: null, ...over,
+  qty_max: null, gear_required: null, ports: [], confidence: 0.9, null_reason: null, ...over,
 });
 
 function msg(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {

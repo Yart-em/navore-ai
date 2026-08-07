@@ -74,8 +74,8 @@ test("processDrop: screen ok → triage position_list → facts land in the ledg
     if (schemaName === "triage") return new Response(envelope({ labels: ["position_list"], confidence: 0.9 }), { status: 200 });
     return new Response(envelope({
       facts: [
-        { subject: "MV KIRILOVICH", value: null, unit: null, currency: null, dwt: 8247, laycan_from: null, laycan_to: null, load_port: "Reni", disch_port: null, indicated_rate: null, indicated_rate_unit: null, confidence: 0.9, null_reason: null },
-        { subject: "MV PHRYGIA", value: null, unit: null, currency: null, dwt: null, laycan_from: null, laycan_to: null, load_port: "Izmail", disch_port: null, indicated_rate: null, indicated_rate_unit: null, confidence: 0.8, null_reason: null },
+        { fact_type: "open_tonnage", subject: "MV KIRILOVICH", value: null, unit: null, currency: null, dwt: 8247, laycan_from: null, laycan_to: null, load_port: "Reni", disch_port: null, indicated_rate: null, indicated_rate_unit: null, confidence: 0.9, null_reason: null },
+        { fact_type: "open_tonnage", subject: "MV PHRYGIA", value: null, unit: null, currency: null, dwt: null, laycan_from: null, laycan_to: null, load_port: "Izmail", disch_port: null, indicated_rate: null, indicated_rate_unit: null, confidence: 0.8, null_reason: null },
       ],
     }), { status: 200 });
   }) as typeof fetch;
@@ -154,7 +154,7 @@ test("processDrop: quote + firm_offer share ONE quote extraction — no doubled 
     extractionCalls++;
     return new Response(envelope({
       facts: [
-        { subject: "MV KIRILOVICH", value: 14.5, unit: null, currency: "USD", dwt: 8247, laycan_from: null, laycan_to: null, load_port: "Reni", disch_port: "Mersin", indicated_rate: null, indicated_rate_unit: null, confidence: 0.9, null_reason: null },
+        { fact_type: "quote", subject: "MV KIRILOVICH", value: 14.5, unit: null, currency: "USD", dwt: 8247, laycan_from: null, laycan_to: null, load_port: "Reni", disch_port: "Mersin", indicated_rate: null, indicated_rate_unit: null, confidence: 0.9, null_reason: null },
       ],
     }), { status: 200 });
   }) as typeof fetch;

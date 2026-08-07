@@ -1,0 +1,162 @@
+/**
+ * X42.27(b) — the UN/LOCODE gazetteer load. The routing artifact knows 178
+ * ports; the "Kamsar lost 320 laden ships to a sparse gazetteer" lesson ends
+ * here: the FULL UNECE dataset (~100k locations WITH coordinates) loads into
+ * `ports` once. The model's port normalisation is then a CLAIM verified
+ * against this table (port-verify.ts) — never trusted alone.
+ *
+ * Source: the datasets/un-locode mirror of the UNECE CSV (unece.org 403s
+ * bots). Idempotent: upsert by unlocode, only unlocode/name/country/geo in
+ * the payload — the curated rows' max_draft_m/restrictions are never in the
+ * payload, so they are never touched.
+ *
+ * Usage: npm run gazetteer:load        (writes)
+ *        npm run gazetteer:load -- --dry-run
+ */
+
+import { readFileSync } from "node:fs";
+import { createClient } from "@supabase/supabase-js";
+
+const SOURCE_URL = "https://raw.githubusercontent.com/datasets/un-locode/main/data/code-list.csv";
+const BATCH = 500;
+
+// .env.local, loaded by hand (tools don't get Next's env) — tolerant of
+// `KEY = value` spacing and whole-value quoting
+try {
+  for (const line of readFileSync(new URL("../.env.local", import.meta.url), "utf8").split("\n")) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)$/);
+    if (m && !process.env[m[1]]) {
+      const v = m[2].trim();
+      process.env[m[1]] = v.length >= 2 && v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1) : v;
+    }
+  }
+} catch { /* keys may come from the shell env */ }
+
+const DRY = process.argv.includes("--dry-run");
+const EMIT_SQL = process.argv.includes("--emit-sql");
+
+/** "4230N 00131E" → {lat: 42.5, lon: 1.5167}; null when absent/malformed. */
+export function parseLocodeCoords(raw: string | undefined): { lat: number; lon: number } | null {
+  if (!raw) return null;
+  const m = raw.trim().match(/^(\d{2})(\d{2})([NS])\s+(\d{3})(\d{2})([EW])$/);
+  if (!m) return null;
+  const lat = (Number(m[1]) + Number(m[2]) / 60) * (m[3] === "S" ? -1 : 1);
+  const lon = (Number(m[4]) + Number(m[5]) / 60) * (m[6] === "W" ? -1 : 1);
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat: Math.round(lat * 10000) / 10000, lon: Math.round(lon * 10000) / 10000 };
+}
+
+/** Minimal RFC-4180: split on commas outside quotes, strip the quotes. */
+function csvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++; }
+        else quoted = false;
+      } else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { out.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
+export interface GazetteerRow { unlocode: string; name: string; country: string; lat: number | null; lon: number | null }
+
+export function parseGazetteer(csv: string): GazetteerRow[] {
+  const lines = csv.split(/\r?\n/);
+  const out: GazetteerRow[] = [];
+  for (const line of lines.slice(1)) {
+    if (!line.trim()) continue;
+    const c = csvLine(line);
+    const country = (c[1] ?? "").trim().toUpperCase();
+    const loc = (c[2] ?? "").trim().toUpperCase();
+    if (!country || !loc) continue;
+    // X42.27(e): SEAPORTS only — the Function column's first digit is the
+    // port class ("1-3-----"). ~103k locations → ~15-20k ports; rail/road/
+    // air entries never touch the table.
+    const fn = (c[7] ?? "").trim();
+    if (!fn.startsWith("1")) continue;
+    const name = ((c[4] ?? "").trim() || (c[3] ?? "").trim());
+    if (!name) continue;
+    const coords = parseLocodeCoords(c[10]);
+    out.push({ unlocode: `${country}${loc}`, name, country, lat: coords?.lat ?? null, lon: coords?.lon ?? null });
+  }
+  return out;
+}
+
+async function main() {
+  console.log(`fetching ${SOURCE_URL} …`);
+  const res = await fetch(SOURCE_URL, { signal: AbortSignal.timeout(120_000) });
+  if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
+  const csv = await res.text();
+  const rows = parseGazetteer(csv);
+  const withGeo = rows.filter((r) => r.lat != null).length;
+  console.log(`parsed ${rows.length.toLocaleString()} locations (${withGeo.toLocaleString()} with coordinates)`);
+  if (DRY) {
+    console.log("dry run — sample:", rows.slice(0, 3));
+    return;
+  }
+  if (EMIT_SQL) {
+    // The service-role-key-free path: a deterministic, idempotent SQL file
+    // for the dashboard editor (the established apply-pending workflow).
+    // Curated fields (max_draft_m, restrictions, region_id) are NEVER in the
+    // column list, so a merge can only touch name/country/geo — and geo only
+    // toward a value, never toward null.
+    const { writeFileSync } = await import("node:fs");
+    const esc = (s: string) => s.replace(/'/g, "''");
+    const lines: string[] = [
+      "-- X42.27(b) gazetteer seed — the UNECE seaport set (17,596 rows), generated by tools/gazetteer-load.ts --emit-sql",
+      "-- Idempotent: ON CONFLICT merges name/country/geo only; curated draft/restriction fields are never touched.",
+      "begin;",
+    ];
+    for (const r of rows) {
+      const geo = r.lat != null ? `'(${r.lon},${r.lat})'` : "null";
+      lines.push(`insert into public.ports (unlocode, name, country, geo) values ('${r.unlocode}', '${esc(r.name)}', '${r.country}', ${geo}) on conflict (unlocode) do update set name = excluded.name, country = excluded.country, geo = coalesce(excluded.geo, ports.geo);`);
+    }
+    lines.push("commit;", "notify pgrst, 'reload schema';");
+    writeFileSync(new URL("../supabase/seed-gazetteer.sql", import.meta.url), lines.join("\n"));
+    console.log(`wrote supabase/seed-gazetteer.sql (${rows.length.toLocaleString()} upserts)`);
+    return;
+  }
+  const url = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) { console.error("SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY required in .env.local"); process.exit(1); }
+  const db = createClient(url, key);
+
+  let written = 0;
+  for (let i = 0; i < rows.length; i += BATCH) {
+    const batch = rows.slice(i, i + BATCH).map((r) => ({
+      unlocode: r.unlocode,
+      name: r.name,
+      country: r.country,
+      ...(r.lat != null ? { geo: `(${r.lon},${r.lat})` } : {}),
+    }));
+    const { error } = await db.from("ports").upsert(batch, { onConflict: "unlocode" });
+    if (error) {
+      console.error(`batch ${i / BATCH}: ${error.message}`);
+      process.exit(1);
+    }
+    written += batch.length;
+    if ((i / BATCH) % 20 === 0) console.log(`  ${written.toLocaleString()} / ${rows.length.toLocaleString()}`);
+  }
+  console.log(`done — ${written.toLocaleString()} locations upserted into ports`);
+}
+
+// run only as the entry point — the test suite imports the parser functions
+// and an import-time main() would fetch the dataset and exit the process
+const isEntryPoint = (() => {
+  try {
+    return process.argv[1] != null && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+  } catch {
+    return false;
+  }
+})();
+if (isEntryPoint) {
+  main().catch((e) => { console.error(e); process.exit(1); });
+}
