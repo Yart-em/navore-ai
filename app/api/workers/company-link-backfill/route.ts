@@ -125,23 +125,52 @@ async function runBackfill(
         if (verdict.action === "link") {
           companyId = verdict.company_id;
         } else {
-          const { data: made, error } = await db
-            .from("companies")
-            .insert({
-              tenant_id: args.tenant_id,
-              name: verdict.name,
-              domain: verdict.domain,
-              sanctions_status: "unknown",
-              classification: { domain_source: "x42_33s_backfill" },
-            })
-            .select("id")
-            .single();
-          if (error) throw new Error(`company insert: ${error.message}`);
-          companyId = made.id as string;
-          // the new row joins the index so the NEXT contact on the same
-          // domain links to it instead of creating a second one
-          byDomain.set(verdict.domain, [{ id: companyId, name: verdict.name }]);
-          out.created++;
+          // RE-CHECK at the door. companies has no unique constraint on
+          // domain — 16 domains in the live book already hold two rows each,
+          // and this pass must not add a 17th. A duplicate it creates is one
+          // it will later refuse to link through (decideLink asks on an
+          // ambiguous domain), so a create race would manufacture exactly the
+          // deadlock the ask exists to resolve. The index built at the start
+          // of the pass can be minutes stale; this read cannot be.
+          const { data: fresh, error: fErr } = await db
+            .from("companies").select("id, name")
+            .eq("tenant_id", args.tenant_id).ilike("domain", verdict.domain).limit(2);
+          if (fErr) throw new Error(`company re-check: ${fErr.message}`);
+          const existing = (fresh ?? []) as { id: string; name: string }[];
+          if (existing.length === 1) {
+            companyId = existing[0].id;
+            byDomain.set(verdict.domain, [{ id: companyId, name: existing[0].name }]);
+            out.linked++;
+          } else if (existing.length > 1) {
+            // it became ambiguous while we worked — ask, never pick
+            byDomain.set(verdict.domain, existing.map((e) => ({ id: e.id, name: e.name })));
+            out.skipped++;
+            if (out.detail.length < 40) {
+              out.detail.push({
+                contact: row.contact_name, msgs: row.msgs, action: "skip",
+                reason: `${verdict.domain} gained a second company row during this pass — left for the next run to raise as a desk question, never picked between`,
+              });
+            }
+            continue;
+          } else {
+            const { data: made, error } = await db
+              .from("companies")
+              .insert({
+                tenant_id: args.tenant_id,
+                name: verdict.name,
+                domain: verdict.domain,
+                sanctions_status: "unknown",
+                classification: { domain_source: "x42_33s_backfill" },
+              })
+              .select("id")
+              .single();
+            if (error) throw new Error(`company insert: ${error.message}`);
+            companyId = made.id as string;
+            // the new row joins the index so the NEXT contact on the same
+            // domain links to it instead of creating a second one
+            byDomain.set(verdict.domain, [{ id: companyId, name: verdict.name }]);
+            out.created++;
+          }
         }
         // link ONLY while still unlinked — a concurrent pass or a human edit
         // wins, and this pass never overwrites an existing link

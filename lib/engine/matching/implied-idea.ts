@@ -165,10 +165,25 @@ async function fromVault(
     .eq("unit", "$/mt")            // HARD coordinate — a $/day print never answers
     .not("value_lo", "is", null);  // text-grade sentiment carries no arithmetic
   const lb = basinOf("load"), db_ = basinOf("disch");
-  // when the caller COULD name a basin, only that basin (or an unspecified
-  // row) may answer — the Rotterdam-price-for-Istanbul ban, applied in SQL
-  if (lb !== "unspecified") q = q.in("load_basin", [lb, "unspecified"]);
-  if (db_ !== "unspecified") q = q.in("discharge_basin", [db_, "unspecified"]);
+  // The geography rule, applied in SQL and in BOTH directions:
+  //
+  //  - the caller named a basin → only that basin, or a row that names none;
+  //  - the caller could NOT name one → only rows that name none either.
+  //
+  // The second half is the one that matters and it is easy to miss. On the
+  // query side "unspecified" is a WILDCARD (X41: the asker did not constrain
+  // it), so coordDeltas skips it — which means a ua_danube row comes back as
+  // "nearest" with ZERO deltas and any downstream delta check passes it. An
+  // order whose ports resolve to real ports names no basin, so that is the
+  // COMMON case, not the corner: the Danube would have priced Jorf Lasfar
+  // with nothing to show for it. An unnameable coordinate narrows permitted
+  // use; it never widens it.
+  q = lb !== "unspecified"
+    ? q.in("load_basin", [lb, "unspecified"])
+    : q.eq("load_basin", "unspecified");
+  q = db_ !== "unspecified"
+    ? q.in("discharge_basin", [db_, "unspecified"])
+    : q.eq("discharge_basin", "unspecified");
   const { data, error } = await q.order("effective_to", { ascending: false }).limit(VAULT_READ_CAP);
   if (error) throw new Error(`implied-idea vault read: ${error.message}`);
   const rows = (data ?? []) as unknown as VaultRow[];
@@ -176,8 +191,8 @@ async function fromVault(
   const capped = rows.length >= VAULT_READ_CAP;
 
   const query: Coords = {
-    load_basin: basinOf("load"),
-    discharge_basin: basinOf("disch"),
+    load_basin: lb,
+    discharge_basin: db_,
     segment: args.segment ?? "unspecified",
     parcel_band: "unspecified",
     cargo: args.cargo ?? "unspecified",

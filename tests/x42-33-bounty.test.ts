@@ -146,3 +146,64 @@ test("BOUNTY 6: the vault read narrows in SQL and confesses when it fills its wi
   assert.ok(/q\.in\("load_basin", \[lb, "unspecified"\]\)/.test(src), "geography narrows before the cap applies");
   assert.ok(src.includes("filled its"), "a filled window is reported — a cap the desk cannot see is a cap that lies");
 });
+
+// ─── ROUND 2 ────────────────────────────────────────────────────────────────
+
+test("BOUNTY 7: an order that names NO basin cannot be priced by a basin-specific row", async () => {
+  // The round-1 fix guarded a nearest hit whose DELTAS named a basin. But on
+  // the query side "unspecified" is a WILDCARD, so coordDeltas skips it — a
+  // ua_danube row came back as nearest with ZERO deltas and sailed through.
+  // An order whose ports resolve to real ports names no basin, so this was
+  // the COMMON case, not a corner.
+  const danube = {
+    tenant_id: T, state: "active", source: "Armada", source_type: "index", unit: "$/mt",
+    value_lo: 44, value_hi: 48, effective_from: "2026-08-01", effective_to: "2026-08-06",
+    load_basin: "ua_danube", discharge_basin: "cvb", segment: "unspecified",
+    parcel_band: "unspecified", cargo: "unspecified", war_risk_regime: "unspecified", decay_class: "index",
+  };
+  // no load_text/disch_text → basinOf cannot name a basin
+  const blind = { tenant_id: T, load_port: "MAJFL", disch_port: "EGALY", countryPorts: CP, now: NOW };
+  const db = fakeDb({ evidence: [q(60)], market_benchmarks: [danube] });
+  const r = await marketImpliedIdea(db, { ...blind, disch_text: "Egypt" });
+  assert.equal(r?.source, "quotes", "an unnameable coordinate NARROWS permitted use — it never widens it");
+
+  // and a row that names no basin either is still allowed to answer
+  const agnostic = { ...danube, load_basin: "unspecified", discharge_basin: "unspecified" };
+  const db2 = fakeDb({ evidence: [q(60)], market_benchmarks: [agnostic] });
+  const r2 = await marketImpliedIdea(db2, { tenant_id: T, load_port: "MAJFL", countryPorts: CP, now: NOW });
+  assert.equal(r2?.source, "vault", "a coordinate-agnostic benchmark answers a coordinate-agnostic question");
+});
+
+test("BOUNTY 8: the gazetteer paging refuses a PARTIAL map rather than returning one", async () => {
+  __resetCountryPortsCache();
+  // a backend that ignores `range` would hand back a full page forever
+  const stuck = {
+    from: () => {
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      b.select = () => chain();
+      b.order = () => chain();
+      b.range = () => chain();
+      b.then = (ok: (v: unknown) => unknown) =>
+        Promise.resolve({ data: Array.from({ length: 1000 }, (_, i) => ({ unlocode: `Z${i}`, country: "ZZ" })), error: null }).then(ok);
+      return b;
+    },
+  };
+  await assert.rejects(() => loadCountryPorts(stuck), /did not terminate/,
+    "a runaway read throws rather than gating geography on a partial gazetteer");
+  __resetCountryPortsCache();
+});
+
+test("BOUNTY 9: the backfill never CREATES a duplicate-domain company", () => {
+  // companies has no unique constraint on domain and 16 domains in the live
+  // book already hold two rows each. A company this pass duplicates is one it
+  // will later refuse to link through (decideLink asks on an ambiguous
+  // domain) — a create race would manufacture the very deadlock the ask
+  // exists to resolve.
+  const route = readFileSync(new URL("../app/api/workers/company-link-backfill/route.ts", import.meta.url), "utf8");
+  assert.ok(route.includes("company re-check"), "the create path re-reads at the door, not off the pass-start index");
+  assert.ok(/existing\.length > 1/.test(route), "and if it turned ambiguous meanwhile, it asks rather than picking");
+  const recheck = route.indexOf("company re-check");
+  const insert = route.indexOf('.from("companies")\n              .insert');
+  assert.ok(recheck > 0 && insert > recheck, "the re-check happens BEFORE the insert");
+});

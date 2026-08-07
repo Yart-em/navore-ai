@@ -164,7 +164,12 @@ export async function loadCountryPorts(
   // paged to the FULL table — PostgREST caps a request at its own ceiling, so
   // a single big `limit` is a truncation waiting to happen
   const all: { unlocode: string; country: string | null }[] = [];
-  for (let from = 0; ; from += PORTS_PAGE) {
+  // MAX_PAGES is a runaway guard, not a horizon: the gazetteer is ~17.5k rows
+  // and this allows 200k. A backend that ignored `range` would otherwise
+  // return a full page forever and spin here.
+  const MAX_PAGES = 200;
+  let page_i = 0;
+  for (let from = 0; page_i < MAX_PAGES; from += PORTS_PAGE, page_i++) {
     const { data, error } = await db
       .from("ports").select("unlocode, country")
       .order("unlocode", { ascending: true })
@@ -173,6 +178,9 @@ export async function loadCountryPorts(
     const page = (data ?? []) as { unlocode: string; country: string | null }[];
     all.push(...page);
     if (page.length < PORTS_PAGE) break;
+  }
+  if (page_i >= MAX_PAGES) {
+    throw new Error(`country ports read did not terminate after ${MAX_PAGES} pages — refusing a partial gazetteer rather than gating geography on an eighth of the world`);
   }
   const map = countryPortMap(all);
   portsCache = { at: now, map, rows: all.length };
