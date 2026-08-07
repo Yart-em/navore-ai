@@ -5417,3 +5417,14 @@ nothing moves" variant this week (held_unmined/queue_empty was the first, mining
 second) — the meter that would catch ALL of them is evidence-written-per-15min as a first-class
 /ops metric with a floor alarm.
 → `kimi` lane.
+
+## 2026-08-07 · [copilot] v0.5 recall miss: a 3-cargo circular yielded 2 orders — the MIDDLE one skipped
+
+Verbatim check of Exodus's 5 Aug circular (msg 4b35ea12) against its extracted rows: the email
+lists THREE firm cargoes (clay Lumut→Chittagong 20k; harmless bulk WCI→Chittagong 55-60k;
+stone boulders Tuticorin→Maldives 55k+5%OO). v0.5 extracted #1 and #3 and SKIPPED the middle one
+— the largest stem in the email. v0.4 had caught it but as a routeless junk fragment. Golden case
+for the extractor: multi-cargo circulars must yield N orders, and the middle-item dropout
+suggests the model's list attention, not schema — worth a "count the cargoes first" instruction
+in the extraction prompt. Full verbatim in orders/fresh-orders-v05-reread-2026-08-07.md.
+→ `kimi` lane (add to eval golden set).
