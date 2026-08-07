@@ -604,6 +604,17 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     counter: (db) =>
       count(() => db.from("channel_accounts").select("id", { count: "exact", head: true }).eq("channel", "email").eq("status", "active")),
   },
+  "company-link-backfill": {
+    kind: "claim",
+    note:
+      "UPPER BOUND. Unlinked contacts (company_id null) for the tenant. The worker only considers those carrying an " +
+      "email address — company_link_backlog() filters on channel_ids->'email' — and a contact whose only address is " +
+      "freemail is a permanent resident of this count (no company is derivable from gmail, correctly). So the depth " +
+      "does NOT drain to zero and must not be read as a backlog that should. Stated rather than silently rounded: " +
+      "the signal is the count GROWING between weekly passes (X42.33s).",
+    counter: (db) =>
+      count(() => db.from("contacts").select("id", { count: "exact", head: true }).is("company_id", null)),
+  },
   "client-profile": {
     kind: "none",
     note:

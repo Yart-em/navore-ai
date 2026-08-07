@@ -152,6 +152,12 @@ const WORKERS: readonly WorkerReg[] = [
   // X42.29: the standing live email source — every minute, self-chaining on
   // overrun. Its silence is the desk going deaf, so the 2× rule fits exactly.
   { worker: "email-sync",       cron: "* * * * *",      intervalMinutes: 1,     queue: null },
+  // X42.33(s): the company-link backfill — weekly over the existing book's
+  // unlinked contacts, biggest lane first. Its backlog IS countable
+  // (contacts.company_id null), but company_link_backlog() also filters to
+  // those carrying an email, so a plain count would overstate the queue and
+  // pin worker_dry on forever — reported unknown rather than wrong.
+  { worker: "company-link-backfill", cron: "37 4 * * 1", intervalMinutes: 10080, queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
