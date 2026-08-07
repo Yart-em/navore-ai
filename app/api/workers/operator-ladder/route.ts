@@ -6,6 +6,11 @@ import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { pool } from "@/lib/concurrency";
 import { resolveOperatorLadder } from "@/lib/discovery/operator-ladder";
+import { laneForCandidate } from "@/lib/engine/matching/lanes";
+
+/** X42.33(g): the error count that earns a run headline — below it the
+ *  per-row reasons suffice; at it the ladder's failure mode is systemic. */
+const LADDER_ERROR_HEADLINE_THRESHOLD = 5;
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 
 export const runtime = "nodejs";
@@ -173,17 +178,18 @@ export async function POST(req: NextRequest) {
         r.status === "fulfilled" ? r.value : { imo: parsed.data.hulls[i].imo, vessel_name: parsed.data.hulls[i].vessel_name, status: "error", error: String(r.reason).slice(0, 200) });
 
       // X42.20(e): the run's candidate rows learn what the ladder found —
-      // lane_status re-read from vessel_contacts per hull, the ladder's own
-      // outcome named either way (a resolution that produced no contact edge
-      // yet is "resolved-pending-contact", never silently "enrichment-queued")
+      // lane_status re-read per hull at the X42.33(e) SENDABLE standard
+      // (laneForCandidate, never a bare edge count), and the ladder's outcome
+      // carries its REASON (X42.33g: "error" alone discarded why — 25/140
+      // failed silently on the Mundra run)
       let candidatesUpdated = 0;
       if (parsed.data.run_id) {
-        for (const o of outcomes as { imo: number | null; vessel_name: string; status?: string }[]) {
+        for (const o of outcomes as { imo: number | null; vessel_name: string; status?: string; error?: string }[]) {
           try {
-            const { data: lanes } = o.imo != null
-              ? await db.from("vessel_contacts").select("contact_id, company_id, access_kind").eq("tenant_id", parsed.data.tenant_id).eq("imo", o.imo).gt("sign", 0).limit(10)
-              : { data: [] as never[] };
-            const laneStatus = (lanes ?? []).length ? "direct" : o.status === "error" || o.status === "unresolved" ? "enrichment-queued" : "resolved-pending-contact";
+            const lane = await laneForCandidate(db, parsed.data.tenant_id, { imo: o.imo ?? null, name: o.vessel_name });
+            const laneStatus = lane.status !== "enrichment-queued"
+              ? lane.status
+              : o.status === "error" || o.status === "unresolved" ? "enrichment-queued" : "resolved-pending-contact";
             const matchCol = o.imo != null ? "imo" : "name";
             const matchVal = o.imo != null ? o.imo : o.vessel_name;
             const { data: rows } = await db.from("matching_candidates")
@@ -195,10 +201,11 @@ export async function POST(req: NextRequest) {
               const merged = {
                 ...((row.enrichment ?? {}) as Record<string, unknown>),
                 lane_status: laneStatus,
-                ...(lanes ?? []).length
-                  ? { lanes: { contact_ids: [...new Set((lanes ?? []).map((l) => l.contact_id as string))], company_ids: [...new Set((lanes ?? []).map((l) => l.company_id as string))], pivot: null, note: "resolved by the operator ladder (X42.20e writeback)" } }
-                  : {},
-                ladder_outcome: o.status ?? "unknown",
+                ...(lane.contact_ids.length
+                  ? { lanes: { contact_ids: lane.contact_ids, company_ids: lane.company_ids, pivot: lane.pivot ?? null, note: `${lane.note ?? "resolved"} (X42.20e writeback)` } }
+                  : {}),
+                // X42.33(g): {status, reason} — the reason survives the write
+                ladder_outcome: { status: o.status ?? "unknown", reason: o.error ?? null },
               };
               const { error: upErr } = await db.from("matching_candidates").update({ enrichment: merged }).eq("id", row.id);
               if (upErr) errors.push(`candidate writeback ${row.id}: ${upErr.message}`);
@@ -210,7 +217,22 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const out = { outcomes, writebacks, book_first_links: bookFirstLinks, model_calls: modelCalls, errors, ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}) };
+      // X42.33(g): the errors get a HEADLINE past the named threshold, with
+      // the top reason aggregated — a failing ladder says what killed it
+      const errored = (outcomes as { status?: string; error?: string }[]).filter((o) => o.status === "error");
+      let ladderHeadline: string | null = null;
+      if (errored.length >= LADDER_ERROR_HEADLINE_THRESHOLD) {
+        const byReason = new Map<string, number>();
+        for (const o of errored) {
+          const key = (o.error ?? "unknown").slice(0, 80);
+          byReason.set(key, (byReason.get(key) ?? 0) + 1);
+        }
+        const [topReason, topCount] = [...byReason.entries()].sort((a, b) => b[1] - a[1])[0];
+        ladderHeadline = `ladder errors ${errored.length}/${outcomes.length} — top reason ×${topCount}: ${topReason} (X42.33g)`;
+        errors.push(ladderHeadline);
+      }
+
+      const out = { outcomes, writebacks, book_first_links: bookFirstLinks, model_calls: modelCalls, errors, ...(ladderHeadline ? { headline: ladderHeadline } : {}), ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}) };
       result = out;
       await appendAuditLog(db, "worker:operator-ladder", {
         tenant_id: parsed.data.tenant_id,

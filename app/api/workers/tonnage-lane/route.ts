@@ -448,6 +448,13 @@ export async function POST(req: NextRequest) {
       const env: LaneEnv = {
         now: new Date(),
         routeNm,
+        // X42.33(k): one fresh re-poll before a trim quarantine — pro tier
+        // (draught), through the provider (the vendor pool bounds it)
+        repollFor: async (imo) => {
+          const batch = await provider.latestPositions([imo], { pro: true });
+          const f = batch.fixes.find((x) => x.imo === imo) ?? null;
+          return f ? { draught_m: f.draughtM ?? null, observed_at: f.observedAt } : null;
+        },
         resolvePort: (text) => matchPortCode(text),
         classHire: (cls) => {
           const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();

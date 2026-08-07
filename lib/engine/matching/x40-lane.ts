@@ -143,6 +143,10 @@ export interface LaneEnv {
   /** the itinerary's corridor crossings (routing zone flags, e.g. red_sea) —
    *  decides the transit legs of the behavioural gate */
   zoneFlagsFor?: (from: string, to: string) => string[];
+  /** X42.33(k): ONE fresh vessel_pro re-poll before a trim quarantine — the
+   *  stored snapshot may be mid-load; quarantine is for ambiguity that
+   *  survives fresh data. Absent → the stored snapshot decides (named). */
+  repollFor?: (imo: number) => Promise<{ draught_m?: number | null; observed_at?: string | null } | null>;
   service_speed_kn?: number;
   cfg?: Partial<X40Config>;
 }
@@ -276,8 +280,36 @@ export async function runTonnageLane(
       days_stationary: row.days_stationary ?? null,
       design_draft_m: row.draft_m ?? null,
     });
-    const trim = trimVerdict.trim;
+    let trim = trimVerdict.trim;
     const flags: string[] = [];
+    // X42.33(k): ONE fresh re-poll before the trim quarantine — a
+    // draught-between-bands or stale snapshot may be mid-load; quarantine is
+    // for ambiguity that survives FRESH data. Unlimited credits, the vendor
+    // pool is the only ceiling.
+    let repollNote: string | null = null;
+    if (trim === "unknown" && row.imo != null && env.repollFor) {
+      try {
+        const fresh = await env.repollFor(row.imo);
+        if (fresh?.draught_m != null) {
+          const re = trimClassWithContext(fresh.draught_m, row.dwt, {
+            status: pos?.status ?? null,
+            destination_text: pos?.destination_text ?? null,
+            dest_port_code: pos?.dest_port_code ?? null,
+            days_stationary: row.days_stationary ?? null,
+            design_draft_m: row.draft_m ?? null,
+          });
+          if (re.trim !== "unknown") {
+            trim = re.trim;
+            if (pos) pos.draught_m = fresh.draught_m; // the fresh draught feeds every downstream number
+            flags.push(`trim ${re.trim} on a FRESH re-poll (draught ${fresh.draught_m} m${fresh.observed_at ? ` at ${fresh.observed_at}` : ""}) — the stored snapshot was mid-load (X42.33k)`);
+          } else {
+            repollNote = `re-polled at ${new Date().toISOString()} — still unknown (${re.basis})`;
+          }
+        }
+      } catch (e) {
+        flags.push(`re-poll before quarantine failed (${(e as Error).message.slice(0, 100)}) — the stored snapshot decides; named, never silent`);
+      }
+    }
     if (trimVerdict.trim !== "unknown" && trimVerdict.basis.startsWith("dead-zone")) {
       flags.push(`trim resolved from context: ${trimVerdict.basis} (X42.23b)`);
     }
@@ -393,10 +425,12 @@ export async function runTonnageLane(
       // X40.6b.1 — moored or uncertain-trim: resolve from context (dep_port,
       // days stationary, draught, port type) or QUARANTINE. X42.23(b): the
       // context ladder RAN (trimClassWithContext above) — this row is what
-      // genuinely cannot be resolved, with the ladder's last word named
+      // genuinely cannot be resolved, with the ladder's last word named.
+      // X42.33(k): the re-poll stamp rides the reason — quarantine is for
+      // ambiguity that survives FRESH data
       unresolved.push({
         name: row.name,
-        reason: `uncertain trim (${pos?.draught_m != null ? `draught ${pos.draught_m} m` : "draught absent"}${row.dwt != null ? `, dwt ${row.dwt.toLocaleString()}` : ""}) — ${trimVerdict.basis} (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
+        reason: `uncertain trim (${pos?.draught_m != null ? `draught ${pos.draught_m} m` : "draught absent"}${row.dwt != null ? `, dwt ${row.dwt.toLocaleString()}` : ""}) — ${trimVerdict.basis}${repollNote ? `; ${repollNote}` : ""} (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
       });
       continue;
     } else if (trim === "laden") {
