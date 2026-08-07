@@ -15,6 +15,7 @@ import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
 import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
+import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
@@ -389,6 +390,30 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       };
       const load = await resolvePort(q.load_text);
       const disch = await resolvePort(q.disch_text);
+      // X42.33(i): a port RANGE (WCI/CVB/ARAG…) registers as its X2.6 member
+      // set — never a hand-picked member moving the ballast math. The anchor
+      // member grounds the laden leg and the FK; the member set drives each
+      // candidate's ballast (her NEAREST member prices the leg, named).
+      const rangeMatch = matchRange(q.load_text ?? "");
+      let loadRangeMembers: string[] | null = null;
+      if (rangeMatch) {
+        const members = rangeMemberPorts(rangeMatch);
+        if (members.length > 0) {
+          loadRangeMembers = members;
+          if (load.code == null) {
+            // the range term itself didn't resolve as one port — the anchor is
+            // the first member PRESENT in the ports table (FK clean), the set
+            // rides terms; the anchor is arithmetic's, never the desk's choice
+            for (const m of members) {
+              const { data: portRow } = await db.from("ports").select("unlocode").eq("unlocode", m).maybeSingle();
+              if (portRow) { load.code = m; break; }
+            }
+            load.note = load.code
+              ? `load range "${q.load_text}" → ${members.length} member ports (X2.6); anchor ${load.code} grounds the laden leg — every candidate prices her NEAREST member (X42.33i), never a hand-pick`
+              : `load range "${q.load_text}" → ${members.length} artifact members but NONE in the ports table — carried as free text, never a guess`;
+          }
+        }
+      }
       // X42.27(c): coordinates ON the row — gazetteer/artifact geo at
       // registration, so the reachability circle has a centre for any port
       // on earth and in-radius reads as one haversine
@@ -415,6 +440,9 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           qty_max_mt: q.qty_max_mt ?? null,
           load_text: q.load_text ?? null,
           disch_text: q.disch_text ?? null,
+          // X42.33(i): the range's member set on the row — the lane prices
+          // each candidate's ballast to her nearest member
+          load_range: loadRangeMembers ? { term: q.load_text, key: rangeMatch!.key, members: loadRangeMembers } : null,
           comm_total_pct: q.comm_total_pct ?? null,
           vessel_class: q.vessel_class ?? null,
           dwt_min: q.dwt_min ?? null,

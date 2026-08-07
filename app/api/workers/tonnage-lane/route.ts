@@ -7,6 +7,8 @@ import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { ensureStatics } from "@/lib/ais/statics";
+import { portCoordsAny } from "@/lib/ais/reachability";
+import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -68,7 +70,7 @@ export async function POST(req: NextRequest) {
       // ---- the order
       const { data: co, error: coErr } = await db
         .from("cargo_orders")
-        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms")
+        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, reach_radius_nm")
         .eq("id", cargo_order_id)
         .eq("tenant_id", tenant_id)
         .maybeSingle();
@@ -137,6 +139,9 @@ export async function POST(req: NextRequest) {
         laycan_to: co.laycan_to as string,
         needs_geared: terms.needs_geared === true ? true : undefined,
         max_age_y: (terms.max_age_years as number | null) ?? null,
+        // X42.33(i): a ranged load's member set — the funnel prices her
+        // nearest member, never the desk's hand-pick
+        load_members: ((terms.load_range as { members?: string[] } | null)?.members?.length ? (terms.load_range as { members: string[] }).members : null),
         freight_idea_usd_mt: parsed.data.freight_idea_usd_mt ?? (terms.freight_idea_usd_mt as number | null) ?? null,
       };
       if (!(order.qty_mt > 0)) {
@@ -184,6 +189,54 @@ export async function POST(req: NextRequest) {
           if (r.imo == null) continue;
           if (!keepsForDryCargo({ typeText: r.type, typeSpecific: r.type_specific })) continue;
           vendorRows.set(r.imo, r);
+        }
+      }
+
+      // ---- X42.33(d) DESTINATION CAPTURE: the behavioural evaluation existed
+      // (X40.4 inbound_laden) but DISCOVERY only ever saw in-circle hulls. A
+      // swept hull — this order's tiles, another order's, the standing basins' —
+      // whose DESTINATION resolves inside this order's reachability circle joins
+      // the pool with provenance dest_capture. The cross-index runs on recent
+      // AIS-discovered positions; a hull the dwt sweep already has is never
+      // doubled.
+      let destCaptured = 0;
+      const capturedPos = new Map<number, { lat: number; lon: number; draught_m: number | null; destination_text: string; dest_port_code: string; observed_at: string }>();
+      if (co.load_lat != null && co.load_lon != null && co.reach_radius_nm != null) {
+        const since = new Date(Date.now() - 72 * 3600_000).toISOString();
+        const { data: posRows, error: posErr } = await db
+          .from("vessel_positions")
+          .select("imo, lat, lon, draught_m, destination_text, observed_at")
+          .not("destination_text", "is", null)
+          .gte("observed_at", since)
+          .limit(2000);
+        if (posErr) {
+          resliceLog.push(`dest-capture read failed: ${posErr.message} — the cross-index did not run (named)`);
+        } else {
+          const center = { lat: co.load_lat as number, lon: co.load_lon as number };
+          const radius = co.reach_radius_nm as number;
+          for (const p of posRows ?? []) {
+            const imo = p.imo as number | null;
+            if (imo == null || vendorRows.has(imo) || capturedPos.has(imo)) continue;
+            if (p.lat == null || p.lon == null) continue;
+            const destCode = matchPortCode(String(p.destination_text));
+            if (!destCode) continue;
+            const destGeo = await portCoordsAny(db, destCode);
+            if (!destGeo) continue;
+            const nm = greatCircleNm([center.lat, center.lon], [destGeo.lat, destGeo.lon]);
+            if (nm > radius) continue;
+            capturedPos.set(imo, {
+              lat: p.lat as number, lon: p.lon as number,
+              draught_m: (p.draught_m as number | null) ?? null,
+              destination_text: String(p.destination_text), dest_port_code: destCode,
+              observed_at: String(p.observed_at),
+            });
+            vendorRows.set(imo, {
+              imo, name: null, deadweight: null, year_built: null,
+              country_iso: null, type: null, type_specific: null,
+            } as never);
+            destCaptured++;
+          }
+          if (destCaptured) resliceLog.push(`dest-capture: ${destCaptured} swept hull(s) bound INTO this order's circle joined the pool (X42.33d)`);
         }
       }
 
@@ -258,6 +311,18 @@ export async function POST(req: NextRequest) {
         positionNote = e.message;
       }
       const fixByImo = new Map(fixes.map((f) => [f.imo, f]));
+      // X42.33(d): a dest-captured hull's swept position IS her fix — never
+      // quarantined as no-fix; a paid pro fix still outranks it
+      for (const [imo, cp] of capturedPos) {
+        if (fixByImo.has(imo)) continue;
+        fixByImo.set(imo, {
+          imo, lat: cp.lat, lon: cp.lon,
+          draughtM: cp.draught_m ?? undefined,
+          destinationText: cp.destination_text,
+          observedAt: cp.observed_at,
+          source: "ais_discovered",
+        });
+      }
 
       // ---- the desk's tonnage pool rides the same list. Bounty #3: only OWN
       // heard rows override a paid live fix (a heard position outranks the
@@ -289,6 +354,9 @@ export async function POST(req: NextRequest) {
                 draught_m: fix.draughtM ?? null,
                 course_deg: fix.courseDeg ?? null,
                 destination_text: fix.destinationText ?? null,
+                // X42.33(d): the captured hull's resolved destination code —
+                // the lane's inbound_laden path reads it
+                dest_port_code: capturedPos.get(imo)?.dest_port_code ?? null,
                 eta_utc: fix.etaUtc ?? null,
                 at_load_area: (() => {
                   const np = nearestPort(fix.lat, fix.lon);

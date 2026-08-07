@@ -36,6 +36,9 @@ export interface LaneOrder {
   stowage_factor?: number | null;
   commodity?: string | null;
   load_port: string;
+  /** X42.33(i): a ranged load's member set — the funnel prices each
+   *  candidate's ballast to her NEAREST member and names the member. */
+  load_members?: string[] | null;
   disch_port?: string;
   laycan_from: string;
   laycan_to: string;
@@ -488,6 +491,7 @@ export async function runTonnageLane(
     {
       qty_mt: order.qty_mt,
       load_port: order.load_port,
+      load_ports: order.load_members ?? undefined, // X42.33(i): the range's member set
       disch_port: order.disch_port,
       laycan_from: order.laycan_from,
       laycan_to: order.laycan_to,

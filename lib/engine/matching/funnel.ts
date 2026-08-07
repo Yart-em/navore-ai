@@ -15,6 +15,10 @@ import { restrictiveDraft, liftableIntake, classTypicalDwt, RIVER_WATER_DENSITY,
 export interface CargoRequirement {
   qty_mt: number;
   load_port: string; // UN/LOCODE or routing port code
+  /** X42.33(i): a ranged load's member set (WCI → [INMUN, INKAN, …]) — each
+   *  candidate's ballast prices to her NEAREST member, the member named.
+   *  load_port stays the anchor (laden leg, war, port costs). */
+  load_ports?: string[];
   /** Stem's discharge — required for TCE ranking (X2.5); without it survivors stay score-ranked and say why. */
   disch_port?: string;
   laycan_from: string; // ISO date
@@ -223,7 +227,7 @@ export function runMatchingFunnel(
       // X2.6: a range position is priced from its NEAREST member port — best
       // case, flagged above; member ports that fail routing are skipped, and
       // only a total failure makes the position unverifiable.
-      let best: { nm: number; port: string } | null = null;
+      let best: { nm: number; port: string; loadMember?: string } | null = null;
       let routingFailures = 0;
       let draftCapError: string | null = null;
       // X19 meets X13.4: the river class cap (4.7 m) binds SEA-RIVER designs
@@ -250,19 +254,27 @@ export function runMatchingFunnel(
       if (loadRiver && seaRiverClass && c.draft_m == null) {
         flags.push(`draft unverified — the ${loadRiver.draft_cap_m} m sea-river class cap is not enforceable on this candidate (X13.4)`);
       }
+      // X42.33(i): a ranged load prices the NEAREST member per candidate —
+      // the arithmetic picks the port, never the desk's hand
+      const loadMembers = req.load_ports?.length ? req.load_ports : [req.load_port];
       for (const code of positionCodes) {
-        try {
-          // X13.4: a river load port enforces its class cap per CANDIDATE —
-          // for sea-river designs; ocean hulls were bar-checked above and
-          // must NOT trip the class-cap throw on the shared lane
-          const enforceClassCap = c.draft_m != null && !(loadRiver && !seaRiverClass);
-          const r = routeBetween(code, req.load_port, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
-          if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: code };
-        } catch (e) {
-          if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
-          else if (e instanceof RoutingError) routingFailures++;
-          else throw e;
+        for (const member of loadMembers) {
+          try {
+            // X13.4: a river load port enforces its class cap per CANDIDATE —
+            // for sea-river designs; ocean hulls were bar-checked above and
+            // must NOT trip the class-cap throw on the shared lane
+            const enforceClassCap = c.draft_m != null && !(loadRiver && !seaRiverClass);
+            const r = routeBetween(code, member, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
+            if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: code, loadMember: member };
+          } catch (e) {
+            if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
+            else if (e instanceof RoutingError) routingFailures++;
+            else throw e;
+          }
         }
+      }
+      if (best && req.load_ports?.length && best.loadMember && best.loadMember !== req.load_port) {
+        flags.push(`ballast priced via ${best.loadMember} — her nearest member of the ${req.load_ports.length}-port load range (X42.33i)`);
       }
       if (draftCapError && !best) {
         dropped.push({ candidate: c, stage: "laycan", reason: draftCapError });

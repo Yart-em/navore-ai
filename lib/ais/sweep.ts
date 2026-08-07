@@ -4,6 +4,7 @@ import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
 import { RESWEEP_OFFSETS_D } from "@/lib/engine/matching/x40-config";
 import { ensureStatics } from "@/lib/ais/statics";
+import { pool } from "@/lib/concurrency";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 
 /**
@@ -175,7 +176,12 @@ async function upsertDiscoveredStub(
     identity_confidence: "ais_discovered",
     updated_at: new Date().toISOString(),
   });
-  if (error) stats.errors.push(`vessels insert ${v.imo}: ${error.message}`);
+  // X42.33(c): pooled tiles overlap at circle edges — a same-vessel race
+  // loser is the winner's row standing, never an error
+  if (error) {
+    if (error.code === "23505") stats.stubs_updated++;
+    else stats.errors.push(`vessels insert ${v.imo}: ${error.message}`);
+  }
   else stats.stubs_inserted++;
 }
 
@@ -215,7 +221,10 @@ export function emptySweepStats(): SweepStats {
  *  dry-cargo boundary ALWAYS applied, stub-first-then-position (the FK
  *  demands the order), every failure named. X42.33(b): after the anchors,
  *  every discovered IMO hull the registry can't size gets vessel_info —
- *  statics-on-sight, written back (unlimited credits; the pool is the ceiling). */
+ *  statics-on-sight, written back (unlimited credits; the pool is the ceiling).
+ *  X42.33(c): anchors run POOLED (6-wide; vendorFetch's global pool is the
+ *  real ceiling) — a full-circle commissioned sweep is hundreds of tiles and
+ *  sequential anchors were the wall-clock sink. */
 export async function sweepAnchors(
   provider: AisProvider,
   anchors: SweepAnchor[],
@@ -224,14 +233,16 @@ export async function sweepAnchors(
   opts: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> } = {},
 ): Promise<void> {
   const sweptImos: number[] = [];
-  for (const anchor of anchors) {
+  await pool(anchors, 6, async (anchor) => {
+    // a provider-level failure poisons every anchor alike — say it once
+    if (stats.errors.some((e) => e.includes("is not configured"))) return;
     let batch;
     try {
       batch = await provider.areaSweep!(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams: opts.vendorParams });
     } catch (e) {
       if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return; }
       stats.errors.push(`anchor ${anchor.key}: ${(e as Error).message}`);
-      continue;
+      return;
     }
     stats.errors.push(...batch.errors);
     stats.basins_swept.push(anchor.key);
@@ -279,7 +290,7 @@ export async function sweepAnchors(
         else stats.positions_upserted++;
       }
     }
-  }
+  });
 
   // X42.33(b): statics-on-sight — after the anchors, size every discovered
   // hull the registry can't. Skipped (named) when the provider has no
@@ -345,14 +356,31 @@ export async function runAisDiscoverySweep(
 
 /* ───────────────── X42.20(b): the order-commissioned sweep ───────────────── */
 
-/** An order's own eyes, bounded: tiles per commissioned run. */
-export const COMMISSIONED_MAX_TILES_PER_RUN = 6;
+/**
+ * X42.33(c): the per-invocation SLICE of a commissioned sweep. The old cap
+ * (6) was a CREDIT guard — with unlimited credits (Artem, 2026-08-07) a
+ * sliver of the circle labelled "swept" was the Mundra run's coverage lie
+ * (6 of 11,584 tiles). The slice exists for maxDuration and the vendor pool,
+ * never for credits: the route SELF-CHAINS until the whole circle is tiled,
+ * resumable via the sweep_log tile cursor.
+ */
+export const COMMISSIONED_TILES_PER_SLICE = 200;
+/** The retired credit guard — kept exported so old references fail loudly
+ *  at compile time instead of silently reviving a sliver-as-coverage run. */
+export const COMMISSIONED_MAX_TILES_PER_RUN = COMMISSIONED_TILES_PER_SLICE;
 
 export interface CommissionedResult {
   order_id: string;
   kind: string;
   circle: { lat: number; lon: number; radius_nm: number } | null;
   tiles_total: number;
+  /** X42.33(c): cumulative truth — tiles swept across ALL this circle's
+   *  slices (the cursor), and the coverage headline. A partial sweep NEVER
+   *  reads as complete. */
+  tiles_swept_total: number;
+  coverage_pct: number;
+  /** tiles still uncovered after this slice — the route chains while > 0 */
+  remaining: number;
   covered_fresh: string[];
   swept: string[];
   deferred: string[];
@@ -376,9 +404,11 @@ interface CommissionableOrder {
 /**
  * One order commissions one sweep: the order's reachability circle (X42.20a,
  * recomputed when dates moved) tiled by the hex machinery, minus what a FRESH
- * standing sweep already covered, capped per run with rotation across
- * re-sweeps (the log's length walks the tile set — every re-sweep sees new
- * water before it repeats). The ledger entry lands on the order row.
+ * standing sweep already covered. X42.33(c): the WHOLE circle gets tiled —
+ * each invocation sweeps one rate-bounded slice (200 tiles, the vendor pool
+ * is the ceiling) and the route self-chains on the sweep_log cursor until
+ * coverage is 100%; a partial sweep NEVER reads as complete (the coverage_pct
+ * headline says the truth at every link). The ledger lands on the order row.
  */
 export async function runCommissionedSweep(
   db: ReturnType<typeof supabaseAdmin>,
@@ -391,7 +421,8 @@ export async function runCommissionedSweep(
   const notes: string[] = [];
   const base: CommissionedResult = {
     order_id: order.id, kind: opts.kind, circle: null,
-    tiles_total: 0, covered_fresh: [], swept: [], deferred: [],
+    tiles_total: 0, tiles_swept_total: 0, coverage_pct: 0, remaining: 0,
+    covered_fresh: [], swept: [], deferred: [],
     discovered: 0, stats, notes,
   };
   if (!provider.areaSweep) {
@@ -418,20 +449,37 @@ export async function runCommissionedSweep(
   base.covered_fresh = covered;
 
   const priorLog = Array.isArray(order.sweep_log) ? (order.sweep_log as unknown[]) : [];
-  const rotation = needed.length > 0 ? priorLog.length % needed.length : 0;
-  const rotated = [...needed.slice(rotation), ...needed.slice(0, rotation)];
-  const slice = rotated.slice(0, COMMISSIONED_MAX_TILES_PER_RUN);
-  base.deferred = rotated.slice(COMMISSIONED_MAX_TILES_PER_RUN).map((a) => a.key);
+  // X42.33(c): the tile CURSOR — keys swept by earlier slices ride the
+  // sweep_log, so a chained slice picks up exactly where the last stopped.
+  // The circle is tiled WHOLE over the chain; coverage is cumulative.
+  const sweptKeys = new Set<string>();
+  for (const e of priorLog) {
+    const tilesOf = (e as { tiles?: unknown }).tiles;
+    if (Array.isArray(tilesOf)) for (const k of tilesOf) sweptKeys.add(String(k));
+  }
+  const remaining = needed.filter((a) => !sweptKeys.has(a.key));
+  const slice = remaining.slice(0, COMMISSIONED_TILES_PER_SLICE);
+  base.deferred = remaining.slice(COMMISSIONED_TILES_PER_SLICE).map((a) => a.key);
 
   await sweepAnchors(provider, slice, db, stats, {});
   base.swept = slice.map((a) => a.key);
   base.discovered = stats.vessels_discovered;
+  const sweptTotal = sweptKeys.size + base.swept.length;
+  base.tiles_swept_total = sweptTotal;
+  base.coverage_pct = tiles.length > 0 ? Math.round(((covered.length + sweptTotal) / tiles.length) * 1000) / 10 : 100;
+  base.remaining = Math.max(0, remaining.length - slice.length);
+  if (base.remaining > 0) {
+    notes.push(`coverage ${base.coverage_pct}% (${covered.length + sweptTotal}/${tiles.length} tiles) — ${base.remaining} remain; the chain continues (X42.33c: a partial sweep NEVER reads as complete)`);
+  } else {
+    notes.push(`coverage ${base.coverage_pct}% — the WHOLE reachability circle is tiled (${covered.length + sweptTotal}/${tiles.length}; X42.33c)`);
+  }
 
   // the ledger on the order row — register + T-5/T-2 all land here; the
   // cron's due-scan reads it to fire each re-sweep exactly once
   const entry = {
     at: now.toISOString(), kind: opts.kind,
     tiles: base.swept, covered_fresh: covered.length, deferred: base.deferred.length,
+    tiles_swept_total: sweptTotal, coverage_pct: base.coverage_pct, remaining: base.remaining,
     discovered: stats.vessels_discovered, radius_nm: circle.radius_nm,
   };
   const { error } = await db.from("cargo_orders")

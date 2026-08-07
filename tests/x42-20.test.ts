@@ -170,18 +170,37 @@ test("X42.20(b): the commissioned sweep tiles the order's circle, caps per run, 
     id: "o1", tenant_id: "t1", load_port: "MAJFL", laycan_to: "2026-08-18", terms: {},
   }, { kind: "register", now: NOW });
   assert.ok(r.circle, "the circle exists (Jorf Lasfar is in the artifact)");
-  assert.equal(r.swept.length, Math.min(COMMISSIONED_MAX_TILES_PER_RUN, r.tiles_total - r.covered_fresh.length), "the per-run cap");
+  // X42.33(c): the slice is a RATE bound, never a credit guard — the chain
+  // tiles the circle WHOLE, and a partial sweep never reads as complete
+  assert.equal(r.swept.length, Math.min(COMMISSIONED_MAX_TILES_PER_RUN, r.tiles_total - r.covered_fresh.length), "one rate-bounded slice");
+  assert.equal(r.remaining, r.tiles_total - r.covered_fresh.length - r.swept.length, "the remainder is stated, not hidden");
+  assert.ok(r.coverage_pct < 100, "a partial sweep NEVER reads as complete");
+  assert.ok(r.notes.some((n) => n.includes("the chain continues")), "the coverage note names the chain");
   const logWrite = to("cargo_orders").find((w) => w.op === "update" && Array.isArray((w.row as { sweep_log?: unknown[] }).sweep_log));
   assert.ok(logWrite, "the ledger lands on the order row");
-  const entry = (logWrite!.row as { sweep_log: { kind: string; discovered: number }[] }).sweep_log[0];
+  const entry = (logWrite!.row as { sweep_log: { kind: string; discovered: number; coverage_pct?: number; remaining?: number }[] }).sweep_log[0];
   assert.equal(entry.kind, "register");
-  // second run rotates: the tile slice moves
+  assert.equal(entry.coverage_pct, r.coverage_pct, "the ledger carries the coverage truth");
+
+  // the cursor: the chained slice takes the NEXT tiles — never a re-buy
   const r2 = await runCommissionedSweep(db as never, provider, {
     id: "o1", tenant_id: "t1", load_port: "MAJFL", laycan_to: "2026-08-18", terms: {},
-    sweep_log: [{ kind: "register" }], reach_radius_nm: r.circle!.radius_nm,
+    sweep_log: [{ kind: "register", tiles: r.swept }], reach_radius_nm: r.circle!.radius_nm,
     reach_inputs: { laycan_to: "2026-08-18", load_port: "MAJFL", vessel_class: null },
-  }, { kind: "T-5", now: NOW });
-  assert.notDeepEqual(r2.swept, r.swept, "re-sweeps rotate the tile set — new water before repeats");
+  }, { kind: "chain", now: NOW });
+  assert.ok(r2.swept.length > 0, "the chain keeps tiling");
+  assert.ok(!r2.swept.some((k) => r.swept.includes(k)), "the cursor never re-buys a tile");
+  assert.equal(r2.tiles_swept_total, r.swept.length + r2.swept.length, "cumulative truth");
+
+  // and when the cursor says the circle is done, the chain stops at 100%
+  const allSwept = [{ kind: "register", tiles: [...r.swept, ...r.deferred] }];
+  const r3 = await runCommissionedSweep(db as never, provider, {
+    id: "o1", tenant_id: "t1", load_port: "MAJFL", laycan_to: "2026-08-18", terms: {},
+    sweep_log: allSwept, reach_radius_nm: r.circle!.radius_nm,
+    reach_inputs: { laycan_to: "2026-08-18", load_port: "MAJFL", vessel_class: null },
+  }, { kind: "chain", now: NOW });
+  assert.equal(r3.swept.length, 0, "a complete circle sweeps nothing");
+  assert.equal(r3.coverage_pct, 100);
 });
 
 test("X42.20(b)/X40.6: dueResweeps fires T-5 then T-2, each once, never past laycan", async () => {

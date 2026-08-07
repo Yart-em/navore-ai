@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
   if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  const Body = z.object({ order_id: z.string().uuid().optional(), kind: z.string().max(20).optional() });
+  const Body = z.object({ order_id: z.string().uuid().optional(), kind: z.string().max(20).optional(), depth: z.number().int().min(0).max(80).optional() });
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: "invalid body" }, { status: 400 });
 
@@ -48,30 +48,58 @@ export async function POST(req: NextRequest) {
       const result = await withHeartbeat("ais-sweep", () => runCommissionedSweep(db, provider, order, { kind: parsed.data.kind ?? "register" }), (r) => ({
         claimed: r.swept.length, processed: r.discovered, errors: [...r.stats.errors, ...r.notes].slice(0, 10),
       }));
+      const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+
+      // X42.33(c): the WHOLE circle gets tiled — while tiles remain, the next
+      // slice fires on the sweep_log cursor (cascade doctrine: an awaited
+      // timeout IS the dispatch confirmation). The lane re-runs only when the
+      // circle is COMPLETE — a partial picture never prices.
+      let chain: { dispatched: boolean; detail: string } | null = null;
+      if (result.remaining > 0 && (parsed.data.depth ?? 0) < 60) {
+        try {
+          const res = await fetch(`${origin}/api/workers/ais-sweep`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-ingest-secret": secret },
+            body: JSON.stringify({ order_id: order.id, kind: "chain", depth: (parsed.data.depth ?? 0) + 1 }),
+            signal: AbortSignal.timeout(5_000),
+          });
+          chain = { dispatched: true, detail: `http ${res.status}` };
+        } catch (e) {
+          const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+          chain = timeout
+            ? { dispatched: true, detail: "dispatch confirmed by timeout — the next slice runs untethered" }
+            : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+        }
+      }
+
       // then the lane re-runs — the matching run's candidates include hulls
       // discovered MINUTES earlier (the acceptance criterion), dispatched with
-      // the 5s doctrine: a timeout means it runs untethered
-      let lane: { dispatched: boolean; detail: string } = { dispatched: false, detail: "not attempted" };
-      try {
-        const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
-        const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-ingest-secret": secret },
-          body: JSON.stringify({ tenant_id: order.tenant_id, cargo_order_id: order.id }),
-          signal: AbortSignal.timeout(5_000),
-        });
-        lane = { dispatched: true, detail: `http ${res.status}` };
-      } catch (e) {
-        const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
-        lane = timeout
-          ? { dispatched: true, detail: "dispatch confirmed by timeout — the lane runs untethered" }
-          : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+      // the 5s doctrine: a timeout means it runs untethered. Only at full
+      // coverage (X42.33c) — or when the chain itself failed to dispatch.
+      let lane: { dispatched: boolean; detail: string } = { dispatched: false, detail: result.remaining > 0 && chain?.dispatched ? "deferred — the chain is still tiling the circle" : "not attempted" };
+      if (result.remaining === 0 || chain?.dispatched === false) {
+        try {
+          const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-ingest-secret": secret },
+            body: JSON.stringify({ tenant_id: order.tenant_id, cargo_order_id: order.id }),
+            signal: AbortSignal.timeout(5_000),
+          });
+          lane = { dispatched: true, detail: `http ${res.status}` };
+        } catch (e) {
+          const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+          lane = timeout
+            ? { dispatched: true, detail: "dispatch confirmed by timeout — the lane runs untethered" }
+            : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+        }
       }
       return NextResponse.json({
         status: "ok", mode: "commissioned", kind: result.kind, order_id: result.order_id,
-        circle: result.circle, tiles_total: result.tiles_total, covered_fresh: result.covered_fresh,
+        circle: result.circle, tiles_total: result.tiles_total,
+        tiles_swept_total: result.tiles_swept_total, coverage_pct: result.coverage_pct, remaining: result.remaining,
+        covered_fresh: result.covered_fresh,
         swept: result.swept, deferred: result.deferred, discovered: result.discovered,
-        notes: result.notes, errors: result.stats.errors, lane_rerun: lane,
+        notes: result.notes, errors: result.stats.errors, chain, lane_rerun: lane,
       });
     }
 
