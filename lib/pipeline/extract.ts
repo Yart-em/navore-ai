@@ -32,7 +32,7 @@ import { pool } from "@/lib/concurrency";
  */
 
 const QUARANTINE_THRESHOLD = 0.7;
-const EXTRACTOR_VERSION = "extract-v0.5"; // X42.27: single-pass envelope, model-assigned fact_type, gazetteer-verified ports
+const EXTRACTOR_VERSION = "extract-v0.6"; // X42.33: +tolerance_pct/option_direction/sf_cft/grain_cubic_* (additive; v0.5 = X42.27 single-pass envelope)
 const CLAIM_STALE_MS = 3600_000;
 /** X42.13/X38: fan out, never queue up — the connect-time budget is minutes,
  *  max one hour; provider rate limits are the bound, not a constant. */
@@ -142,6 +142,19 @@ const Fact = z.object({
    */
   qty_max: z.number().nullable().default(null),
   gear_required: z.boolean().nullable().default(null),
+  /** X42.33(a): the stated tolerance (PERCENT number — '10% MOLOO' → 10) and
+   *  its option direction. The writers convert to the column's fraction and
+   *  populate cargo_orders.tolerance/option_direction — the columns that had
+   *  a reader and no writer. `.default(null)`: pre-v0.6 payloads parse. */
+  tolerance_pct: z.number().nullable().default(null),
+  option_direction: z.enum(["owners", "charterers"]).nullable().default(null),
+  /** X42.33(m)(i): the stated stowage factor in cft/mt (the SF ladder's top
+   *  rung — stated wins verbatim over the commodity-average doctrine). */
+  sf_cft: z.number().nullable().default(null),
+  /** X42.33(m)(iii): a vessel's stated grain capacity — "G CAPA 42630" (m³)
+   *  or "2,293,283 CF GRAIN" (cft). Per-hull cubic REFINES her candidate row. */
+  grain_cubic_m3: z.number().nullable().default(null),
+  grain_cubic_cft: z.number().nullable().default(null),
   /** X42.27(b): the model's port normalisation CLAIMS — verified against the
    *  UNECE gazetteer by the deterministic band (code exists + coords within
    *  the sanity band), never trusted alone. */
@@ -216,6 +229,11 @@ const FACT_PROPERTIES = {
   comm_total_pct: { type: ["number", "null"], description: "Total commission % when stated; the sum when both parts are stated and no total is given (X42.9)" },
   qty_max: { type: ["number", "null"], description: "Upper bound of a stated quantity range (X42.7: value is the lower bound)" },
   gear_required: { type: ["boolean", "null"], description: "Crane/gear requirement stated on the cargo (X42.7) — a property of the cargo fact, never its own subject" },
+  tolerance_pct: { type: ["number", "null"], description: "X42.33(a): stated tolerance as a PERCENT number (10 for '±10%' / '10% MOLOO') — the writers convert to the column's fraction" },
+  option_direction: { type: ["string", "null"], enum: ["owners", "charterers", null], description: "X42.33(a): MOLOO/'in OO' → owners; MOLCHOPT/CHOPT → charterers; else null" },
+  sf_cft: { type: ["number", "null"], description: "X42.33(m)(i): the cargo's stowage factor when STATED, in cft/mt as written ('SF 47', '1.33 M3' → convert to cft: ×35.3147)" },
+  grain_cubic_m3: { type: ["number", "null"], description: "X42.33(m)(iii): a vessel's grain capacity stated in m³ ('G CAPA 42630' → 42630)" },
+  grain_cubic_cft: { type: ["number", "null"], description: "X42.33(m)(iii): a vessel's grain capacity stated in cubic feet ('2,293,283 CF GRAIN' → 2293283)" },
   ports: {
     type: "array",
     description: "X42.27(b): EVERY port/place mention as a normalisation claim — your best name/country/unlocode/lat/lon; a deterministic gazetteer verifies (a wrong code is caught there, never trusted here)",
@@ -460,6 +478,10 @@ export async function extractEnvelopeFromText(
       "A quantity RANGE ('23,000-35,000 MT') goes to value as the LOWER bound and qty_max as the upper — never null " +
       "with the range buried in null_reason. Gear/crane requirements ('GEARED TNNG MIN SWL 25 MTS', 'crane 200mt') " +
       "are a property of the cargo fact (gear_required), never a subject of their own. " +
+      "A stated tolerance goes to tolerance_pct as a percent number ('±10%', '10 PCT MOLOO' → 10) and its direction to " +
+      "option_direction (MOLOO/'in OO' → owners; MOLCHOPT/CHOPT → charterers). A stated stowage factor goes to sf_cft " +
+      "('SF 47' → 47; '1.33 M3' → 46.96, cft always). A vessel's stated grain capacity goes to grain_cubic_m3 " +
+      "('G CAPA 42630') or grain_cubic_cft ('2,293,283 CF GRAIN') — never guessed, only as written. " +
       "If the message states the vessel's deadweight (e.g. '56,800 dwt', 'ABT 63K DWT'), put it in `dwt` " +
       "in tonnes — it identifies the vessel and does not belong in value/unit, which carry the fact itself. " +
       "If the message states an ETA ('ETA Kozmino 18 Aug'), put the port in eta_port and the date in eta_date — " +

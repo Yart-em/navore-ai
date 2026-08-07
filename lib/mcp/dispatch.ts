@@ -12,6 +12,7 @@ import { getRawObject } from "@/lib/r2";
 import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
+import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
 import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
@@ -362,8 +363,18 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         max_age_years: z.number().int().positive().optional(),
         sender_role: z.string().optional(),
         comm_adcom_pct: z.number().optional(),
+        // X42.33(a)/(m)(i): the tolerance producer + the SF ladder's top rung
+        option_direction: z.enum(["owners", "charterers"]).optional(),
+        sf_cft: z.number().positive().optional(),
       });
       const q = Q.parse(p);
+      // X42.33(a)(i): a ranged stem registers as midpoint + tolerance, the
+      // conversion NAMED on the response; option direction from the explicit
+      // param, else parsed from the terms text ("in OO"/MOLOO → owners,
+      // MOLCHOPT → charterers, else UNCONFIRMED null)
+      const range = q.qty_mt != null && q.qty_max_mt != null && q.qty_max_mt > q.qty_mt
+        ? deriveStemTolerance(q.qty_mt, q.qty_max_mt) : null;
+      const optionDirection = q.option_direction ?? parseOptionDirection(q.terms_text);
       // port resolution BUILT IN: free text → UN/LOCODE, validated against
       // BOTH the routing artifact (matchPortCode) and the ports table (the
       // FK). An unresolved text stays null + named, never a guessed code.
@@ -384,7 +395,10 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       const dischGeo = disch.code ? await portCoordsAny(db, disch.code) : null;
       const { data: created, error } = await db.from("cargo_orders").insert({
         tenant_id: t,
-        stem_qty: q.qty_mt != null ? Math.round(q.qty_mt) : null,
+        stem_qty: range ? range.stem : q.qty_mt != null ? Math.round(q.qty_mt) : null,
+        tolerance: range?.tolerance ?? null, // X42.33(a): the producer the band always lacked
+        option_direction: optionDirection,
+        sf: q.sf_cft ?? null, // X42.33(m)(i): a stated SF wins verbatim (cft convention)
         laycan_from: q.laycan_from ?? null,
         laycan_to: q.laycan_to ?? null,
         load_port: load.code,
@@ -419,6 +433,9 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       // circle, then the lane re-runs (the ais-sweep worker's order mode).
       // Never blocks registration: a commissioning failure is a named note.
       const notes = [load.note, disch.note].filter(Boolean);
+      if (range) notes.push(range.note);
+      if (range && optionDirection == null) notes.push("option direction UNCONFIRMED (no MOLOO/MOLCHOPT in the terms) — the band spans the full declarable window either way (X42.33a)");
+      if (q.sf_cft != null) notes.push(`SF ${q.sf_cft} cft stated — the band's cubic edge uses it verbatim (X42.33m-i)`);
       let radius: number | null = null;
       let sweep: { dispatched: boolean; detail: string } | null = null;
       try {

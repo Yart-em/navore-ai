@@ -7,7 +7,7 @@
  * from the list alone (X40.6 floor rule 3).
  */
 import {
-  TRIM_BANDS, x40Config, type X40Config,
+  TRIM_BANDS, x40Config, classStowageRatio, type X40Config,
 } from "./x40-config";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 
@@ -22,6 +22,9 @@ export interface DeadweightBand {
   max_dwt: number;
   constants_mt: number;
   regime: "deadweight" | "cubic" | "unconfirmed";
+  /** X42.33(a): which quantity regime produced the band — provenance on the
+   *  payload, never inferred from notes downstream. */
+  branch: "fixed_stem" | "tolerance";
   option_direction: OptionDirection;
   widened_down: boolean;
   notes: string[];
@@ -43,6 +46,9 @@ export function deadweightBand(
     /** X40.5b.3: a GEARED stem's floor is stem × 1.015, never the additive
      *  constants (CS FORTUNE — the ~0% deadfreight ship the flat floor excluded) */
     geared?: boolean;
+    /** X42.33(m)(ii): the order's target vessel class — picks the class
+     *  stowage ratio for the cubic back-calc (default supramax, named). */
+    vessel_class?: string | null;
   },
   cfg: X40Config = x40Config(),
 ): DeadweightBand {
@@ -78,6 +84,12 @@ export function deadweightBand(
   }
 
   const tol = order.tolerance ?? 0;
+  // X42.33(a): tolerance absence is a NAMED assumption, never a silent ?? 0
+  // coercing "never populated" into "fixed stem" (the tolerance branch never
+  // fired in production because no writer populated the column)
+  if (order.tolerance == null) {
+    notes.push("no tolerance on the order — FIXED-STEM branch by stated assumption (X42.33a; a range order registers as stem ± tolerance, this order carried none)");
+  }
   // the option direction decides WHO picks within the range (the note must
   // match the arithmetic — the desk re-derives calls from these lines)
   let widened = false;
@@ -93,23 +105,34 @@ export function deadweightBand(
   }
   let min: number;
   let max: number;
+  // X42.33(a2) — THE UNIFIED FLOOR: min-declarable + REGIONAL constants
+  // (1,300) in BOTH branches, on every leg. Additive because non-cargo weight
+  // is absolute tonnes, never a percentage of stem; regional even on ocean
+  // legs because a floor asks "can she lift the minimum AT ALL" — tank light,
+  // top up en route (the Kamsar lesson). Ocean constants (1,680) remain for
+  // the laden-leg INTAKE arithmetic below, where the real voyage's bunkers
+  // must actually be aboard. The geared stem keeps its own lower edge
+  // (X40.5b.3's ×1.015 — the two rules take the MIN, the CS FORTUNE door
+  // stays open).
+  const minDecl = tol > 0 ? order.qty_mt * (1 - tol) : order.qty_mt;
+  const a2Floor = minDecl + cfg.constants_regional_mt;
+  const gearedFloor = order.geared === true ? minDecl * cfg.geared_floor_mult : Infinity;
+  const floorEdge = Math.min(a2Floor, gearedFloor);
   if (tol > 0) {
     // tolerance regime (X40.1 rev. 2026-08-04): the tolerance sizes the ship
     // WITHIN the range — the cap anchors to the TOP of the tolerance
-    // (~111% of max-declarable), the floor to min_declarable × ~1.015.
-    // Anchoring the cap to the base quantity discards the mid-fleet.
-    const minDecl = order.qty_mt * (1 - tol);
+    // (~111% of max-declarable). Anchoring the cap to the base quantity
+    // discards the mid-fleet.
     const maxDecl = order.qty_mt * (1 + tol);
-    min = minDecl * cfg.geared_floor_mult;
+    min = floorEdge;
     max = Math.round(maxDecl * cfg.moloo_cap_mult);
-    notes.push(`tolerance regime: floor ${Math.round(min)} = min-declarable × ${cfg.geared_floor_mult}; cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
+    notes.push(`tolerance regime: floor ${Math.round(min)} = min-declarable ${Math.round(minDecl)} + regional constants ${cfg.constants_regional_mt}${order.geared === true && gearedFloor < a2Floor ? ` (geared edge ${Math.round(gearedFloor)} = min-declarable × ${cfg.geared_floor_mult} won the MIN — X40.5b.3)` : ""} (X42.33-a2: both branches, every leg); cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
   } else {
-    if (order.geared === true) {
-      // X40.5b.3 supersedes the additive floor for a geared stem: stem × ~1.015
-      min = order.qty_mt * cfg.geared_floor_mult;
-      notes.push(`geared stem — the floor is quantity × ${cfg.geared_floor_mult} (X40.5b.3), not + constants: the ~0%-deadfreight ship is IN, not excluded by a flat floor`);
+    min = floorEdge;
+    if (order.geared === true && gearedFloor < a2Floor) {
+      notes.push(`geared stem — the floor is quantity × ${cfg.geared_floor_mult} (X40.5b.3 wins the MIN over the X42.33-a2 additive floor): the ~0%-deadfreight ship is IN, not excluded by a flat floor`);
     } else {
-      min = order.qty_mt + constants;
+      notes.push(`floor ${Math.round(min)} = stem ${order.qty_mt.toLocaleString()} + regional constants ${cfg.constants_regional_mt} (X42.33-a2: the floor asks "can she lift the minimum AT ALL" — regional on every leg; ocean constants ride the intake math, never the floor)`);
     }
     // min/max regime: the ship is paid for exactly the stem — every tonne of
     // spare deadweight is hauled unpaid. Hard cap ~110% of the stem (the
@@ -118,24 +141,28 @@ export function deadweightBand(
     notes.push(`upper bound ${max} dwt = stem × ${cfg.fixed_cap_mult} — the desk's 10% deadfreight rule: a 43k ship on a 33k min/max dies on the owner's maths`);
   }
 
-  // the effective-intake edge (X40.1 rev. 2026-08-04, Novo wheat): both band
-  // edges bind on EFFECTIVE intake, not deadweight — effective = min(dwt −
-  // constants, grain_cubic/SF). The floor is the MAX of the two edges' dwt
-  // requirements (constants ride in tanks, never in the hold's cubic), and
-  // the CAP lifts by the same ratio — a big ship's spare deadweight is not
-  // deadfreight when cubic binds first.
+  // the effective-intake edge (X40.1 rev. 2026-08-04, Novo wheat; X42.33-m
+  // class ratios): both band edges bind on EFFECTIVE intake, not deadweight —
+  // effective = min(dwt − constants, grain_cubic/SF). The floor is the MAX of
+  // the two edges' dwt requirements (constants ride in tanks, never in the
+  // hold's cubic), and the CAP lifts by the same ratio — a big ship's spare
+  // deadweight is not deadfreight when cubic binds first. The class stowage
+  // ratio (supramax 1.24 m³/dwt default, named) replaces the old single
+  // 44.5 cft/dwt constant.
   if (regime === "cubic" && sfM3mt != null) {
-    const sfCft = sfM3mt * 35.3147;
-    const cubicRatio = cfg.grain_cubic_cft_per_dwt / sfCft;
+    const { ratio: classRatio, named: classNamed } = classStowageRatio(order.vessel_class);
+    const cubicRatio = classRatio / sfM3mt; // class m³/dwt ÷ SF m³/mt
     if (cubicRatio < 1) {
       // the quantity the ship must legally take (min-declarable on tolerance,
-      // the stem on min/max), and the dwt each edge demands
-      const qtyNeed = tol > 0 ? order.qty_mt * (1 - tol) : order.qty_mt;
+      // the stem on min/max), and the dwt each edge demands. The intake side
+      // keeps the LEG-SCALED constants (the real voyage's bunkers must be
+      // aboard — X42.33-a2 confines the regional floor to the "at all" test).
+      const qtyNeed = minDecl;
       const dwtEdge = Math.max(qtyNeed + constants, qtyNeed / cubicRatio);
       const capQty = tol > 0 ? order.qty_mt * (1 + tol) * cfg.moloo_cap_mult : order.qty_mt * cfg.fixed_cap_mult;
       const capEdge = Math.max(capQty + constants, capQty / cubicRatio);
       if (dwtEdge > min) {
-        notes.push(`effective-intake edge: grain cubic ≈ ${cfg.grain_cubic_cft_per_dwt} cft/dwt vs SF ${Math.round(sfCft)} cft — cubic binds first, the floor rises ${Math.round(min)} → ${Math.ceil(dwtEdge)} dwt (a 23k hull cannot cube a 22.5k minimum); per-hull cubic is in no vendor feed — marginal hulls get cubic_risk and the ASK confirms it`);
+        notes.push(`floor ${Math.ceil(dwtEdge)} set by volume: SF ${(sfM3mt * 35.3147).toFixed(0)} cft over class ratio ${classRatio} m³/dwt (${classNamed}) — required_dwt = min-declarable ${Math.round(qtyNeed)} × SF ÷ ratio (X42.33-m); per-hull grain cubic refines her own row when known, marginal hulls get cubic_risk and the ASK confirms it`);
         min = Math.ceil(dwtEdge);
       }
       if (capEdge > max) {
@@ -155,6 +182,7 @@ export function deadweightBand(
     max_dwt: max,
     constants_mt: constants,
     regime,
+    branch: tol > 0 ? "tolerance" : "fixed_stem",
     option_direction: order.option_direction ?? null,
     widened_down: widened,
     notes,

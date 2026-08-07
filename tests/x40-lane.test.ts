@@ -29,11 +29,13 @@ test("X40.1: 61,000 mt needs 63,000 dwt, not 61,000 — constants + the commerci
 
 test("X40.1: 10% MOLOO widens the band DOWNWARD (Owners' option); MOLCHOPT does not; unconfirmed direction does not", () => {
   const moloo = deadweightBand({ qty_mt: 61000, tolerance: 0.1, option_direction: "owners", stowage_factor: 0.55, laden_nm: 800 });
-  assert.equal(moloo.min_dwt, Math.round(61000 * 0.9 * 1.015), "min-declarable × 1.015");
+  // X42.33(a2): the floor is min-declarable + REGIONAL constants in BOTH
+  // branches on every leg — the multiplicative ×1.015 floor is dead
+  assert.equal(moloo.min_dwt, 54900 + 1300, "min-declarable + regional constants (X42.33-a2)");
   assert.equal(moloo.max_dwt, Math.round(61000 * 1.1 * 1.11), "max-declarable × ~1.11 — the cap anchors to the TOP of the tolerance");
   assert.equal(moloo.widened_down, true);
   const molchopt = deadweightBand({ qty_mt: 61000, tolerance: 0.1, option_direction: "charterers", stowage_factor: 0.55, laden_nm: 800 });
-  assert.equal(molchopt.min_dwt, Math.round(61000 * 0.9 * 1.015), "the declarable range is the same — the direction changes who picks, never the band's arithmetic");
+  assert.equal(molchopt.min_dwt, moloo.min_dwt, "the declarable range is the same — the direction changes who picks, never the band's arithmetic (X42.33-a2: same min → same floor, both branches)");
   const unknown = deadweightBand({ qty_mt: 61000, tolerance: 0.1, option_direction: null, stowage_factor: 0.55, laden_nm: 800 });
   assert.ok(unknown.notes.some((n) => n.includes("UNCONFIRMED")), "the unconfirmed direction is named");
 });
@@ -268,7 +270,7 @@ test("the lane, prompt cargo: the open ballast pair ranks FIRST — not twenty-s
   const r = await runTonnageLane(CLINKER, fleet, testEnv());
 
   // the band is derived and quotable (X40.9.1)
-  assert.equal(r.band.min_dwt, 62680, "61,000 + 1,680 ocean constants (BRSSZ→NLRTM 5,405 nm)");
+  assert.equal(r.band.min_dwt, 62300, "61,000 + 1,300 regional constants on EVERY leg (X42.33-a2: the floor asks 'can she lift the minimum AT ALL' — ocean 1,680 rides the laden-leg intake math, never the floor)");
   assert.equal(r.band.regime, "deadweight");
 
   // the ranking: OPEN1 first, with the mechanism visible

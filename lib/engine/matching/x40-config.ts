@@ -25,8 +25,29 @@ export const OCEAN_VOYAGE_NM = 3000;
 export const FIXED_CAP_MULT = 1.10;
 export const MOLOO_CAP_MULT = 1.11;
 /** Grain-space per dwt for a typical handy (cft) — the effective-intake
- *  cubic edge. Light cargoes cube out at ~93% of dwt against sf 46–48 cft. */
+ *  cubic edge. Light cargoes cube out at ~93% of dwt against sf 46–48 cft.
+ *  X42.33(m)(ii): superseded at the band by the per-class ratios below —
+ *  kept for the lane's cubic_risk strip until that reads the class ratio. */
 export const GRAIN_CUBIC_CFT_PER_DWT = 44.5;
+/** X42.33(m)(ii) — class-typical grain m³ per dwt, the cubic back-calc's
+ *  divisor: required_dwt_cubic = min_declarable × SF_m3mt ÷ class ratio.
+ *  The band uses the order's vessel_class when stated, else the supramax
+ *  default (the desk's modal class), and the notes NAME which ratio ran. */
+export const CLASS_STOWAGE_RATIO_M3_PER_DWT: Record<string, number> = {
+  handysize: 1.30,
+  supramax: 1.24,
+  ultramax: 1.22,
+  kamsarmax: 1.19,
+  panamax: 1.19,
+};
+export const CLASS_STOWAGE_RATIO_DEFAULT = 1.24; // supramax — named at use
+export function classStowageRatio(vesselClass: string | null | undefined): { ratio: number; named: string } {
+  const k = (vesselClass ?? "").trim().toLowerCase();
+  for (const [cls, ratio] of Object.entries(CLASS_STOWAGE_RATIO_M3_PER_DWT)) {
+    if (k === cls || (k.length > 2 && k.includes(cls))) return { ratio, named: cls };
+  }
+  return { ratio: CLASS_STOWAGE_RATIO_DEFAULT, named: "supramax (default — no class on the order)" };
+}
 /** The marginal strip: effective intake within this share of the stem gets
  *  the cubic_risk flag — per-hull grain cubic is in no vendor feed, and the
  *  outreach asks the owner to confirm (the ask is the resolver). */

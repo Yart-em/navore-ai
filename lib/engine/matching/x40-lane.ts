@@ -49,6 +49,12 @@ export interface LaneOrder {
   /** X42.21(b): the discharge is the country's principal port BY ASSUMPTION
    *  (the honest refusal kept; the run works) — flagged on every row. */
   disch_assumed?: boolean;
+  /** X42.33(m)(ii): the order's target class — picks the cubic back-calc's
+   *  stowage ratio (default supramax, named in the band notes). */
+  vessel_class?: string | null;
+  /** X42.33(m)(i): the SF ladder's provenance note — stated | commodity
+   *  average | none — rides the band notes so the assumption is always said. */
+  sf_note?: string | null;
   /** the charterer's freight idea ($/mt) — the fixability rank's F. Absent →
    *  cost-ranked list with the reason named (X40.5 remains as a column). */
   freight_idea_usd_mt?: number | null;
@@ -230,7 +236,7 @@ export async function runTonnageLane(
   const band: DeadweightBand = order.dwt_band
     ? {
         min_dwt: order.dwt_band.min_dwt, max_dwt: order.dwt_band.max_dwt, constants_mt: 0,
-        regime: "deadweight", option_direction: order.option_direction ?? null, widened_down: false,
+        regime: "deadweight", branch: "fixed_stem", option_direction: order.option_direction ?? null, widened_down: false,
         notes: [`explicit order band ${order.dwt_band.min_dwt.toLocaleString()}–${order.dwt_band.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a)`],
       }
     : deadweightBand(
@@ -241,9 +247,13 @@ export async function runTonnageLane(
           stowage_factor: order.stowage_factor,
           laden_nm: ladenNm,
           geared: order.needs_geared === true, // X40.5b.3: the geared floor
+          vessel_class: order.vessel_class, // X42.33(m): the class stowage ratio
         },
         cfg,
       );
+  // X42.33(m)(i): the SF ladder's provenance rides the band notes — the
+  // assumption (commodity average, wog) or the verbatim stated SF is always said
+  if (order.sf_note) band.notes.push(order.sf_note);
 
   // 2. enrich each fleet row into a funnel candidate (X40.3/X40.4) —
   //    trim from absolute draught; laden ships timed THROUGH discharge

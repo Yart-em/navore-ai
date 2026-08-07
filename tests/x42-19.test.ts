@@ -27,7 +27,9 @@ const REQ = { qty_mt: 40000, load_port: "NLRTM", laycan_from: "2026-08-10", layc
 
 test("X42.19(a): the X40 arithmetic the capability derives — the production 38,570–46,620", () => {
   const band = deadweightBand({ qty_mt: 40000, tolerance: 0.05, option_direction: "owners" });
-  assert.equal(Math.round(band.min_dwt), 38570, "floor = min-declarable × 1.015 (run 7cfa9676's number)");
+  // X42.33(a2): the floor unified — min-declarable + REGIONAL constants in
+  // both branches on every leg (run 7cfa9676's ×1.015 floor was the old rule)
+  assert.equal(Math.round(band.min_dwt), 39300, "floor = min-declarable 38,000 + regional constants 1,300 (X42.33-a2)");
   assert.equal(band.max_dwt, 46620, "cap = max-declarable × 1.11");
 });
 

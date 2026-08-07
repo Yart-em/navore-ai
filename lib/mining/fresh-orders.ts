@@ -21,6 +21,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
+import { deriveStemTolerance } from "@/lib/engine/matching/stem";
 
 export const FRESH_ORDER_MAX_AGE_DAYS = 10;
 
@@ -243,6 +244,22 @@ export async function materializeFreshOrders(
     const sourceRole = sender && msg ? (opts.roleForSender?.(sender, msg.channel) ?? null) : null;
     const sourceType = sourceTypeForRole(sourceRole);
 
+    // X42.33(a): THE TOLERANCE PRODUCER. An explicit tolerance_pct wins; a
+    // ranged stem (qty_max > value) converts to midpoint stem + tolerance;
+    // option_direction and a stated SF populate COLUMNS — the terms jsonb
+    // keeps the verbatim, the columns carry the arithmetic (the band's
+    // tolerance branch never fired because no writer populated it).
+    const qtyMin = typeof p.value === "number" && (p.unit == null || /^(mt|mtons?|metric)/i.test(String(p.unit))) ? p.value : null;
+    const qtyMax = typeof p.qty_max === "number" && p.qty_max > 0 ? p.qty_max : null;
+    const range = qtyMin != null && qtyMax != null && qtyMax > qtyMin ? deriveStemTolerance(qtyMin, qtyMax) : null;
+    const tolPct = typeof p.tolerance_pct === "number" && p.tolerance_pct > 0 && p.tolerance_pct <= 50 ? p.tolerance_pct : null;
+    const tolerance = tolPct != null ? tolPct / 100 : range?.tolerance ?? null;
+    const optionDirection = p.option_direction === "owners" || p.option_direction === "charterers" ? p.option_direction : null;
+    const sfStated = typeof p.sf_cft === "number" && p.sf_cft > 0 ? p.sf_cft : null;
+    const stemNote = tolPct != null
+      ? `stated tolerance ${tolPct}% ${optionDirection ?? "direction unconfirmed"} → tolerance column ${(tolPct / 100).toFixed(4)} (X42.33a)`
+      : range?.note ?? null;
+
     // newest-wins: read the incumbent (the unique index in 0085 backs this
     // against races) — an older message never overwrites a newer hearing.
     const { data: incumbent, error: readErr } = await db
@@ -275,10 +292,15 @@ export async function materializeFreshOrders(
       disch_text: typeof p.disch_port === "string" ? p.disch_port.trim() : null,
       indicated_rate: typeof p.indicated_rate === "number" ? p.indicated_rate : null,
       indicated_rate_unit: typeof p.indicated_rate_unit === "string" ? p.indicated_rate_unit : null,
+      stem_note: stemNote, // X42.33(a): the range→stem+tolerance conversion, named
     };
     const row = {
       tenant_id: tenantId,
-      stem_qty: typeof p.value === "number" && (p.unit == null || /^(mt|mtons?|metric)/i.test(String(p.unit))) ? Math.round(p.value) : null,
+      // X42.33(a): a ranged stem registers as its MIDPOINT + tolerance column
+      stem_qty: range ? range.stem : qtyMin != null ? Math.round(qtyMin) : null,
+      tolerance,                    // X42.33(a): the producer the band always lacked
+      option_direction: optionDirection,
+      sf: sfStated,                 // X42.33(m)(i): stated SF, verbatim (cft convention)
       laycan_from: parseLaycanDate(p.laycan_from, heardAt),
       laycan_to: parseLaycanDate(p.laycan_to, heardAt),
       load_port: null, // FK to ports(unlocode) — free text rides terms, never a guessed code

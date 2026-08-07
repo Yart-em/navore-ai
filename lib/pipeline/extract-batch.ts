@@ -158,6 +158,11 @@ const FACT_PROPERTIES = {
   comm_total_pct: { type: ["number", "null"] },
   qty_max: { type: ["number", "null"] },
   gear_required: { type: ["boolean", "null"] },
+  tolerance_pct: { type: ["number", "null"], description: "X42.33(a): stated tolerance as a PERCENT number (10 for '±10%' / '10% MOLOO') — the writers convert to the column's fraction" },
+  option_direction: { type: ["string", "null"], enum: ["owners", "charterers", null], description: "X42.33(a): MOLOO/'in OO' → owners; MOLCHOPT/CHOPT → charterers; else null" },
+  sf_cft: { type: ["number", "null"], description: "X42.33(m)(i): the cargo's stowage factor when STATED, in cft/mt as written ('SF 47', '1.33 M3' → convert to cft: ×35.3147)" },
+  grain_cubic_m3: { type: ["number", "null"], description: "X42.33(m)(iii): a vessel's grain capacity stated in m³ ('G CAPA 42630' → 42630)" },
+  grain_cubic_cft: { type: ["number", "null"], description: "X42.33(m)(iii): a vessel's grain capacity stated in cubic feet ('2,293,283 CF GRAIN' → 2293283)" },
   ports: {
     type: "array",
     description: "X42.27(b): every port/place mention as a normalisation claim (text + best name/country/unlocode/lat/lon — gazetteer-verified downstream)",
@@ -256,6 +261,10 @@ export function extractionSystemPrompt(): string {
     "A quantity RANGE ('23,000-35,000 MT') goes to value as the LOWER bound and qty_max as the upper — never null " +
     "with the range buried in null_reason. Gear/crane requirements ('GEARED TNNG MIN SWL 25 MTS', 'crane 200mt') " +
     "are a property of the cargo fact (gear_required), never a subject of their own. " +
+    "A stated tolerance goes to tolerance_pct as a percent number ('±10%', '10 PCT MOLOO' → 10) and its direction to " +
+    "option_direction (MOLOO/'in OO' → owners; MOLCHOPT/CHOPT → charterers). A stated stowage factor goes to sf_cft " +
+    "('SF 47' → 47; '1.33 M3' → 46.96, cft always). A vessel's stated grain capacity goes to grain_cubic_m3 " +
+    "('G CAPA 42630') or grain_cubic_cft ('2,293,283 CF GRAIN') — never guessed, only as written. " +
     "If the message states the vessel's deadweight (e.g. '56,800 dwt', 'ABT 63K DWT'), put it in `dwt` " +
     "in tonnes — it identifies the vessel and does not belong in value/unit, which carry the fact itself. " +
     "If the message states an ETA ('ETA Kozmino 18 Aug'), put the port in eta_port and the date in eta_date — " +

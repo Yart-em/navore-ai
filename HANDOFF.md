@@ -5543,3 +5543,16 @@ Artem asked what else the session held. Five items + one fold-in, now in SOW X42
 (f-note) the run-intent row doubles as instant run visibility at dispatch (kills the session's
     "wrong order ran" false alarm class).
 → `kimi` lane.
+
+## 2026-08-07 · [kimi] X42.33(a)+(a2)+(m) BUILT: the tolerance producer, the unified floor, the SF→dwt back-calc
+
+The band's tolerance branch never fired in production (a reader, no writer) — now it has three writers and a pinned contract:
+
+- **(a)(i) register_order** (MCP): a ranged stem (qty_max_mt > qty_mt) registers as midpoint stem + tolerance=(max−min)/(min+max), option_direction from the explicit param or parsed from terms (MOLOO/"in OO"→owners, MOLCHOPT/CHOPT→charterers, else null=UNCONFIRMED), sf_cft accepted; the response NOTES the conversion ("55–60,000 → 57,500 ±4.35%"). Columns written: tolerance, option_direction (NEW column, 0092), sf.
+- **(a)(ii) extraction v0.6**: the envelope gains tolerance_pct / option_direction / sf_cft / grain_cubic_m3 / grain_cubic_cft (additive, .default(null); EXTRACTOR_VERSION → extract-v0.6). The fresh-orders writer populates the COLUMNS (midpoint stem + tolerance + option_direction + sf), terms keeps verbatim + stem_note.
+- **(a)(iii) the silent `?? 0` is dead**: the band payload carries `branch: "fixed_stem" | "tolerance"` + option_direction + the full notes (persisted in matching_runs.stages.band); a tolerance-less order's notes name the fixed-stem assumption.
+- **(a2) unified floor**: min-declarable + REGIONAL 1,300 in BOTH branches on EVERY leg (ocean 1,680 survives only in the laden-leg intake edge). RECONCILIATION, flagged for review: the geared stem keeps X40.5b.3's ×1.015 via MIN(additive, geared) — a mechanical +1,300 would have re-excluded CS FORTUNE (33,495 on a 33k stem), the exact hull that rule memorializes. Pins updated: x40-lane MOLOO 55,723→56,200, ocean fixed 62,680→62,300, x42-19 38,570→39,300.
+- **(m) SF→dwt back-calc**: `resolveStowageFactor` (lib/engine/matching/stem.ts) — stated SF verbatim → commodity_sf doctrine table (0092, 14 seeded rows, desk-editable) with the assumption NAMED → unconfirmed. The cubic edge uses CLASS stowage ratios (handy 1.30 / supramax 1.24 default / kmax 1.19 m³/dwt, order's vessel_class picks): floor = MAX(a2 dwt edge, min-decl × SF ÷ ratio) — the SOW's worked example reproduces (55k wheat @47cft → 59,032). vessels.grain_cubic_m3 added (0092) for the per-hull refinement; the statics harvest lands with (b).
+- Tests: 9 new pins in tests/x42-33.test.ts. Suite 1935 green, build green.
+
+**→ Artem: run the regenerated `supabase/apply-pending.sql`** (now through 0092: cargo_orders.option_direction, commodity_sf seeds, vessels.grain_cubic_m3) — plus the still-pending 0089/0090/0091 + seed-gazetteer from earlier notes. **Session:** kimi

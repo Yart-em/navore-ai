@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
+import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -66,16 +67,20 @@ export async function POST(req: NextRequest) {
       // ---- the order
       const { data: co, error: coErr } = await db
         .from("cargo_orders")
-        .select("id, stem_qty, tolerance, sf, laycan_from, laycan_to, load_port, disch_port, terms")
+        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms")
         .eq("id", cargo_order_id)
         .eq("tenant_id", tenant_id)
         .maybeSingle();
       if (coErr) throw new Error(`cargo_order read: ${coErr.message}`);
       if (!co) return NextResponse.json({ error: "no such cargo order for this tenant" }, { status: 404 });
       const terms = (co.terms ?? {}) as Record<string, unknown>;
+      // X42.33(a): the COLUMN is the writer-backed value (0092); the terms
+      // regex stays as the fallback for pre-column rows
       const optionRaw = `${terms.option_direction ?? terms.option ?? ""}`.toLowerCase();
-      const optionDirection = /molchopt|charterer/.test(optionRaw) ? "charterers"
-        : /moloo|owner/.test(optionRaw) ? "owners"
+      const optionDirection = co.option_direction === "owners" || co.option_direction === "charterers"
+        ? co.option_direction as "owners" | "charterers"
+        : /molchopt|charterer/.test(optionRaw) ? "charterers" as const
+        : /moloo|owner/.test(optionRaw) ? "owners" as const
         : null;
       // X42.21(a): an explicit vessel-size band on the order WINS over
       // derivation — "38,000-45,000 DWT" IS the requirement; deriving from a
@@ -87,14 +92,22 @@ export async function POST(req: NextRequest) {
       // country-named discharge runs on its principal port, flagged on every
       // row; a genuinely ambiguous one asks the desk as the run's headline
       const dischAssumption = !co.disch_port ? principalDischPort((terms.disch_text as string | null) ?? null) : null;
+      // X42.33(m)(i): the SF ladder — stated SF wins verbatim; else the
+      // commodity_sf doctrine table with the assumption NAMED; else
+      // unconfirmed. The resolved m³/mt rides order.stowage_factor, the
+      // provenance rides sf_note into the band notes.
+      const cargoText = (terms.commodity as string | null) ?? (terms.cargo as string | null) ?? null;
+      const sfLadder = await resolveStowageFactor(db, { stowage_factor: (co.sf as number | null) ?? null, cargo_text: cargoText });
       const order: LaneOrder = {
         // X42.21(a): a vessel-size order may carry NO stem quantity — the
         // pricing stem then falls to the band's floor, named, never invented
         qty_mt: ((co.stem_qty as number | null) ?? (explicitMin ?? null)) as number,
         tolerance: (co.tolerance as number | null) ?? null,
         option_direction: optionDirection,
-        stowage_factor: (co.sf as number | null) ?? null,
-        commodity: (terms.commodity as string | null) ?? null,
+        stowage_factor: sfLadder.sfM3mt,
+        sf_note: sfLadder.note,
+        vessel_class: (terms.vessel_class as string | null) ?? null,
+        commodity: cargoText,
         load_port: co.load_port as string,
         disch_port: (co.disch_port as string | null) ?? dischAssumption?.code ?? undefined,
         disch_assumed: dischAssumption != null,
@@ -123,13 +136,14 @@ export async function POST(req: NextRequest) {
       const band = explicitBand != null
         ? {
             min_dwt: explicitBand.min_dwt, max_dwt: explicitBand.max_dwt, constants_mt: 0,
-            regime: "deadweight" as const, option_direction: optionDirection, widened_down: false,
+            regime: "deadweight" as const, branch: "fixed_stem" as const, option_direction: optionDirection, widened_down: false,
             notes: [`explicit order band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a), never re-derived from a stem`],
           }
         : deadweightBand(
-            { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true },
+            { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true, vessel_class: order.vessel_class },
             cfg,
           );
+      if (order.sf_note) band.notes.push(order.sf_note);
 
       // ---- the market-wide vendor sweep, page-cap reconciled (X40.2)
       if (!process.env.DATALASTIC_API_KEY) {
@@ -445,7 +459,7 @@ export async function POST(req: NextRequest) {
             requirement: { ...order, lane: "x40" },
             stages: {
               ...lane.stages,
-              band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, widened_down: band.widened_down },
+              band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, notes: band.notes },
               headlines: lane.headlines,
               unresolved: lane.unresolved,
               reslices: resliceLog,
