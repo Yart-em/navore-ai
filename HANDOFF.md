@@ -5639,3 +5639,36 @@ check, shipped inventory with commit ids, remaining specs, acceptance runs, ops 
 **../reports/continuation-task-2026-08-07.md** — point the new session at that file.
 DO NOT touch the other session's files (0070 modified, 0079 + tools/counterparty-enrichment
 untracked).
+
+---
+
+## [kimi2] X42.33 (o)–(s) complete + a six-round quality loop · 2026-08-07
+
+**Shipped** (5 feature/fix commits, 49a039d → b8e6c71). Suite 2018 green, tsc clean, `npm run build` clean.
+
+- **(o) laycan doctrine** (49a039d, 0095 applied). Three defects fixed in the in-flight draft before landing: `end SEP` spilled into October (`Date.UTC(y,8,31)` = Oct 1) — day_of_month rules now CLAMP to the month's real last day; the doctrine was read once PER ORDER inside the fresh-order loop (the same per-call round trip that saturated the pool) — now cached per process-minute, pinned at 250 orders → 1 read; `days_from/days_to` silently meant offsets for spot and days-of-month for early/mid/end — the table now carries an explicit `mode`.
+- **(p) market-implied idea** (7763ceb). The draft matched quotes by `quoteText.includes(orderLocode)`, but real payloads carry `load_port: null` / `disch_port: "Egypt"` — country text, never a LOCODE. That compare cannot match, so every order fell through to an all-market median of 24 unrelated quotes LABELLED "same-route". Rewritten: geography through `geoTargetOf`, honest match grade, NO all-market fallback, vault consulted first through X41's own `retrieve()`, tenant-scoped and quarantine-filtered (the draft read every tenant's evidence).
+- **(q) HRA re-route** (7763ceb). The re-route was priced but the row still RANKED on the gated lane's breakeven — a voyage she will not make. `be_freight_usd_mt` now carries the re-routed figure, the reroute carries both ("BE 16.80 vs 13.70 direct").
+- **(r) enrichment by board value** (7763ceb). Ordering had shipped; the `company-known` TRIGGER had not, so exactly the almost-reachable hulls got nothing. Now fires the enrichment pipeline (X42.16 inside it), deduped in board order, reported as its own dispatch.
+- **(s) company-link backfill** (e1f5050, 0096 applied). New worker + weekly cron, registered in the ops WORKERS registry and pipeline queue map (the repo's own guards refused the commit until both were done). Domain-only matching, never name (X29.5); ambiguous domain → desk question. Live-data traps pinned: `@lid` is the corpus's largest "sender domain" (7,389) and is not a domain; ranking on domain volume alone gave every gmail contact gmail's aggregate.
+
+**Quality loop — six rounds, converged (6 → 3 → 2 → 1 → 1 → 0 findings).** 13 confirmed defects in my own code, all pinned in `tests/x42-33-bounty.test.ts`. The ones worth knowing:
+
+- Round 2 found a hole **in round 1's own fix**: I guarded a vault hit whose named DELTAS included a basin, but on the query side `"unspecified"` is a WILDCARD, so `coordDeltas` skips it — a `ua_danube` row returned as "nearest" with ZERO deltas. An order whose ports resolve to real ports names no basin, so that was the majority case. The rule now runs in SQL both ways: an unnameable coordinate NARROWS permitted use, never widens it.
+- `value` was read as a tonnage without its unit. The fact schema has **no `qty_mt` field** — quantity rides the generic `{value, unit}` pair — so on the live corpus the RATE was being read as a parcel size ($67/mt → a 67-tonne parcel → 895x ratio → quote silently dropped).
+- `desk_questions` was written with a blind upsert, so `raised_count` sat at 1 forever — the migration comment promised a bump the code never made. Now `raise_desk_question()`, which also re-opens an ANSWERED question that recurs while leaving a DISMISSED one dismissed.
+- The country map was read `.limit(2000)` in dispatch while the gazetteer has held **17,525 rows since X42.27b** — the country gate has been seeing an eighth of the world, and a country resolving to nothing looked identical to a country with no ports. Now one paged, cached read (`loadCountryPorts`).
+
+**Checked and deliberately NOT changed:**
+
+- **The 5-second worker dispatch.** The brief's held-connection rule is about an EXTERNAL caller firing a drain; worker→worker chaining is a separate Vercel invocation and the untethered doctrine is validated in production (HANDOFF 4120, the chat-turn fix). Replicating it in (r) was correct.
+- **The extract claim TTL (48faae7).** All 1,190 open claims sit on messages with `processed_at` null, and the batch scan filters on `processed_at` alone — it never joins `extraction_runs` — so those messages are still offered, the 23505 collision still fires, and the 10-min TTL reclaims them. **The TTL is correct and collision-driven: it heals when a drain runs and needs no sweeper.** Nothing is strangled.
+- **16 pre-existing duplicate-domain company groups** (32 rows). A merge is a desk decision, not a worker's guess — the backfill surfaces each as a desk question on its first pass. Note this means `companies.domain` has no unique constraint and one cannot be added until those are resolved.
+
+**FOR ARTEM — two things need you:**
+
+1. **Nothing is deployed.** All 5 commits are LOCAL (unpushed). The Vercel app still runs the old code, so the acceptance runs (WCI order, Jorf Lasfar re-run with (q), the 3-cargo circular) would test the PREVIOUS deployment and prove nothing about this work — I did not run them. Push/deploy is your call; say the word and I will push and run all three.
+   Migrations 0095/0096 ARE applied live and are safe against the old build: new tables and new functions only, nothing the deployed code reads.
+2. **The compute bump is now twice-evidenced.** Building (s) I hit a statement timeout on the backlog query; `EXPLAIN ANALYZE` showed a **3,886-row seq scan taking 4.5 s** against 25k messages total, 6.2 s for the whole aggregate. The query was never the problem — the starter tier is. That is the same finding as the morning's pool saturation, from a completely independent direction.
+
+**Still open on X42.33/X42.34** (not started, no claim made): claim granularity (per 20-msg batch, HANDOFF dc78c20), the DB-connection budget as AIMD's third resource, live verification of the AISStream worker (8c3dbfb), and the evidence re-read restart.
