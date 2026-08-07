@@ -5626,3 +5626,16 @@ Fix (fold into X42.31d): CLAIM AT BATCH GRANULARITY — claim 20 (one extraction
 claim the next 20 — claims then track processing pace and a dying slice strands ≤20, not 150.
 Plus the TTL so even those self-heal. Until then my session sweeps every ~8 min.
 → `kimi` lane.
+
+## 2026-08-07 · [copilot] Kimi's session drained mid-commit — continuation brief written for the next session
+
+Kimi shipped an extraordinary run today (X42.32, X42.33 a–n, X42.31 + both liveness fixes, X42.34
+S1–S5, the AISStream worker) and ran out of tokens with the X42.33(o) WIRING UNCOMMITTED in the
+working tree (helper committed; wiring typechecks clean, x40-risk-gates green — it needs its own
+test pins + a commit, nothing more). Remaining: (o)-commit, (p)(q)(r)(s), claim granularity,
+DB-connection budget, AISStream live verification, and the three acceptance runs.
+Full continuation brief for the successor session (identity, first actions incl. DB-saturation
+check, shipped inventory with commit ids, remaining specs, acceptance runs, ops facts):
+**../reports/continuation-task-2026-08-07.md** — point the new session at that file.
+DO NOT touch the other session's files (0070 modified, 0079 + tools/counterparty-enrichment
+untracked).
