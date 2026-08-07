@@ -21,8 +21,10 @@ const Body = z.object({
   limit: z.number().int().min(1).max(500).optional(),
   tenant_id: z.string().uuid().optional(),
   /** diagnostics: read ONE cohort row's R2 raw and return its key structure
-   *  (no writes, no vendor calls) — the production webhook shape, captured */
+   *  (no writes, no vendor calls) — the production webhook shape, captured.
+   *  newest: true samples the newest null-sender row (default oldest). */
   inspect: z.boolean().optional(),
+  newest: z.boolean().optional(),
 });
 
 interface RepairStats {
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
       const { data: row } = await db.from("messages")
         .select("id, raw_ref, received_at")
         .eq("channel", "email").eq("direction", "inbound").is("sender", null)
-        .order("received_at", { ascending: true }).limit(1).maybeSingle();
+        .order("received_at", { ascending: parsed.data.newest !== true }).limit(1).maybeSingle();
       if (!row?.raw_ref) return NextResponse.json({ error: "no null-sender row with a raw_ref" }, { status: 404 });
       const { getRawObject } = await import("@/lib/r2");
       const raw = (await getRawObject(row.raw_ref as string)) as Record<string, unknown>;
