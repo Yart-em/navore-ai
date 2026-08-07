@@ -125,6 +125,9 @@ const WORKERS: readonly WorkerReg[] = [
   // budget-capped by SWEEP_MAX_AREAS_PER_RUN, and its "queue" is the basin
   // rotation, not a table.
   { worker: "ais-sweep",       cron: "23 5 * * *",      intervalMinutes: 1440,  queue: null },
+  // X42.34(ii): the rolling AIS feed — one 240 s websocket window per run,
+  // re-fired every 5 min; its heartbeat is the frames→positions count.
+  { worker: "ais-stream",      cron: "*/5 * * * *",     intervalMinutes: 5,     queue: null },
   { worker: "news-refresh",    cron: "41 */12 * * *",    intervalMinutes: 720,   queue: null },
   { worker: "outreach-send",   cron: "7 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "release",         cron: "13 * * * *",      intervalMinutes: 60,    queue: "release_overdue" },

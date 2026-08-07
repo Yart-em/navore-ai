@@ -797,6 +797,14 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
       "rotation is the backlog, and it is a named constant, not a table. Circles skipped today are in " +
       "basins_skipped_budget on the heartbeat stats; order-commissioned sweeps (X42.20b) run beside it.",
   },
+  // X42.34(ii): the rolling AIS feed — no claim queue; the window's frames
+  // and positions_written on the heartbeat ARE the liveness signal.
+  "ais-stream": {
+    kind: "none",
+    note:
+      "No claim queue. The X42.34(ii) rolling feed holds one 240 s websocket window per run (cron every 5 min), " +
+      "bounded by open-order circles ∪ sweep_geometry; frames/positions_written on the heartbeat are the liveness signal.",
+  },
   "signals-fit": {
     kind: "none",
     note: "No claim queue. A weekly refit over the whole fixture/evidence history; nothing waits for it in a countable sense.",

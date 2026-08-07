@@ -87,6 +87,10 @@
     {
       "path": "/api/workers/email-sync",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/workers/ais-stream",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

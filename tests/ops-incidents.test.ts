@@ -218,6 +218,7 @@ function intervalOf(cron: string): number {
   if (hour.startsWith("*/")) return 60 * Number(hour.slice(2)); // every N hours (news-refresh twice daily)
   if (hour !== "*") return 1440;   // daily
   if (minute === "*") return 1;    // every minute (email-sync, X42.29 — the live lane)
+  if (minute.startsWith("*/")) return Number(minute.slice(2)); // every N minutes (ais-stream, X42.34ii)
   return Math.round(60 / minute.split(",").length);
 }
 
