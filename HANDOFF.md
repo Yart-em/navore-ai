@@ -5461,3 +5461,29 @@ Copilot's curve (peak 2 slices ≈ 32 calls ≈ 1,800 msgs/hr, cliff at 48) is n
 Tests: 6 new pins in `tests/x42-31.test.ts` (split arithmetic, timeout bounds, 20-groups, budget 32, known-sender skip end-to-end, stranger-still-screened); the x42-14 split pin updated to the binary contract; three local fake DBs learned to evaluate `.not(col,"is",null)` honestly (it silently matched everything — every sender would have read as "known"). Suite green, tsc clean.
 
 **Ops note for the re-read**: the extract drain now self-chains — one `POST /api/workers/extract {drain:true}` keeps firing until queue_empty; watch `binary_splits` / `screen_skipped_known_sender` in worker_runs. **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.33 — the Mundra run's twelve defects, with build instructions (top: the tolerance producer + statics-on-sight)
+
+Artem drove the product end-to-end via MCP on the Exodus WCI→Chittagong 55-60k order and reported
+twelve defects; each is root-caused and specced in SOW X42.33. The two that matter most:
+(a) cargo_orders.tolerance has a READER and NO WRITER (verified: register_order never sets it,
+    fresh-orders never sets it, the extraction envelope has no field for it; x40's `?? 0` coerces
+    absence into "fixed stem") — the tolerance branch has NEVER fired in production and the wider
+    half of every range order is invisible (Mundra band 56,300–60,500 instead of 55,825–66,601;
+    the kamsarmax segment that lifts the full stem was never swept). Producers + branch
+    provenance + named assumption instead of silent ?? 0.
+(b) statics-on-sight: sweeps carry no dwt; vessel_info is never called; 1,197 "unresolved" are
+    STARVATION not ambiguity. Statics stage with registry write-back, fetch-on-sight — **Artem:
+    Datalastic credits are UNLIMITED**, so every credit-guard in the AIS path is void; the only
+    ceiling is the shared rate pool (one constant, all vendor calls).
+Rest: (c) full-circle commissioned sweeps w/ coverage% headline (6/11,584 tiles read as
+"swept" today); (d) destination capture — out-of-circle hulls bound INTO a circle join that
+order's pool; (e) lane_status honesty (direct = sendable contact; LIMNOS-class → company-known);
+(f) atomic run-intent (register-chain + manual trigger raced to two identical runs 13 s apart);
+(g) ladder errors keep reasons + headline ≥ threshold (25/140 silent); (h) unpriced ≠ ranked
+(124/140 no-breakeven interleaved; no-BE+no-free-date = unresolved); (i) port ranges as member
+sets via X2.6 at registration (WCI hand-pick moves the ballast math — the arithmetic must pick
+per candidate); (j) IMO-less flow verified post-re-read; (k) re-poll before quarantine;
+(l) shared vendor rate pool. Global acceptance: the verbatim WCI order fresh through MCP → true
+band, full coverage, zero no-statics unresolveds, one run, truthful lanes — no hand-SQL anywhere.
+→ `kimi` lane. Priority: (a)(b)(f)(e)(h)(c)(d)(i) then hardening.
