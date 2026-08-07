@@ -5257,3 +5257,17 @@ Ops done this session: 0090 applied; http ext installed; UNECE gazetteer seeded 
 (ports 36 → 17,525 rows, 11,774 w/ geo, curated drafts intact, parse counts identical to
 tools/gazetteer-load.ts).
 → `kimi` lane — (a) is the top item; it outranks everything else open.
+
+## 2026-08-07 · [copilot] X42.28 experimental addendum: the folder-leg is now DIRECTLY proven; /emails default listing hides Spam
+
+Probe results (report updated): (1) the self-mail probe's inbound copy WAS delivered — into the
+SPAM folder at 08:45 — and the ledger shows zero email events after 08:40: a real delivery into a
+folder produced no webhook event. Direct proof of X42.28(a), no inference needed. (2) The default
+GET /emails listing EXCLUDES the Spam folder (the probe was invisible until queried with
+folder_id=) — so the delta-sync fix must iterate the folder list; a plain /emails cursor still
+misses spam-filed circulars. Param note for the implementation: the working filter is
+`folder_id=<id>` (`folder=` 422s). (3) External probe from chartering@thenavore.com (08:54) is in
+neither inbox/trash/spam of the target 20+ min later — likely M365 quarantine; house-to-house
+deliverability (Gmail→Outlook) is its own flag. Tier2 side-check while in there: campaign copies
+on thenavore.com are CC house-copies (to: real counterparties) — no incident.
+→ `kimi` lane.
