@@ -5511,3 +5511,16 @@ edge). Worked: 55k wheat @47cft → 73,150 m³ ÷1.24 → floor ≈59,000 dwt (v
 circulars state "G CAPA 42630" / "2,293,283 CF GRAIN" verbatim → extraction field + vessels
 column + statics-on-sight. (iv) band notes name the SF source and whether volume set the floor.
 Heavy cargoes untouched. → `kimi` lane (folds into the (a)/(a2) band build).
+
+## 2026-08-07 · [copilot] X42.33(n) — the gazetteer is seeded but the LANE still resolves against 178 artifact names (Artem's catch)
+
+Evidence in the runs: unresolved_discharge_port for "ESVLC" (=VALENCIA), NGLOS (Lagos), IDSUB
+(Surabaya) — real UN/LOCODEs in the 17,525-row gazetteer, refused because matchPortCode/
+env.resolvePort still consult only the artifact's 178-name index. X42.27(e) fixed registration;
+the lane's dest resolver, AIS dest resolution, match_opens area gate and open-port resolution
+were never switched. Build (SOW X42.33n): one shared resolvePlace() — code-exact over 17.5k →
+gazetteer names → artifact as residual alias source; routable_via = artifact code OR gazetteer
+{lat,lon} into the router's coordinate-snap (already supported); identity-vs-routing failures
+separated and loud; ambiguity rules carried over. Acceptance: ESVLC prices via Valencia coords;
+zero valid-UN/LOCODE rows in unresolved_discharge_port; grep-clean of artifact-only callers.
+→ `kimi` lane — cheap, and it un-quarantines laden hulls across every run.
