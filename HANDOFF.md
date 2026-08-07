@@ -5498,3 +5498,16 @@ all": tank light, top up en route — the Kamsar lesson kept). Ocean 1,680 stays
 intake math. Cap already unified (max × 1.10-1.11). Acceptance: same min → same floor from both
 branches; band notes name the constant.
 → `kimi` lane (fold into the (a) build).
+
+## 2026-08-07 · [copilot] X42.33(m) — SF→DWT back-calculation (Artem's design): volume converts INTO deadweight, never a parallel check
+
+Artem's ruling on the cubic question: don't build a cubic gate — back-calculate. (i) SF ladder:
+stated-on-order wins verbatim; else commodity-average table (wheat 47 wog, barley ~50, clinker
+~26…, doctrine-store data, desk-editable) with the assumption NAMED; else unconfirmed as today.
+(ii) required_dwt_cubic = min_declarable × SF_m3mt ÷ class_stowage_ratio (class-typical grain
+m³/dwt: supra ≈1.24, handy ≈1.30, kmax ≈1.19); band floor = MAX(a2's deadweight edge, cubic
+edge). Worked: 55k wheat @47cft → 73,150 m³ ÷1.24 → floor ≈59,000 dwt (vs 56,300 pure-dwt).
+(iii) per-hull grain cubic REFINES her row when known — and it's harvestable: tonight's own
+circulars state "G CAPA 42630" / "2,293,283 CF GRAIN" verbatim → extraction field + vessels
+column + statics-on-sight. (iv) band notes name the SF source and whether volume set the floor.
+Heavy cargoes untouched. → `kimi` lane (folds into the (a)/(a2) band build).
