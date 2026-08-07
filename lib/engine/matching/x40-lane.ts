@@ -23,6 +23,7 @@ import {
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
 } from "./x40";
 import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config } from "./x40-config";
+import type { PlaceResolution } from "./resolve-place";
 import { orderRiskLegs, runRiskGate, dwellQuarantine, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
 
 const DAYS = 86_400_000;
@@ -115,10 +116,13 @@ export interface LaneFleetRow {
 /** Everything the lane needs from the world — injected, quotable. */
 export interface LaneEnv {
   now: Date;
-  routeNm: (from: string | { lat: number; lon: number }, to: string) => number;
+  routeNm: (from: string | { lat: number; lon: number }, to: string | { lat: number; lon: number; code?: string }) => number;
   /** discharge-port resolution: free text → UN/LOCODE (matchPortCode, the
    *  vendor's /port endpoint upstream, never a fuzzy guess) */
   resolvePort: (text: string) => string | null;
+  /** X42.33(n): the gazetteer deep-resolve — called ONLY on an artifact
+   *  miss; the answer carries coords for the router's coordinate-snap. */
+  resolvePlaceAsync?: (text: string) => Promise<PlaceResolution>;
   /** the class hire ($/day) — the index when published, else the preset's
    *  altTce flagged assumed. The basis string says which. */
   classHire: (cls: string) => { hire_usd_day: number; basis: string };
@@ -315,6 +319,7 @@ export async function runTonnageLane(
     }
     let readiness: Readiness = "open";
     let openPort: string | null = null;
+    let openCoords: { lat: number; lon: number } | null = null; // X42.33(n): gazetteer coords for the router's snap
     let openDate: string | null = row.open_date ?? null;
     let reEntrant = false;
 
@@ -445,13 +450,29 @@ export async function runTonnageLane(
         flags.push(`discharging AT the load port — free in ≈${cfg.discharge_allowance_d} d (allowance)`);
       } else {
         const destText = pos?.dest_port_code ?? pos?.destination_text ?? null;
-        const dest = pos?.dest_port_code ?? (destText ? env.resolvePort(destText) : null);
+        let dest = pos?.dest_port_code ?? (destText ? env.resolvePort(destText) : null);
+        // X42.33(n): the gazetteer deep-resolves what the artifact's 178
+        // names miss (ESVLC=Valencia, NGLOS=Lagos, IDSUB=Surabaya — real
+        // codes, quarantined on every run before this). Coords ride for the
+        // router's coordinate-snap.
+        let destCoords: { lat: number; lon: number } | null = null;
+        let destDeepNote: string | null = null;
+        if (!dest && destText && env.resolvePlaceAsync) {
+          const deep = await env.resolvePlaceAsync(destText);
+          if (deep.code) {
+            dest = deep.code;
+            if (deep.lat != null && deep.lon != null) destCoords = { lat: deep.lat, lon: deep.lon };
+            if (deep.note) flags.push(deep.note);
+          } else {
+            destDeepNote = deep.note;
+          }
+        }
         if (!dest) {
           // a LOUD unresolved, never a silent drop — the Kamsar run lost 320
           // laden ships to a sparse gazetteer, more than the whole final list
           unresolved.push({
             name: row.name,
-            reason: `unresolved_discharge_port: destination "${destText ?? "unknown"}" does not resolve to a port — the ship is kept OUT of the ranking loudly, never dropped silently`,
+            reason: `unresolved_discharge_port: destination "${destText ?? "unknown"}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""} — the ship is kept OUT of the ranking loudly, never dropped silently`,
           });
           continue;
         }
@@ -460,7 +481,9 @@ export async function runTonnageLane(
         if (etaDischMs == null || !Number.isFinite(etaDischMs)) {
           if (pos?.lat != null && pos?.lon != null) {
             try {
-              const nmToDisch = env.routeNm({ lat: pos.lat, lon: pos.lon }, dest);
+              // X42.33(n): a gazetteer-only code routes by its coordinates
+              const destRef = destCoords ? { lat: destCoords.lat, lon: destCoords.lon, code: dest } : dest;
+              const nmToDisch = env.routeNm({ lat: pos.lat, lon: pos.lon }, destRef);
               etaDischMs = now.getTime() + (nmToDisch / (speed * 24)) * DAYS;
               flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
             } catch {
@@ -480,6 +503,7 @@ export async function runTonnageLane(
         }
         readiness = dest === order.load_port ? "inbound_laden" : "discharge_elsewhere_then_ballast";
         openPort = dest;
+        openCoords = destCoords; // X42.33(n): the funnel snaps to these when the code isn't baked
         openDate = new Date(etaDischMs + cfg.discharge_allowance_d * DAYS).toISOString();
         flags.push(`laden — timed through discharge at ${dest} (ETA + ${cfg.discharge_allowance_d} d allowance; X40.4)`);
       }
@@ -505,6 +529,7 @@ export async function runTonnageLane(
         built_year: row.built_year ?? undefined,
         draft_m: row.draft_m ?? undefined,
         open_port: openPort ?? undefined,
+        ...(openCoords ? { open_coords: openCoords } : {}), // X42.33(n)
         // a heard RANGE rides whole — the funnel prices the nearest member
         // and flags the assumption (X2.6); first-member truncation is dead
         ...(openPort == null && row.open_ports?.length ? { open_ports: row.open_ports } : {}),

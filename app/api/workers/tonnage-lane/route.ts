@@ -8,6 +8,7 @@ import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { ensureStatics } from "@/lib/ais/statics";
 import { portCoordsAny } from "@/lib/ais/reachability";
+import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
@@ -218,16 +219,16 @@ export async function POST(req: NextRequest) {
             const imo = p.imo as number | null;
             if (imo == null || vendorRows.has(imo) || capturedPos.has(imo)) continue;
             if (p.lat == null || p.lon == null) continue;
-            const destCode = matchPortCode(String(p.destination_text));
-            if (!destCode) continue;
-            const destGeo = await portCoordsAny(db, destCode);
+            const deep = await resolvePlace(db, String(p.destination_text));
+            if (!deep.code) continue;
+            const destGeo = deep.lat != null && deep.lon != null ? { lat: deep.lat, lon: deep.lon } : await portCoordsAny(db, deep.code);
             if (!destGeo) continue;
             const nm = greatCircleNm([center.lat, center.lon], [destGeo.lat, destGeo.lon]);
             if (nm > radius) continue;
             capturedPos.set(imo, {
               lat: p.lat as number, lon: p.lon as number,
               draught_m: (p.draught_m as number | null) ?? null,
-              destination_text: String(p.destination_text), dest_port_code: destCode,
+              destination_text: String(p.destination_text), dest_port_code: deep.code,
               observed_at: String(p.observed_at),
             });
             vendorRows.set(imo, {
@@ -456,6 +457,8 @@ export async function POST(req: NextRequest) {
           return f ? { draught_m: f.draughtM ?? null, observed_at: f.observedAt } : null;
         },
         resolvePort: (text) => matchPortCode(text),
+        // X42.33(n): the gazetteer deep-resolve on artifact misses
+        resolvePlaceAsync: (text) => resolvePlace(db, text),
         classHire: (cls) => {
           const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
           return { hire_usd_day: preset.t.altTce, basis: `the ${cls} preset's altTce (assumed — no live TC index feed; a procurement item)` };

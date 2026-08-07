@@ -84,7 +84,7 @@ export function matchPortCode(portText: string | null | undefined): string | nul
   // geography and rode into the ranking with no open port, no free date and
   // no breakeven. Codes are checked first, exact, never a guess (verified:
   // zero name/code collisions across the artifact's 178 ports).
-  const asCode = portText.trim().toUpperCase();
+  const asCode = portText.trim().toUpperCase().replace(/\s+/g, ""); // X42.34: "BD CGP" lost Chittagong to a SPACE — code checks are whitespace-tolerant
   if (isRoutingPortCode(asCode)) return asCode;
   const t = norm(portText).replace(/^port of /, "");
   const idx = nameIndex();

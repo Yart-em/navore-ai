@@ -3,6 +3,7 @@ import { appendAuditLog } from "@/lib/audit";
 import { routeBetween, RoutingError, knownPorts } from "@/lib/engine/routing";
 import { greatCircleNm } from "@/lib/engine/routing";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { AisNotConfigured, defaultProvider, type AisProvider, type PositionFix } from "./provider";
 import { inferCall, shouldCloseCall } from "./port-calls";
 import { assessBallast } from "./ballast";
@@ -81,7 +82,17 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200): Prom
   for (const r of ev ?? []) {
     const imo = r.imo as number;
     if (!latestClaim.has(imo)) {
-      latestClaim.set(imo, { port: matchPortCode((r.payload as { load_port?: string })?.load_port) ?? null, at: r.observed_at as string });
+      const loadText = (r.payload as { load_port?: string })?.load_port;
+      let port = matchPortCode(loadText) ?? null;
+      // X42.33(n): the gazetteer deep-resolve on an artifact miss — a real
+      // UN/LOCODE never reads as unverifiable again
+      if (port == null && loadText) {
+        try {
+          const deep = await resolvePlace(db, loadText);
+          if (deep.code) port = deep.code;
+        } catch { /* the sync answer stands — the miss was already the behavior */ }
+      }
+      latestClaim.set(imo, { port, at: r.observed_at as string });
     }
   }
   const imos: number[] = [];

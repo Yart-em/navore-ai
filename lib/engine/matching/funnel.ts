@@ -42,6 +42,9 @@ export interface TonnageCandidate {
   vessel_class?: string | null;
   built_year?: number;
   draft_m?: number;
+  /** X42.33(n): gazetteer coords for an open_port the baked graph doesn't
+   *  carry — the funnel routes her by coordinate-snap and says so. */
+  open_coords?: { lat: number; lon: number };
   geared?: boolean;
   grain_fitted?: boolean;
   open_port?: string;
@@ -206,14 +209,18 @@ export function runMatchingFunnel(
     let ballastFromPort: string | undefined;
     let etaDate: string | undefined;
     let idleDays: number | undefined;
-    const positionCodes = c.open_port ? [c.open_port] : (c.open_ports ?? []);
-    if (positionCodes.length === 0) {
+    // X42.33(n): a gazetteer-resolved open port rides as COORDS — the router's
+    // coordinate-snap prices her even though the baked graph never heard the code
+    const positionRefs: (string | { lat: number; lon: number; code?: string })[] = c.open_port
+      ? [c.open_coords ? { ...c.open_coords, code: c.open_port } : c.open_port]
+      : (c.open_ports ?? []);
+    if (positionRefs.length === 0) {
       flags.push("no open position — laycan unverifiable, kept");
       layOut.push({ ...c, score: 0, flags });
       continue;
     }
     if (c.open_position_kind === "range") {
-      flags.push(`range position (${positionCodes.length} member ports) — nearest member assumed (X2.6)`);
+      flags.push(`range position (${positionRefs.length} member ports) — nearest member assumed (X2.6)`);
     }
     // one bad open_date must not take the whole batch down (bounty-round finding)
     if (!c.open_date) flags.push("no open date heard — treated as open now (assumed)");
@@ -257,21 +264,25 @@ export function runMatchingFunnel(
       // X42.33(i): a ranged load prices the NEAREST member per candidate —
       // the arithmetic picks the port, never the desk's hand
       const loadMembers = req.load_ports?.length ? req.load_ports : [req.load_port];
-      for (const code of positionCodes) {
+      for (const ref of positionRefs) {
+        const refLabel = typeof ref === "string" ? ref : (ref.code ?? `${ref.lat.toFixed(2)},${ref.lon.toFixed(2)}`);
         for (const member of loadMembers) {
           try {
             // X13.4: a river load port enforces its class cap per CANDIDATE —
             // for sea-river designs; ocean hulls were bar-checked above and
             // must NOT trip the class-cap throw on the shared lane
             const enforceClassCap = c.draft_m != null && !(loadRiver && !seaRiverClass);
-            const r = routeBetween(code, member, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
-            if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: code, loadMember: member };
+            const r = routeBetween(ref, member, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
+            if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: refLabel, loadMember: member };
           } catch (e) {
             if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
             else if (e instanceof RoutingError) routingFailures++;
             else throw e;
           }
         }
+      }
+      if (best && c.open_coords) {
+        flags.push(`open port ${c.open_port} routed by coordinate-snap (gazetteer {lat,lon} — the baked graph never heard the code; X42.33n)`);
       }
       if (best && req.load_ports?.length && best.loadMember && best.loadMember !== req.load_port) {
         flags.push(`ballast priced via ${best.loadMember} — her nearest member of the ${req.load_ports.length}-port load range (X42.33i)`);

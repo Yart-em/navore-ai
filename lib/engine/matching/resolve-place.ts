@@ -1,0 +1,106 @@
+/**
+ * X42.33(n) — ONE shared place resolver. The 17.5k-row UNECE gazetteer is
+ * seeded (X42.27b) but the lane kept resolving against the artifact's 178
+ * names — ESVLC (Valencia), NGLOS (Lagos), IDSUB (Surabaya), real codes,
+ * quarantined as "unresolved" on every run. The order here is the doctrine:
+ *
+ *   1. artifact CODE exact (the router's baked graph — routable by construction)
+ *   2. artifact NAME (the 178-port alias index, truncation rules included)
+ *   3. gazetteer CODE exact (ports.unlocode over 17.5k)
+ *   4. gazetteer NAME exact (ambiguity → null, named — never an
+ *      order-dependent guess, the matchPortCode rule carried over)
+ *
+ * Whitespace is normalized at the door — "BD CGP" lost Chittagong to a SPACE
+ * (X42.34 note): code checks run on the whitespace-stripped form.
+ *
+ * The result separates IDENTITY from ROUTABILITY: a gazetteer hit carries
+ * {lat, lon} — the router's coordinate-snap (PortRef {lat, lon, code?})
+ * routes it even though the baked graph never heard its code. Identity
+ * failures and routing failures are different notes, both loud.
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
+
+export interface PlaceResolution {
+  /** the identity answer — a UN/LOCODE when the place is known */
+  code: string | null;
+  lat: number | null;
+  lon: number | null;
+  /** provenance, always named */
+  via: "artifact_code" | "artifact_name" | "gazetteer_code" | "gazetteer_name" | null;
+  /** routable: an artifact code (baked graph) OR gazetteer coords the
+   *  router's coordinate-snap accepts */
+  routable: boolean;
+  note: string | null;
+}
+
+const NONE = (note: string): PlaceResolution => ({ code: null, lat: null, lon: null, via: null, routable: false, note });
+
+/** The whitespace-tolerant code candidate: "BD CGP" → "BDCGP". */
+export function codeCandidate(text: string): string {
+  return text.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+export async function resolvePlace(
+  db: SupabaseClient,
+  text: string | null | undefined,
+): Promise<PlaceResolution> {
+  const raw = (text ?? "").trim();
+  if (!raw) return NONE("empty place text");
+
+  // 1+2. the artifact — code exact (whitespace-stripped) then the name index
+  const asCode = codeCandidate(raw);
+  if (isRoutingPortCode(asCode)) {
+    return { code: asCode, lat: null, lon: null, via: "artifact_code", routable: true, note: null };
+  }
+  const byName = matchPortCode(raw);
+  if (byName) {
+    return { code: byName, lat: null, lon: null, via: byName === asCode ? "artifact_code" : "artifact_name", routable: true, note: null };
+  }
+
+  // 3. gazetteer CODE exact
+  const { data: byCode, error: cErr } = await db
+    .from("ports").select("unlocode, name, geo").eq("unlocode", asCode).limit(2);
+  if (cErr) throw new Error(`resolvePlace gazetteer code read: ${cErr.message}`);
+  if ((byCode ?? []).length > 0) {
+    const row = byCode![0] as { unlocode: string; name: string | null; geo: string | null };
+    const coords = parseGeo(row.geo);
+    return {
+      code: row.unlocode, lat: coords?.lat ?? null, lon: coords?.lon ?? null,
+      via: "gazetteer_code",
+      routable: coords != null,
+      note: coords
+        ? `"${raw}" → ${row.unlocode} (${row.name ?? "unnamed"}) via the gazetteer — routable by coordinate-snap, the baked graph never heard it (X42.33n)`
+        : `"${raw}" → ${row.unlocode} via the gazetteer but the row carries NO coordinates — identity known, unroutable (identity vs routing failure, named)`,
+    };
+  }
+
+  // 4. gazetteer NAME exact — ambiguity refuses loudly
+  const normName = raw.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/^port of /, "");
+  const { data: byName2, error: nErr } = await db
+    .from("ports").select("unlocode, name, geo").ilike("name", normName).limit(5);
+  if (nErr) throw new Error(`resolvePlace gazetteer name read: ${nErr.message}`);
+  const exact = (byName2 ?? []).filter((r) => String((r as { name?: string }).name ?? "").trim().toLowerCase() === normName);
+  if (exact.length === 1) {
+    const row = exact[0] as { unlocode: string; name: string | null; geo: string | null };
+    const coords = parseGeo(row.geo);
+    return {
+      code: row.unlocode, lat: coords?.lat ?? null, lon: coords?.lon ?? null,
+      via: "gazetteer_name",
+      routable: coords != null,
+      note: coords
+        ? `"${raw}" → ${row.unlocode} (${row.name}) by gazetteer NAME — routable by coordinate-snap (X42.33n)`
+        : `"${raw}" → ${row.unlocode} by gazetteer name but NO coordinates on the row — identity known, unroutable (named)`,
+    };
+  }
+  if (exact.length > 1) {
+    return NONE(`"${raw}" matches ${exact.length} gazetteer names (${exact.map((r) => (r as { unlocode: string }).unlocode).join(", ")}) — ambiguous, never an order-dependent guess`);
+  }
+  return NONE(`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`);
+}
+
+/** ports.geo is the PostGIS point string "(lon,lat)". */
+function parseGeo(geo: unknown): { lat: number; lon: number } | null {
+  const m = typeof geo === "string" ? geo.match(/^\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/) : null;
+  return m ? { lon: Number(m[1]), lat: Number(m[2]) } : null;
+}

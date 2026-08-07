@@ -3,6 +3,7 @@ import { vesselKey } from "@/lib/market/identity";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
+import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
 import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
@@ -30,6 +31,9 @@ export interface TonnagePool {
   registry: Map<number, Record<string, unknown>>;
   /** per-source row counts (the route's audit line records them) */
   counts: { own: number; market: number; ais_inferred: number };
+  /** X42.33(n): the gazetteer deep-resolve's failures, loud not thrown — the
+   *  pool still builds from the artifact's answers */
+  notes?: string[];
 }
 
 export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Promise<TonnagePool> {
@@ -215,12 +219,39 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     if (seen(c)) continue;
     pool.push(c);
   }
+  // X42.33(n): the gazetteer deep-resolves what the artifact's 178 names
+  // miss — pre-resolve the market rows' free-text positions the sync matcher
+  // refuses, once per distinct text
+  const deepNotes: string[] = [];
+  const deepPositions = new Map<string, { code: string; lat: number | null; lon: number | null }>();
+  for (const r of marketRows ?? []) {
+    const t = typeof r.open_port === "string" ? r.open_port.trim() : "";
+    if (!t || deepPositions.has(t.toLowerCase())) continue;
+    if (resolvePositionText(t, matchPortCode)) continue; // the artifact knows it
+    try {
+      const deep = await resolvePlace(db, t);
+      if (deep.code) deepPositions.set(t.toLowerCase(), { code: deep.code, lat: deep.lat, lon: deep.lon });
+      else if (deep.note) deepNotes.push(deep.note);
+    } catch (e) {
+      deepNotes.push(`deep position resolve "${t}": ${(e as Error).message.slice(0, 100)}`);
+    }
+  }
+
   for (const r of marketRows ?? []) {
     const reg = r.imo != null ? registry.get(r.imo) : null;
     // X2/X2.6: the market plane carries FREE TEXT positions ("SANTOS",
     // "ECSA") — resolve them like the own path does, or the whole market
     // pool lands at score 0 "unverifiable" (bug-bounty HIGH).
-    const position = resolvePositionText(r.open_port as string | null, matchPortCode);
+    let position = resolvePositionText(r.open_port as string | null, matchPortCode);
+    // X42.33(n): the gazetteer fallback from the pre-resolve pass
+    let deepCoords: { lat: number; lon: number } | null = null;
+    if (!position && typeof r.open_port === "string") {
+      const deep = deepPositions.get(r.open_port.trim().toLowerCase());
+      if (deep) {
+        position = { kind: "port", code: deep.code };
+        if (deep.lat != null && deep.lon != null) deepCoords = { lat: deep.lat, lon: deep.lon };
+      }
+    }
     const candidate: TonnageCandidate = {
       imo: r.imo ?? undefined,
       name: r.vessel_name ?? "unknown",
@@ -235,6 +266,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
       open_port: position?.kind === "port" ? position.code : undefined,
       open_ports: position?.kind === "range" ? position.codes : undefined,
       open_position_kind: position?.kind,
+      ...(deepCoords ? { open_coords: deepCoords } : {}), // X42.33(n): the funnel snaps to these
       open_date: r.open_date ?? undefined,
       open_date_source: r.open_date ? "sourced" : "assumed",
       // the market plane carries corroboration, not a ledger confidence —
@@ -313,5 +345,6 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
       market: pool.filter((c) => c.pool_source === "market").length,
       ais_inferred: pool.filter((c) => c.pool_source === "ais_inferred").length,
     },
+    ...(deepNotes.length ? { notes: deepNotes.slice(0, 20) } : {}),
   };
 }
