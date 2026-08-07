@@ -226,3 +226,20 @@ test("BOUNTY 12: the freshness label describes the SURVIVORS, not the pool", asy
   assert.ok(!/oldest 1 d/.test(r.basis), "the dropped newest quote never lends its freshness");
   assert.equal(r.as_of?.slice(0, 10), at(30).slice(0, 10), "as-of is the newest SURVIVING quote");
 });
+
+test("BOUNTY 13: an available clean link beats an ambiguous one, whatever the array order", async () => {
+  const { decideLink, indexByDomain: idxOf } = await import("../lib/discovery/company-link-backfill");
+  const idx = idxOf([
+    { id: "co-1", name: "Zygos MCS", domain: "zygosmcs.com" },
+    { id: "co-2", name: "Zygos Maritime", domain: "zygosmcs.com" }, // ambiguous
+    { id: "co-9", name: "TNS Shipping", domain: "tns-shipping.com" }, // clean
+  ]);
+  const base = { contact_id: "c", contact_name: "A Broker", msgs: 800, own_msgs: 800 };
+  for (const domains of [["zygosmcs.com", "tns-shipping.com"], ["tns-shipping.com", "zygosmcs.com"]]) {
+    const v = decideLink({ ...base, domains }, idx);
+    assert.equal(v.action, "link", `order ${domains.join(",")}: a good link is not withheld because another domain is messy`);
+    assert.equal(v.action === "link" && v.company_id, "co-9");
+  }
+  // and with ONLY the ambiguous domain it still asks
+  assert.equal(decideLink({ ...base, domains: ["zygosmcs.com"] }, idx).action, "ask");
+});

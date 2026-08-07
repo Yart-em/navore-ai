@@ -111,12 +111,20 @@ export function decideLink(
     return { action: "skip", reason: `${why} — ${personal.toLocaleString()} messages from this address is below the ${threshold}-message ask threshold, left unlinked rather than guessed` };
   }
 
-  // domain identity, never name resemblance (X29.5)
+  // Domain identity, never name resemblance (X29.5). An UNAMBIGUOUS domain
+  // is checked across all of them BEFORE any ambiguous one raises a question:
+  // a contact holding [ambiguous.com, clean.com] has a perfectly good link
+  // available, and asking the desk about it merely because that domain sorted
+  // first would make the outcome depend on array order — the same
+  // order-dependent guess the place resolver refuses to make.
   for (const d of usable) {
     const hits = companiesByDomain.get(d) ?? [];
     if (hits.length === 1) {
       return { action: "link", company_id: hits[0].id, domain: d, reason: `${d} → "${hits[0].name}" on the companies row's own domain — an identity, never a name resemblance (X29.5)` };
     }
+  }
+  for (const d of usable) {
+    const hits = companiesByDomain.get(d) ?? [];
     if (hits.length > 1) {
       return {
         action: "ask",
