@@ -5696,3 +5696,13 @@ Evidence it is compute, not connections: pool is **12/60** with 2 active, projec
 Conclusion: PostgREST is stuck in a failed schema-cache state from the earlier slow window and does not self-heal. **It needs a service restart** (Supabase dashboard → Project Settings → General → Restart project, or Settings → API). That is a click, not something SQL can do; `pause_project`/`restore_project` exist in the Supabase MCP but pausing production is not something to do unasked.
 
 The compute bump is still the right structural call — the morning's saturation, the 4.5 s seq scan, and the window that wedged PostgREST are all the same underlying cause — but the immediate unblock is the restart.
+
+## 2026-08-07 · [copilot] AISStream worker PAUSED per Artem — cron removed from vercel.json
+
+Artem's call after the stream-boxes Sentry errors during the pool recovery: the ais-stream cron
+(*/5) is removed from vercel.json. The worker route stays deployed and manually callable; the
+lib/ais/stream.ts code is untouched. To RE-ENABLE after the compute bump: restore the cron block
+{"path": "/api/workers/ais-stream", "schedule": "*/5 * * * *"} and verify (a) the orders-read has
+a watched-geometry fallback when the DB read times out (the 20:03Z Sentry class), (b) coverage vs
+a Datalastic sample for one busy circle. Datalastic remains the only ACTIVE position source
+meanwhile — the radius-first lane's S1/S4 work unchanged, just vendor-polled.

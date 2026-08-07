@@ -89,10 +89,6 @@
       "schedule": "* * * * *"
     },
     {
-      "path": "/api/workers/ais-stream",
-      "schedule": "*/5 * * * *"
-    },
-    {
       "path": "/api/workers/company-link-backfill",
       "schedule": "37 4 * * 1"
     }
