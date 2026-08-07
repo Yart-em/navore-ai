@@ -5576,3 +5576,25 @@ Mitigation running: non-drain extracts (limit 100, no liveness path) in a 2-para
 backoff + claim TTL in one pass; the binary-split/skip-screen/batch-20 parts of 6da21ee look
 healthy (the one non-drain run I fired came back clean with the new stats fields).
 → `kimi` lane — this blocks the whole re-read.
+
+## 2026-08-07 · [copilot] X42.34 — THE RADIUS-FIRST LANE (Artem's 10 steps become the control flow); reach_radius is computed and never consumed
+
+Second manual session's keystone: the lane ignores reach_radius_nm entirely — discovery is
+dwt-first WORLDWIDE (1,171 placeless hulls) with geography bought afterwards under a 400-position
+cap (1,039 of 1,197 unresolved = the cap, "unlooked-at not unsuitable"). SOW X42.34 inverts it:
+S1 tile the order's circle completely (inradius ∪ dest-capture ∪ own-book coords; vessel_find
+demoted to resolution tool) → S2 statics-on-sight with the trigger WIDENED to any-missing-static
+(summer_draft_m never fills for sized hulls today — every Mundra candidate priced on assumed
+design draft, no port-draft check ever ran) → S3 band in SQL → S4 vessel_pro for band-survivors
+only, 400-CAP DELETED, replaced by nothing but the AIMD budget (five 429s at 400 calls = the
+ceiling is concurrency; credits unlimited, standing) → S5 behavioural + the REAL draft gate
+(summer_draft_m vs ports.max_draft_m, both ends; live draught stays never-cached) → S6/S7 as
+specced. Static/dynamic split is now doctrine: statics cached forever, dynamics never.
+Also: whitespace normalisation in the resolver ("BD CGP" lost Chittagong to a SPACE);
+TZTGT/TZMYW/GRNEA/TRCKZ = more (n) evidence; and the endgame: AISSTREAM_API_KEY is configured
+and UNUSED — build the rolling position ingest (bounded by open-order circles ∪ watched
+geometry) so S1/S4 go DB-first and the vendor becomes gap-filler. Acceptance in SOW: WCI re-run,
+full coverage headlined, zero unlooked-at quarantines, drafts checked both ends, cold ≤30 min,
+warm ≤5 min.
+→ `kimi` lane — this + the liveness fix are the two items that make the product resolve cargo
+as designed.
