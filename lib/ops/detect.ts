@@ -97,6 +97,7 @@ import {
   POOL_IDENTITY_TARGET, POOL_IDENTITY_MIN_ROWS, POOL_IDENTITY_SEVERE,
 } from "./thresholds";
 import { LIVE_EXTRACT_LAG_MINUTES, LIVE_EXTRACT_LIVE_WINDOW_HOURS, LIVE_EXTRACT_SEVERE_MINUTES } from "./thresholds";
+import { EXTRACT_STARVED_MIN_HELD, EXTRACT_STARVED_SEVERE_HELD, EXTRACT_STARVED_RUNS, EXTRACT_STARVED_MAX_CLAIMED } from "./thresholds";
 
 /**
  * Every detector the cockpit can emit — ONE list, with the type derived from
@@ -126,6 +127,7 @@ export const OPS_DETECTORS = [
   "key_grant_lost",             // implemented — a depended-on key is unset or fails its free health probe (X22.3)
   "pool_identity",              // implemented — own-pool identity completeness below the X42.22 target (tab-only, data quality)
   "live_extract_lag",           // implemented — oldest unextracted live inbound past the 1 h SLA (X42.24b, tab-only)
+  "extract_starved_by_mining",  // implemented — hundreds held + consecutive claimed-≈0 runs (X42.25b)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -1465,4 +1467,45 @@ export function detectLiveExtractLag(rows: LiveExtractLagInput[], now: Date): Op
     }));
   }
   return out;
+}
+
+// ═══════════════════ extract_starved_by_mining (X42.25b) ═══════════════════
+
+export interface ExtractStarvedInput {
+  /** rows currently gate-held unmined (processed_at null, hold in future) */
+  held_now: number;
+  /** the extract worker's last completed runs, most recent first — rows_claimed */
+  recent_claimed: number[];
+}
+
+/**
+ * X42.25(b) — the deadlock, made loud. Extraction waits on mining to judge
+ * the senders; when the mining lane never looks at the tenant with the
+ * backlog, every extract run walks the queue, holds everything, and — the
+ * pre-fix lie — reported `queue_empty: true`. The signature: hundreds held
+ * AND consecutive runs claiming ≈nothing. The cure is upstream (X42.25a/c:
+ * active-tenant mining + the mine→extract parity fire); this is what pages
+ * when the cure isn't keeping up.
+ */
+export function detectExtractStarved(input: ExtractStarvedInput, now: Date): OpsEvent[] {
+  if (input.held_now < EXTRACT_STARVED_MIN_HELD) return [];
+  const recent = input.recent_claimed.slice(0, EXTRACT_STARVED_RUNS);
+  if (recent.length < EXTRACT_STARVED_RUNS) return []; // not enough runs to call a streak — quiet, named by the route
+  if (recent.some((c) => c > EXTRACT_STARVED_MAX_CLAIMED)) return [];
+  const severity: 1 | 2 | 3 = input.held_now >= EXTRACT_STARVED_SEVERE_HELD ? 3 : 2;
+  return [opsEvent({
+    detector: "extract_starved_by_mining",
+    subject: "extract",
+    kind: "operational",
+    severity,
+    title: `Extraction starved by mining: ${input.held_now.toLocaleString()} held, ${recent.length} runs claimed ≈nothing`,
+    note:
+      `${input.held_now.toLocaleString()} inbound rows sit gate-held unmined while the last ${recent.length} extract runs ` +
+      `claimed ${recent.join(" and ")} row(s) between them. Extraction waits on the mining lane to judge those senders; ` +
+      `when mining never reaches the tenant holding the backlog this is the deadlock — the corpus moves only when a ` +
+      `human fires the cascade. Check the mine-mailbox heartbeat's tenant list against where the backlog sits.`,
+    observedAt: now.toISOString(),
+    facts: { held_now: input.held_now, recent_claimed: recent.join(", ") },
+    sourceRefs: { tables: ["messages", "worker_runs"] },
+  })];
 }

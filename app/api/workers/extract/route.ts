@@ -8,7 +8,18 @@ export const maxDuration = 300; // the keep-up loop needs it (X28.5): the run pa
 
 // X11.2 heartbeat projection: claimed = messages taken from the extraction
 // queue, processed = evidence rows written, failed = dead-lettered messages.
-const extractMap = (s: BatchStats) => ({ claimed: s.claimed, processed: s.evidence_written, failed: s.dead_letters, errors: [...s.errors, ...(s.zombies_repaired ? [`zombies_repaired: ${s.zombies_repaired}`] : [])] });
+// X42.25(b): the held population rides the heartbeat — a starved lane must
+// never read as an empty one on the dashboard.
+const extractMap = (s: BatchStats) => ({
+  claimed: s.claimed,
+  processed: s.evidence_written,
+  failed: s.dead_letters,
+  errors: [
+    ...s.errors,
+    ...(s.zombies_repaired ? [`zombies_repaired: ${s.zombies_repaired}`] : []),
+    ...((s.held_rows_total ?? 0) > 0 ? [`held_unmined_total: ${s.held_rows_total} — starved by mining, NOT an empty queue (X42.25b)`] : []),
+  ],
+});
 
 /**
  * POST /api/workers/extract — Zone 2 cold-path trigger.
@@ -33,12 +44,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean };
+  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean; tenant_id?: string };
   const drain = body.drain === true;
   const limit = Math.min(Math.max(body.limit ?? (drain ? 100 : 25), 1), 100);
+  // X42.25(c): tenant-scoped drains (the cascade parity — the mine lane fires
+  // a per-tenant extract after judging its senders)
+  const tenantId = typeof body.tenant_id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.tenant_id) ? body.tenant_id : undefined;
 
   try {
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(limit, drain ? { loop: true, deadlineMs: 240_000 } : {}), extractMap);
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(limit, { ...(drain ? { loop: true, deadlineMs: 240_000 } : {}), ...(tenantId ? { tenantId } : {}) }), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });

@@ -597,6 +597,9 @@ test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22
     // X42.24(b): the live-lane SLA — oldest unextracted live inbound past
     // 1 h. Tab-only: the desk's answer path is unaffected.
     "live_extract_lag",
+    // X42.25(b): the mining→extraction deadlock, loud — hundreds held plus
+    // consecutive claimed-≈0 runs.
+    "extract_starved_by_mining",
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });

@@ -5143,3 +5143,12 @@ Meanwhile: overnight cascade restarted (70 rounds, stage mine→extract on both 
 backlog moves tonight. Note for whoever fixes this — `queue_empty: true` alongside
 `held_unmined: 8747` is the single most misleading field in the system right now.
 → `kimi` lane.
+
+## 2026-08-07 · [kimi] X42.25 shipped: the standing pipeline is ALIVE — active-tenant mining, the loud deadlock, cascade parity
+
+**Gates green (tsc 0 · 1891 tests · build).** The overnight deadlock (extraction 1,127/h → exactly 0; mine-mailbox reporting a tenant with no backlog every hour) is closed in three layers:
+
+- **(a) tenant scoping** — `runMiningAllTenants` now mines only ACTIVE channel accounts and rotates **longest-waiting first** (mining_cursor.updated_at asc, never-mined at the front). The unordered first-200 slice that mined the wrong tenant forever is gone. A cap can no longer permanently starve a tail tenant.
+- **(b) the deadlock is loud** — the extract lane counts the held population every run (`held_rows_total`) and `queue_empty` is now `scan_exhausted && held_rows_total === 0`: "empty" beside 8,747 held can never print again; the starvation note rides the heartbeat errors where the dashboard reads it. New `/ops` detector `extract_starved_by_mining` (≥100 held + 2 consecutive claimed-≈0 runs → sev 2; ≥1,000 held → sev 3), wired into the cockpit with the per-tenant mining coverage (the mine heartbeat's tenant list).
+- **(c) cascade parity** — the extract route accepts `tenant_id`; the mine lane fires a tenant-scoped extract for every tenant that saw new work (5 s dispatch doctrine, named on the response as `extract_fired`). The hand-fired cascade's mine→extract chain is the standing behaviour; the pipeline no longer needs a human push.
+- Tests: tests/x42-25.test.ts (5) — the rotation over a fake db (revoked excluded, longest-waiting first), the starvation signature's four shapes, the queue_empty truth rule, the parity wiring. **Session:** kimi

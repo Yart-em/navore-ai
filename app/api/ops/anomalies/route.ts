@@ -17,6 +17,7 @@ import {
   detectCopilotDegraded,
   detectPoolIdentity,
   detectLiveExtractLag,
+  detectExtractStarved,
   detectAuthAnomaly,
   detectOutreachAnomaly,
   detectCanaryRed,
@@ -222,6 +223,8 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   "pool_identity",
   // X42.24(b): the live-lane SLA — oldest unextracted live inbound past 1 h
   "live_extract_lag",
+  // X42.25(b): the mining→extraction deadlock, loud
+  "extract_starved_by_mining",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -431,6 +434,37 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }
   } catch (e) {
     miss("live_extract_lag", (e as Error).message);
+  }
+
+  // ── extract_starved_by_mining (X42.25b): held population × claimed-nothing streak ──
+  try {
+    const nowIso = now.toISOString();
+    const { count: heldNow, error: heldErr } = await db.from("messages")
+      .select("id", { count: "exact", head: true })
+      .is("processed_at", null)
+      .eq("direction", "inbound")
+      .gt("triage_labels->>gate_held_until", nowIso);
+    if (heldErr) {
+      miss("extract_starved_by_mining", `held count failed: ${heldErr.message}`);
+    } else {
+      const { data: extractRuns, error: runErr } = await db.from("worker_runs")
+        .select("rows_claimed, finished_at")
+        .eq("worker", "extract")
+        .not("finished_at", "is", null)
+        .order("finished_at", { ascending: false })
+        .limit(5);
+      if (runErr) {
+        miss("extract_starved_by_mining", `worker_runs read failed: ${runErr.message}`);
+      } else {
+        events.push(...detectExtractStarved({
+          held_now: heldNow ?? 0,
+          recent_claimed: (extractRuns ?? []).map((r) => r.rows_claimed as number).filter((n) => typeof n === "number"),
+        }, now));
+        determined.add("extract_starved_by_mining");
+      }
+    }
+  } catch (e) {
+    miss("extract_starved_by_mining", (e as Error).message);
   }
 
   // ── the P&C-aware release backlog: release_lag, and release's queue depth ──

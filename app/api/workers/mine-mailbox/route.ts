@@ -15,8 +15,7 @@ const miningMap = (runs: MineStats[]) => ({
   errors: runs.flatMap((r) => r.errors.map((e) => `${r.tenant_id}: ${e}`)),
 });
 
-function summarize(runs: MineStats[]) {
-  return {
+function summarize(runs: MineStats[]) {  return {
     tenants: runs.length,
     messages_scanned: runs.reduce((s, r) => s + r.messages_scanned, 0),
     senders_seen: runs.reduce((s, r) => s + r.senders_seen, 0),
@@ -33,8 +32,7 @@ function summarize(runs: MineStats[]) {
     kill_reasons: runs.reduce<Record<string, number>>((a, r) => {
       for (const [k, v] of Object.entries(r.kill_reasons)) a[k] = (a[k] ?? 0) + v;
       return a;
-    }, {}),
-    survivors: runs.reduce((s, r) => s + r.survivors, 0),
+    }, {}),    survivors: runs.reduce((s, r) => s + r.survivors, 0),
     kept_doubtful: runs.reduce((s, r) => s + r.kept_doubtful, 0),
     unread_media: runs.reduce((s, r) => s + r.unread_media, 0), // X27.4 — the vendor gap, counted
     stage4_documents: runs.reduce((s, r) => s + r.stage4_documents, 0),
@@ -46,10 +44,47 @@ function summarize(runs: MineStats[]) {
 }
 
 /**
+ * X42.25(c) — cascade parity, standing: after a tenant's mine run SAW work,
+ * fire that tenant's extract immediately (the hand-fired cascade's
+ * mine → extract chain, minus the human). The 5 s dispatch doctrine: a
+ * timeout means the extraction runs untethered; a failure is named on the
+ * response, never silent.
+ */
+async function fireExtractForActiveTenants(
+  req: NextRequest,
+  runs: MineStats[],
+): Promise<{ tenant_id: string; dispatched: boolean; detail: string }[]> {
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!secret) return [];
+  const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+  const active = runs.filter((r) => r.messages_scanned > 0 || r.senders_seen > 0);
+  const out: { tenant_id: string; dispatched: boolean; detail: string }[] = [];
+  for (const r of active) {
+    try {
+      const res = await fetch(`${origin}/api/workers/extract`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify({ tenant_id: r.tenant_id, limit: 25 }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      out.push({ tenant_id: r.tenant_id, dispatched: true, detail: `http ${res.status}` });
+    } catch (e) {
+      const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+      out.push(timeout
+        ? { tenant_id: r.tenant_id, dispatched: true, detail: "dispatch confirmed by timeout — extraction runs untethered" }
+        : { tenant_id: r.tenant_id, dispatched: false, detail: (e as Error).message.slice(0, 120) });
+    }
+  }
+  return out;
+}
+
+/**
  * /api/workers/mine-mailbox — the X34.1 historical-mining cron: the X28
- * cascade (email) and the X27 two-day rule (chat), per tenant from its
- * cursor. Stage counts with reasons land on the heartbeat; the unread-media
- * gap (X27.4) is a counter, never a silent skip.
+ * cascade (email) and the X27 two-day rule (chat), per ACTIVE tenant, the
+ * longest-waiting first (X42.25a). Stage counts with reasons land on the
+ * heartbeat; the unread-media gap (X27.4) is a counter, never a silent skip.
+ * X42.25(c): tenants with new work get their extract fired in the same run —
+ * the pipeline no longer depends on a hand-fired cascade.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -60,7 +95,8 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as { tenants?: number };
   try {
     const runs = await withHeartbeat("mine-mailbox", () => runMiningAllTenants(body.tenants ?? 10), miningMap);
-    return NextResponse.json({ status: "ok", ...summarize(runs) });
+    const extractFired = await fireExtractForActiveTenants(req, runs);
+    return NextResponse.json({ status: "ok", ...summarize(runs), extract_fired: extractFired });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -75,7 +111,8 @@ export async function GET(req: NextRequest) {
   }
   try {
     const runs = await withHeartbeat("mine-mailbox", () => runMiningAllTenants(10), miningMap);
-    return NextResponse.json({ status: "ok", ...summarize(runs) });
+    const extractFired = await fireExtractForActiveTenants(req, runs);
+    return NextResponse.json({ status: "ok", ...summarize(runs), extract_fired: extractFired });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

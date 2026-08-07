@@ -479,6 +479,12 @@ export interface BatchStats {
   /** X42.24(a): live-slice rows seen this run (received_at ≤ 48 h) — the
    *  two-queue priority's footprint, reported per run. */
   live_rows_seen?: number;
+  /** X42.25(b): the scan ran to its end (distinct from queue_empty — a scan
+   *  that ends with rows HELD is not an empty queue). */
+  scan_exhausted?: boolean;
+  /** X42.25(b): rows currently gate-held (processed_at null, hold in the
+   *  future) — the held population, counted, never folded into "empty". */
+  held_rows_total?: number;
   errors: string[];
 }
 
@@ -1005,7 +1011,7 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       rows.push(...backfillRows.filter((r) => !seen.has(r.id)));
     }
     stats.live_rows_seen = (stats.live_rows_seen ?? 0) + liveRows.length;
-    if (rows.length === 0) { stats.queue_empty = true; break; }
+    if (rows.length === 0) { stats.scan_exhausted = true; break; }
 
     // ── X28.5 admission gate: checked at claim time, BEFORE any model call ──
     const admitted: typeof rows = [];
@@ -1105,7 +1111,35 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     // the cursors advanced per-slice at fetch time; the loop ends when BOTH
     // queues are drained (loop mode), never when one is
     if (!loop) break;
-    if (liveExhausted && backfillExhausted) { stats.queue_empty = true; break; } // the eligible queue is read to its end
+    if (liveExhausted && backfillExhausted) { stats.scan_exhausted = true; break; } // the eligible scan is read to its end
+  }
+
+  // X42.25(b): "queue_empty" must never read as DONE while rows sit HELD.
+  // The scan excludes gate-held rows by construction, so an exhausted scan
+  // with 8,747 held used to report queue_empty: true — the single most
+  // misleading field in the system (measured in production). Count the held
+  // population and tell the truth in both fields.
+  let heldTotal = 0;
+  try {
+    let hq = db.from("messages")
+      .select("id", { count: "exact", head: true })
+      .is("processed_at", null)
+      .eq("direction", "inbound")
+      .gt("triage_labels->>gate_held_until", new Date().toISOString());
+    if (opts.tenantId) hq = hq.eq("tenant_id", opts.tenantId);
+    const { count, error: hErr } = await hq;
+    if (hErr) stats.errors.push(`held-population count: ${hErr.message}`);
+    else heldTotal = count ?? 0;
+  } catch (e) {
+    stats.errors.push(`held-population count: ${(e as Error).message}`);
+  }
+  stats.held_rows_total = heldTotal;
+  stats.queue_empty = stats.scan_exhausted === true && heldTotal === 0;
+  if (stats.scan_exhausted === true && heldTotal > 0) {
+    stats.errors.push(
+      `scan exhausted with ${heldTotal} row(s) HELD UNMINED — the queue is NOT empty; ` +
+      `extraction is starved by the mining lane (the senders have never been judged), not done`,
+    );
   }
 
   await appendAuditLog(db, "worker:extract", { batch_limit: limit, loop, stats });

@@ -538,9 +538,21 @@ function counterpartyOf(msgs: ScannedMessage[]): string | null {
 /** Every tenant with a connected account is mined — one cron, all desks. */
 export async function runMiningAllTenants(limit: number, dbOverride?: SupabaseClient): Promise<MineStats[]> {
   const db = dbOverride ?? supabaseAdmin();
-  const { data, error } = await db.from("channel_accounts").select("tenant_id").limit(200);
+  // X42.25(a): only ACTIVE channel accounts, and the LONGEST-WAITING tenant
+  // mines first (mining_cursor.updated_at asc; never-mined at the front).
+  // Before this, an unordered first-200-rows scan mined a tenant with no
+  // backlog on every run while another tenant's 8,747 rows starved — the
+  // extract lane deadlocked behind it (measured 2026-08-07).
+  const { data, error } = await db.from("channel_accounts").select("tenant_id").eq("status", "active").limit(1000);
   if (error) throw new Error(`tenant scan: ${error.message}`);
-  const tenants = [...new Set((data ?? []).map((r) => r.tenant_id as string))].slice(0, Math.max(1, limit));
+  const activeTenants = [...new Set((data ?? []).map((r) => r.tenant_id as string))];
+  if (activeTenants.length === 0) return [];
+  const { data: cursors, error: curErr } = await db.from("mining_cursor").select("tenant_id, updated_at").in("tenant_id", activeTenants).limit(1000);
+  if (curErr) throw new Error(`mining cursor scan: ${curErr.message}`);
+  const lastMined = new Map((cursors ?? []).map((c) => [c.tenant_id as string, Date.parse(c.updated_at as string)]));
+  const tenants = activeTenants
+    .sort((a, b) => (lastMined.get(a) ?? 0) - (lastMined.get(b) ?? 0))
+    .slice(0, Math.max(1, limit));
   const out: MineStats[] = [];
   for (const t of tenants) {
     try {

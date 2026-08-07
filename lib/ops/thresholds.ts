@@ -331,3 +331,17 @@ export const LIVE_EXTRACT_LAG_MINUTES = 60;
 export const LIVE_EXTRACT_LIVE_WINDOW_HOURS = 48;
 /** Severity 3: a full live window of silence — the lane is dead, not slow. */
 export const LIVE_EXTRACT_SEVERE_MINUTES = 360;
+
+// ──────────────────────────── extract_starved_by_mining (X42.25b) ───────────────────────────
+
+/** Held-unmined rows above which a claimed-nothing extract run is a deadlock,
+ *  not gate hygiene. A handful of held rows is the gate working; hundreds is
+ *  the mining lane never judging the senders. */
+export const EXTRACT_STARVED_MIN_HELD = 100;
+/** Severity 3 — thousands held: the corpus only moves when a human pushes it. */
+export const EXTRACT_STARVED_SEVERE_HELD = 1000;
+/** Consecutive extract runs claiming ≈nothing while held — one run can be a
+ *  quiet hour; two in a row is the deadlock signature. */
+export const EXTRACT_STARVED_RUNS = 2;
+/** "Claimed ≈ nothing" — the 2026-08-07 deadlock reported claimed: 2. */
+export const EXTRACT_STARVED_MAX_CLAIMED = 2;
