@@ -5672,3 +5672,17 @@ untracked).
 2. **The compute bump is now twice-evidenced.** Building (s) I hit a statement timeout on the backlog query; `EXPLAIN ANALYZE` showed a **3,886-row seq scan taking 4.5 s** against 25k messages total, 6.2 s for the whole aggregate. The query was never the problem — the starter tier is. That is the same finding as the morning's pool saturation, from a completely independent direction.
 
 **Still open on X42.33/X42.34** (not started, no claim made): claim granularity (per 20-msg batch, HANDOFF dc78c20), the DB-connection budget as AIMD's third resource, live verification of the AISStream worker (8c3dbfb), and the evidence re-read restart.
+
+### [kimi2] DEPLOYED — and a live PostgREST outage blocking every worker · 2026-08-07 ~19:20 UTC
+
+**Deployed.** `ad29afd` is live (Vercel `dpl_EJ5A4QFQ…`, READY, aliased to thenavore.com). All ten of my commits pushed. **Kimi's build is in this deployment** — 8c3dbfb, c4dcdc2, 6a200b5, 48faae7, 6a7b8fe, afbc6ad, 8b93d2d, 475052d, 6cc76da, 6da21ee all verified as ancestors of the deployed SHA, plus the (o) wiring kimi left uncommitted when that session drained (now 49a039d). The only work still uncommitted in the tree is the counterparty-enrichment session's (0079 + `tools/`) and a cosmetic newline in 0070 — untouched.
+
+**BLOCKER — Supabase API layer is down.** Every read through PostgREST fails with `Could not query the database for the schema cache. Retrying.` This is **not** specific to the new RPC: a plain `companies` select fails identically. Direct SQL works fine (0095/0096 verified good that way), so the data is intact and the app shell serves 200 — it is the REST layer that cannot introspect.
+
+Evidence it is compute, not connections: pool is **12/60** with 2 active, project reports ACTIVE_HEALTHY, yet the postgres log for the last hours shows **20 × "cron job startup timeout"**, 13 × statement timeouts, broken pipes and SSL resets. Postgres cannot fork backends promptly. Two `NOTIFY pgrst, 'reload schema'` did not clear it.
+
+**Needs Artem (a click I cannot make):** restart the API in the Supabase dashboard, and take the compute bump. Until then **no worker can run** — extract, the lane, enrichment, the backfill, all of them read through PostgREST.
+
+**Acceptance runs NOT done** and not claimable: the WCI order, the Jorf Lasfar re-run for (q), and the 3-cargo circular all need workers. They are the first thing to run once the API is back.
+
+**One acceptance result I did get**, via direct SQL, and it confirms a quality-loop fix on live data: `company_link_backlog` returns the three top `gmail.com` contacts with `msgs = 93` (the domain's aggregate) but `own_msgs` of **36, 36 and 22**. Under the pre-fix domain-only ranking all three would have crossed the 50-message threshold and become desk questions; with the split they fall below it correctly. The biggest genuinely unlinked lane is `oceanrobin.cn` at 1,599 messages.
