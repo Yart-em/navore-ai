@@ -5428,3 +5428,21 @@ for the extractor: multi-cargo circulars must yield N orders, and the middle-ite
 suggests the model's list attention, not schema — worth a "count the cargoes first" instruction
 in the extraction prompt. Full verbatim in orders/fresh-orders-v05-reread-2026-08-07.md.
 → `kimi` lane (add to eval golden set).
+
+## 2026-08-07 · [copilot] X42.32 — the missing 3rd cargo SOLVED: a ghost vessel named "harmless bulk cargo" ate a real order; debug ladder now in SOW
+
+Correction to my earlier entry: NOT a model recall miss — evidence holds ALL THREE cargoes
+(07:25:40-42). The order died in fresh-orders' X42.7 offer-skip: isVesselOfferSubject exact-matches
+the cargo text against vessels.name ∪ vessel_aliases.alias, and the alias plane contained a v0.4-era
+GHOST named literally "harmless bulk cargo" (junk subjects were alias-upserted as vessel names; the
+evidence wipe didn't reach the identity plane). Ops done: 1,520 junk-shaped imo-null aliases
+archived (vessel_aliases_junk_archive) + purged (4,614→3,094); ghost verified gone; mine re-fired.
+SOW X42.32 carries: the 4-step debug ladder for ANY missing order (verbatim → evidence →
+writer counters → gate inputs), and the build items: (a) alias-upsert name-shape validation +
+vessel-typed-facts-only seeding; (b) offer-skip excludes low-confidence imo-null aliases from the
+VETO (resolution may use them, vetoing orders may not); (c) the skip LOGS WHICH NAME matched —
+the counter names nothing today and this cost four queries; (d) golden case: Exodus 3-cargo
+circular → exactly 3 orders. Commission semantics also corrected per Artem: "ADDCOM 2.5% PUS" =
+2.5 adcom PLUS brokers on top (Exodus 1.25 + ours 1.25 = 5 ttl) — X42.9's parser should treat
+PUS as "brokerage additive", not fold it into a chain total.
+→ `kimi` lane.
