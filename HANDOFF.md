@@ -5365,3 +5365,21 @@ Copilot's fire (235 scanned / 0 repaired / vendor 404 on every stored id) was ri
 - Tests: 2 new pins in x42-28-29 (raw-first repair classes, the ingest split + no-fall-through). Suite 1915 green, build green.
 
 **After deploy:** fire email-repair (limit 500) via MCP lane_trigger or direct POST — expect reclassified_tracking ≈ the cohort size. Then mining/graph re-attribute on their next pass. **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.31 — the 2k-inbox-in-5-minutes spec: the model was never the bottleneck
+
+Artem, on the re-read pace: "it takes so much time for 2k messages which is the usual shape of
+any broker's email." He's right and the arithmetic is damning: 2k msgs = 200 batch-10 calls ×
+5-8 s ÷ 16 concurrency = 2-4 MINUTES of model time; production does ~1,100/hr — a 25-40× gap,
+100% orchestration. Three sinks + fixes in SOW X42.31:
+(a) timeout→split-to-SINGLY waterfall (in nearly every run's errors) → binary split + SKIP
+    screen-triage for already-judged senders (~95% of corpus) + char-scaled batch timeouts;
+(b) sequential slices → claims are atomic, so parallel drain slices are safe; the ceiling is
+    the provider (64 = stall, 16-32 healthy): build the X42.14 AIMD coordinator (start 24
+    in-flight, halve on stall, +1/round on health). I'm running 2 parallel drain slices right
+    now as the manual approximation — rate measurement to follow in worker_runs;
+(c) NONJSON dead rounds burning 300 s → fast liveness check (first claim within 15 s) or
+    exit-and-rechain.
+Cheap extra: batch 10→20-25 under binary split. Acceptance: fresh 2k mailbox → fully extracted
+≤10 min ≤$1.50, per-stage timings proving it. This narrows X42.13's "minutes, max one hour".
+→ `kimi` lane.
