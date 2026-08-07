@@ -464,6 +464,8 @@ export async function extractEnvelopeFromText(
       "in tonnes — it identifies the vessel and does not belong in value/unit, which carry the fact itself. " +
       "If the message states an ETA ('ETA Kozmino 18 Aug'), put the port in eta_port and the date in eta_date — " +
       "an ETA is a forward position claim, distinct from the laycan window. " +
+      "For open_tonnage facts, load_port carries the OPEN position (the port or area where the vessel opens) — " +
+      "never leave it null when an opening is stated. " +
       "PORTS (X42.27b): for EVERY port or place mention, emit a claim in ports[] with the text as written plus your " +
       "best name, country, unlocode, lat and lon. A deterministic gazetteer verifies every claim — a wrong code is " +
       "rejected there, so mark your best reading and never leave a mention unclaimed. " +
