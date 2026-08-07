@@ -67,6 +67,10 @@ export interface IngestOptions {
    * before they can cost us a single byte.
    */
   requireKnownAccount?: boolean;
+  /** X42.29(b): the landing folder (the delta-sync/backfill pass it; the
+   *  webhook cannot know it). First-landing wins — a moved message's folder
+   *  is never rewritten (dedup skips the re-see before this is read). */
+  folder?: string | null;
   /** Test seam — production defaults are the service client and the real R2. */
   deps?: {
     db?: ReturnType<typeof supabaseAdmin>;
@@ -340,6 +344,7 @@ export async function ingestEvent(
       received_at: normalized.receivedAt,
       direction: normalized.direction,
       is_own_origin: isOwnOrigin,
+      ...(opts.folder ? { folder: opts.folder } : {}),
       // X27.3: processed NOW, before any model call — the extraction cron only
       // claims processed_at-null rows, so a suppressed counterparty costs
       // nothing. The marker keeps the drop countable and explainable.

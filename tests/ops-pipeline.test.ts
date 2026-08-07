@@ -175,7 +175,12 @@ test("no cron fires more often than the fleet's shortest known interval implies"
   // against: with 24 runs the window is ~8h for the 20-minute AIS cron. A
   // sub-minute schedule would make the default window minutes long and the tab
   // would report a healthy worker as having "no recent runs" outside it.
+  // X42.29 exception, named: email-sync RUNS every minute by SOW (the live
+  // lane); its 24-run sparkline window is ~24 minutes, which is the correct
+  // read for the standing source — its per-folder freshness lives in the
+  // sync stats, not the strip.
   for (const c of crons()) {
+    if (c.path === "/api/workers/email-sync") continue;
     assert.doesNotMatch(c.schedule, /^\*\s/, `${c.path} fires every minute — the default sparkline window is too short to read`);
   }
 });

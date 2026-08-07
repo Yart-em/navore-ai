@@ -45,6 +45,10 @@ export async function upsertVesselAlias(
   alias: string,
   statedDwt: number | null,
 ): Promise<"created" | "dwt_backfilled" | "exists"> {
+  // X42.28(c): the column is INTEGER — an extracted decimal ("17154.6")
+  // crashed every insert ('invalid input syntax for type integer'), and the
+  // crash starved the X42.22 disambiguation. Round at the door.
+  if (statedDwt != null && Number.isFinite(statedDwt)) statedDwt = Math.round(statedDwt);
   const { data: existing, error: readErr } = await db
     .from("vessel_aliases")
     .select("id, stated_dwt")

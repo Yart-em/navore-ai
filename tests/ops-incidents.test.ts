@@ -217,6 +217,7 @@ function intervalOf(cron: string): number {
   if (dow !== "*") return 10080;   // weekly
   if (hour.startsWith("*/")) return 60 * Number(hour.slice(2)); // every N hours (news-refresh twice daily)
   if (hour !== "*") return 1440;   // daily
+  if (minute === "*") return 1;    // every minute (email-sync, X42.29 — the live lane)
   return Math.round(60 / minute.split(",").length);
 }
 

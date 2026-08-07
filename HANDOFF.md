@@ -5291,3 +5291,16 @@ ADMIN task for Artem, live today between house identities per probe 2), acceptan
 disabled for a day changes latency, never coverage."
 → `kimi` lane — build this before the X42.28(b) normalizer fix; the normalizer fix shrinks to a
 test-pinned cleanup once the sync is primary.
+
+## 2026-08-07 · [kimi] X42.28 + X42.29 shipped: the email delta-sync is the standing live source; the null-cohort repair + the normalizer fix + folder routing
+
+**Gates green (tsc 0 · 1913 tests · build). ⚠️ apply-pending.sql regenerated — now 0089/0090/0091; plus seed-gazetteer.sql from X42.27 still waits.**
+
+- **(a) `email-sync` worker, cron every minute** — per ACTIVE email account: folder list (cached 10 min), tiers (flat + spam-role every cycle; full rotation every 10th cycle per account), per-folder paging newest-first via `folder_id=` (the 422-measured param) with the three stop rules (known provider_event_id / HWM minus 5-min slack / page cap NAMED when hit), every item through the SAME idempotent `ingestEvent`, per-folder high-water marks on `channel_accounts.sync_state` (0091). Self-chains on budget overrun. Registered in the ops WORKERS/QUEUES (the */1 tripwires got the honest interval parser + the named sparkline exception).
+- **(b) schema** — `messages.folder` + (tenant_id, folder) index; `sync_state` jsonb. folderPrior finally gets real input on live mail.
+- **(c) the hot path lives in the sync loop now** — a synced live email on an active thread fires extractThreadNow from inside the loop (the webhook's thread-trigger was dead code in production). The webhook keeps running as an accelerator; dedup makes the overlap free.
+- **(d/X42.28b) the normalizer widened** — the live email webhook wraps the mail object one key down (the class that nulled sender+thread on all 228 live-window rows); the container selection now descends through the known wrapper keys (message/data/email/mail/payload/object/body, one level). Pinned in tests for the documented-flat AND both wrapped spellings.
+- **(e) null-cohort repair** — `/api/workers/email-repair` (secret, POST): reads the null-sender cohort oldest-first, resolves sender/thread_ref/folder via GET /emails/{provider_event_id} (the API object, never the raw), stamps the rows. Bounded (limit param, re-invoke to 0). Run it after deploy + 0091.
+- **X42.28(c)** — folderPrior speaks Russian and Greek («Суда»/«Фрахт» score +2 now); the decimal-DWT alias crash ('17154.6' into the integer column, starving X42.22's disambiguation) is rounded at the door.
+- **Environment note**: local `.env.local` has empty SUPABASE_SERVICE_ROLE_KEY / R2_* / UNIPILE_* (Vercel's are sensitive/unpullable) — server-side lanes are unaffected; local tooling that needs them should re-paste.
+- Tests: tests/x42-28-29.test.ts (8) — the sync driven through an injected API seam + fake db (tiers, rotation, dedup stop, named cap, watermarks, folder on the row), cron/registry/schema pins, folderPrior vocabulary, the alias rounding, the repair worker pins; the normalizer's wrapped-shape pins landed in pipeline.test.ts. **Session:** kimi

@@ -146,6 +146,9 @@ const WORKERS: readonly WorkerReg[] = [
   // X42.19(d): F9's nightly derivation — the trigger that never fired until
   // the cron landed (the capability's derive-on-first-read covers the day).
   { worker: "client-profile",   cron: "47 3 * * *",     intervalMinutes: 1440,  queue: null },
+  // X42.29: the standing live email source — every minute, self-chaining on
+  // overrun. Its silence is the desk going deaf, so the 2× rule fits exactly.
+  { worker: "email-sync",       cron: "* * * * *",      intervalMinutes: 1,     queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

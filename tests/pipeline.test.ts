@@ -66,3 +66,30 @@ test("unipile fallback ID is stable across retries of the same payload", () => {
   assert.equal(a.providerEventId, b.providerEventId);
   assert.ok(a.providerEventId.startsWith("sha256:"));
 });
+
+test("X42.28(b): the wrapped live-email shape yields sender + thread — the null cohort's bug class, pinned", () => {
+  // the documented flat shape still works
+  const flat = normalizeUnipileEvent({
+    type: "mail_received", account_id: "acc-1",
+    message: { id: "mail-1", from_attendee: { identifier: "broker@grain.co", display_name: "Broker" }, subject: "grain stems", date: "2026-08-06T10:00:00Z", conversation_id: "conv-9" },
+  });
+  assert.equal(flat.sender, "broker@grain.co");
+  assert.equal(flat.threadRef, "conv-9");
+
+  // the production failure class: the mail object one wrapper key down
+  const wrapped = normalizeUnipileEvent({
+    type: "mail_received", account_id: "acc-1",
+    email: { id: "mail-2", from_attendee: { identifier: "broker@grain.co" }, conversation_id: "conv-9", date: "2026-08-06T10:00:00Z" },
+  });
+  assert.equal(wrapped.sender, "broker@grain.co", "the wrapper descends — sender never null on this shape again");
+  assert.equal(wrapped.threadRef, "conv-9", "and the thread — the hot path's trigger lives");
+  assert.equal(wrapped.providerEventId, "mail-2", "the wrapped id is the dedup key");
+
+  // a second wrapper spelling (payload.message)
+  const wrapped2 = normalizeUnipileEvent({
+    type: "mail_received", account_id: "acc-1",
+    payload: { message: { id: "mail-3", from_attendee: { identifier: "desk@house.co" }, thread_id: "t-7" } },
+  });
+  assert.equal(wrapped2.sender, "desk@house.co");
+  assert.equal(wrapped2.threadRef, "t-7");
+});

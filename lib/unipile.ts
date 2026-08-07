@@ -95,12 +95,40 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
   // made msg a STRING and every field read undefined. When message is not an
   // id-bearing object, the EVENT is the message container.
   const rawMsg = event.message ?? event.data;
-  const msg = (
+  let msg = (
     rawMsg && typeof rawMsg === "object" &&
       ((rawMsg as Record<string, unknown>).id != null || event.message_id == null)
       ? rawMsg
       : event
   ) as Record<string, unknown>;
+
+  // X42.28(b): the live EMAIL webhook wraps the mail object one key down —
+  // production rows arrived sender/thread NULL in both (all 228 live-window
+  // rows; the documented flat shape reads fine, the wrapped one nulls exactly
+  // those two fields). When the container has NO sender and NO thread signal,
+  // descend one level through the known wrapper keys — a wrapped mail yields
+  // its from_attendee/thread, never a null row.
+  const hasContent = (c: Record<string, unknown>) =>
+    c.from_attendee != null || c.from != null || c.sender_id != null || c.sender != null ||
+    c.chat_id != null || c.thread_id != null || c.conversation_id != null;
+  if (msg === event && !hasContent(msg)) {
+    const pick = (v: unknown): Record<string, unknown> | null =>
+      v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    const WRAPPERS = ["message", "data", "email", "mail", "payload", "object", "body"];
+    let found: Record<string, unknown> | null = null;
+    for (const k of WRAPPERS) {
+      const c = pick(event[k]);
+      if (c && (c.id != null || c.message_id != null) && hasContent(c)) { found = c; break; }
+      if (c) {
+        for (const k2 of WRAPPERS) {
+          const inner = pick(c[k2]);
+          if (inner && (inner.id != null || inner.message_id != null) && hasContent(inner)) { found = inner; break; }
+        }
+      }
+      if (found) break;
+    }
+    if (found) msg = found;
+  }
 
   const explicitId = msg.id ?? msg.message_id ?? event.id ?? event.event_id;
   // Fix (review #12): NEVER randomUUID here — a payload without an id would

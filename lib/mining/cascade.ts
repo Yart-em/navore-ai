@@ -235,8 +235,11 @@ export function subjectKill(subject: string): DomainVerdict {
 export function folderPrior(folder: string | null | undefined): number {
   const f = (folder ?? "").toLowerCase();
   if (!f) return 0;
-  if (/(spam|junk|trash|bin|deleted)/.test(f)) return -1; // a nudge, not a kill
-  if (/(charter|freight|cargo|tonnage|fixture|ships?|vessels?|trade)/.test(f)) return 2;
+  if (/(spam|junk|trash|bin|deleted|спам|корзина|απορρίμματα)/.test(f)) return -1; // a nudge, not a kill
+  // X42.28(c): the desk's Outlook is Russian and its brokers Greek — the
+  // freight vocabulary scores in those languages too («Суда»/«Фрахт» scored
+  // 0 where "Vessels" scores +2)
+  if (/(charter|freight|cargo|tonnage|fixture|ships?|vessels?|trade|суда|фрахт|груз|грузы|тоннаж|паром|плавание|πλοί|πλοία|φορτί|ναύλ|χύδην)/.test(f)) return 2;
   return 0;
 }
 

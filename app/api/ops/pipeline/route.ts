@@ -596,6 +596,14 @@ async function sumCounts(parts: { depth: number | null; error?: string }[]): Pro
 const MARKET_TABLES = ["market_tonnage", "market_cargoes", "market_negos", "market_fixtures"] as const;
 
 const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter }> = {
+  "email-sync": {
+    kind: "cursor",
+    note:
+      "Per-folder high-water marks on channel_accounts.sync_state (X42.29) — the sync over-fetches and dedup " +
+      "absorbs it, so a lost cursor is slow, never loss. The intake dimension: per-folder age-of-newest-unsynced.",
+    counter: (db) =>
+      count(() => db.from("channel_accounts").select("id", { count: "exact", head: true }).eq("channel", "email").eq("status", "active")),
+  },
   "client-profile": {
     kind: "none",
     note:
