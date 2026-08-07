@@ -5686,3 +5686,13 @@ Evidence it is compute, not connections: pool is **12/60** with 2 active, projec
 **Acceptance runs NOT done** and not claimable: the WCI order, the Jorf Lasfar re-run for (q), and the 3-cargo circular all need workers. They are the first thing to run once the API is back.
 
 **One acceptance result I did get**, via direct SQL, and it confirms a quality-loop fix on live data: `company_link_backlog` returns the three top `gmail.com` contacts with `msgs = 93` (the domain's aggregate) but `own_msgs` of **36, 36 and 22**. Under the pre-fix domain-only ranking all three would have crossed the 50-message threshold and become desk questions; with the split they fall below it correctly. The biggest genuinely unlinked lane is `oceanrobin.cn` at 1,599 messages.
+
+**Outage diagnosis refined (via Supabase MCP, direct SQL).** The earlier "compute starvation" framing was only half right. Current state:
+
+- The REST API is down **project-wide, not app-side**: `curl` straight at `hnregoxhlyqwwibqdkty.supabase.co/rest/v1/companies` with the anon key returns **`PGRST002` / HTTP 503, "Could not query the database for the schema cache. Retrying."** Same for `/rest/v1/rpc/company_link_backlog`. So it is not our client, not the new RPC, and not the deploy.
+- The database itself is FINE right now: no locks, no active queries, 12/60 connections, and a representative catalog-introspection query runs in **330 ms** (1,840 relations / 292 tables — a normal catalog).
+- Hypothesis tested and REJECTED: `authenticator` carries `statement_timeout=8s`, which during the morning's slow window could plausibly have cancelled introspection and wedged the cache. Raising it to 60s and terminating the authenticator backends to force reconnect did **not** clear it. **Reverted to 8s** — production config left exactly as found.
+
+Conclusion: PostgREST is stuck in a failed schema-cache state from the earlier slow window and does not self-heal. **It needs a service restart** (Supabase dashboard → Project Settings → General → Restart project, or Settings → API). That is a click, not something SQL can do; `pause_project`/`restore_project` exist in the Supabase MCP but pausing production is not something to do unasked.
+
+The compute bump is still the right structural call — the morning's saturation, the 4.5 s seq scan, and the window that wedged PostgREST are all the same underlying cause — but the immediate unblock is the restart.
