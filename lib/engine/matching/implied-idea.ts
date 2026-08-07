@@ -330,6 +330,9 @@ async function fromQuotes(
   let distanceScaled = 0, classScaled = 0, outOfBand = 0;
   const priced: { v: number; w: number }[] = [];
   const rawRates: number[] = [];
+  // the quotes that actually SURVIVED — the freshness label must describe
+  // the number that was computed, not the pool it was drawn from
+  const survivors: Q[] = [];
   for (const q of pool) {
     let v = q.rate;
     // class/parcel scaling: $/mt carries the voyage over the parcel, so a
@@ -358,6 +361,7 @@ async function fromQuotes(
       distanceScaled++;
     }
     rawRates.push(q.rate);
+    survivors.push(q);
     priced.push({ v: round2(v), w: stalenessWeight(q.ageD) });
   }
   if (!priced.length) {
@@ -384,9 +388,12 @@ async function fromQuotes(
   if (args.order_qty_mt == null) scaleNotes.push("parcel scaling UNAVAILABLE (the order carries no stem)");
 
   const usd = round2(weightedMedian(priced));
-  const asOf = pool.map((q) => q.at).sort().reverse()[0];
+  // from the SURVIVORS, never the pool: if the newest quote was dropped as
+  // out-of-band, an as-of taken from the pool claims a currency the figure
+  // does not have — and staleness labelling is the whole point here
+  const asOf = survivors.map((q) => q.at).sort().reverse()[0];
   const vals = priced.map((p) => p.v);
-  const oldestD = Math.round(Math.max(...pool.map((q) => q.ageD)));
+  const oldestD = Math.round(Math.max(...survivors.map((q) => q.ageD)));
   return {
     usd_mt: usd,
     source: "quotes",

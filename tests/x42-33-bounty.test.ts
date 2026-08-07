@@ -200,3 +200,29 @@ test("BOUNTY 9: the backfill never CREATES a duplicate-domain company", () => {
   const insert = route.indexOf('.from("companies")\n              .insert');
   assert.ok(recheck > 0 && insert > recheck, "the re-check happens BEFORE the insert");
 });
+
+// ─── ROUND 4 ────────────────────────────────────────────────────────────────
+
+test("BOUNTY 12: the freshness label describes the SURVIVORS, not the pool", async () => {
+  // as-of and "oldest N d" were taken from every quote in the tier, including
+  // ones dropped as out-of-band. A dropped NEWEST quote therefore let the
+  // basis advertise a currency the figure did not have — and staleness
+  // labelling is the entire point of this producer.
+  const day = 86_400_000;
+  const at = (d: number) => new Date(NOW.getTime() - d * day).toISOString();
+  const db = fakeDb({
+    evidence: [
+      // newest, but a 5,000 t coaster against a 60,000 t order → dropped
+      { ...q(95, { value: 5_000, unit: "mt" }), observed_at: at(1) },
+      // the ones that actually price it are 30 days old
+      { ...q(60, { value: 58_000, unit: "mt" }), observed_at: at(30) },
+      { ...q(62, { value: 61_000, unit: "mt" }), observed_at: at(30) },
+    ],
+    market_benchmarks: [],
+  });
+  const r = (await marketImpliedIdea(db, { ...BASE, order_qty_mt: 60_000 }))!;
+  assert.equal(r.n_quotes, 2, "the coaster is out of band");
+  assert.match(r.basis, /oldest 30 d/, "the age quoted is the surviving set's");
+  assert.ok(!/oldest 1 d/.test(r.basis), "the dropped newest quote never lends its freshness");
+  assert.equal(r.as_of?.slice(0, 10), at(30).slice(0, 10), "as-of is the newest SURVIVING quote");
+});
