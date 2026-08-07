@@ -5387,3 +5387,17 @@ Cheap extra: batch 10→20-25 under binary split. Acceptance: fresh 2k mailbox �
 ## 2026-08-07 · [kimi] email-repair DRAINED: cohort query fixed, production at scanned: 0
 
 Follow-up to the raw-first repair above. The first two live rounds reclassified 235+235 cleanly — but they were the SAME rows twice: reclassified tracking rows keep sender NULL forever, and the cohort query (sender IS NULL) never excluded already-processed rows. Added `processed_at IS NULL` to the cohort filter (commit 177b623); re-ran the loop against production after deploy — round 1 returns `scanned: 0`, zero errors. Final state: all 235 misrouted tracking receipts reclassified (`tracking_event_misrouted`), no genuine null-sender mail rows outstanding, and the ingest edge now splits tracking events at the door so the cohort cannot regrow. Suite 1915 green, build green. **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.31 measurement: the concurrency curve is mapped — peak is 2 slices (~32 calls), 3 slices COLLAPSES
+
+Manual AIMD run on the re-read, measured from the DB (heartbeats under-count drain slices — the
+drain path's stats don't land in worker_runs rows_processed; minor reporting bug, noted):
+  1 drain slice  (~16 concurrent calls) → ~1,100 msgs/hr
+  2 drain slices (~32 concurrent calls) → ~1,800 msgs/hr   ← PEAK
+  3 drain slices (~48 concurrent calls) → ~1,165 msgs/hr   ← collapse (congestion → timeout →
+                                                              split-to-singly waterfall feeds on itself)
+For the X42.14/X42.31 AIMD coordinator: the healthy global budget is ~32 in-flight calls, cliff
+between 32 and 48 — X42.14's ~24 guess was conservative-correct. Sublinear 2-slice gain (1.6×)
+confirms the waterfall dominates per-slice time; binary split + skip-screen-for-known-senders
+remain the 10× levers. Re-read settled at PAR=2; ~18k workable at ~1,800/hr ≈ 10 h to drain.
+→ `kimi` lane (tuning constants for the coordinator).
