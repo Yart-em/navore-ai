@@ -1,3 +1,5 @@
+import { vendorFetch } from "@/lib/ais/vendor-pool";
+
 /**
  * AIS provider interface + implementations (SOW F4 position layer, X5.2, X14).
  * Fail-closed without a configured provider; a fixture provider keeps the
@@ -62,6 +64,21 @@ export interface PositionBatch {
   errors: string[];
 }
 
+/**
+ * X42.33(b): a vessel's registry statics from GET /vessel_info (1 credit) —
+ * the fields vessel_inradius refuses (deadweight, year_built, draught_max).
+ * nulls where the vendor carries nothing — never invented.
+ */
+export interface VesselStatics {
+  imo: number;
+  name: string | null;
+  dwt: number | null;
+  builtYear: number | null;
+  draughtMaxM: number | null;
+  grossTonnage: number | null;
+  typeSpecific: string | null;
+}
+
 /** X14.1: a vessel found by an area sweep, from AIS static data. */
 export interface DiscoveredVessel {
   imo: number | null;
@@ -107,6 +124,9 @@ export interface AisProvider {
    *  vendorParams: ONLY probe-verified ones (X14.1 doctrine) — anything else
    *  is silently ignored by the vendor and corrupts coverage belief. */
   areaSweep?(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> }): Promise<DiscoveryBatch>;
+  /** X42.33(b): registry statics for ONE hull (vessel_info, 1 credit).
+   *  Throws on transport failure — the statics stage names it per hull. */
+  vesselInfo?(imo: number): Promise<VesselStatics | null>;
 }
 
 export class AisNotConfigured extends Error {
@@ -119,7 +139,11 @@ export class AisNotConfigured extends Error {
 /** Deterministic fixture provider for tests and dry runs. */
 export class FixtureProvider implements AisProvider {
   readonly source = "fixture";
-  constructor(private fixes: PositionFix[], private discovered: DiscoveredVessel[] = []) {}
+  constructor(
+    private fixes: PositionFix[],
+    private discovered: DiscoveredVessel[] = [],
+    private statics: Map<number, VesselStatics> = new Map(),
+  ) {}
   async latestPositions(imos: number[]): Promise<PositionBatch> {
     return { fixes: this.fixes.filter((f) => imos.includes(f.imo)), errors: [] };
   }
@@ -128,6 +152,11 @@ export class FixtureProvider implements AisProvider {
       vessels: this.discovered.filter((v) => Math.abs(v.lat - anchor.lat) <= 1 && Math.abs(v.lon - anchor.lon) <= 1),
       errors: [],
     };
+  }
+  /** X42.33(b): the fixture's statics surface — a hull absent from the map is
+   *  a vendor MISS (the statics stage counts it), never an error. */
+  async vesselInfo(imo: number): Promise<VesselStatics | null> {
+    return this.statics.get(imo) ?? null;
   }
 }
 
@@ -170,6 +199,36 @@ export class DatalasticProvider implements AisProvider {
   readonly source = "datalastic";
   private static CHUNK = 10; // bounded concurrency — their rate limit, our credits
 
+  /**
+   * X42.33(b): GET /vessel_info — the statics vessel_inradius refuses. Through
+   * the shared vendor pool (X42.33-l): unlimited credits, bounded concurrency.
+   */
+  async vesselInfo(imo: number): Promise<VesselStatics | null> {
+    const apiKey = process.env.DATALASTIC_API_KEY;
+    if (!apiKey) throw new AisNotConfigured(this.source);
+    const res = await vendorFetch(`https://api.datalastic.com/api/v0/vessel_info?api-key=${apiKey}&imo=${imo}`, {
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (res.status === 404) return null; // unseen by the vendor — free, and not an error
+    if (!res.ok) throw new Error(`datalastic vessel_info ${res.status}: ${(await res.text()).slice(0, 120)}`);
+    const payload = (await res.json()) as { data?: Record<string, unknown>; meta?: { success?: boolean } };
+    if (payload.meta?.success === false) throw new Error(`datalastic vessel_info: meta.success=false for imo ${imo}`);
+    const d = (payload.data ?? payload) as Record<string, unknown>;
+    const dwt = num(d.deadweight ?? d.dwt);
+    const built = idNum(d.year_built ?? d.built ?? d.build_year);
+    const draught = num(d.draught_max ?? d.draught ?? d.max_draught);
+    if (dwt == null && built == null && draught == null) return null; // a statics-free envelope is a miss, not a row
+    return {
+      imo,
+      name: typeof d.name === "string" && d.name.trim() ? d.name.trim() : null,
+      dwt,
+      builtYear: built,
+      draughtMaxM: draught,
+      grossTonnage: num(d.gross_tonnage),
+      typeSpecific: (d.type_specific as string) ?? null,
+    };
+  }
+
   async latestPositions(imos: number[], opts?: { pro?: boolean }): Promise<PositionBatch> {
     const apiKey = process.env.DATALASTIC_API_KEY;
     if (!apiKey) throw new AisNotConfigured(this.source);
@@ -181,7 +240,7 @@ export class DatalasticProvider implements AisProvider {
       const results = await Promise.all(
         chunk.map(async (imo): Promise<PositionFix | null> => {
           try {
-            const res = await fetch(`https://api.datalastic.com/api/v0/${endpoint}?api-key=${apiKey}&imo=${imo}`, {
+            const res = await vendorFetch(`https://api.datalastic.com/api/v0/${endpoint}?api-key=${apiKey}&imo=${imo}`, {
               signal: AbortSignal.timeout(20_000),
             });
             if (!res.ok) throw new Error(`datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`);
@@ -259,7 +318,7 @@ export class DatalasticProvider implements AisProvider {
         `&lat=${anchor.lat}&lon=${anchor.lon}&radius=${radius}` + vendorQs +
         (next ? `&next=${encodeURIComponent(next)}` : "");
       try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+        const res = await vendorFetch(url, { signal: AbortSignal.timeout(30_000) });
         if (!res.ok) return { vessels, errors: [...errors, `${anchor.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
         const payload = (await res.json()) as { data?: { vessels?: Record<string, unknown>[]; total?: number }; meta?: { next?: string | null; success?: boolean } };
         // a success:false envelope with HTTP 200 is a vendor-side failure —

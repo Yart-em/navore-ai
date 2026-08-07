@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { vendorFetch } from "@/lib/ais/vendor-pool";
 
 /**
  * X16.1 — the Datalastic Vessel Ownership add-on (PURCHASED & live-verified
@@ -101,7 +102,7 @@ export interface OwnershipFetch {
 export async function fetchOwnership(imo: number): Promise<OwnershipFetch> {
   const apiKey = process.env.DATALASTIC_API_KEY;
   if (!apiKey) throw new OwnershipNotConfigured();
-  const res = await fetch(`https://api.datalastic.com/api/maritime_reports/ownership?api-key=${apiKey}&imo=${imo}`, {
+  const res = await vendorFetch(`https://api.datalastic.com/api/maritime_reports/ownership?api-key=${apiKey}&imo=${imo}`, {
     signal: AbortSignal.timeout(20_000),
   });
   if (res.status === 404) return { record: null, reason: "vendor_404" }; // free — no credit burned

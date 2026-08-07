@@ -3,6 +3,7 @@ import { defaultProvider, AisNotConfigured, anchorTiles, type AisProvider, type 
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
 import { RESWEEP_OFFSETS_D } from "@/lib/engine/matching/x40-config";
+import { ensureStatics } from "@/lib/ais/statics";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 
 /**
@@ -195,6 +196,10 @@ export interface SweepStats {
   budget_cap: number;
   /** doctrine rows driving this run (0 = the table drives nothing — named) */
   geometry_rows?: number;
+  /** X42.33(b): statics-on-sight — discovered hulls the registry couldn't
+   *  size, fetched via vessel_info and written back (pay once, know forever) */
+  statics_fetched?: number;
+  statics_written?: number;
 }
 
 export function emptySweepStats(): SweepStats {
@@ -208,7 +213,9 @@ export function emptySweepStats(): SweepStats {
 /** The per-anchor engine, shared by the standing sweep and the X42.20(b)
  *  order-commissioned sweep: one inradius call per anchor, the client-side
  *  dry-cargo boundary ALWAYS applied, stub-first-then-position (the FK
- *  demands the order), every failure named. */
+ *  demands the order), every failure named. X42.33(b): after the anchors,
+ *  every discovered IMO hull the registry can't size gets vessel_info —
+ *  statics-on-sight, written back (unlimited credits; the pool is the ceiling). */
 export async function sweepAnchors(
   provider: AisProvider,
   anchors: SweepAnchor[],
@@ -216,6 +223,7 @@ export async function sweepAnchors(
   stats: SweepStats,
   opts: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> } = {},
 ): Promise<void> {
+  const sweptImos: number[] = [];
   for (const anchor of anchors) {
     let batch;
     try {
@@ -249,6 +257,7 @@ export async function sweepAnchors(
         // lane); a synthetic key is FORBIDDEN (invented keys are worse)
         stats.skipped_mmsi_only++;
       } else {
+        sweptImos.push(v.imo);
         // last-writer-wins per payload column on the single-row table: a null
         // destination or kinematic must NOT erase a captured one — only the
         // fields the sweep actually knows are written (round-2 LOW)
@@ -269,6 +278,20 @@ export async function sweepAnchors(
         if (error) stats.errors.push(`position upsert ${v.imo}: ${error.message}`);
         else stats.positions_upserted++;
       }
+    }
+  }
+
+  // X42.33(b): statics-on-sight — after the anchors, size every discovered
+  // hull the registry can't. Skipped (named) when the provider has no
+  // vessel_info surface; vendor misses count, never throw the sweep.
+  if (sweptImos.length) {
+    if (provider.vesselInfo) {
+      const st = await ensureStatics(db, sweptImos, { fetchOne: (imo) => provider.vesselInfo!(imo) });
+      stats.statics_fetched = st.fetched;
+      stats.statics_written = st.written;
+      stats.errors.push(...st.errors.slice(0, 10));
+    } else {
+      stats.errors.push(`statics-on-sight: provider ${provider.source} has no vessel_info — ${sweptImos.length} swept hulls keep registry-only sizing (named, X42.33b)`);
     }
   }
 }

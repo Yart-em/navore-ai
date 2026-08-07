@@ -6,6 +6,7 @@ import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
+import { ensureStatics } from "@/lib/ais/statics";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -172,6 +173,30 @@ export async function POST(req: NextRequest) {
       for (let i = 0; i < imos.length; i += 200) {
         const { data: vs } = await db.from("vessels").select("imo, name, dwt, built_year, summer_draft_m, vessel_class").in("imo", imos.slice(i, i + 200));
         for (const v of vs ?? []) registryByImo.set(v.imo as number, v as never);
+      }
+
+      // ---- X42.33(b) STATICS-ON-SIGHT: a swept hull the registry can't size
+      // gets vessel_info NOW (unlimited credits; the vendor pool is the only
+      // ceiling) and the answer writes BACK — the 1,197 "unresolved" were
+      // starvation, never ambiguity. A dry run fetches but never writes.
+      let staticsNote: string | null = null;
+      {
+        const need = imos.filter((i) => { const r = registryByImo.get(i); return !r || r.dwt == null; });
+        if (need.length) {
+          const st = await ensureStatics(db, need, { persist });
+          for (const [imo, s] of st.resolved) {
+            const prev = registryByImo.get(imo);
+            registryByImo.set(imo, {
+              name: prev?.name ?? s.name ?? `IMO ${imo}`,
+              dwt: prev?.dwt ?? s.dwt,
+              built_year: prev?.built_year ?? s.builtYear,
+              summer_draft_m: prev?.summer_draft_m ?? s.draughtMaxM,
+              vessel_class: prev?.vessel_class ?? null,
+            });
+          }
+          staticsNote = `statics-on-sight: ${need.length} hulls lacked statics → ${st.written} written back to the registry, ${st.vendor_miss} vendor misses, ${st.errors.length} errors (X42.33b)`;
+          resliceLog.push(...st.errors.slice(0, 5));
+        }
       }
 
       // ---- bounty #1: matching_candidates.imo is FK'd to vessels(imo) — a
@@ -440,7 +465,7 @@ export async function POST(req: NextRequest) {
 
       // ---- the lane
       const lane = await runTonnageLane(order, fleet, env);
-      const notes = [positionNote, dwellNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+      const notes = [positionNote, dwellNote, staticsNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
       // owner-fleet pivot (X37.4 order), or enrichment-queued. Part of the

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { nearestPort, SLOW_KN } from "./port-calls";
 import { AisNotConfigured } from "./provider";
+import { vendorFetch } from "./vendor-pool";
 
 /**
  * X16.3 — voyage & history context: port-call reconstruction from
@@ -61,7 +62,7 @@ async function fetchHistory(imo: number, days: number, now: Date): Promise<{ fix
     const span = Math.min(left, 30);
     const to = new Date(end);
     const from = new Date(end - span * 86_400_000);
-    const res = await fetch(
+    const res = await vendorFetch(
       `https://api.datalastic.com/api/v0/vessel_history?api-key=${apiKey}&imo=${imo}&from=${ymd(from)}&to=${ymd(to)}`,
       { signal: AbortSignal.timeout(30_000) },
     );

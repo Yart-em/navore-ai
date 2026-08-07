@@ -1,0 +1,118 @@
+/**
+ * X42.33(b) — STATICS-ON-SIGHT. The 1,197-row "unresolved" pile on the
+ * Mundra run was STARVATION, not ambiguity: sweeps (vessel_inradius) return
+ * no dwt, statics live behind vessel_info (1 credit), and nothing ever
+ * called it. Datalastic credits are unlimited (Artem, 2026-08-07) — the
+ * frugality design inverts to fetch-on-sight: EVERY discovered hull the
+ * registry can't size gets vessel_info NOW, and the answer writes BACK to
+ * the registry (X42.22 doctrine extended from identity to statics: pay
+ * once, know forever).
+ *
+ * Write doctrine mirrors the sweep's stub rule: match by IMO before insert;
+ * a matched row gets ONLY its null fields filled — statics never downgrade
+ * a stronger stored value. The only ceiling is the shared vendor pool
+ * (X42.33-l), which vendorFetch enforces.
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { pool } from "@/lib/concurrency";
+import { DatalasticProvider, type VesselStatics } from "@/lib/ais/provider";
+
+export interface StaticsStats {
+  checked: number;
+  /** already sized in the registry — no vendor call spent */
+  already_static: number;
+  fetched: number;
+  written: number;
+  /** the vendor carries nothing for the hull (404 / statics-free envelope) */
+  vendor_miss: number;
+  errors: string[];
+  /** the fetched statics by imo — the caller merges them in-memory even on a
+   *  dry run (a dry run never WRITES, but its own fleet rows still size) */
+  resolved: Map<number, VesselStatics>;
+}
+
+export function emptyStaticsStats(): StaticsStats {
+  return { checked: 0, already_static: 0, fetched: 0, written: 0, vendor_miss: 0, errors: [], resolved: new Map() };
+}
+
+/**
+ * Ensure every imo in the list has registry statics. Fetches vessel_info for
+ * the ones missing (or dwt-null) and writes dwt / built_year /
+ * summer_draft_m back — NULL-fill only. `fetchOne` is the test seam and the
+ * ShipFinder-shaped future; production default is Datalastic vessel_info.
+ */
+export async function ensureStatics(
+  db: SupabaseClient,
+  imos: number[],
+  opts: {
+    fetchOne?: (imo: number) => Promise<VesselStatics | null>;
+    /** caller's persist gate — a dry run must not mutate the registry */
+    persist?: boolean;
+  } = {},
+): Promise<StaticsStats> {
+  const stats = emptyStaticsStats();
+  const unique = [...new Set(imos.filter((i) => Number.isFinite(i) && i > 0))];
+  stats.checked = unique.length;
+  if (!unique.length) return stats;
+  const fetchOne = opts.fetchOne ?? ((imo: number) => new DatalasticProvider().vesselInfo(imo));
+  const persist = opts.persist !== false;
+
+  // what the registry already knows
+  const known = new Map<number, { dwt: number | null; built_year: number | null; summer_draft_m: number | null }>();
+  for (let i = 0; i < unique.length; i += 200) {
+    const { data, error } = await db
+      .from("vessels")
+      .select("imo, dwt, built_year, summer_draft_m")
+      .in("imo", unique.slice(i, i + 200));
+    if (error) throw new Error(`statics registry read: ${error.message}`);
+    for (const r of data ?? []) known.set(r.imo as number, r as never);
+  }
+  const needed = unique.filter((imo) => {
+    const row = known.get(imo);
+    if (row && row.dwt != null) { stats.already_static++; return false; }
+    return true; // absent entirely, or a stub without dwt — starvation either way
+  });
+
+  const fetched = new Map<number, VesselStatics>();
+  await pool(needed, 8, async (imo) => { // the vendor pool bounds the wire; this bounds the stage
+    try {
+      const s = await fetchOne(imo);
+      if (s == null) { stats.vendor_miss++; return; }
+      stats.fetched++;
+      fetched.set(imo, s);
+      stats.resolved.set(imo, s);
+    } catch (e) {
+      stats.errors.push(`statics ${imo}: ${(e as Error).message.slice(0, 120)}`);
+    }
+  });
+  if (!persist || !fetched.size) return stats;
+
+  for (const [imo, s] of fetched) {
+    const existing = known.get(imo);
+    if (existing) {
+      // NULL-fill only — a stored particular is never downgraded by the vendor
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (existing.dwt == null && s.dwt != null) patch.dwt = Math.round(s.dwt);
+      if (existing.built_year == null && s.builtYear != null) patch.built_year = s.builtYear;
+      if (existing.summer_draft_m == null && s.draughtMaxM != null) patch.summer_draft_m = s.draughtMaxM;
+      if (Object.keys(patch).length === 1) continue; // only updated_at — nothing to fill
+      const { error } = await db.from("vessels").update(patch).eq("imo", imo);
+      if (error) stats.errors.push(`statics write ${imo}: ${error.message}`);
+      else stats.written++;
+    } else {
+      const { error } = await db.from("vessels").insert({
+        imo,
+        name: s.name ?? `imo ${imo}`,
+        dwt: s.dwt != null ? Math.round(s.dwt) : null,
+        built_year: s.builtYear,
+        summer_draft_m: s.draughtMaxM,
+        identity_kind: "imo",
+        identity_confidence: "ais_statics",
+        updated_at: new Date().toISOString(),
+      });
+      if (error) stats.errors.push(`statics insert ${imo}: ${error.message}`);
+      else stats.written++;
+    }
+  }
+  return stats;
+}

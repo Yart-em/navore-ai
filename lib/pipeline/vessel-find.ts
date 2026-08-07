@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { chatJson, MODELS } from "@/lib/openrouter";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
+import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { perplexitySearch } from "@/lib/discovery/operator-resolve";
 import { pool, mergeMetrics, type PoolMetrics } from "@/lib/concurrency";
@@ -367,7 +368,7 @@ export async function findByParams(
 ): Promise<FindCandidate[]> {
   const key = opts?.apiKey ?? process.env.DATALASTIC_API_KEY;
   if (!key) throw new Error("DATALASTIC_API_KEY not configured — vessel_find cannot run");
-  const doFetch = opts?.fetchImpl ?? fetch;
+  const doFetch = opts?.fetchImpl ?? vendorFetch; // X42.33(l): the shared vendor pool
   const qs = new URLSearchParams({ "api-key": key, ...params });
   const res = await doFetch(`${FIND_URL}?${qs}`, { signal: AbortSignal.timeout(30_000) });
   const text = await res.text();
@@ -492,7 +493,7 @@ export async function confirmByImo(
   tenantId: string,
   opts?: { fetchImpl?: typeof fetch },
 ): Promise<Rung4Result> {
-  const doFetch = opts?.fetchImpl ?? fetch;
+  const doFetch = opts?.fetchImpl ?? vendorFetch; // X42.33(l): the shared vendor pool
   const key = process.env.DATALASTIC_API_KEY;
   if (!key) throw new Error("DATALASTIC_API_KEY not configured — /vessel cannot run");
   let modelCalls = 0;
@@ -557,7 +558,7 @@ export async function findByName(
 ): Promise<{ candidates: FindCandidate[]; fuzzyUsed: boolean; credits: number }> {
   const key = opts?.apiKey ?? process.env.DATALASTIC_API_KEY;
   if (!key) throw new Error("DATALASTIC_API_KEY not configured — vessel_find cannot run");
-  const doFetch = opts?.fetchImpl ?? fetch;
+  const doFetch = opts?.fetchImpl ?? vendorFetch; // X42.33(l): the shared vendor pool
 
   const band: Record<string, string> = {};
   if (dwt != null && dwt > 0) {

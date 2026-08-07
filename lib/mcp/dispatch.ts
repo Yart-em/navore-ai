@@ -13,6 +13,7 @@ import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
+import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { appendAuditLog } from "@/lib/audit";
@@ -842,7 +843,7 @@ async function dispatch3(ctx: Ctx, action: string, tenantId: string | null, p: R
           continue;
         }
         try {
-          const res = await fetch(`https://api.datalastic.com/api/v0/vessel_pro?api-key=${apiKey}&imo=${imo}`, { signal: AbortSignal.timeout(30_000) });
+          const res = await vendorFetch(`https://api.datalastic.com/api/v0/vessel_pro?api-key=${apiKey}&imo=${imo}`, { signal: AbortSignal.timeout(30_000) });
           const payload = JSON.parse(await res.text()) as Record<string, unknown>;
           const d = (payload.data ?? payload) as Record<string, unknown>;
           const num = (x: unknown) => { const n = Number(x); return Number.isFinite(n) ? n : null; };
