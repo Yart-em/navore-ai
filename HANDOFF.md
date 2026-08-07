@@ -5176,3 +5176,24 @@ die free. The ignore list becomes the only correctness-critical set → must be 
 pagination, and every other single-.limit() read >1000 rows gets the same audit.
 Cost to unblock now: ~15,200 msgs ≈ $4-9 one-time at measured rates.
 → `kimi` lane — this is the highest-value fix outstanding; it unblocks the order flow itself.
+
+## 2026-08-07 · [copilot] X42.27 — single-pass extraction: model classifies + normalises ports; deterministic band verifies
+
+Two Artem directives merged into one redesign of extract-v0.4, full spec in SOW X42.27:
+(1) ONE extraction call per message, model assigns fact_type — today's per-type passes ASK the
+model for cargo orders in a tonnage circular, get honest null_reasons back ("no cargo quantity or
+rate stated"), and file the rows as orders anyway (Kiana case; msg 4cf45787 shredded one order
+into 8 field-fragments). The model was right; the pipeline discarded its verdict. Minimum-viable-
+order validation (commodity + ≥1 of route/qty/laycan) + own-origin never writes cargo_orders.
+N passes → 1 also cuts token cost by the type-count multiplier.
+(2) Model normalises ports as a CLAIM — {text, name, country, unlocode, lat, lon} — verified
+against the full UNECE UN/LOCODE gazetteer (~100k rows WITH coords) loaded once into ports
+(today: artifact 178 names, ports table 36 rows/25 geo — the Kamsar 320-lost-ships gazetteer,
+still live). Code exists + coords within ~60 nm of gazetteer → accept; else keep text + flag.
+(3) Coordinates land ON rows: order gets load-port lat/lon at registration (the X42.20 circle
+gets a centre for ANY port), vessel in-radius becomes one haversine; vessel_inradius accepts
+port_unlocode as anchor directly, so commissioned sweeps anchor on the port itself.
+(4) Trust boundary unchanged: resolution/merge/FK/injection-screen stay deterministic — translate
+the model's verdict, never overrule it.
+→ `kimi` lane. Pairs with X42.26 (gate inversion): together they are "hear everything, read it
+once, write it typed."
