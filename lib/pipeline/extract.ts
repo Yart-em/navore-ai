@@ -33,7 +33,13 @@ import { pool } from "@/lib/concurrency";
 
 const QUARANTINE_THRESHOLD = 0.7;
 const EXTRACTOR_VERSION = "extract-v0.6"; // X42.33: +tolerance_pct/option_direction/sf_cft/grain_cubic_* (additive; v0.5 = X42.27 single-pass envelope)
-const CLAIM_STALE_MS = 3600_000;
+/** X42.31(d): the claim TTL is the ONLY janitor for crashed rounds' claims —
+ *  and the crash-loop proved it load-bearing (every liveness-killed slice
+ *  left its claims; copilot cleared the graveyard by hand). 10 minutes: a
+ *  live slice's page completes well inside it (240 s deadline + model-work
+ *  margin), so only a DEAD runner's claims ever reclaim. The evidence
+ *  signature dedup makes a wrong reclaim idempotent, never a double fact. */
+export const CLAIM_STALE_MS = 600_000;
 /** X42.13/X38: fan out, never queue up — the connect-time budget is minutes,
  *  max one hour; provider rate limits are the bound, not a constant. */
 const BATCH_CONCURRENCY = 16;

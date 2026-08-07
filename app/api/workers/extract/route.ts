@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean; tenant_id?: string; slices?: number; depth?: number };
+  const body = (await req.json().catch(() => ({}))) as { limit?: number; drain?: boolean; tenant_id?: string; slices?: number; depth?: number; lr?: number };
   const drain = body.drain === true;
   const limit = Math.min(Math.max(body.limit ?? (drain ? 100 : 25), 1), 100);
   // X42.25(c): tenant-scoped drains (the cascade parity — the mine lane fires
@@ -63,14 +63,26 @@ export async function POST(req: NextRequest) {
   // the default is 2 and 2 is the hard cap, never "one more for luck".
   const slices = drain ? Math.min(Math.max(body.slices ?? 2, 1), 2) : 1;
   const depth = typeof body.depth === "number" && body.depth >= 0 ? Math.floor(body.depth) : 0;
+  // X42.31(c) backoff: consecutive liveness restarts ride the link, and each
+  // restart waits exponentially before re-firing — the 13:43 crash-loop
+  // re-fired INSTANTLY (4+ runs/s) until the depth cap starved the drain to
+  // total silence. A restart chain now costs 2^n seconds per link, cap 60 s.
+  const lr = typeof body.lr === "number" && body.lr >= 0 ? Math.floor(body.lr) : 0;
   const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
   // X42.31(c): the chain fires the next slice when the queue isn't empty
   // (cascade doctrine: an awaited fetch that TIMES OUT is a confirmed
   // dispatch — the next slice runs untethered; fire-and-forget void fetches
   // die with the frozen instance, so the dispatch is AWAITED).
-  const fireNext = async (reason: string) => {
+  const fireNext = async (reason: string, opts?: { liveness?: boolean }) => {
     if (!drain || depth >= 40) return null;
-    const link = { limit, drain: true, slices, depth: depth + 1, ...(tenantId ? { tenant_id: tenantId } : {}) };
+    const nextLr = opts?.liveness ? lr + 1 : 0;
+    if (opts?.liveness) {
+      // back off BEFORE dispatching — the crashing instance pays the wait,
+      // the chain never bursts
+      const waitMs = Math.min(1000 * 2 ** Math.min(lr, 6), 60_000) + Math.floor(Math.random() * 500);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    const link = { limit, drain: true, slices, depth: depth + 1, lr: nextLr, ...(tenantId ? { tenant_id: tenantId } : {}) };
     let detail = "dispatch confirmed by timeout — the next slice runs untethered";
     try {
       const res = await fetch(`${origin}/api/workers/extract`, {
@@ -118,8 +130,8 @@ export async function POST(req: NextRequest) {
       throw e;
     });
     if (livenessRestart || stats === null) {
-      const chained = await fireNext("liveness restart");
-      return NextResponse.json({ status: "liveness_restart", depth, chained });
+      const chained = await fireNext("liveness restart", { liveness: true });
+      return NextResponse.json({ status: "liveness_restart", depth, lr: lr + 1, chained });
     }
     const chained = stats.queue_empty === true ? null : await fireNext("queue not empty");
     return NextResponse.json({ status: "ok", slices, depth, ...stats, ...(chained ? chained : {}) });

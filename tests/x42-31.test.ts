@@ -217,3 +217,13 @@ test("X42.31(a-ii): an UNKNOWN sender is still screened — the skip never prote
   assert.equal(stats.evidence_written, 1);
   stub.restore();
 });
+
+test("X42.31(c) post-crash-loop: the rechain backs off exponentially on liveness restarts; the claim TTL is 10 min", async () => {
+  const { readFileSync } = await import("node:fs");
+  const routeSrc = readFileSync(new URL("../app/api/workers/extract/route.ts", import.meta.url), "utf8");
+  assert.ok(routeSrc.includes("2 ** Math.min(lr, 6)"), "exponential backoff on the liveness restart count");
+  assert.ok(routeSrc.includes("lr: nextLr"), "the restart count rides the chain link");
+  assert.ok(routeSrc.includes('fireNext("liveness restart", { liveness: true })'), "the backoff applies to the crash path");
+  const { CLAIM_STALE_MS } = await import("../lib/pipeline/extract");
+  assert.equal(CLAIM_STALE_MS, 600_000, "X42.31(d): crashed rounds' claims reclaim in 10 min, not an hour");
+});
