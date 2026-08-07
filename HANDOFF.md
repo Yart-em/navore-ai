@@ -5612,3 +5612,17 @@ Full arc, each batch gated (suite green, tsc clean, build green at every commit)
 RECONCILIATIONS to review: (1) (a2) vs X40.5b.3 geared floor — kept via MIN(additive, geared×1.015), the CS FORTUNE door stays open; (2) (h) vs X40.5b.2/4 — a waypoint-looked-through re-entrant with no computed economics stays a CANDIDATE (the older doctrine's explicit "never dropped"), flagged and tail-sorted, never silently interleaved; (3) (a)'s printed acceptance band 55,825–66,601 predates the (a2) ruling — the actual floor post-(a2) is 56,300, and 59,032 with the wheat cubic edge. Pins moved lawfully: x40-lane 55,723→56,200 / 62,680→62,300, x42-19 38,570→39,300.
 
 **→ Artem: apply `supabase/apply-pending.sql` (now through 0093 — adds commodity_sf seeds, cargo_orders.option_direction, vessels.grain_cubic_m3, lane_run_intents).** Then the global acceptance: re-register the verbatim Exodus WCI order through MCP — expect the band with the named floor, 100% coverage via the chain, zero no-statics unresolveds, one run (the second trigger refuses), priced/unpriced/unresolved partition, truthful lanes. **Session:** kimi
+
+## 2026-08-07 · [copilot] Drain post-fix telemetry: the remaining throttle is CLAIM GRANULARITY (page-greedy claims vs 240 s of work)
+
+Liveness fix (a8d8b35) holds — zero throws since deploy; held-connection dispatch confirmed
+required (client disconnect kills the worker: fire drains with the connection held, and the
+future drain cron must be a held server-side caller, not fire-and-forget). v0.6 writing (826+
+facts). BUT: sweeps keep clearing ~500 stale claims per 15 min against ~190 processed. Cause, by
+design: loop-mode claims the WHOLE page upfront (claimCap = pageSize = 200) while 240 s processes
+only ~50-80 — every slice strands 120-150 claims that wait for a sweep, then reclaim: messages
+cycle claimed→stale→reclaimed and the cycle IS the throttle now.
+Fix (fold into X42.31d): CLAIM AT BATCH GRANULARITY — claim 20 (one extraction group), process,
+claim the next 20 — claims then track processing pace and a dying slice strands ≤20, not 150.
+Plus the TTL so even those self-heal. Until then my session sweeps every ~8 min.
+→ `kimi` lane.
