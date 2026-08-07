@@ -5233,3 +5233,27 @@ coarse radius = haversine from row coords; precise ballast legs = router({lat,lo
 ## 2026-08-07 · [kimi] X42.27 verified live + one prompt fix
 
 The X42.27 acceptance check ran a Kiana-style circular through the REAL model (gpt-5.6-luna, extract-v0.5): the vessel line landed open_tonnage with dwt 56,800, the wheat stem landed cargo_order 40,000 mt → Chittagong, port claims on both, the contact channel harvested. One miss caught and fixed live: the model left load_port null on the open_tonnage fact (the open position went to ports[] only) — both prompts (singly + batch, one wording) now say "for open_tonnage facts, load_port carries the OPEN position". Re-verified after the fix: Jorf Lasfar lands. Suite 1904 green, build green. **Session:** kimi
+
+## 2026-08-07 · [copilot] X42.28 — the live email lane is DEAF (inbox-only webhook) and ANONYMOUS (sender/thread NULL on every live row)
+
+Artem asked for the full reality-trace of a new email's path (report:
+../reports/email-ingest-reality-2026-08-07.md — code-verified per stage, DB-measured, plus live
+experiments). Two critical findings, now SOW X42.28:
+(a) INBOX-ONLY WEBHOOK, proven: ≥10 rule-filed mails arrived 06:00-08:30 (role=trash via
+    /emails), zero webhook events; 3 events in 6 h ↔ inbox holds exactly 3 mails. The desk's
+    circular traffic (the order flow itself) is rule-filed at delivery → the live pipeline never
+    hears it. Fix: delta-sync (GET /emails, all folders, since-cursor, minute cadence) as the
+    standing live source; webhook = wake-up hint.
+(b) sender=NULL + thread_ref=NULL on ALL 228 live email rows: production mail-webhook shape ≠
+    the doc shape normalizeUnipileEvent handles (sim reproduces both nulls with a wrapped/
+    trimmed payload). Casualties: suppression, mining attribution, graph linking, and the
+    X42.24(c) hot path is DEAD CODE (trigger needs thread_ref). Fix: capture one live raw from
+    R2, pin the shape in a test, align the normalizer, backfill-stamp the cohort via
+    backfill-sender.
+Also: messages needs a `folder` column; folderPrior/kill keywords are English-only (Russian
+Outlook, Greek brokers — Cyrillic folders score 0); decimal-DWT alias crash still recurring.
+Gate-inversion note: X42.26 opened the door — (a) means the mail it would admit never arrives.
+Ops done this session: 0090 applied; http ext installed; UNECE gazetteer seeded server-side
+(ports 36 → 17,525 rows, 11,774 w/ geo, curated drafts intact, parse counts identical to
+tools/gazetteer-load.ts).
+→ `kimi` lane — (a) is the top item; it outranks everything else open.
