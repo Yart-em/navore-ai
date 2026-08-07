@@ -74,6 +74,26 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
       if (coErr) throw new Error(`cargo_order read: ${coErr.message}`);
       if (!co) return NextResponse.json({ error: "no such cargo order for this tenant" }, { status: 404 });
+
+      // X42.33(f): ONE TRIGGER = ONE RUN. The lane itself claims the intent
+      // row (unique per order per 10-minute bucket — the dispatch pacing
+      // window) BEFORE any work: register-chain and manual triggers converge
+      // here, so the read-then-run race dies at the door. The loser gets the
+      // refusal envelope regardless of entry door.
+      const windowStart = new Date(Math.floor(Date.now() / (10 * 60_000)) * (10 * 60_000)).toISOString();
+      const { error: intentErr } = await db.from("lane_run_intents").insert({
+        tenant_id, cargo_order_id, window_start: windowStart,
+      });
+      if (intentErr) {
+        if (intentErr.code === "23505") {
+          return NextResponse.json({
+            refused: true,
+            reason: `a run for this order is already claimed in the pacing window starting ${windowStart} — one trigger = one run (X42.33f); the winner's run is the one that stands`,
+            window_start: windowStart,
+          }, { status: 409 });
+        }
+        throw new Error(`run-intent claim: ${intentErr.message}`);
+      }
       const terms = (co.terms ?? {}) as Record<string, unknown>;
       // X42.33(a): the COLUMN is the writer-backed value (0092); the terms
       // regex stays as the fallback for pre-column rows
@@ -487,6 +507,7 @@ export async function POST(req: NextRequest) {
               band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, notes: band.notes },
               headlines: lane.headlines,
               unresolved: lane.unresolved,
+              unpriced: lane.unpriced.map((c) => ({ name: c.name, imo: c.imo ?? null, dwt: c.dwt ?? null, free_at: c.free_at, note: "below the pricing fold — no breakeven (X42.33h)" })),
               reslices: resliceLog,
               notes,
             },
@@ -563,7 +584,8 @@ export async function POST(req: NextRequest) {
         fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length,
         reslices: resliceLog.length, candidates: lane.candidates.length, unresolved: lane.unresolved.length,
         lane_statuses: {
-          direct: laneInfos.filter((l) => l.status === "direct").length,
+          reachable: laneInfos.filter((l) => l.status === "direct").length,
+          company_known: laneInfos.filter((l) => l.status === "company-known").length,
           owner_fleet: laneInfos.filter((l) => l.status === "owner-fleet").length,
           enrichment_queued: enrichmentQueued,
         },
@@ -580,8 +602,12 @@ export async function POST(req: NextRequest) {
         gear: lane.gear,
         resweep_dates: lane.resweep_dates,
         candidates: lane.candidates.map((c, i) => ({ ...c, lane_status: laneOf(i).status, lanes: { contact_ids: laneOf(i).contact_ids, company_ids: laneOf(i).company_ids, pivot: laneOf(i).pivot ?? null, note: laneOf(i).note ?? null } })),
+        unpriced: lane.unpriced, // X42.33(h): below the pricing fold, never ranked among the priced
         lane_statuses: {
-          direct: laneInfos.filter((l) => l.status === "direct").length,
+          // X42.33(e): ONLY sendable lanes count as reachable — company-only
+          // edges (LIMNOS class) are their own count, never "direct"
+          reachable: laneInfos.filter((l) => l.status === "direct").length,
+          company_known: laneInfos.filter((l) => l.status === "company-known").length,
           owner_fleet: laneInfos.filter((l) => l.status === "owner-fleet").length,
           enrichment_queued: enrichmentQueued,
         },

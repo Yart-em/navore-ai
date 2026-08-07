@@ -212,9 +212,10 @@ test("X42.20(b)/X40.6: dueResweeps fires T-5 then T-2, each once, never past lay
 const T_TENANT = "11111111-1111-4111-8111-111111111111";
 
 test("X42.20(d): direct edges win; the owner-fleet pivot fires on ownership; zero lanes queue", async () => {
-  // direct
+  // direct — X42.33(e): with a SENDABLE contact (channel_ids non-empty)
   let { db } = fakeSupabase({
     vessel_contacts: [{ tenant_id: T_TENANT, imo: 111, contact_id: "c1", company_id: "co1", access_kind: "direct_owner", sign: 1 }],
+    contacts: [{ id: "c1", channel_ids: { email: [{ v: "owner@fleet.co" }] } }],
   });
   let lane = await laneForCandidate(db as never, T_TENANT, { imo: 111, name: "DIRECT" });
   assert.equal(lane.status, "direct");
@@ -223,6 +224,7 @@ test("X42.20(d): direct edges win; the owner-fleet pivot fires on ownership; zer
   // pivot: no direct on 222, but the owner's other hull (333) has an edge
   ({ db } = fakeSupabase({
     vessel_contacts: [{ tenant_id: T_TENANT, imo: 333, contact_id: "c9", company_id: "co9", access_kind: "via_broker", sign: 1 }],
+    contacts: [{ id: "c9", channel_ids: { wa: [{ v: "+30..." }] } }],
     vessel_ownership: [
       { imo: 222, commercial_manager_imo: 555 },
       { imo: 333, commercial_manager_imo: 555 },
@@ -233,6 +235,22 @@ test("X42.20(d): direct edges win; the owner-fleet pivot fires on ownership; zer
   assert.equal(lane.pivot!.owner_imo, 555);
   assert.deepEqual(lane.pivot!.via_imos, [333]);
   assert.match(lane.note!, /X37.4 order/);
+
+  // X42.33(e): a company-only edge (contact_id null — the LIMNOS class) is
+  // company-known, NEVER "direct" — and an unsendable contact is no lane either
+  ({ db } = fakeSupabase({
+    vessel_contacts: [{ tenant_id: T_TENANT, imo: 444, contact_id: null, company_id: "co-limnos", access_kind: "via_broker", sign: 1 }],
+  }));
+  lane = await laneForCandidate(db as never, T_TENANT, { imo: 444, name: "LIMNOS" });
+  assert.equal(lane.status, "company-known", "company on file, nobody to write to");
+  assert.deepEqual(lane.company_ids, ["co-limnos"]);
+
+  ({ db } = fakeSupabase({
+    vessel_contacts: [{ tenant_id: T_TENANT, imo: 445, contact_id: "c-bare", company_id: "co-x", access_kind: "direct_owner", sign: 1 }],
+    contacts: [{ id: "c-bare", channel_ids: { wa: [], email: [] } }],
+  }));
+  lane = await laneForCandidate(db as never, T_TENANT, { imo: 445, name: "BARE-CONTACT" });
+  assert.equal(lane.status, "company-known", "a contact with zero channels is not sendable — the company carries the row");
 
   // nothing anywhere → enrichment-queued with the reason named
   ({ db } = fakeSupabase({ vessel_contacts: [], vessel_ownership: [] }));

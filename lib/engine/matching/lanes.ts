@@ -8,14 +8,17 @@
  * enqueued to the operator ladder, tagged with the run id — the named
  * trigger is the matching run itself (X42.8).
  *
- * Every candidate leaves with `lane_status`: direct | owner-fleet |
- * enrichment-queued — the run result says what it knows about reaching each
- * hull, never a bare list.
+ * X42.33(e) — LANE HONESTY: `direct` fires only on a non-null contact_id
+ * whose contact carries a SENDABLE channel (wa/tel/email on channel_ids).
+ * A company-only edge (LIMNOS class: the company is on file, nobody to
+ * write to) is the new `company-known` status — a run that counted those
+ * as "direct" overstated its reachable fleet. Every candidate leaves with
+ * `lane_status`: direct | owner-fleet | company-known | enrichment-queued.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type LaneStatus = "direct" | "owner-fleet" | "enrichment-queued";
+export type LaneStatus = "direct" | "owner-fleet" | "company-known" | "enrichment-queued";
 
 export interface LaneInfo {
   status: LaneStatus;
@@ -29,6 +32,28 @@ export interface LaneInfo {
 
 const ACCESS_ORDER: Record<string, number> = { direct_owner: 0, via_broker: 1, registry_only: 2 };
 
+/** X42.33(e): a contact is SENDABLE when its channel_ids carry at least one
+ *  reachable channel (wa/tel/email with an entry). A bare company link or a
+ *  web-resolution row without one is not a lane you can write to. */
+export function contactSendable(channelIds: unknown): boolean {
+  const c = (channelIds ?? {}) as Record<string, unknown>;
+  for (const k of ["wa", "tel", "email"]) {
+    const arr = c[k];
+    if (Array.isArray(arr) && arr.length > 0) return true;
+  }
+  return false;
+}
+
+/** The sendable subset of a set of contact ids (one batched read). */
+async function sendableContactIds(db: SupabaseClient, ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const { data, error } = await db.from("contacts").select("id, channel_ids").in("id", ids).limit(50);
+  if (error) throw new Error(`lane contact read: ${error.message}`);
+  return new Set(
+    (data ?? []).filter((r) => contactSendable((r as { channel_ids?: unknown }).channel_ids)).map((r) => r.id as string),
+  );
+}
+
 /** One candidate's lane. imo-less hulls can only queue for enrichment. */
 export async function laneForCandidate(
   db: SupabaseClient,
@@ -39,7 +64,8 @@ export async function laneForCandidate(
     return { status: "enrichment-queued", contact_ids: [], company_ids: [], note: "no IMO — the ladder starts from the name" };
   }
 
-  // 1. direct: a positive-sign contact edge on THIS hull
+  // 1. direct: a positive-sign contact edge on THIS hull — X42.33(e): with a
+  // non-null contact_id on a SENDABLE contact, or it is not "direct"
   const { data: direct, error: dErr } = await db
     .from("vessel_contacts")
     .select("contact_id, company_id, access_kind")
@@ -50,12 +76,17 @@ export async function laneForCandidate(
   if (dErr) throw new Error(`lane direct read: ${dErr.message}`);
   const directSorted = [...(direct ?? [])].sort((a, b) => (ACCESS_ORDER[String(a.access_kind)] ?? 9) - (ACCESS_ORDER[String(b.access_kind)] ?? 9));
   if (directSorted.length) {
-    return {
-      status: "direct",
-      contact_ids: [...new Set(directSorted.map((r) => r.contact_id as string).filter(Boolean))],
-      company_ids: [...new Set(directSorted.map((r) => r.company_id as string).filter(Boolean))],
-      note: `direct lane (${String(directSorted[0].access_kind)})`,
-    };
+    const contactIds = [...new Set(directSorted.map((r) => r.contact_id as string | null).filter((x): x is string => x != null))];
+    const sendable = await sendableContactIds(db, contactIds);
+    const sendableEdges = directSorted.filter((r) => r.contact_id != null && sendable.has(r.contact_id as string));
+    if (sendableEdges.length) {
+      return {
+        status: "direct",
+        contact_ids: [...new Set(sendableEdges.map((r) => r.contact_id as string))],
+        company_ids: [...new Set(sendableEdges.map((r) => r.company_id as string).filter(Boolean))],
+        note: `direct lane — sendable contact (${String(sendableEdges[0].access_kind)})`,
+      };
+    }
   }
 
   // 2. the owner-fleet pivot: same commercial manager / operator, other hulls
@@ -83,20 +114,40 @@ export async function laneForCandidate(
         .gt("sign", 0)
         .limit(30);
       if (pErr) throw new Error(`lane pivot read: ${pErr.message}`);
-      if ((pivoted ?? []).length) {
-        const viaImos = [...new Set((pivoted ?? []).map((r) => r.imo as number))];
+      // X42.33(e): the pivot's contacts must be SENDABLE too — a fleet-mate's
+      // company-only edge is not a route you can write to
+      const pivotContactIds = [...new Set((pivoted ?? []).map((r) => r.contact_id as string | null).filter((x): x is string => x != null))];
+      const pivotSendable = await sendableContactIds(db, pivotContactIds);
+      const sendablePivots = (pivoted ?? []).filter((r) => r.contact_id != null && pivotSendable.has(r.contact_id as string));
+      if (sendablePivots.length) {
+        const viaImos = [...new Set(sendablePivots.map((r) => r.imo as number))];
         return {
           status: "owner-fleet",
-          contact_ids: [...new Set((pivoted ?? []).map((r) => r.contact_id as string).filter(Boolean))],
-          company_ids: [...new Set((pivoted ?? []).map((r) => r.company_id as string).filter(Boolean))],
+          contact_ids: [...new Set(sendablePivots.map((r) => r.contact_id as string))],
+          company_ids: [...new Set(sendablePivots.map((r) => r.company_id as string).filter(Boolean))],
           pivot: { owner_imo: ownerImo, via_imos: viaImos },
-          note: `no direct lane — reached through the owner's fleet (company IMO ${ownerImo}, ${viaImos.length} fleet-mate(s) with contact edges, X37.4 order)`,
+          note: `no direct lane — reached through the owner's fleet (company IMO ${ownerImo}, ${viaImos.length} fleet-mate(s) with sendable contacts, X37.4 order)`,
         };
       }
     }
   }
 
-  // 3. zero lanes — the ladder's queue
+  // 3. X42.33(e): company edges without ONE sendable contact — the LIMNOS
+  // class. The company is on file; nobody on it can be written to. Never
+  // counted as reachable.
+  const companyIds = [
+    ...new Set((direct ?? []).map((r) => r.company_id as string | null).filter((x): x is string => x != null)),
+  ];
+  if (directSorted.length && companyIds.length) {
+    return {
+      status: "company-known",
+      contact_ids: [],
+      company_ids: companyIds,
+      note: "company on file, no sendable contact — company-known, NOT a reachable lane (X42.33e)",
+    };
+  }
+
+  // 4. zero lanes — the ladder's queue
   return {
     status: "enrichment-queued",
     contact_ids: [],

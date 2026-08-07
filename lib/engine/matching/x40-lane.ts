@@ -185,6 +185,9 @@ export interface LaneResult {
   band: DeadweightBand;
   regime: "prompt" | "forward" | "shoulder";
   candidates: LaneCandidate[];
+  /** X42.33(h): priceable-but-unpriced rows below the named fold — they have
+   *  a free date but no breakeven; they never interleave with the priced. */
+  unpriced: LaneCandidate[];
   /** LOUD, never a silent drop (X40.4): unresolved discharge ports and
    *  laden ships with no timing basis land here */
   unresolved: { name: string; reason: string }[];
@@ -526,6 +529,9 @@ export async function runTonnageLane(
   });
 
   const candidates: LaneCandidate[] = [];
+  /** X42.33(h): the below-the-fold set — priceable (a free date exists) but
+   *  unpriced (no breakeven). Listed, never ranked among the priced. */
+  const unpriced: LaneCandidate[] = [];
   for (const s of funnel.survivors) {
     // lane_idx rides the spread — namesakes (LADY ANNA ×7) make a name-keyed
     // lookup a different-ship bug class
@@ -791,7 +797,48 @@ export async function runTonnageLane(
     }
   }
 
-  // 5. the ranking (X40.5a: rank first, derive groups only for a human
+  // 5. X42.33(h) — UNPRICED ≠ RANKED: the three-way partition BEFORE the
+  //    ranking. Rows missing breakeven used to interleave with priced rows
+  //    (124/140 on the Mundra run; a no-breakeven-no-date row ranked 23rd).
+  //    Priced rows rank; priceable-but-unpriced sit below a named fold; a
+  //    row lacking BOTH breakeven and free date is UNRESOLVED, never a
+  //    candidate (X40.5b's blank-score doctrine applied to economics).
+  {
+    const priced: LaneCandidate[] = [];
+    const belowFold: LaneCandidate[] = [];
+    const unresolvedBefore = unresolved.length;
+    for (const c of candidates) {
+      if (c.be_freight_usd_mt != null) {
+        priced.push(c);
+      } else if (c.free_at != null) {
+        c.flags.push("below the pricing fold — no breakeven computed; she has a free date and prices the moment a freight idea lands (X42.33h)");
+        belowFold.push(c);
+      } else if (c.re_entrant === true) {
+        // X40.5b.2/4 meets X42.33(h): a waypoint-looked-through re-entrant is
+        // kept ON THE BEHAVIOURAL SIGNAL by the older doctrine ("never
+        // dropped") — her economics were never computed by design (no ballast
+        // leg from a transit mark). She stays a candidate, flagged, sorted to
+        // the priced list's tail by the null economics — never silently
+        // interleaved as if priced.
+        c.flags.push("re-entrant without computed economics — kept on the behavioural signal (X40.5b.2/4); prices when her open estimate resolves (X42.33h carve-out)");
+        priced.push(c);
+      } else {
+        unresolved.push({
+          name: c.name,
+          reason: "no breakeven AND no free date — nothing to price or time her by; unresolved, never a blank-scored candidate (X42.33h)",
+        });
+      }
+    }
+    candidates.length = 0;
+    candidates.push(...priced);
+    unpriced.push(...belowFold);
+    const econUnresolved = unresolved.length - unresolvedBefore;
+    if (belowFold.length || econUnresolved) {
+      headlines.push(`pricing partition (X42.33h): ${priced.length} priced and ranked · ${belowFold.length} below the pricing fold (no breakeven — a freight idea prices them) · ${econUnresolved} unresolved (no breakeven AND no free date) — unpriced never outranks priced`);
+    }
+  }
+
+  // 5a. the ranking (X40.5a: rank first, derive groups only for a human
   //    summary — never group before ranking)
   const costOrdered = [...candidates].sort(
     (a, b) => (a.be_freight_usd_mt ?? Infinity) - (b.be_freight_usd_mt ?? Infinity),
@@ -915,6 +962,7 @@ export async function runTonnageLane(
     band,
     regime,
     candidates,
+    unpriced,
     unresolved,
     dropped,
     headlines,

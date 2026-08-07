@@ -362,9 +362,13 @@ test("the lane: a laycan_risk ship is never offered as the SOLE candidate (X40.6
 test("bounty #2: no laden leg → fixability UNPRICED, loudly — never 'clears' on a zeroed main leg", async () => {
   const noDisch: LaneOrder = { ...CLINKER, disch_port: undefined, freight_idea_usd_mt: 22 };
   const r = await runTonnageLane(noDisch, OPEN_PAIR, testEnv());
-  assert.equal(r.candidates[0].fixability, null, "an implied TCE without the voyage's main leg is fiction");
-  assert.ok(r.candidates[0].flags.some((f) => f.includes("no laden leg")), "the reason rides the row");
-  assert.ok(r.headlines.some((h) => h.includes("UNPRICED")), "and the headline says it — no 'clears' headline without a laden leg");
+  // X42.33(h): with no laden leg there is no breakeven — the rows sit BELOW
+  // THE PRICING FOLD (they have free dates), never ranked among the priced
+  const row = r.unpriced[0] ?? r.candidates[0];
+  assert.ok(row, "the pair is listed — below the fold");
+  assert.equal(row.fixability, null, "an implied TCE without the voyage's main leg is fiction");
+  assert.ok(row.flags.some((f) => f.includes("no laden leg")), "the reason rides the row");
+  assert.ok(r.headlines.some((h) => h.includes("UNPRICED") || h.includes("pricing fold")), "and the headline says it — no 'clears' headline without a laden leg");
 });
 
 test("bounty #5: a LADEN ship's blank destination is no openness signal — the discount is trim-gated", async () => {
