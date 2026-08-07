@@ -5383,3 +5383,7 @@ any broker's email." He's right and the arithmetic is damning: 2k msgs = 200 bat
 Cheap extra: batch 10→20-25 under binary split. Acceptance: fresh 2k mailbox → fully extracted
 ≤10 min ≤$1.50, per-stage timings proving it. This narrows X42.13's "minutes, max one hour".
 → `kimi` lane.
+
+## 2026-08-07 · [kimi] email-repair DRAINED: cohort query fixed, production at scanned: 0
+
+Follow-up to the raw-first repair above. The first two live rounds reclassified 235+235 cleanly — but they were the SAME rows twice: reclassified tracking rows keep sender NULL forever, and the cohort query (sender IS NULL) never excluded already-processed rows. Added `processed_at IS NULL` to the cohort filter (commit 177b623); re-ran the loop against production after deploy — round 1 returns `scanned: 0`, zero errors. Final state: all 235 misrouted tracking receipts reclassified (`tracking_event_misrouted`), no genuine null-sender mail rows outstanding, and the ingest edge now splits tracking events at the door so the cohort cannot regrow. Suite 1915 green, build green. **Session:** kimi
