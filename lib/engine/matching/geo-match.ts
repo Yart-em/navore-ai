@@ -156,8 +156,20 @@ export function __resetCountryPortsCache() {
   portsCache = null;
 }
 
+/** The narrow slice of the client this needs — no `any`, and a fake in a
+ *  test only has to implement these four calls. */
+interface PortsReader {
+  from(table: string): {
+    select(cols: string): {
+      order(col: string, opts: { ascending: boolean }): {
+        range(from: number, to: number): PromiseLike<{ data: unknown; error: { message: string } | null }>;
+      };
+    };
+  };
+}
+
 export async function loadCountryPorts(
-  db: { from: (t: string) => any }, // eslint-disable-line @typescript-eslint/no-explicit-any
+  db: PortsReader,
 ): Promise<{ map: Map<string, string[]>; rows: number }> {
   const now = Date.now();
   if (portsCache && now - portsCache.at < PORTS_TTL_MS) return { map: portsCache.map, rows: portsCache.rows };

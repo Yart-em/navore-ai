@@ -122,6 +122,10 @@ async function runBackfill(
         out.asked++;
       } else {
         let companyId: string;
+        // ONE outcome per contact. The counters are what a desk reads to
+        // decide whether the pass worked, so a row that both "linked" and
+        // "skipped" is a lie about the size of the repair.
+        let outcome: "linked" | "created" = verdict.action === "link" ? "linked" : "created";
         if (verdict.action === "link") {
           companyId = verdict.company_id;
         } else {
@@ -140,7 +144,7 @@ async function runBackfill(
           if (existing.length === 1) {
             companyId = existing[0].id;
             byDomain.set(verdict.domain, [{ id: companyId, name: existing[0].name }]);
-            out.linked++;
+            outcome = "linked"; // it existed after all — a link, not a create
           } else if (existing.length > 1) {
             // it became ambiguous while we worked — ask, never pick
             byDomain.set(verdict.domain, existing.map((e) => ({ id: e.id, name: e.name })));
@@ -169,7 +173,6 @@ async function runBackfill(
             // the new row joins the index so the NEXT contact on the same
             // domain links to it instead of creating a second one
             byDomain.set(verdict.domain, [{ id: companyId, name: verdict.name }]);
-            out.created++;
           }
         }
         // link ONLY while still unlinked — a concurrent pass or a human edit
@@ -187,7 +190,7 @@ async function runBackfill(
           if (out.detail.length < 40) out.detail.push({ contact: row.contact_name, msgs: row.msgs, action: "skip", reason: "already linked by another pass or a human — never overwritten" });
           continue;
         }
-        if (verdict.action === "link") out.linked++;
+        out[outcome]++;
       }
       if (out.detail.length < 40) out.detail.push({ contact: row.contact_name, msgs: row.msgs, action: verdict.action, reason: verdict.reason });
     } catch (e) {

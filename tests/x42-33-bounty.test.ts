@@ -177,17 +177,10 @@ test("BOUNTY 7: an order that names NO basin cannot be priced by a basin-specifi
 test("BOUNTY 8: the gazetteer paging refuses a PARTIAL map rather than returning one", async () => {
   __resetCountryPortsCache();
   // a backend that ignores `range` would hand back a full page forever
+  const fullPage = () =>
+    Promise.resolve({ data: Array.from({ length: 1000 }, (_, i) => ({ unlocode: `Z${i}`, country: "ZZ" })), error: null });
   const stuck = {
-    from: () => {
-      const b: Record<string, unknown> = {};
-      const chain = () => b;
-      b.select = () => chain();
-      b.order = () => chain();
-      b.range = () => chain();
-      b.then = (ok: (v: unknown) => unknown) =>
-        Promise.resolve({ data: Array.from({ length: 1000 }, (_, i) => ({ unlocode: `Z${i}`, country: "ZZ" })), error: null }).then(ok);
-      return b;
-    },
+    from: () => ({ select: () => ({ order: () => ({ range: () => fullPage() }) }) }),
   };
   await assert.rejects(() => loadCountryPorts(stuck), /did not terminate/,
     "a runaway read throws rather than gating geography on a partial gazetteer");
