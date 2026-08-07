@@ -13,14 +13,13 @@ import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
-import { deadweightBand, fetchDwtWindowReconciled } from "@/lib/engine/matching/x40";
+import { deadweightBand } from "@/lib/engine/matching/x40";
 import { attachLanes } from "@/lib/engine/matching/lanes";
 import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { x40Config } from "@/lib/engine/matching/x40-config";
-import { findByParams, type FindCandidate } from "@/lib/pipeline/vessel-find";
+import { type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured } from "@/lib/ais/provider";
-import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { nearestPort } from "@/lib/ais/port-calls";
 import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
 import { pool } from "@/lib/concurrency";
@@ -37,11 +36,9 @@ const Body = z.object({
   persist: z.boolean().default(true),
 });
 
-/** The vendor sweep costs 3 credits per pro position — the cap is a budget
- *  guard, and hitting it is a loud note, never a silent truncation. */
-const PRO_POSITION_CAP = 400;
-/** The dwt fan-out slice width; each slice is page-cap reconciled (X40.2). */
-const DWT_SLICE_MT = 5000;
+/** X42.34(S4): the 400-position cap is DELETED — the shared vendor pool's
+ *  AIMD is the only ceiling (concurrency, never count; credits unlimited).
+ *  The dwt-slice fan-out died with S1 (radius-first discovery). */
 
 /**
  * POST /api/workers/tonnage-lane — X40 end to end: a cargo order → the
@@ -71,7 +68,7 @@ export async function POST(req: NextRequest) {
       // ---- the order
       const { data: co, error: coErr } = await db
         .from("cargo_orders")
-        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, reach_radius_nm")
+        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, reach_radius_nm, sweep_log")
         .eq("id", cargo_order_id)
         .eq("tenant_id", tenant_id)
         .maybeSingle();
@@ -154,6 +151,18 @@ export async function POST(req: NextRequest) {
       const cfg = x40Config();
       const routeNm = (from: PortRef, to: PortRef) => routeBetween(from, to).distance_nm;
 
+      // X42.34(S5): the curated port maxima for the draft gate, read once
+      const portMaxDraft = new Map<string, number | null>();
+      {
+        const codes = [co.load_port, co.disch_port].filter((c): c is string => typeof c === "string" && !!c);
+        if (codes.length) {
+          const { data: portRows, error: pErr } = await db.from("ports").select("unlocode, max_draft_m").in("unlocode", codes);
+          if (pErr) throw new Error(`ports max_draft read: ${pErr.message}`);
+          for (const c of codes) portMaxDraft.set(c, null);
+          for (const r of portRows ?? []) portMaxDraft.set(r.unlocode as string, (r.max_draft_m as number | null) ?? null);
+        }
+      }
+
       // ---- the band first (it decides the sweep windows) — the desk's
       // explicit range used verbatim, never re-derived from a stem (X42.21a)
       let ladenNm: number | null = null;
@@ -172,25 +181,70 @@ export async function POST(req: NextRequest) {
           );
       if (order.sf_note) band.notes.push(order.sf_note);
 
-      // ---- the market-wide vendor sweep, page-cap reconciled (X40.2)
+      // ---- X42.34 S1: DISCOVER BY GEOGRAPHY — the order's circle, DB-first.
+      // The vessel_find dwt-window fan-out is DEMOTED to a resolution tool:
+      // the fleet is the swept positions INSIDE the reach circle ∪
+      // dest-capture ∪ own-book. The commissioned sweep tiles the circle;
+      // when coverage is incomplete the lane FIRES it and says the coverage
+      // out loud (a partial picture is never presented as complete).
       if (!process.env.DATALASTIC_API_KEY) {
         return NextResponse.json({ error: "DATALASTIC_API_KEY not configured — the market-wide sweep cannot run" }, { status: 500 });
       }
       const resliceLog: string[] = [];
       const vendorRows = new Map<number, FindCandidate>();
-      for (let lo = band.min_dwt; lo < band.max_dwt; lo += DWT_SLICE_MT) {
-        const hi = Math.min(lo + DWT_SLICE_MT, band.max_dwt);
-        const { rows, reslices } = await fetchDwtWindowReconciled(
-          lo,
-          hi,
-          (a, b) => findByParams({ deadweight_min: String(a), deadweight_max: String(b) }),
-          { pageCap: cfg.vendor_page_cap, minWindowMt: cfg.min_dwt_window_mt, onReslice: (n) => resliceLog.push(n) },
-        );
-        for (const r of rows) {
-          if (r.imo == null) continue;
-          if (!keepsForDryCargo({ typeText: r.type, typeSpecific: r.type_specific })) continue;
-          vendorRows.set(r.imo, r);
+      const sweptPos = new Map<number, { lat: number; lon: number; draught_m: number | null; destination_text: string | null; observed_at: string }>();
+      let circleNote: string | null = null;
+      if (co.load_lat == null || co.load_lon == null || co.reach_radius_nm == null) {
+        return NextResponse.json({
+          error: "the order has no reachability circle (load_lat/load_lon/reach_radius_nm) — X42.34 is radius-first: the circle IS the control flow. Re-register the order (registration computes it) or run the ais-sweep order mode first",
+        }, { status: 400 });
+      }
+      const circleCenter = { lat: co.load_lat as number, lon: co.load_lon as number };
+      const circleRadius = co.reach_radius_nm as number;
+      {
+        const since = new Date(Date.now() - 96 * 3600_000).toISOString();
+        const { data: posRows, error: posErr } = await db
+          .from("vessel_positions")
+          .select("imo, lat, lon, draught_m, destination_text, observed_at")
+          .gte("observed_at", since)
+          .limit(5000);
+        if (posErr) throw new Error(`circle read: ${posErr.message}`);
+        for (const p of posRows ?? []) {
+          const imo = p.imo as number | null;
+          if (imo == null || p.lat == null || p.lon == null) continue;
+          if (greatCircleNm([circleCenter.lat, circleCenter.lon], [p.lat as number, p.lon as number]) > circleRadius) continue;
+          const prev = sweptPos.get(imo);
+          if (prev && String(p.observed_at) <= prev.observed_at) continue; // latest per hull
+          sweptPos.set(imo, {
+            lat: p.lat as number, lon: p.lon as number,
+            draught_m: (p.draught_m as number | null) ?? null,
+            destination_text: (p.destination_text as string | null) ?? null,
+            observed_at: String(p.observed_at),
+          });
+          vendorRows.set(imo, {
+            imo, name: null, deadweight: null, year_built: null,
+            country_iso: null, type: null, type_specific: null,
+          } as never);
         }
+        // the commissioned sweep tiles the circle — fire it when coverage is
+        // incomplete (the chain self-continues; the 5s timeout confirms dispatch)
+        const sweepLog = Array.isArray(co.sweep_log) ? (co.sweep_log as { coverage_pct?: number }[]) : [];
+        const coverage = sweepLog.length ? Math.max(...sweepLog.map((e) => e.coverage_pct ?? 0)) : 0;
+        if (coverage < 100) {
+          const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+          try {
+            await fetch(`${origin}/api/workers/ais-sweep`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-ingest-secret": secret },
+              body: JSON.stringify({ order_id: co.id, kind: coverage > 0 ? "chain" : "register" }),
+              signal: AbortSignal.timeout(5_000),
+            });
+          } catch { /* a timeout IS the dispatch confirmation */ }
+          circleNote = `discovery in progress — circle coverage ${coverage}% and tiling (X42.34-S1); candidates reflect the swept-so-far picture (${sweptPos.size} hulls in-radius), the chain completes the circle`;
+        } else {
+          circleNote = `circle fully tiled (coverage 100%) — ${sweptPos.size} hulls in-radius (X42.34-S1)`;
+        }
+        resliceLog.push(circleNote);
       }
 
       // ---- X42.33(d) DESTINATION CAPTURE: the behavioural evaluation existed
@@ -202,7 +256,7 @@ export async function POST(req: NextRequest) {
       // doubled.
       let destCaptured = 0;
       const capturedPos = new Map<number, { lat: number; lon: number; draught_m: number | null; destination_text: string; dest_port_code: string; observed_at: string }>();
-      if (co.load_lat != null && co.load_lon != null && co.reach_radius_nm != null) {
+      {
         const since = new Date(Date.now() - 72 * 3600_000).toISOString();
         const { data: posRows, error: posErr } = await db
           .from("vessel_positions")
@@ -213,8 +267,8 @@ export async function POST(req: NextRequest) {
         if (posErr) {
           resliceLog.push(`dest-capture read failed: ${posErr.message} — the cross-index did not run (named)`);
         } else {
-          const center = { lat: co.load_lat as number, lon: co.load_lon as number };
-          const radius = co.reach_radius_nm as number;
+          const center = circleCenter;
+          const radius = circleRadius;
           for (const p of posRows ?? []) {
             const imo = p.imo as number | null;
             if (imo == null || vendorRows.has(imo) || capturedPos.has(imo)) continue;
@@ -273,6 +327,21 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
+      // Unsized-after-statics = a vendor miss, named; out-of-band = dropped,
+      // named. Only survivors cost a pro position (S4).
+      const bandDropped: string[] = [];
+      const unsizedHulls: string[] = [];
+      for (const imo of [...vendorRows.keys()]) {
+        const reg = registryByImo.get(imo);
+        const dwt = reg?.dwt ?? null;
+        const label = `${reg?.name ?? `IMO ${imo}`} (${dwt ?? "no dwt"})`;
+        if (dwt == null) { unsizedHulls.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
+        if (dwt < band.min_dwt || dwt > band.max_dwt) { bandDropped.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
+      }
+      if (bandDropped.length) resliceLog.push(`band ${band.min_dwt.toLocaleString()}–${band.max_dwt.toLocaleString()}: ${bandDropped.length} out-of-band dropped (S3) — ${bandDropped.slice(0, 5).join(", ")}${bandDropped.length > 5 ? " …" : ""}`);
+      if (unsizedHulls.length) resliceLog.push(`${unsizedHulls.length} hull(s) unsized even after vessel_info — vendor misses, named (S3): ${unsizedHulls.slice(0, 5).join(", ")}${unsizedHulls.length > 5 ? " …" : ""}`);
+
       // ---- bounty #1: matching_candidates.imo is FK'd to vessels(imo) — a
       // swept ship the registry has never seen would fail the WHOLE batch
       // insert atomically (after the paid sweep, with the run row orphaned).
@@ -294,15 +363,14 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // ---- pro positions for the swept fleet (3 credits each — capped, loud)
+      // ---- X42.34 S4: pro positions for BAND SURVIVORS ONLY — and the 400
+      // cap is DELETED. The ceiling is the shared vendor pool's AIMD
+      // (concurrency, never count); credits are unlimited (standing ruling).
       const provider = new DatalasticProvider();
       let fixes: Awaited<ReturnType<typeof provider.latestPositions>>["fixes"] = [];
       let positionErrors: string[] = [];
       let positionNote: string | null = null;
-      const positionImos = imos.slice(0, PRO_POSITION_CAP);
-      if (imos.length > PRO_POSITION_CAP) {
-        positionNote = `fleet ${imos.length} exceeds the pro-position budget cap ${PRO_POSITION_CAP} — the tail keeps registry particulars without a live fix (loud, never silently truncated)`;
-      }
+      const positionImos = [...vendorRows.keys()];
       try {
         const batch = await provider.latestPositions(positionImos, { pro: true });
         fixes = batch.fixes;
@@ -312,8 +380,19 @@ export async function POST(req: NextRequest) {
         positionNote = e.message;
       }
       const fixByImo = new Map(fixes.map((f) => [f.imo, f]));
-      // X42.33(d): a dest-captured hull's swept position IS her fix — never
-      // quarantined as no-fix; a paid pro fix still outranks it
+      // X42.34 S1/S4: the circle's swept positions seed the fix map (a hull
+      // whose pro poll missed keeps her swept fix — draught/ETA refine when
+      // pro answers); dest-captured hulls' swept positions likewise (X42.33d)
+      for (const [imo, sp] of sweptPos) {
+        if (fixByImo.has(imo)) continue;
+        fixByImo.set(imo, {
+          imo, lat: sp.lat, lon: sp.lon,
+          draughtM: sp.draught_m ?? undefined,
+          destinationText: sp.destination_text ?? undefined,
+          observedAt: sp.observed_at,
+          source: "ais_swept",
+        });
+      }
       for (const [imo, cp] of capturedPos) {
         if (fixByImo.has(imo)) continue;
         fixByImo.set(imo, {
@@ -449,6 +528,8 @@ export async function POST(req: NextRequest) {
       const env: LaneEnv = {
         now: new Date(),
         routeNm,
+        // X42.34(S5): the ports' curated maxima for the draft gate (both ends)
+        portMaxDraftFor: (code) => portMaxDraft.get(code) ?? null,
         // X42.33(k): one fresh re-poll before a trim quarantine — pro tier
         // (draught), through the provider (the vendor pool bounds it)
         repollFor: async (imo) => {
@@ -694,7 +775,7 @@ export async function POST(req: NextRequest) {
         dropped: lane.dropped,
         stages: lane.stages,
         verdict: lane.verdict ?? null,
-        fleet: { vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length, positions: fixes.length, pro_position_cap: PRO_POSITION_CAP },
+        fleet: { vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length, positions: fixes.length, swept_in_circle: sweptPos.size, dest_captured: capturedPos.size },
         reslices: resliceLog,
         notes,
         config: lane.config, // echoed — the tunables are quotable per run (X40.10 "calibration, not constants")

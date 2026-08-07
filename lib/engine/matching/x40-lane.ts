@@ -151,6 +151,10 @@ export interface LaneEnv {
    *  stored snapshot may be mid-load; quarantine is for ambiguity that
    *  survives fresh data. Absent → the stored snapshot decides (named). */
   repollFor?: (imo: number) => Promise<{ draught_m?: number | null; observed_at?: string | null } | null>;
+  /** X42.34(S5): the port's curated max_draft_m (ports table) — the draft
+   *  gate binds summer_draft_m against it at BOTH ends. Absent → the gate
+   *  does not run (named on every row). */
+  portMaxDraftFor?: (code: string) => number | null;
   service_speed_kn?: number;
   cfg?: Partial<X40Config>;
 }
@@ -316,6 +320,40 @@ export async function runTonnageLane(
     }
     if (trimVerdict.trim !== "unknown" && trimVerdict.basis.startsWith("dead-zone")) {
       flags.push(`trim resolved from context: ${trimVerdict.basis} (X42.23b)`);
+    }
+
+    // X42.34(S5): THE REAL DRAFT GATE — summer_draft_m against the ports'
+    // curated max_draft_m, BOTH ends. A hull too deep for the load or the
+    // discharge is a definitive NO with the arithmetic shown, never priced
+    // through. An uncurated port or an unsized hull is flagged, never a
+    // silent pass.
+    let draftDropped: { name: string; stage: string; reason: string } | null = null;
+    if (env.portMaxDraftFor) {
+      if (row.draft_m == null) {
+        flags.push("summer_draft_m unknown — the port draft gate did NOT run (X42.34-S5; statics starvation or a vendor miss, named)");
+      } else {
+        for (const [leg, code] of [["load", order.load_port], ["discharge", order.disch_port]] as const) {
+          if (!code) continue;
+          const maxD = env.portMaxDraftFor(code);
+          if (maxD == null) {
+            flags.push(`no curated max_draft_m for ${code} — the ${leg}-end draft check is unverifiable (X42.34-S5, named)`);
+            continue;
+          }
+          if (row.draft_m > maxD) {
+            draftDropped = {
+              name: row.name,
+              stage: "draft_gate",
+              reason: `summer draft ${row.draft_m} m > ${code} max ${maxD} m — she cannot ${leg === "load" ? "load" : "discharge"} here (X42.34-S5, the check the Mundra run never ran)`,
+            };
+            break;
+          }
+        }
+        if (!draftDropped) flags.push(`draft gate passed: ${row.draft_m} m against both ports' curated maxima (X42.34-S5)`);
+      }
+    }
+    if (draftDropped) {
+      unresolved.push({ name: draftDropped.name, reason: `${draftDropped.reason} — out of the ranking definitively, not a quarantine` });
+      continue;
     }
     let readiness: Readiness = "open";
     let openPort: string | null = null;

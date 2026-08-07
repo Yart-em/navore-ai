@@ -8,6 +8,14 @@
  * the registry (X42.22 doctrine extended from identity to statics: pay
  * once, know forever).
  *
+ * X42.34(S2): the trigger WIDENED from dwt-null to ANY missing static
+ * (dwt / summer_draft_m / built_year) — the Mundra session proved
+ * summer_draft_m never fills for already-sized hulls, so every candidate
+ * priced on assumed design draft and no port-draft check ever ran. The
+ * statics_checked_at marker (0094) bounds it: a vendor-miss hull is checked
+ * ONCE, never re-pounded; a dwt-less hull re-checks after 30 days (dwt is
+ * load-bearing; a vendor that gains her later fills her).
+ *
  * Write doctrine mirrors the sweep's stub rule: match by IMO before insert;
  * a matched row gets ONLY its null fields filled — statics never downgrade
  * a stronger stored value. The only ceiling is the shared vendor pool
@@ -16,6 +24,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { pool } from "@/lib/concurrency";
 import { DatalasticProvider, type VesselStatics } from "@/lib/ais/provider";
+
+/** X42.34(S2): a dwt-less hull re-checks after this — never sooner. */
+export const STATICS_RECHECK_DWT_MS = 30 * 86_400_000;
 
 export interface StaticsStats {
   checked: number;
@@ -58,19 +69,26 @@ export async function ensureStatics(
   const persist = opts.persist !== false;
 
   // what the registry already knows
-  const known = new Map<number, { dwt: number | null; built_year: number | null; summer_draft_m: number | null }>();
+  const known = new Map<number, { dwt: number | null; built_year: number | null; summer_draft_m: number | null; statics_checked_at: string | null }>();
   for (let i = 0; i < unique.length; i += 200) {
     const { data, error } = await db
       .from("vessels")
-      .select("imo, dwt, built_year, summer_draft_m")
+      .select("imo, dwt, built_year, summer_draft_m, statics_checked_at")
       .in("imo", unique.slice(i, i + 200));
     if (error) throw new Error(`statics registry read: ${error.message}`);
     for (const r of data ?? []) known.set(r.imo as number, r as never);
   }
   const needed = unique.filter((imo) => {
     const row = known.get(imo);
-    if (row && row.dwt != null) { stats.already_static++; return false; }
-    return true; // absent entirely, or a stub without dwt — starvation either way
+    if (!row) return true; // absent entirely — starvation
+    // X42.34(S2): ANY missing static triggers — but a checked hull is not
+    // re-pounded; only a dwt-less one re-checks, after 30 days
+    const missing = row.dwt == null || row.summer_draft_m == null || row.built_year == null;
+    if (!missing) { stats.already_static++; return false; }
+    if (row.statics_checked_at == null) return true; // never checked
+    const recheckable = row.dwt == null && Date.now() - Date.parse(row.statics_checked_at) > STATICS_RECHECK_DWT_MS;
+    if (!recheckable) { stats.already_static++; return false; }
+    return true;
   });
 
   const fetched = new Map<number, VesselStatics>();
@@ -91,11 +109,10 @@ export async function ensureStatics(
     const existing = known.get(imo);
     if (existing) {
       // NULL-fill only — a stored particular is never downgraded by the vendor
-      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString(), statics_checked_at: new Date().toISOString() };
       if (existing.dwt == null && s.dwt != null) patch.dwt = Math.round(s.dwt);
       if (existing.built_year == null && s.builtYear != null) patch.built_year = s.builtYear;
       if (existing.summer_draft_m == null && s.draughtMaxM != null) patch.summer_draft_m = s.draughtMaxM;
-      if (Object.keys(patch).length === 1) continue; // only updated_at — nothing to fill
       const { error } = await db.from("vessels").update(patch).eq("imo", imo);
       if (error) stats.errors.push(`statics write ${imo}: ${error.message}`);
       else stats.written++;
@@ -108,10 +125,21 @@ export async function ensureStatics(
         summer_draft_m: s.draughtMaxM,
         identity_kind: "imo",
         identity_confidence: "ais_statics",
+        statics_checked_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       });
       if (error) stats.errors.push(`statics insert ${imo}: ${error.message}`);
       else stats.written++;
+    }
+  }
+  // X42.34(S2): a vendor MISS on a registry-known hull stamps the check —
+  // never re-pounded on the next run (absent hulls leave no row to stamp;
+  // the sweep's own stub insert is their row)
+  if (persist) {
+    const missedKnown = needed.filter((imo) => known.has(imo) && !fetched.has(imo));
+    for (const imo of missedKnown) {
+      const { error } = await db.from("vessels").update({ statics_checked_at: new Date().toISOString() }).eq("imo", imo).is("statics_checked_at", null);
+      if (error) stats.errors.push(`statics miss-stamp ${imo}: ${error.message}`);
     }
   }
   return stats;

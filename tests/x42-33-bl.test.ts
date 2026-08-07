@@ -26,9 +26,26 @@ test("X42.33(l): the vendor pool never exceeds the named ceiling, and drains the
   try {
     await Promise.all(Array.from({ length: 20 }, () => vendorFetch("https://api.datalastic.com/api/v0/stat?api-key=x")));
     assert.equal(calls, 20);
-    assert.ok(peak <= VENDOR_MAX_CONCURRENCY, `peak ${peak} ≤ ${VENDOR_MAX_CONCURRENCY} — unlimited credits ≠ unlimited simultaneous calls`);
-    assert.equal(peak, VENDOR_MAX_CONCURRENCY, "and the pool actually saturates (no hidden serialization)");
-    assert.deepEqual(vendorPoolSnapshot(), { limit: VENDOR_MAX_CONCURRENCY, inFlight: 0, waiting: 0 }, "drained clean");
+    assert.ok(peak <= vendorPoolSnapshot().limit, `peak ${peak} ≤ the adaptive limit — unlimited credits ≠ unlimited simultaneous calls`);
+    assert.ok(peak >= VENDOR_MAX_CONCURRENCY - 1, "and the pool actually saturates (no hidden serialization)");
+    const snap = vendorPoolSnapshot();
+    assert.equal(snap.inFlight, 0);
+    assert.equal(snap.waiting, 0, "drained clean");
+  } finally {
+    globalThis.fetch = REAL;
+  }
+});
+
+test("X42.34(S4): the vendor pool is AIMD — a 429 halves the limit, success ramps it back", async () => {
+  const REAL = globalThis.fetch;
+  const before = vendorPoolSnapshot().limit;
+  globalThis.fetch = (async () => new Response("rate limited", { status: 429 })) as typeof fetch;
+  try {
+    await vendorFetch("https://api.datalastic.com/api/v0/stat?api-key=x");
+    const after = vendorPoolSnapshot();
+    assert.ok(after.limit <= Math.floor(before / 2), `429: ${before} → ${after.limit} (multiplicative back-off, first signal)`);
+    assert.ok(after.limit >= 2, "the floor holds");
+    assert.ok(after.totalRateLimited > 0, "the back-off leaves a trace");
   } finally {
     globalThis.fetch = REAL;
   }
