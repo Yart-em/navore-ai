@@ -1362,6 +1362,16 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     // stay loud — rethrow, never let a DB outage pass as a quiet skip
     for (const r of claimOut.results) if (r.status === "rejected") throw r.reason;
     livenessCheck();
+    // X42.31(c) scoping fix: the guard's own doc says "fetch + claim phase"
+    // proves the invocation alive — but the disarm sat AFTER the page's model
+    // processing, so on a loaded queue (first 20-msg batch alone ≈ 8-15 s)
+    // 15 s was arithmetically unreachable and every drain crash-looped
+    // (production 13:43Z: 4 throws/s, depth-cap exhaustion, extraction
+    // silent). Claims are pure DB work; disarm HERE, before any model call.
+    if (livenessArmed) {
+      livenessArmed = false;
+      if (livenessTimer) clearTimeout(livenessTimer);
+    }
 
     // X42.26 learn-once: which senders on this page have NEVER had a message
     // processed — the cheap kill-stage judgement fires for exactly those,
