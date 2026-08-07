@@ -359,6 +359,13 @@ export function fakeSupabase(
           if (prop === "limit" && typeof args[0] === "number" && Array.isArray(payload)) {
             payload = payload.slice(0, args[0]);
           }
+          // PostgREST range(from, to) is INCLUSIVE both ends — a pagination
+          // loop that never sees its short page reads the table forever
+          if (prop === "range" && Array.isArray(payload)) {
+            const from = typeof args[0] === "number" ? args[0] : 0;
+            const to = typeof args[1] === "number" ? args[1] : undefined;
+            payload = payload.slice(from, to != null ? to + 1 : undefined);
+          }
           if (prop === "single" || prop === "maybeSingle") {
             expectOne = prop === "single";
             const rows = Array.isArray(payload) ? payload : [payload];

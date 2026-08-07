@@ -10,6 +10,8 @@ import { aliasForVesselSubject, upsertVesselAlias, VESSEL_FACT_TYPES } from "@/l
 import { normalizeUnipileEvent } from "@/lib/unipile";
 import { loadContactChannelMap, mergeHarvestedChannels } from "@/lib/pipeline/channel-harvest";
 import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, extractFactsBatch, groupsOf, screenTriageBatch } from "@/lib/pipeline/extract-batch";
+import { domainKill, subjectKill } from "@/lib/mining/cascade";
+import { judgeCounterparty, suppress } from "@/lib/mining/mine";
 import { pool } from "@/lib/concurrency";
 
 /**
@@ -34,15 +36,8 @@ const CLAIM_STALE_MS = 3600_000;
 /** X42.13/X38: fan out, never queue up — the connect-time budget is minutes,
  *  max one hour; provider rate limits are the bound, not a constant. */
 const BATCH_CONCURRENCY = 16;
-/**
- * X42.13: a gate-HELD row re-evaluates within the hour, not every run.
- * Without a hold window the held prefix is re-walked by every slice of every
- * run forever — the queue never advances (copilot measured 10 messages in 2
- * hours against a 23k backlog). Mining fires hourly at :09; a 60-minute hold
- * guarantees a mining pass between re-evaluations, and at connect time the
- * cascade's mine stage has already judged every sender before extract runs.
- */
-export const GATE_HELD_MS = 60 * 60_000;
+
+/* X42.26: GATE_HELD_MS is deleted with the hold state — nothing waits on mining again. */
 
 const ACTIONABLE_LABELS: Record<string, string> = {
   position_list: "open_tonnage",
@@ -485,6 +480,15 @@ export interface BatchStats {
   /** X42.25(b): rows currently gate-held (processed_at null, hold in the
    *  future) — the held population, counted, never folded into "empty". */
   held_rows_total?: number;
+  /** X42.26: admitted by the inverted default (not own-origin, not
+   *  no-sender, not on the ignore list). */
+  admitted_default?: number;
+  /** X42.26 learn-once: never-before-seen senders judged this run (the cheap
+   *  X28 kill stages — one judgement per new sender). */
+  new_senders_judged?: number;
+  /** X42.26 learn-once: rows terminated because their NEW sender was killed
+   *  (the sender joined the ignore list with its reason). */
+  learn_once_killed?: number;
   errors: string[];
 }
 
@@ -799,18 +803,26 @@ export interface BatchOpts {
  */
 async function processChunkBatch(
   db: ReturnType<typeof supabaseAdmin>,
-  chunk: { id: string; tenant_id: string; raw_ref: string | null; received_at: string; is_own_origin: boolean }[],
+  chunk: { id: string; tenant_id: string; raw_ref: string | null; received_at: string; is_own_origin: boolean; sender: string | null }[],
   stats: BatchStats,
   ctx: ProcessCtx,
+  /** X42.26 learn-once: senders never seen before this run, judged here
+   *  (the raw text exists only at this depth); verdicts ride `judged`. */
+  newSenders?: Set<string>,
+  judged?: Map<string, { kill: string | null }>,
 ): Promise<void> {
   // 1. texts first — pooled R2 reads, not LLM calls
   const texts = new Map<string, string>();
+  const subjects = new Map<string, string | null>();
   const singly = new Set<string>();
   await pool(chunk, 16, async (m) => {
     try {
       const raw = m.raw_ref ? await getRawObject(m.raw_ref) : null;
       if (!raw) { stats.missing_raw++; singly.add(m.id); return; }
       texts.set(m.id, extractText(raw));
+      const e = raw as Record<string, unknown>;
+      const msg = (e.message && typeof e.message === "object" ? e.message : e.data && typeof e.data === "object" ? e.data : e) as Record<string, unknown>;
+      subjects.set(m.id, typeof (e.subject ?? msg.subject) === "string" ? String(e.subject ?? msg.subject) : null);
     } catch (e) {
       stats.errors.push(`${m.id}: raw read — ${(e as Error).message.slice(0, 120)}`);
       singly.add(m.id);
@@ -818,6 +830,69 @@ async function processChunkBatch(
   });
   for (const m of chunk) {
     if (!singly.has(m.id) && (texts.get(m.id) ?? "").length > BATCH_TEXT_CAP) singly.add(m.id);
+  }
+
+  // 1b. X42.26 learn-once: a never-before-seen sender's first message runs
+  // the cheap X28 kill stages (domain → subject → body) BEFORE any expensive
+  // call. A kill writes the SENDER to contact_suppression with its reason —
+  // message 2..n dies at the gate for free. Judged once per sender per run.
+  if (newSenders?.size && judged) {
+    const judgedNow = new Set<string>();
+    for (const m of chunk) {
+      const key = m.sender?.trim().toLowerCase();
+      if (!key || !newSenders.has(key) || judgedNow.has(key)) continue;
+      const text = texts.get(m.id);
+      if (text == null) continue; // nothing to judge with — the old path takes it
+      judgedNow.add(key);
+      let killReason: string | null = null;
+      const d = domainKill(m.sender!);
+      if (d.kill) killReason = d.reason;
+      else {
+        const s = subjectKill(subjects.get(m.id) ?? "");
+        if (s.kill) killReason = s.reason;
+        else {
+          try {
+            const verdict = await judgeCounterparty("email", [text.slice(0, 2400)], m.tenant_id);
+            if (!verdict.maritime) killReason = `learn-once body judge — not maritime (${verdict.evidence.slice(0, 200)})`;
+          } catch (e) {
+            // a failed judge must never block a new sender — the default is
+            // ADMIT, and the next message retries the judgement
+            stats.errors.push(`learn-once judge ${key}: ${(e as Error).message.slice(0, 120)} — admitted by default`);
+          }
+        }
+      }
+      judged.set(key, { kill: killReason });
+      stats.new_senders_judged = (stats.new_senders_judged ?? 0) + 1;
+      if (killReason) {
+        try {
+          await suppress(db, m.tenant_id, m.sender!, "contact", killReason, text.slice(0, 200));
+        } catch (e) {
+          stats.errors.push(`learn-once suppress ${key}: ${(e as Error).message.slice(0, 120)}`);
+        }
+      }
+    }
+    // apply kills: every row from a killed sender (this page) is marked NOW,
+    // zero further model calls, its claim completed — the gate's own terminal
+    const killedKeys = new Set([...judgedNow].filter((k) => judged.get(k)?.kill));
+    const killIds = chunk.filter((m) => m.sender && killedKeys.has(m.sender.trim().toLowerCase())).map((m) => m.id);
+    if (killIds.length) {
+      const nowIso = new Date().toISOString();
+      const { data: marked, error: kErr } = await db
+        .from("messages")
+        .update({ processed_at: nowIso, triage_labels: { labels: ["learn_once_killed"], confidence: 1, gate: "x42.26" } })
+        .in("id", killIds)
+        .is("processed_at", null)
+        .select("id");
+      if (kErr) stats.errors.push(`learn-once mark: ${kErr.message}`);
+      stats.learn_once_killed = (stats.learn_once_killed ?? 0) + (marked ?? []).length;
+      const { error: cErr } = await db.from("extraction_runs").update({ completed_at: nowIso, evidence_count: 0 }).in("message_id", killIds).is("completed_at", null);
+      if (cErr) stats.errors.push(`learn-once claim completion: ${cErr.message}`);
+      // the killed rows take NO further part — no screen, no triage, no extraction
+      for (const id of killIds) singly.add(id);
+      const killedSet = new Set(killIds);
+      // and out of processMessage too — mark the verdict so step 4 skips them
+      for (const m of chunk) if (killedSet.has(m.id)) texts.delete(m.id);
+    }
   }
 
   const preById = new Map<string, Precomputed>();
@@ -877,8 +952,12 @@ async function processChunkBatch(
     });
   }
 
-  // 4. per-message finalization with whatever the batch computed
+  // 4. per-message finalization with whatever the batch computed — a
+  // learn-once-KILLED row is already terminal (marked, claim completed); it
+  // takes no model call here or anywhere
+  const killedNow = new Set([...(judged?.entries() ?? [])].filter(([, v]) => v.kill != null).map(([k]) => k));
   await pool(chunk, BATCH_CONCURRENCY, async (m) => {
+    if (m.sender && killedNow.has(m.sender.trim().toLowerCase())) return;
     const pre = preById.get(m.id);
     try {
       await processMessage(db, m, stats, ctx, singly.has(m.id) ? undefined : pre);
@@ -912,11 +991,9 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     admitted_own_origin: 0, admitted_no_sender: 0, errors: [],
   };
 
-  // The gate is per-tenant and lazy-loaded once per run — a sender blessed
-  // mid-run by a parallel miner is caught by the next run, not this one.
-  // Truncation is reported ONCE per tenant (the flag rides the gate) —
-  // senders past the scan cap read unmined (held, the safe direction),
-  // never silently.
+  // The gate is per-tenant and lazy-loaded once per run. X42.26: it carries
+  // ONLY the ignore list (paginated — truncation measured against count(*)
+  // and reported once per tenant).
   const truncatedSeen = new Set<string>();
   const gates = new Map<string, Promise<SenderGate>>();
   const gateFor = async (tenantId: string) => {
@@ -927,11 +1004,15 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       const k = `${tenantId}|${t}`;
       if (!truncatedSeen.has(k)) {
         truncatedSeen.add(k);
-        stats.errors.push(`gate truncated on ${t} (past the 10000-row scan) — senders beyond it read unmined (HELD, the safe direction), stated not silent`);
+        stats.errors.push(`gate truncated on ${t} (read fewer rows than count(*) reports) — suppression rows beyond it cannot refuse, stated not silent`);
       }
     }
     return gate;
   };
+
+  // X42.26 learn-once: senders judged this run (clean or killed), so the
+  // cheap judgement fires ONCE per new sender, never per message
+  const judgedSenders = new Map<string, { kill: string | null }>();
 
   const pageSize = Math.max(limit * 2, 10);
   // Loop mode claims EVERY admitted row in the page (the page is the batch) —
@@ -951,7 +1032,6 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
   let liveCursor: { created_at: string; id: string } | null = null;
   let liveExhausted = false;
   let backfillExhausted = false;
-  const runStartedIso = new Date().toISOString();
 
   for (;;) {
     if (Date.now() >= deadline) break;
@@ -962,11 +1042,8 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
         .select("id, tenant_id, raw_ref, received_at, created_at, is_own_origin, sender, direction")
         .is("processed_at", null)
         .eq("direction", "inbound")
-        // X42.13: a gate-held row re-evaluates within the hour, not every run —
-        // the hold window is what lets the queue ADVANCE past the held prefix.
-        // (supabase-js appends or= params and PostgREST ANDs them, so this and
-        // the keyset or() below compose as (hold) AND (keyset).)
-        .or(`triage_labels->>gate_held_until.is.null,triage_labels->>gate_held_until.lte.${runStartedIso}`)
+        // X42.26: the gate-hold filter is DELETED with the hold state — a row
+        // is either processed or in the scan; nothing waits on mining again
         // X42.10 doctrine: INTAKE rides arrival (created_at) — "what have I
         // not seen"; FACT ordering stays on received_at inside the batch
         // (processMessage stamps observed_at from it, X42.1 untouched).
@@ -1013,11 +1090,12 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     stats.live_rows_seen = (stats.live_rows_seen ?? 0) + liveRows.length;
     if (rows.length === 0) { stats.scan_exhausted = true; break; }
 
-    // ── X28.5 admission gate: checked at claim time, BEFORE any model call ──
+    // ── X42.26 admission: ADMIT BY DEFAULT — the gate refuses only on an
+    // explicit ignore-list hit. The hold state is DELETED: nothing waits on
+    // mining again (the 8,747-row deadlock died here).
     const admitted: typeof rows = [];
     const markSuppressed: string[] = [];
     const markNonmaritime: string[] = [];
-    const heldIds: string[] = [];
     for (const m of rows) {
       stats.scanned++;
       const gate = await gateFor(m.tenant_id);
@@ -1025,24 +1103,11 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       if (a.admit) {
         if (a.reason === "own_origin") stats.admitted_own_origin = (stats.admitted_own_origin ?? 0) + 1;
         if (a.reason === "no_sender") stats.admitted_no_sender = (stats.admitted_no_sender ?? 0) + 1;
+        if (a.reason === "default") stats.admitted_default = (stats.admitted_default ?? 0) + 1;
         admitted.push(m);
-      } else if (a.action === "mark") {
-        (a.reason === "nonmaritime_sender" ? markNonmaritime : markSuppressed).push(m.id);
       } else {
-        stats.held_unmined = (stats.held_unmined ?? 0) + 1;
-        heldIds.push(m.id);
+        (a.reason === "nonmaritime_sender" ? markNonmaritime : markSuppressed).push(m.id);
       }
-    }
-    // X42.13: the hold window — a held row leaves the scan for an hour (the
-    // mining cadence), then re-evaluates with a judged sender. Without it
-    // the held prefix pins every slice of every run (the 10-in-2-hours defect).
-    if (heldIds.length) {
-      const { error: hErr } = await db
-        .from("messages")
-        .update({ triage_labels: { gate: "held_unmined", gate_held_until: new Date(Date.now() + GATE_HELD_MS).toISOString() } })
-        .in("id", heldIds)
-        .is("processed_at", null);
-      if (hErr) throw new Error(`gate hold write failed: ${hErr.message}`);
     }
     // Gated marks: processed NOW, zero LLM, the reason on the row — a
     // suppressed or non-maritime sender never spends a token at this lane.
@@ -1054,17 +1119,14 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       if (ids.length === 0) continue;
       const { data: marked, error: mErr } = await db
         .from("messages")
-        .update({ processed_at: nowIso, triage_labels: { labels: [label], confidence: 1, gate: "x28.5" } })
+        .update({ processed_at: nowIso, triage_labels: { labels: [label], confidence: 1, gate: "x42.26" } })
         .in("id", ids)
         .is("processed_at", null)
         .select("id");
       if (mErr) throw new Error(`gate mark failed: ${mErr.message}`);
       stats[counter] = (stats[counter] ?? 0) + (marked ?? []).length;
-      // X28.5 claim lifecycle: a gate-marked message is TERMINAL — complete
-      // any open claim, or it sits as a zombie forever (the message never
-      // re-enters the scan, so nothing else completes it; copilot measured
-      // 336 open claims after the drain). HELD rows keep their claims: the
-      // stale-reclaim fires correctly once the sender is blessed.
+      // claim lifecycle: a gate-marked message is TERMINAL — complete any
+      // open claim, or it sits as a zombie forever
       const { error: cErr } = await db
         .from("extraction_runs")
         .update({ completed_at: nowIso, evidence_count: 0 })
@@ -1081,6 +1143,28 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
       else stats.skipped_already++;
     }
 
+    // X42.26 learn-once: which senders on this page have NEVER had a message
+    // processed — the cheap kill-stage judgement fires for exactly those,
+    // once per sender (message 2..n from a killed sender dies at the gate)
+    const rawByKey = new Map<string, string>();
+    for (const m of claimed) {
+      if (!m.sender || m.is_own_origin) continue;
+      const k = m.sender.trim().toLowerCase();
+      if (!judgedSenders.has(k) && !rawByKey.has(k)) rawByKey.set(k, m.sender);
+    }
+    const newSenders = new Set<string>();
+    if (rawByKey.size && !opts.processOne) {
+      const { data: seenRows, error: seenErr } = await db
+        .from("messages")
+        .select("sender")
+        .in("sender", [...rawByKey.values()])
+        .not("processed_at", "is", null)
+        .limit(1000);
+      if (seenErr) stats.errors.push(`learn-once history check: ${seenErr.message} — new senders re-judge this run (a duplicate cheap call, never a block)`);
+      const seen = new Set((seenRows ?? []).map((r) => String(r.sender).trim().toLowerCase()));
+      for (const k of rawByKey.keys()) if (!seen.has(k)) newSenders.add(k);
+    }
+
     // modest parallelism within the maxDuration budget (fix #11)
     for (let i = 0; i < claimed.length; i += BATCH_CONCURRENCY) {
       if (Date.now() >= deadline) break;
@@ -1093,8 +1177,9 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
         });
       } else {
         // X42.14(c/d): the batched processor — merged screen+triage per
-        // group, extraction keyed per message id, singly fallback
-        await processChunkBatch(db, chunk, stats, ctx);
+        // group, extraction keyed per message id, singly fallback.
+        // X42.26: the learn-once judge runs inside, where the raw text exists
+        await processChunkBatch(db, chunk, stats, ctx, newSenders, judgedSenders);
       }
     }
 

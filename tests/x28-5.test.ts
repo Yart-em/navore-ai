@@ -21,8 +21,8 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqu
       const b: Record<string, unknown> = {};
       const chain = () => b;
       let limitN: number | null = null;
-      for (const m of ["eq", "neq", "is", "in", "not", "order", "select", "or", "gt", "gte", "lt", "lte", "like"]) {
-        b[m] = (a?: unknown, c?: unknown) => { if (!["order", "select"].includes(m)) rec.filters.push([m, String(a), c]); return chain(); };
+      for (const m of ["eq", "neq", "is", "in", "not", "order", "select", "or", "gt", "gte", "lt", "lte", "like", "range"]) {
+        b[m] = (a?: unknown, c?: unknown) => { if (!["order", "select", "range"].includes(m)) rec.filters.push([m, String(a), c]); return chain(); };
       }
       b.limit = (n: number) => { limitN = n; return chain(); };
       const filtered = () => {
@@ -102,28 +102,29 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqu
 
 // ── the pure gate ──
 
-test("X28.5: the four-way admission — suppressed marked, non-maritime marked, unmined held, blessed admitted", () => {
+test("X42.26: the INVERTED admission — suppressed marked, non-maritime marked, EVERYTHING else admitted (contacts are not an input)", () => {
   const gate: SenderGate = { truncated: [],
     suppressed: new Map([
       ["spam@newsletter.io", "domain-scope junk sender"],
       ["cascade@judged.co", "cascade stage 3 — not maritime (a florist's newsletter)"],
     ]),
-    blessed: new Set(["broker@grain.co", "905326165563"]),
   };
   assert.deepEqual(admitSender({ sender: "spam@newsletter.io", is_own_origin: false }, gate),
     { admit: false, action: "mark", reason: "suppressed_sender" });
   assert.deepEqual(admitSender({ sender: "cascade@judged.co", is_own_origin: false }, gate),
     { admit: false, action: "mark", reason: "nonmaritime_sender" }, "the stage-3 reason text is the split");
+  // the doctrine change: a never-before-seen sender is ADMITTED — the first
+  // message from a fresh address is the most valuable inbound class there is
   assert.deepEqual(admitSender({ sender: "stranger@unknown.co", is_own_origin: false }, gate),
-    { admit: false, action: "hold", reason: "unmined_sender" });
+    { admit: true, reason: "default" });
   assert.deepEqual(admitSender({ sender: "Broker@Grain.co", is_own_origin: false }, gate),
-    { admit: true, reason: "blessed" }, "case-insensitive on the email form");
+    { admit: true, reason: "default" }, "on the book or not — admitted");
   assert.deepEqual(admitSender({ sender: "+90 532 616 55 63", is_own_origin: false }, gate),
-    { admit: true, reason: "blessed" }, "the digit form matches the book");
+    { admit: true, reason: "default" });
 });
 
-test("X28.5: own-origin bypasses the gate even when the sender is suppressed; no-sender admits apart", () => {
-  const gate: SenderGate = { suppressed: new Map([["desk@own.co", "fat-fingered suppression"]]), blessed: new Set(), truncated: [] };
+test("X42.26: own-origin bypasses the gate even when the sender is suppressed; no-sender admits apart", () => {
+  const gate: SenderGate = { suppressed: new Map([["desk@own.co", "fat-fingered suppression"]]), truncated: [] };
   assert.deepEqual(admitSender({ sender: "desk@own.co", is_own_origin: true }, gate),
     { admit: true, reason: "own_origin" }, "the desk's own traffic is never gated — the X27.2 corpus");
   assert.deepEqual(admitSender({ sender: null, is_own_origin: false }, gate),
@@ -132,24 +133,23 @@ test("X28.5: own-origin bypasses the gate even when the sender is suppressed; no
   assert.deepEqual(channelKeys("broker@grain.co"), ["broker@grain.co"]);
 });
 
-test("X28.5: loadSenderGate keys both forms, exactly like the mining cascade", async () => {
+test("X42.26: loadSenderGate reads ONLY the ignore list, paginated, both key forms", async () => {
   const db = fakeDb({
     contact_suppression: [
       { tenant_id: "t-1", channel_id: "+90 532 616 55 63", reason: "cascade stage 3 — not maritime", cleared_at: null },
       { tenant_id: "t-1", channel_id: "gone@cleared.co", reason: "old", cleared_at: "2026-01-01T00:00:00Z" },
     ],
     contacts: [
+      // deliberately PRESENT — the inverted gate must not read them at all
       { id: "c1", tenant_id: "t-1", channel_ids: { wa: [{ v: "+90 555 111 22 33" }], email: [{ v: "broker@grain.co" }], tg: [] } },
-      { id: "c2", tenant_id: "t-1", channel_ids: { wa: ["905551112234"], email: [] } }, // string form rides too
     ],
   });
   const gate = await loadSenderGate(db.client as never, "t-1");
   assert.ok(gate.suppressed.has("+90 532 616 55 63"));
   assert.ok(gate.suppressed.has("905326165563"), "the digit form is derived — a format difference never reopens the gate");
   assert.ok(!gate.suppressed.has("gone@cleared.co"), "a cleared suppression is no suppression");
-  assert.ok(gate.blessed.has("905551112233"));
-  assert.ok(gate.blessed.has("905551112234"));
-  assert.ok(gate.blessed.has("broker@grain.co"));
+  assert.ok(!db.ops.some((o) => o.table === "contacts"), "contacts are NOT an admission input anymore — the 1,000-of-5,053 silent truncation class is dead");
+  assert.ok(db.ops.some((o) => o.table === "contact_suppression"), "the ignore list IS read");
 });
 
 // ── the batch integration ──
@@ -179,7 +179,7 @@ function batchHarness(rows: Record<string, unknown>[], extraTables: Record<strin
   return { db, processed, processOne };
 }
 
-test("X28.5 batch: gate marks zero-LLM, holds the unmined, admits blessed/own/no-sender — in one page", async () => {
+test("X42.26 batch: gate marks the ignore list zero-LLM, EVERYTHING else reaches the model — the stranger included", async () => {
   const h = batchHarness([
     msg("m1", { sender: "spam@newsletter.io", received_at: "2026-08-01T10:00:00Z" }),
     msg("m2", { sender: "cascade@judged.co", received_at: "2026-08-01T11:00:00Z" }),
@@ -192,30 +192,23 @@ test("X28.5 batch: gate marks zero-LLM, holds the unmined, admits blessed/own/no
       { tenant_id: "t-1", channel_id: "spam@newsletter.io", reason: "user blacklisted", cleared_at: null },
       { tenant_id: "t-1", channel_id: "cascade@judged.co", reason: "cascade stage 3 — not maritime (florist)", cleared_at: null },
     ],
-    contacts: [{ id: "c1", tenant_id: "t-1", channel_ids: { email: [{ v: "broker@grain.co" }], wa: [] } }],
   });
   const stats = await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
   assert.equal(stats.pages, 1);
   assert.equal(stats.gated_suppressed, 1);
   assert.equal(stats.gated_nonmaritime, 1);
-  assert.equal(stats.held_unmined, 1);
   assert.equal(stats.admitted_own_origin, 1);
   assert.equal(stats.admitted_no_sender, 1);
-  assert.deepEqual(h.processed.sort(), ["m4", "m5", "m6"], "only the admitted reach the model");
+  assert.equal(stats.held_unmined ?? 0, 0, "the hold state is DELETED — nothing waits on mining");
+  assert.deepEqual(h.processed.sort(), ["m3", "m4", "m5", "m6"], "the STRANGER reaches the model now — the doctrine change, observable");
   const rows = h.db.ops.filter((o) => o.table === "messages" && o.op === "update");
   const gated = rows
-    .map((r) => (r.payload as { triage_labels: { labels?: string[] } }).triage_labels.labels?.[0])
+    .map((r) => (r.payload as { triage_labels?: { labels?: string[] } }).triage_labels?.labels?.[0])
     .filter(Boolean)
     .sort();
   assert.deepEqual(gated, ["nonmaritime_sender", "suppressed_sender"]);
-  // X42.13: the held row gets a HOLD MARK (re-evaluates within the hour) —
-  // never processed_at, so extraction still owns it once the sender is blessed
-  const heldUpdates = rows.filter((r) => (r as Op & { matched?: { id: string }[] }).matched?.some((x) => x.id === "m3"));
-  assert.equal(heldUpdates.length, 1, "the held row carries its hold window");
-  const heldPayload = heldUpdates[0].payload as { triage_labels: { gate: string; gate_held_until: string }; processed_at?: string };
-  assert.equal(heldPayload.triage_labels.gate, "held_unmined");
-  assert.ok(Date.parse(heldPayload.triage_labels.gate_held_until) > Date.now(), "the hold is in the future");
-  assert.equal(heldPayload.processed_at, undefined, "a hold is NOT a terminal mark — extraction still owns the row");
+  // and NO row carries a hold
+  assert.ok(!rows.some((r) => (r.payload as { triage_labels?: { gate_held_until?: string } }).triage_labels?.gate_held_until), "no hold mark exists anymore");
 });
 
 test("X28.5 batch: loop mode pages until the eligible queue is empty — every admitted row is claimed, none stranded", async () => {
@@ -254,34 +247,21 @@ test("X28.5 batch: a spent deadline does no work — named, not silent", async (
   assert.equal(h.processed.length, 0);
 });
 
-test("X42.13: the hold window takes held rows OUT of the next run's scan — the queue advances", async () => {
+test("X42.26 batch: the hold window is DEAD — a 'held' row re-enters the scan and is processed", async () => {
   const rows = [
     msg("m1", { sender: "stranger@unknown.co", received_at: "2026-08-01T10:00:00Z", created_at: "2026-08-05T10:00:00Z" }),
     msg("m2", { sender: "broker@grain.co", received_at: "2026-08-01T11:00:00Z", created_at: "2026-08-05T10:01:00Z" }),
   ];
-  const h = batchHarness(rows, {
-    contacts: [{ id: "c1", tenant_id: "t-1", channel_ids: { email: [{ v: "broker@grain.co" }], wa: [] } }],
-  });
-  // first run: m1 is held (unmined) + hold-marked; m2 is blessed and claimed
-  const s1 = await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
-  assert.equal(s1.held_unmined, 1);
-  assert.deepEqual(h.processed, ["m2"]);
-  // the table now carries the hold — a second run must NOT rescan m1
-  const h2 = batchHarness(rows, {
-    contacts: [{ id: "c1", tenant_id: "t-1", channel_ids: { email: [{ v: "broker@grain.co" }], wa: [] } }],
-  });
-  // simulate the post-mark table state for the second run
-  const m1Row = h2.db.tables.messages.find((r) => r.id === "m1")!;
+  const h = batchHarness(rows, {});
+  // a legacy hold mark from the pre-inversion era — the scan must not honor it
+  const m1Row = h.db.tables.messages.find((r) => r.id === "m1")!;
   m1Row.triage_labels = { gate: "held_unmined", gate_held_until: new Date(Date.now() + 3600_000).toISOString() };
-  m1Row.processed_at = null;
-  const m2Row = h2.db.tables.messages.find((r) => r.id === "m2")!;
-  m2Row.processed_at = new Date().toISOString(); // claimed and processed by run 1
-  const s2 = await runExtractionBatch(25, { dbOverride: h2.db.client as never, processOne: h2.processOne as never });
-  assert.equal(s2.scanned, 0, "the held row is inside its window and m2 is processed — nothing eligible (the 10-in-2-hours re-walk is dead)");
-  assert.equal(s2.queue_empty, true, "an empty eligible queue is NAMED — the cascade's chain decision reads it");
+  const s = await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
+  assert.deepEqual(h.processed.sort(), ["m1", "m2"], "the legacy-held stranger is claimed and processed — the 15,208 drain exactly this way");
+  assert.equal(s.held_unmined ?? 0, 0);
 });
 
-test("X28.5 batch: cross-tenant isolation — one tenant's suppression never gates another tenant's sender", async () => {
+test("X42.26 batch: cross-tenant isolation — one tenant's suppression never refuses another tenant's sender", async () => {
   const h = batchHarness([
     msg("m1", { tenant_id: "t-1", sender: "shared@broker.co", received_at: "2026-08-01T10:00:00Z" }),
     msg("m2", { tenant_id: "t-2", sender: "shared@broker.co", received_at: "2026-08-01T11:00:00Z" }),
@@ -289,22 +269,19 @@ test("X28.5 batch: cross-tenant isolation — one tenant's suppression never gat
     contact_suppression: [{ tenant_id: "t-1", channel_id: "shared@broker.co", reason: "t-1 blacklisted", cleared_at: null }],
   });
   const stats = await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
-  assert.equal(stats.gated_suppressed, 1, "t-1's row is gated");
-  assert.equal(stats.held_unmined, 1, "t-2's same-address row is HELD for t-2's own mining — never gated by t-1's list");
-  assert.deepEqual(h.processed, [], "neither tenant's row reached the model: t-1 gated, t-2 held");
+  assert.equal(stats.gated_suppressed, 1, "t-1's row is refused by t-1's own list");
+  assert.deepEqual(h.processed, ["m2"], "t-2's same-address row is ADMITTED — never refused by t-1's list");
 });
 
-test("X28.5 batch: a gate-marked message's OPEN CLAIM completes — terminal, zero evidence, no zombie", async () => {
+test("X42.26 batch: a gate-marked message's OPEN CLAIM completes — terminal, zero evidence, no zombie", async () => {
   const h = batchHarness([
     msg("m1", { sender: "spam@newsletter.io", received_at: "2026-08-01T10:00:00Z" }),
     msg("m2", { sender: "stranger@unknown.co", received_at: "2026-08-01T11:00:00Z" }),
   ], {
     contact_suppression: [{ tenant_id: "t-1", channel_id: "spam@newsletter.io", reason: "user blacklisted", cleared_at: null }],
-    // open claims from a pre-gate drain attempt — m1's must complete; m2's
-    // (a HELD row) must stay open for the stale-reclaim after blessing
+    // an open claim from a pre-gate drain attempt — m1's must complete
     extraction_runs: [
       { message_id: "m1", started_at: "2026-08-01T09:00:00Z", completed_at: null, attempts: 1 },
-      { message_id: "m2", started_at: "2026-08-01T09:05:00Z", completed_at: null, attempts: 1 },
     ],
   });
   await runExtractionBatch(25, { dbOverride: h.db.client as never, processOne: h.processOne as never });
@@ -313,6 +290,5 @@ test("X28.5 batch: a gate-marked message's OPEN CLAIM completes — terminal, ze
   assert.ok(completions.length >= 1, "the gate completes open claims on marked messages");
   const m1Claim = completions.some((o) => (o as Op & { matched?: { message_id?: string }[] }).matched?.some((r) => r.message_id === "m1"));
   assert.ok(m1Claim, "m1's claim is terminal — the message never re-enters the scan, nothing else would complete it");
-  const m2 = h.db.tables.extraction_runs.find((r) => r.message_id === "m2");
-  assert.equal(m2?.completed_at ?? null, null, "a HELD row keeps its claim — the stale-reclaim fires once the sender is blessed");
+  assert.deepEqual(h.processed, ["m2"], "and the stranger is claimed and processed (the inverted default)");
 });

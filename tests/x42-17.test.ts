@@ -135,6 +135,7 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>) {
         b[m] = (a?: unknown, c?: unknown) => { if (!["order", "select"].includes(m)) rec.filters.push([m, String(a), c]); return chain(); };
       }
       b.limit = (n: number) => { limitN = n; return chain(); };
+      b.range = () => chain(); // pagination is a no-op in the fake — the fake serves the whole table
       const filtered = () => {
         const out = rows.filter((r) => rec.filters.every(([m, col, v]) => {
           if (m === "eq") return String(r[col]) === String(v);

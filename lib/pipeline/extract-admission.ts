@@ -1,45 +1,42 @@
 /**
- * X28.5 — the extraction admission gate. Checked at claim time, BEFORE any
- * model call, so LLM extraction spend is proportional to genuine
- * counterparty traffic only:
+ * X42.26 — the extraction admission gate, INVERTED (Artem, 2026-08-07:
+ * "only ignore the contacts which are in ignore list and process everything
+ * else. even the new email comes from fresh address which is not in
+ * contacts — we should process"). Supersedes X28.5's allowlist default — a
+ * doctrine change, not a patch:
  *
- *   (a) sender in contact_suppression (the permanent ignore list)
- *       → never extracted — marked processed, reason suppressed_sender,
- *         zero LLM, forever.
- *   (b) sender judged NOT MARITIME by the X27/X28 mining cascade
- *       → same treatment, reason nonmaritime_sender. (Both live in
- *         contact_suppression; the cascade's stage-3 judgment rows name
- *         "not maritime" in their reason — that text is the split.)
- *   (c) sender not yet mined → HELD for the mining lane first (the X27.6
- *       ordering: mining fires before any per-message LLM). The row stays
- *       unprocessed and is re-evaluated on the next run, after mining has
- *       judged the sender.
- *   (d) sender cleared by mining (on the book) → extracted.
+ *   (a) ADMIT BY DEFAULT. A first message from an address we have never seen
+ *       is the single most valuable class of inbound a brokerage receives.
+ *       The allowlist meant new business was structurally invisible until a
+ *       human added the contact by hand — backwards.
+ *   (b) REFUSE only on an explicit ignore-list hit (contact_suppression:
+ *       suppressed_sender / nonmaritime_sender by the reason text).
+ *   (c) `blessed`/`contacts` is no longer an admission input AT ALL — the
+ *       allowlist was silently INCOMPLETE (a 1,000-row PostgREST cap against
+ *       5,053 contacts blessed only the first 1,000 — all 15,208 held
+ *       messages came from contacts ranked >1,000). A denylist has no
+ *       completeness requirement: a missing row means we process something
+ *       we might have skipped, never that we go deaf.
+ *   (d) The "held_unmined" state and its hourly re-hold loop are DELETED —
+ *       not tuned. The learn-once judgement for a never-before-seen sender
+ *       (the cheap X28 kill stages) lives in the chunk processor, where the
+ *       raw text exists.
  *
- * Two admissions bypass the gate by construction: the desk's OWN traffic
- * (is_own_origin — own-origin senders are never mined, and holding them
- * would starve the desk's own recaps, the X27.2 corpus) and messages with
- * NO sender (nothing to gate on — counted separately, never silently).
- *
- * Truncation fails toward HOLD, never toward admit: a gate row past the
- * scan limit reads as unmined (no LLM spend), never as blessed.
+ * Own-origin and no-sender admission are unchanged.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type Admission =
-  | { admit: true; reason: "own_origin" | "no_sender" | "blessed" }
-  | { admit: false; action: "mark"; reason: "suppressed_sender" | "nonmaritime_sender" }
-  | { admit: false; action: "hold"; reason: "unmined_sender" };
+  | { admit: true; reason: "own_origin" | "no_sender" | "default" }
+  | { admit: false; action: "mark"; reason: "suppressed_sender" | "nonmaritime_sender" };
 
 export interface SenderGate {
   /** channel key → the suppression reason text. BOTH forms ride (the raw
-   *  string AND the digit key) — the same dual-write mining uses, so a
-   *  "+90 532 …" vs "90532…" format difference never reopens the gate. */
+   *  string AND the digit key) — a "+90 532 …" vs "90532…" format difference
+   *  never reopens the gate. */
   suppressed: Map<string, string>;
-  /** contact channel keys (digit form for chat, lowercase for email). */
-  blessed: Set<string>;
-  /** The load hit the scan cap — senders beyond it read unmined (HELD, the
-   *  safe direction) but the caller must say so loudly, not silently. */
+  /** Kept for report compatibility — the inverted gate never truncates
+   *  (suppression is paginated); an entry here means the count(*) disagreed. */
   truncated: string[];
 }
 
@@ -50,6 +47,10 @@ export function channelKeys(sender: string): string[] {
   return digits.length >= 7 && digits !== raw ? [raw, digits] : [raw];
 }
 
+/**
+ * The inverted rule: ADMIT unless the ignore list says no. The desk's own
+ * traffic and sender-less rows admit exactly as before.
+ */
 export function admitSender(
   msg: { sender: string | null; is_own_origin: boolean },
   gate: SenderGate,
@@ -70,61 +71,46 @@ export function admitSender(
       };
     }
   }
-  if (keys.some((k) => gate.blessed.has(k))) return { admit: true, reason: "blessed" };
-  return { admit: false, action: "hold", reason: "unmined_sender" };
+  // X42.26: a sender nobody has judged is ADMITTED — the first message from
+  // a new address is the most valuable class there is.
+  return { admit: true, reason: "default" };
 }
 
-const GATE_SCAN_LIMIT = 10000; // copilot measured 5,043 contacts (2026-08-05) — the old 5000 truncated 43 ARBITRARILY (no order); ordered now, and truncation is a named flag, never silent
+const GATE_PAGE = 1000; // the PostgREST cap — the page size, never the total
 
 /**
- * Load one tenant's gate — the SAME key construction the mining cascade
- * uses for the book and the suppression list (lib/mining/mine.ts), so a
- * sender the cascade blessed reads blessed here, byte for byte.
+ * Load one tenant's ignore list — PAGINATED until a short page (X42.26 rule
+ * 3: the ignore list is now the only correctness-critical set; truncation is
+ * measured against count(*), never against a hardcoded constant).
  */
 export async function loadSenderGate(db: SupabaseClient, tenantId: string): Promise<SenderGate> {
   const suppressed = new Map<string, string>();
-  const blessed = new Set<string>();
   const truncated: string[] = [];
 
-  const { data: supRows, error: supErr } = await db
-    .from("contact_suppression")
-    .select("channel_id, reason")
-    .eq("tenant_id", tenantId)
-    .is("cleared_at", null)
-    .order("id", { ascending: true })
-    .limit(GATE_SCAN_LIMIT);
-  if (supErr) throw new Error(`gate suppression read: ${supErr.message}`);
-  if ((supRows ?? []).length >= GATE_SCAN_LIMIT) truncated.push("contact_suppression");
-  for (const s of supRows ?? []) {
-    const raw = String(s.channel_id).trim().toLowerCase();
-    const reason = String(s.reason ?? "");
-    suppressed.set(raw, reason);
-    const digits = raw.replace(/[^\d]/g, "");
-    if (digits.length >= 7) suppressed.set(digits, reason);
-  }
-
-  const { data: contacts, error: cErr } = await db
-    .from("contacts")
-    .select("id, channel_ids")
-    .eq("tenant_id", tenantId)
-    .order("id", { ascending: true })
-    .limit(GATE_SCAN_LIMIT);
-  if (cErr) throw new Error(`gate contacts read: ${cErr.message}`);
-  if ((contacts ?? []).length >= GATE_SCAN_LIMIT) truncated.push("contacts");
-  for (const c of contacts ?? []) {
-    const ids = (c.channel_ids ?? {}) as {
-      wa?: (string | { v: string })[];
-      email?: (string | { v: string })[];
-      tg?: (string | { v: string })[];
-    };
-    for (const e of ids.wa ?? []) {
-      const v = String(typeof e === "string" ? e : e.v).replace(/[^\d]/g, "");
-      if (v) blessed.add(v);
+  let expected: number | null = null;
+  let rowsRead = 0;
+  for (let from = 0; ; from += GATE_PAGE) {
+    const { data: supRows, error: supErr, count } = await db
+      .from("contact_suppression")
+      .select("channel_id, reason", { count: "exact" })
+      .eq("tenant_id", tenantId)
+      .is("cleared_at", null)
+      .order("id", { ascending: true })
+      .range(from, from + GATE_PAGE - 1);
+    if (supErr) throw new Error(`gate suppression read: ${supErr.message}`);
+    if (count != null) expected = count;
+    rowsRead += (supRows ?? []).length;
+    for (const s of supRows ?? []) {
+      const raw = String(s.channel_id).trim().toLowerCase();
+      const reason = String(s.reason ?? "");
+      suppressed.set(raw, reason);
+      const digits = raw.replace(/[^\d]/g, "");
+      if (digits.length >= 7) suppressed.set(digits, reason);
     }
-    for (const e of [...(ids.email ?? []), ...(ids.tg ?? [])]) {
-      const v = String(typeof e === "string" ? e : e.v).trim().toLowerCase();
-      if (v) blessed.add(v);
-    }
+    if ((supRows ?? []).length < GATE_PAGE) break;
   }
-  return { suppressed, blessed, truncated };
+  // truncation is measured against count(*), never a hardcoded constant —
+  // the 1,000-row cap against 5,053 contacts is exactly what this catches
+  if (expected != null && rowsRead < expected) truncated.push("contact_suppression");
+  return { suppressed, truncated };
 }

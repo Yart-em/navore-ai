@@ -65,7 +65,7 @@ const CounterpartyVerdict = z.object({
   evidence: z.string(),           // the quote the decision stands on — X29 evidence is always quotable
 });
 
-async function judgeCounterparty(
+export async function judgeCounterparty(
   channelLabel: string,
   sample: string[],
   tenantId: string,
@@ -215,7 +215,7 @@ async function writeVcard(
   return written;
 }
 
-async function suppress(
+export async function suppress(
   db: SupabaseClient,
   tenantId: string,
   channelId: string,

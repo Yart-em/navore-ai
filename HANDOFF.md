@@ -5197,3 +5197,13 @@ port_unlocode as anchor directly, so commissioned sweeps anchor on the port itse
 the model's verdict, never overrule it.
 → `kimi` lane. Pairs with X42.26 (gate inversion): together they are "hear everything, read it
 once, write it typed."
+
+## 2026-08-07 · [kimi] X42.26 shipped: the admission gate INVERTED — everything processes except the ignore list
+
+**Gates green (tsc 0 · 1896 tests · build).** Artem's doctrine change ("only ignore the contacts which are in ignore list and process everything else") supersedes X28.5's allowlist default:
+
+- **`admitSender` admits by default** — refusal only on an explicit `contact_suppression` hit (suppressed_sender / nonmaritime_sender by reason text). `blessed`/`contacts` is deleted as an admission input — the allowlist was silently INCOMPLETE (PostgREST's 1,000-row cap blessed only 1,000 of 5,053 contacts; all 15,208 held messages came from contacts ranked >1,000). A denylist has no completeness requirement: a missing row means we process, never that we go deaf.
+- **The hold state is DELETED** — no `gate_held_until` written, no hold filter in the scan, `held_unmined` stays 0. Legacy-held rows re-enter the scan immediately and drain (pinned in the rewritten x28-5 suite).
+- **Learn-once per new sender** — a never-before-seen sender's first message runs the cheap X28 kill stages IN the chunk processor (where the raw text exists): domainKill → subjectKill → `judgeCounterparty` (the cheap triage model + v4-flash fallback). A kill writes the SENDER to `contact_suppression` with its reason — message 2..n dies at the gate for free; the killed row is terminal with zero model calls. A failed judge ADMITS by default (named) — a new sender is never blocked by a judging error. One cheap classification per new sender, not per message.
+- **Pagination (rule 3)** — the suppression read pages with `.range()` until a short page and verifies against `count(*)`; the x42-10b truncation test now pins THAT. The shared test fake learned `.range()` slicing honestly (an unimplemented range made pagination loops infinite — the harness now slices inclusively like PostgREST).
+- Tests: tests/x42-26.test.ts (5) + the x28-5 suite rewritten to the inverted doctrine (stranger admitted, hold dead, cross-tenant refusal-only, claim completion). **Session:** kimi
