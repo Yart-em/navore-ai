@@ -22,6 +22,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { deriveStemTolerance } from "@/lib/engine/matching/stem";
+import { inferLaycanFromTerms } from "@/lib/engine/matching/laycan-inference";
 
 export const FRESH_ORDER_MAX_AGE_DAYS = 10;
 
@@ -271,6 +272,22 @@ export async function materializeFreshOrders(
       .maybeSingle();
     if (readErr) throw new Error(`fresh-order read: ${readErr.message}`);
 
+    // X42.33(o): a laycan the parser can't read ("SPOT", "ppt", "early SEP")
+    // → the doctrine inference, LABELLED on terms — never silently null,
+    // never looking stated
+    let laycanFrom = parseLaycanDate(p.laycan_from, heardAt);
+    let laycanTo = parseLaycanDate(p.laycan_to, heardAt);
+    let laycanInferred: { rule: string; from: string; to: string } | null = null;
+    if (laycanFrom == null && laycanTo == null) {
+      const laycanText = [p.laycan_from, p.laycan_to, p.subject].filter((x): x is string => typeof x === "string" && !!x).join(" ");
+      const inf = await inferLaycanFromTerms(db, laycanText, new Date(heardAt));
+      if (inf) {
+        laycanFrom = inf.from;
+        laycanTo = inf.to;
+        laycanInferred = { rule: inf.rule, from: inf.from, to: inf.to };
+      }
+    }
+
     const terms = {
       dedup_key: dedupKey,
       kind: ev.fact_type,
@@ -293,6 +310,7 @@ export async function materializeFreshOrders(
       indicated_rate: typeof p.indicated_rate === "number" ? p.indicated_rate : null,
       indicated_rate_unit: typeof p.indicated_rate_unit === "string" ? p.indicated_rate_unit : null,
       stem_note: stemNote, // X42.33(a): the range→stem+tolerance conversion, named
+      laycan_inferred: laycanInferred, // X42.33(o): the inference's rule, never silent
     };
     const row = {
       tenant_id: tenantId,
@@ -301,8 +319,8 @@ export async function materializeFreshOrders(
       tolerance,                    // X42.33(a): the producer the band always lacked
       option_direction: optionDirection,
       sf: sfStated,                 // X42.33(m)(i): stated SF, verbatim (cft convention)
-      laycan_from: parseLaycanDate(p.laycan_from, heardAt),
-      laycan_to: parseLaycanDate(p.laycan_to, heardAt),
+      laycan_from: laycanFrom,
+      laycan_to: laycanTo,
       load_port: null, // FK to ports(unlocode) — free text rides terms, never a guessed code
       disch_port: null,
       terms,

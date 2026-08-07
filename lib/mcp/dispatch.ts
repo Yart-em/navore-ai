@@ -13,6 +13,7 @@ import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
+import { inferLaycanFromTerms } from "@/lib/engine/matching/laycan-inference";
 import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, countryPortMap, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
@@ -377,6 +378,12 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       const range = q.qty_mt != null && q.qty_max_mt != null && q.qty_max_mt > q.qty_mt
         ? deriveStemTolerance(q.qty_mt, q.qty_max_mt) : null;
       const optionDirection = q.option_direction ?? parseOptionDirection(q.terms_text);
+      // X42.33(o): no stated laycan → the doctrine inference (SPOT/PROMPT/
+      // early-mid-end month), LABELLED on the row and the response — an
+      // inferred window never looks stated
+      const inferredLaycan = q.laycan_from == null && q.laycan_to == null
+        ? await inferLaycanFromTerms(db, q.terms_text)
+        : null;
       // port resolution BUILT IN: free text → UN/LOCODE, validated against
       // BOTH the routing artifact (matchPortCode) and the ports table (the
       // FK). An unresolved text stays null + named, never a guessed code.
@@ -425,8 +432,8 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         tolerance: range?.tolerance ?? null, // X42.33(a): the producer the band always lacked
         option_direction: optionDirection,
         sf: q.sf_cft ?? null, // X42.33(m)(i): a stated SF wins verbatim (cft convention)
-        laycan_from: q.laycan_from ?? null,
-        laycan_to: q.laycan_to ?? null,
+        laycan_from: q.laycan_from ?? inferredLaycan?.from ?? null,
+        laycan_to: q.laycan_to ?? inferredLaycan?.to ?? null,
         load_port: load.code,
         disch_port: disch.code,
         load_lat: loadGeo?.lat ?? null,
@@ -443,6 +450,8 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           // X42.33(i): the range's member set on the row — the lane prices
           // each candidate's ballast to her nearest member
           load_range: loadRangeMembers ? { term: q.load_text, key: rangeMatch!.key, members: loadRangeMembers } : null,
+          // X42.33(o): an inferred laycan carries its rule — never looks stated
+          laycan_inferred: inferredLaycan ? { rule: inferredLaycan.rule, from: inferredLaycan.from, to: inferredLaycan.to } : null,
           comm_total_pct: q.comm_total_pct ?? null,
           vessel_class: q.vessel_class ?? null,
           dwt_min: q.dwt_min ?? null,
@@ -465,6 +474,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       if (range) notes.push(range.note);
       if (range && optionDirection == null) notes.push("option direction UNCONFIRMED (no MOLOO/MOLCHOPT in the terms) — the band spans the full declarable window either way (X42.33a)");
       if (q.sf_cft != null) notes.push(`SF ${q.sf_cft} cft stated — the band's cubic edge uses it verbatim (X42.33m-i)`);
+      if (inferredLaycan) notes.push(inferredLaycan.note);
       let radius: number | null = null;
       let sweep: { dispatched: boolean; detail: string } | null = null;
       try {
