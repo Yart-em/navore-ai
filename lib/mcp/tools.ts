@@ -22,7 +22,7 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
   /* (a) lanes — 1:1 with the worker endpoints, pacing embedded */
   lane_trigger: {
     tenant: false,
-    description: "Fire a worker lane by name (connect-cascade, mine-mailbox, extract, graph-update, counterparty-resolve, vessel-find, operator-ladder, enrich-contacts, tonnage-lane, sanctions, ais, backfill). Pacing rules are enforced server-side: a lane inside its pacing window is REFUSED — wait it out, the ceiling is the provider not the invocation count.",
+    description: "Fire a worker lane by name (connect-cascade, mine-mailbox, extract, extract-thread, graph-update, counterparty-resolve, vessel-find, operator-ladder, enrich-contacts, tonnage-lane, sanctions, ais, backfill, email-sync, email-repair). Pacing rules are enforced server-side: a lane inside its pacing window is REFUSED — wait it out, the ceiling is the provider not the invocation count.",
     params: { lane: z.string().describe("lane name"), body: z.record(z.string(), z.unknown()).optional().describe("extra POST body for the worker") },
   },
   lane_status: {

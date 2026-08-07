@@ -20,6 +20,9 @@ export const maxDuration = 300;
 const Body = z.object({
   limit: z.number().int().min(1).max(500).optional(),
   tenant_id: z.string().uuid().optional(),
+  /** diagnostics: read ONE cohort row's R2 raw and return its key structure
+   *  (no writes, no vendor calls) — the production webhook shape, captured */
+  inspect: z.boolean().optional(),
 });
 
 interface RepairStats {
@@ -41,10 +44,33 @@ export async function POST(req: NextRequest) {
   const limit = parsed.data.limit ?? 100;
 
   const apiKey = process.env.UNIPILE_API_KEY;
+
+  try {
+    // diagnostics first: the REAL production webhook shape, from one raw
+    if (parsed.data.inspect === true) {
+      const db = supabaseAdmin();
+      const { data: row } = await db.from("messages")
+        .select("id, raw_ref, received_at")
+        .eq("channel", "email").eq("direction", "inbound").is("sender", null)
+        .order("received_at", { ascending: true }).limit(1).maybeSingle();
+      if (!row?.raw_ref) return NextResponse.json({ error: "no null-sender row with a raw_ref" }, { status: 404 });
+      const { getRawObject } = await import("@/lib/r2");
+      const raw = (await getRawObject(row.raw_ref as string)) as Record<string, unknown>;
+      const shape = (v: unknown, depth: number): unknown => {
+        if (depth > 2 || v == null || typeof v !== "object") return typeof v === "string" ? v.slice(0, 120) : v;
+        if (Array.isArray(v)) return v.slice(0, 2).map((x) => shape(x, depth + 1));
+        return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, shape(x, depth + 1)]));
+      };
+      return NextResponse.json({
+        message_id: row.id, received_at: row.received_at,
+        top_keys: Object.keys(raw),
+        shape: shape(raw, 0),
+      });
+    }
+
   if (!apiKey) return NextResponse.json({ error: "UNIPILE_API_KEY not configured" }, { status: 500 });
   const dsn = (process.env.UNIPILE_DSN ?? "api.unipile.com").replace(/^https?:\/\//, "");
 
-  try {
     const result = await withHeartbeat("email-repair", async (): Promise<RepairStats> => {
       const db = supabaseAdmin();
       const stats: RepairStats = { scanned: 0, repaired: 0, no_event_id: 0, vendor_miss: 0, errors: [] };

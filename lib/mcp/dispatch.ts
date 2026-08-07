@@ -39,6 +39,9 @@ const LANE_PATHS: Record<string, string> = {
   "sanctions": "/api/workers/sanctions",
   "ais": "/api/workers/ais",
   "backfill": "/api/workers/backfill",
+  "email-sync": "/api/workers/email-sync",
+  "email-repair": "/api/workers/email-repair",
+  "extract-thread": "/api/workers/extract-thread",
 };
 
 /** Pacing (X42.17a): sequential tonnage-lane runs, a single drain loop. */
