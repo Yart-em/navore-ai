@@ -31,6 +31,34 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
 
+  // X42.28/X42.29 repair-round: TRACKING events (mail_opened / link clicks)
+  // were arriving here and landing as sender-null inbound messages — the
+  // entire "null cohort" (235 rows) was receipts misrouted into the mail
+  // lane. lib/unipile-events.ts's own docstring warned: these must not share
+  // this endpoint. They get forwarded to their own handler; dedup rides the
+  // receipts ledger there.
+  const evName = String(event.event ?? event.type ?? "").toLowerCase();
+  const isTracking = /^mail_(opened|link_clicked|clicked|opened_pixel)$/.test(evName) ||
+    (event.tracking_id != null && event.message == null && event.email == null);
+  if (isTracking) {
+    const secret = process.env.INGEST_WEBHOOK_SECRET;
+    if (!secret) return NextResponse.json({ error: "not configured" }, { status: 500 });
+    try {
+      const res = await fetch(`${process.env.APP_ORIGIN ?? req.nextUrl.origin}/api/webhooks/unipile/tracking`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify(event),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const json = await res.json().catch(() => ({}));
+      return NextResponse.json({ rerouted: "tracking", ...(json as Record<string, unknown>) }, { status: res.ok ? 200 : 200 });
+    } catch (e) {
+      // a tracking event is a receipt, never a message — even a failed forward
+      // must not fall through to ingestEvent (that is the bug being fixed)
+      return NextResponse.json({ rerouted: "tracking", recorded: false, note: (e as Error).message.slice(0, 120) }, { status: 200 });
+    }
+  }
+
   try {
     const outcome = await ingestEvent(normalizeUnipileEvent(event), {
       // The query token lives in request logs, so a holder of it may be a

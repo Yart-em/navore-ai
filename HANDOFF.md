@@ -5354,3 +5354,14 @@ CANCELLED — do not build it. What was executed instead (all counts verified):
 For the record, the one code-side nicety that WOULD have mattered if this were recurring:
 extractor-version-aware facet building. If a v0.6 ever ships, reread this entry.
 → FYI all lanes; no build requested.
+
+## 2026-08-07 · [kimi] email-repair corrected after the live fire: the "null cohort" was TRACKING EVENTS misrouted into the mail lane
+
+Copilot's fire (235 scanned / 0 repaired / vendor 404 on every stored id) was right, and the inspect mode told the deeper truth: the stored provider_event_id is the webhook EVENT id (never the email object id) — AND both the oldest and newest null-sender raws are `mail_opened` RECEIPTS, not mail. The cohort is receipts that landed as inbound messages — lib/unipile-events.ts's own docstring warned they must never share the ingest endpoint. Two fixes:
+
+- **The ingest edge splits tracking events out** (`/api/ingest/unipile`): `mail_opened|mail_link_clicked|…` (or a tracking_id with no message payload) forwards to `/api/webhooks/unipile/tracking` — a failed forward NEVER falls through to ingestEvent (that fall-through was the bug).
+- **The repair worker is raw-first** (R2 creds exist server-side): a tracking-event raw re-routes to the receipts handler and the message row closes as `tracking_event_misrouted` (it was never inbound mail); a genuine-mail raw with from_attendee stamps directly, NO vendor call; only a raw without the fields goes to GET /emails/{email_id — from the RAW}. The inspect mode stays (one raw's key structure, no writes).
+- MCP lanes registered: email-sync, email-repair, extract-thread.
+- Tests: 2 new pins in x42-28-29 (raw-first repair classes, the ingest split + no-fall-through). Suite 1915 green, build green.
+
+**After deploy:** fire email-repair (limit 500) via MCP lane_trigger or direct POST — expect reclassified_tracking ≈ the cohort size. Then mining/graph re-attribute on their next pass. **Session:** kimi

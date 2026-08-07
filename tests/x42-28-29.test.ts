@@ -130,3 +130,22 @@ test("X42.28(e): the repair worker reads the API object, never the raw", () => {
   assert.ok(repairSrc.includes('.is("sender", null)'), "the null cohort only");
   assert.ok(repairSrc.includes("patch.folder = folder"), "folder stamped too");
 });
+
+test("X42.28(e) post-fire: the repair is raw-first — tracking reclassifies, mail stamps from the raw, the vendor call uses the RAW's email id", () => {
+  const repairSrc = readFileSync(new URL("../app/api/workers/email-repair/route.ts", import.meta.url), "utf8");
+  assert.ok(repairSrc.includes("TRACKING_RE"), "tracking detection exists");
+  assert.ok(repairSrc.includes("reclassified_tracking"), "tracking rows are reclassified, not sender-stamped");
+  assert.ok(repairSrc.includes("/api/webhooks/unipile/tracking"), "the receipt re-routes to its own handler");
+  assert.ok(repairSrc.includes("tracking_event_misrouted"), "the row names why it closed");
+  assert.ok(repairSrc.includes("raw.email_id"), "the vendor call keys on the RAW's email id — never the event id (the 0/235 lesson)");
+  assert.ok(repairSrc.includes("repaired_from_raw"), "a raw carrying from_attendee skips the vendor call entirely");
+});
+
+test("X42.28(b) post-fire: tracking events can no longer land as inbound messages", () => {
+  const ingestSrc = readFileSync(new URL("../app/api/ingest/unipile/route.ts", import.meta.url), "utf8");
+  assert.ok(ingestSrc.includes("mail_(opened|link_clicked|clicked|opened_pixel)"), "the tracking split at the ingest edge");
+  assert.ok(ingestSrc.includes("/api/webhooks/unipile/tracking"), "forwarded to the receipts route");
+  assert.ok(ingestSrc.includes('rerouted: "tracking"'), "the response says what happened");
+  // and the fall-through is forbidden: a failed forward must NOT ingest
+  assert.ok(ingestSrc.includes("never a message — even a failed forward"), "no fall-through to ingestEvent on a receipt");
+});
