@@ -9,6 +9,8 @@ import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { ensureStatics } from "@/lib/ais/statics";
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
+import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
+import { countryPortMap } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { matchPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
@@ -168,6 +170,39 @@ export async function POST(req: NextRequest) {
       let ladenNm: number | null = null;
       if (order.disch_port) {
         try { ladenNm = routeNm(order.load_port, order.disch_port); } catch { ladenNm = null; }
+      }
+
+      // X42.33(p): never an unpriced board by default. The desk's own number
+      // always wins and is labelled DESK; absent one, the ladder derives an
+      // idea — vault benchmark at matching coordinates first, then the
+      // evidence plane's quotes (geography-resolved, scaled, staleness-
+      // weighted). Placed here because the scalings need the laden distance.
+      let ideaNote: string | null = null;
+      if (order.freight_idea_usd_mt != null) {
+        ideaNote = deskIdea(order.freight_idea_usd_mt).basis;
+      } else {
+        const { data: cpRows, error: cpErr } = await db.from("ports").select("unlocode, country").limit(20000);
+        if (cpErr) throw new Error(`implied-idea ports read: ${cpErr.message}`);
+        const countryPorts = countryPortMap((cpRows ?? []) as { unlocode: string; country: string | null }[]);
+        const implied = await marketImpliedIdea(db, {
+          tenant_id,
+          load_port: order.load_port,
+          disch_port: order.disch_port ?? null,
+          load_text: (terms.load_text as string | null) ?? null,
+          disch_text: (terms.disch_text as string | null) ?? null,
+          countryPorts,
+          order_nm: ladenNm,
+          order_qty_mt: order.qty_mt,
+          segment: order.vessel_class ?? null,
+          cargo: cargoText,
+          routeNmFor: (a, b) => { try { return routeNm(a, b); } catch { return null; } },
+        });
+        if (implied) {
+          order.freight_idea_usd_mt = implied.usd_mt;
+          ideaNote = `freight idea $${implied.usd_mt}/mt — ${implied.basis}`;
+        } else {
+          ideaNote = "no desk freight idea, and no vault benchmark or quote evidence near these coordinates to imply one — the board is COST-RANKED (breakeven order), not cleared against a rate; the gap is the answer (X42.33p)";
+        }
       }
       const band = explicitBand != null
         ? {
@@ -640,11 +675,19 @@ export async function POST(req: NextRequest) {
             return [];
           }
         },
+        // X42.33(q): the around-route for gate-failed rows (Cape etc.)
+        routeAvoidNm: (from, to, avoidZones) => {
+          try {
+            return routeBetween(from, to, { avoid_zones: avoidZones }).distance_nm;
+          } catch {
+            return null; // no around-path — the row says so
+          }
+        },
       };
 
       // ---- the lane
       const lane = await runTonnageLane(order, fleet, env);
-      const notes = [positionNote, dwellNote, staticsNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+      const notes = [positionNote, dwellNote, staticsNote, ideaNote, circleNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
       // owner-fleet pivot (X37.4 order), or enrichment-queued. Part of the
@@ -709,9 +752,16 @@ export async function POST(req: NextRequest) {
       // AUTOMATICALLY, tagged with the run id — the named trigger is the
       // matching run itself (X42.8). The ladder's writeback flows the
       // results back to the run's candidate rows.
+      // X42.33(r): the queue is ORDERED BY BOARD VALUE — the ladder's
+      // capacity hits the best breakevens first, never 135 hulls equally.
+      const byBoardValue = (a: (typeof lane.candidates)[number], b: (typeof lane.candidates)[number]) =>
+        (a.be_freight_usd_mt ?? Infinity) - (b.be_freight_usd_mt ?? Infinity);
       let enrichmentQueued = 0;
       let enrichmentDispatch: { dispatched: boolean; detail: string } = { dispatched: false, detail: "no zero-lane candidates" };
-      const zeroLane = lane.candidates.filter((_, i) => laneOf(i).status === "enrichment-queued");
+      const zeroLane = lane.candidates
+        .map((c, i) => ({ c, lane: laneOf(i) }))
+        .filter((x) => x.lane.status === "enrichment-queued")
+        .sort((a, b) => byBoardValue(a.c, b.c));
       if (zeroLane.length) {
         enrichmentQueued = zeroLane.length;
         try {
@@ -721,12 +771,14 @@ export async function POST(req: NextRequest) {
             headers: { "content-type": "application/json", "x-ingest-secret": secret },
             body: JSON.stringify({
               tenant_id,
-              hulls: zeroLane.slice(0, 25).map((c) => ({ imo: c.imo ?? null, vessel_name: c.name })),
+              // X42.33(r): the best breakevens first — the ladder's capacity
+              // is spent by board value, never first-come
+              hulls: zeroLane.slice(0, 25).map((x, rank) => ({ imo: x.c.imo ?? null, vessel_name: x.c.name, rank: rank + 1 })),
               ...(runId ? { run_id: runId } : {}),
             }),
             signal: AbortSignal.timeout(5_000),
           });
-          enrichmentDispatch = { dispatched: true, detail: `http ${res.status}` };
+          enrichmentDispatch = { dispatched: true, detail: `http ${res.status} — ${Math.min(25, zeroLane.length)} of ${zeroLane.length}, ordered by board value (X42.33r)` };
         } catch (e) {
           const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
           enrichmentDispatch = timeout
@@ -736,6 +788,50 @@ export async function POST(req: NextRequest) {
         if (!enrichmentDispatch.dispatched) {
           notes.push(`enrichment enqueue failed (${enrichmentDispatch.detail}) — the candidates carry enrichment-queued; the lane can be re-fired`);
         }
+      }
+
+      // X42.33(r), second half: a `company-known` candidate is the ALMOST-
+      // reachable one — the company is on file with a domain, and nobody to
+      // write to (BARANEE NAREE: Precious Shipping, domain known, zero
+      // people). Only zero-lane candidates used to enqueue, so exactly these
+      // got nothing. The status now TRIGGERS the X42.16 people-search
+      // producer (inside the enrichment pipeline, which resolves the domain
+      // off the company row) — ordered by board value, same as the ladder.
+      let peopleSearchDispatch: { dispatched: boolean; detail: string } = { dispatched: false, detail: "no company-known candidates" };
+      const companyKnown = lane.candidates
+        .map((c, i) => ({ c, lane: laneOf(i) }))
+        .filter((x) => x.lane.status === "company-known" && x.lane.company_ids.length > 0)
+        .sort((a, b) => byBoardValue(a.c, b.c));
+      // dedupe company ids KEEPING board order — the best breakeven's company
+      // is enriched first when the batch ceiling bites
+      const ckCompanyIds: string[] = [];
+      for (const x of companyKnown) {
+        for (const id of x.lane.company_ids) if (!ckCompanyIds.includes(id)) ckCompanyIds.push(id);
+      }
+      if (ckCompanyIds.length) {
+        try {
+          const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+          const res = await fetch(`${origin}/api/workers/enrich-contacts`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-ingest-secret": secret },
+            body: JSON.stringify({ tenant_id, company_ids: ckCompanyIds.slice(0, 25), dry_cargo: true }),
+            signal: AbortSignal.timeout(5_000),
+          });
+          peopleSearchDispatch = {
+            dispatched: true,
+            detail: `http ${res.status} — ${Math.min(25, ckCompanyIds.length)} of ${ckCompanyIds.length} company-known companies, ordered by board value (X42.33r)`,
+          };
+        } catch (e) {
+          const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+          peopleSearchDispatch = timeout
+            ? { dispatched: true, detail: "dispatch confirmed by timeout — the pipeline runs untethered" }
+            : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+        }
+        notes.push(
+          peopleSearchDispatch.dispatched
+            ? `X42.33(r): ${ckCompanyIds.length} company-known candidate compan${ckCompanyIds.length === 1 ? "y" : "ies"} sent to people-search (X42.16) by board value — the almost-reachable hulls no longer get nothing`
+            : `X42.33(r): people-search enqueue FAILED (${peopleSearchDispatch.detail}) — the company-known candidates stay almost-reachable; the lane can be re-fired`,
+        );
       }
 
       await appendAuditLog(db, "worker:tonnage-lane", {
@@ -749,6 +845,7 @@ export async function POST(req: NextRequest) {
           enrichment_queued: enrichmentQueued,
         },
         enrichment_dispatch: enrichmentDispatch,
+        people_search_dispatch: peopleSearchDispatch,
       });
 
       return NextResponse.json({
@@ -771,6 +868,9 @@ export async function POST(req: NextRequest) {
           enrichment_queued: enrichmentQueued,
         },
         enrichment: enrichmentDispatch,
+        // X42.33(r): the company-known lane's own trigger, reported separately
+        // — a run must never look like it enriched what it skipped
+        people_search: peopleSearchDispatch,
         unresolved: lane.unresolved,
         dropped: lane.dropped,
         stages: lane.stages,

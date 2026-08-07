@@ -147,6 +147,9 @@ export interface LaneEnv {
   /** the itinerary's corridor crossings (routing zone flags, e.g. red_sea) —
    *  decides the transit legs of the behavioural gate */
   zoneFlagsFor?: (from: string, to: string) => string[];
+  /** X42.33(q): the around-route's distance avoiding the given zones — the
+   *  gate-failed row's priced alternative. Absent → no reroute pricing (named). */
+  routeAvoidNm?: (from: string, to: string, avoidZones: string[]) => number | null;
   /** X42.33(k): ONE fresh vessel_pro re-poll before a trim quarantine — the
    *  stored snapshot may be mid-load; quarantine is for ambiguity that
    *  survives fresh data. Absent → the stored snapshot decides (named). */
@@ -193,6 +196,19 @@ export interface LaneCandidate {
   /** X40.5c — the behavioural gate's verdict per candidate (null when the
    *  order touches no defined risk area) */
   risk_gate?: { status: string; legs: RiskGateVerdict[]; note: string } | null;
+  /** X42.33(q): a gate-failed row's priced alternative — the Cape around the
+   *  failed legs, with extra days and $/mt, and BOTH breakevens so the desk
+   *  sees "BE 16.80 vs 13.70". `be_freight_usd_mt` on the row carries the
+   *  RE-ROUTED figure (the voyage she can actually make); the direct one
+   *  stays here for the comparison. Kill-don't-reroute is dead. */
+  reroute?: {
+    avoided: string[];
+    extra_days: number | null;
+    extra_usd_mt: number | null;
+    be_direct_usd_mt: number | null;
+    be_rerouted_usd_mt: number | null;
+    note: string;
+  } | null;
   flags: string[];
 }
 
@@ -869,11 +885,72 @@ export async function runTonnageLane(
         c.risk_gate = { status: v.status, legs: v.legs, note: v.note };
         const evidenceFailed = erroredNames.has(c.name);
         if (v.status === "unproven" && !evidenceFailed) {
-          dropped.push({
-            name: c.name,
-            stage: "risk_gate",
-            reason: `behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${v.legs.filter((l) => l.status === "unproven").map((l) => `${l.leg} unproven`).join("; ")} — qualify by observed track, not by asking (X40.5c)`,
-          });
+          // X42.33(q): RE-ROUTE, NEVER JUST KILL — the GOA gate emptied Jorf's
+          // board where Mundra listed. A gate-failed hull gets the Cape
+          // alternative PRICED on her row: extra days, extra $/mt — the desk
+          // chooses economics vs risk. And "no observed track" (unproven) is
+          // a different fact from "observed diverting" (unwilling): the
+          // diverting hull's re-route is her DEMONSTRATED choice.
+          const failedLegs = v.legs.filter((l) => l.status !== "proven").map((l) => l.leg);
+          // the diverting fact: her current voyage's dep→dest crosses the
+          // area but she shows no corridor presence while en route
+          const cl = gc.track?.currentLeg ?? null;
+          const diverting = !!(cl?.dest && !cl.inCorridor && cl.dep && env.zoneFlagsFor
+            && env.zoneFlagsFor(cl.dep, cl.dest).some((z) => failedLegs.includes(z)));
+          let reroute: LaneCandidate["reroute"] = null;
+          if (order.disch_port && ladenNm != null && env.routeAvoidNm) {
+            const altNm = env.routeAvoidNm(order.load_port, order.disch_port, failedLegs);
+            if (altNm != null && altNm > ladenNm) {
+              const extraDays = (altNm - ladenNm) / (speed * 24);
+              const cls = sizeClassFor(c.dwt);
+              const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
+              const hire = env.classHire(cls);
+              const extraUsd = extraDays * (hire.hire_usd_day + preset.m.ladFoE * bunker.usd);
+              const intake = c.dwt != null ? intakeFor(c.dwt, order, band.constants_mt) : null;
+              const extraPerMt = intake != null && intake > 0 ? extraUsd / intake : null;
+              // The row must rank on the economics she can ACTUALLY deliver.
+              // Leaving be_freight_usd_mt at the gated lane's figure ranked
+              // her against a voyage she is not going to make — the priced
+              // alternative would have been a footnote on a wrong number.
+              const beDirect = c.be_freight_usd_mt ?? null;
+              const beRerouted = beDirect != null && extraPerMt != null
+                ? Math.round((beDirect + extraPerMt) * 100) / 100
+                : null;
+              reroute = {
+                avoided: failedLegs,
+                extra_days: Math.round(extraDays * 10) / 10,
+                extra_usd_mt: extraPerMt != null ? Math.round(extraPerMt * 100) / 100 : null,
+                be_direct_usd_mt: beDirect,
+                be_rerouted_usd_mt: beRerouted,
+                note:
+                  `${failedLegs.join("+")}-gated: re-routed +${extraDays.toFixed(1)} d` +
+                  (extraPerMt != null ? `, +$${extraPerMt.toFixed(2)}/mt` : "") +
+                  (beRerouted != null && beDirect != null ? `, BE ${beRerouted.toFixed(2)} vs ${beDirect.toFixed(2)} direct` : "") +
+                  ` — the desk weighs economics against risk`,
+              };
+              // the achievable number becomes the ranking number; the direct
+              // one stays on the reroute for the comparison
+              if (beRerouted != null) c.be_freight_usd_mt = beRerouted;
+            }
+          }
+          c.reroute = reroute;
+          // a re-route can push her past the desk's idea — say so rather than
+          // leaving a "clears" verdict computed on the gated leg
+          if (reroute?.be_rerouted_usd_mt != null && order.freight_idea_usd_mt != null
+              && reroute.be_rerouted_usd_mt > order.freight_idea_usd_mt) {
+            c.flags.push(
+              `re-routed BE $${reroute.be_rerouted_usd_mt.toFixed(2)}/mt is ABOVE the freight idea $${order.freight_idea_usd_mt}/mt — ` +
+              `she does not clear the Cape way round; any clearance shown was computed on the gated leg (X42.33q)`,
+            );
+          }
+          c.flags.push(
+            (diverting
+              ? `OBSERVED DIVERTING around ${failedLegs.join("+")} on her current voyage — unwilling, a different fact from no-track (X42.33q)`
+              : `unproven in ${failedLegs.join("+")} (no observed track)`) +
+            (reroute ? ` — ${reroute.note}` : " — no around-route computable, kept and flagged") +
+            "; she stays on the board, ranked on economics the desk can weigh against the risk",
+          );
+          kept.push(c);
           continue;
         }
         if (evidenceFailed) {
@@ -894,7 +971,11 @@ export async function runTonnageLane(
         }
       }
       const droppedCount = dropped.filter((d) => d.stage === "risk_gate").length;
-      if (droppedCount > 0) headlines.push(`behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${droppedCount} unproven hull(s) out — observed track or nothing (X40.5c)`);
+      // X42.33(q): gate-failed rows are KEPT with the priced re-route — the
+      // headline reports reroutes, not kills
+      const rerouted = candidates.filter((c) => c.reroute != null).length;
+      if (rerouted > 0) headlines.push(`behavioural gate (${riskLegs.map((a) => a.key).join(" + ")}): ${rerouted} hull(s) unproven — KEPT with the Cape alternative priced on the row (X42.33q: re-route, never just kill)`);
+      if (droppedCount > 0) headlines.push(`behavioural gate: ${droppedCount} hull(s) dropped on evidence errors (X40.5c)`);
     }
   }
 

@@ -139,7 +139,7 @@ const RISK_ORDER: LaneOrder = {
   freight_idea_usd_mt: 45, // gross 1.89M — the $472k cap clears PROVEN's Gibraltar reposition, so the RISK gate is the deciding stage
 };
 
-test("the lane: the behavioural gate qualifies by track and fleet — unproven drops with the leg named", async () => {
+test("the lane: the behavioural gate qualifies by track and fleet — unproven KEEPS with the Cape priced (X42.33q)", async () => {
   const fleet: LaneFleetRow[] = [
     // proven by current-voyage evidence (the injected track has her IN the
     // corridor now); open at Itaguai so gate 2 is not the deciding stage
@@ -148,7 +148,8 @@ test("the lane: the behavioural gate qualifies by track and fleet — unproven d
     // her fleet-mate, unproven alone, inherits through the fresh controller record
     { imo: 9000002, name: "FLEET-MATE", dwt: 45500, built_year: 2011, confidence: 0.8,
       position: { lat: -23.0, lon: -44.0, status: "anchored", draught_m: 7.6, destination_text: "FOR ORDERS", at_load_area: true } },
-    // no track, no operator link — the gate drops her with the leg named
+    // no track, no operator link — X42.33(q): KEPT with the re-route priced,
+    // never just killed (the GOA gate emptied Jorf's board)
     { imo: 9000003, name: "STRANGER", dwt: 46000, built_year: 2013, confidence: 0.8,
       position: { lat: -23.0, lon: -44.0, status: "anchored", draught_m: 7.6, destination_text: "FOR ORDERS", at_load_area: true } },
   ];
@@ -159,18 +160,36 @@ test("the lane: the behavioural gate qualifies by track and fleet — unproven d
   const env = testEnv({
     trackFor, operatorFor,
     zoneFlagsFor: () => ["red_sea"],
+    routeAvoidNm: () => 9200, // the Cape around — vs the 5,405 nm gated lane
   });
   const r = await runTonnageLane(RISK_ORDER, fleet, env);
   const names = r.candidates.map((c) => c.name);
   assert.ok(names.includes("PROVEN") && names.includes("FLEET-MATE"), "proven by track and inherited via the operator");
-  assert.ok(!names.includes("STRANGER"), "unproven — dropped by the gate");
-  const drop = r.dropped.find((d) => d.name === "STRANGER")!;
-  assert.equal(drop.stage, "risk_gate");
-  assert.ok(drop.reason.includes("goa"), "the unproven leg is NAMED");
+  assert.ok(names.includes("STRANGER"), "X42.33(q): unproven is KEPT — re-route, never just kill");
+  const stranger = r.candidates.find((c) => c.name === "STRANGER")!;
+  assert.equal(stranger.risk_gate?.status, "unproven");
+  assert.ok(stranger.reroute != null, "the Cape alternative is priced on her row");
+  assert.ok(stranger.reroute!.avoided.includes("goa"), "the failed leg is NAMED");
+  assert.ok(stranger.reroute!.extra_days! > 3, "+days shown");
+  assert.ok(stranger.flags.some((f) => f.includes("unproven in goa")), "the fact rides the row");
+  assert.ok(!r.dropped.some((d) => d.name === "STRANGER" && d.stage === "risk_gate"), "kill-don't-reroute is dead");
+  // X42.33(q): BOTH breakevens on the row — "BE 16.80 vs 13.70"
+  const rr = stranger.reroute!;
+  assert.ok(rr.be_direct_usd_mt != null && rr.be_rerouted_usd_mt != null, "both breakevens are carried");
+  assert.ok(rr.be_rerouted_usd_mt! > rr.be_direct_usd_mt!, "the Cape way round costs more");
+  assert.equal(
+    Math.round((rr.be_direct_usd_mt! + rr.extra_usd_mt!) * 100) / 100,
+    rr.be_rerouted_usd_mt,
+    "the re-routed BE IS the direct BE plus the re-route's own $/mt — arithmetic shown, not asserted",
+  );
+  assert.match(rr.note, /BE .* vs .* direct/, "the desk sees the comparison, not just a delta");
+  assert.equal(stranger.be_freight_usd_mt, rr.be_rerouted_usd_mt,
+    "the row RANKS on the voyage she can actually make — the gated figure never ranks her");
   const fm = r.candidates.find((c) => c.name === "FLEET-MATE")!;
   assert.equal(fm.risk_gate?.status, "inherited");
   assert.ok(fm.flags.some((f) => f.includes("LDC")), "inherited_via rides the row");
   assert.ok(r.headlines.some((h) => h.includes("inherit")), "the inheritance is a list-level surface");
+  assert.ok(r.headlines.some((h) => h.includes("KEPT with the Cape alternative")), "the headline reports reroutes, not kills");
 });
 
 test("the lane: NEW CHALLENGE and PANDA — blocked destination and blocked position quarantine FIRST (the trapped fleet)", async () => {
