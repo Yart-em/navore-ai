@@ -101,3 +101,35 @@ test("X42.33(n): a gazetteer-resolved open port prices by coordinate-snap, flagg
   assert.equal(r.survivors.length, 1, "she prices — ESVLC is no longer a quarantine");
   assert.ok(r.survivors[0].flags.some((f) => f.includes("coordinate-snap")), "the snap is flagged on the row");
 });
+
+/* ── X43 live QA: "Port, Country" is how brokers write a port ── */
+
+test('X43 QA: "Bizerte, Tunisia" resolves — a comma is a DISAMBIGUATOR, not a lookup killer', async () => {
+  // Found running three real desk orders end to end (2026-08-09): every one
+  // of them lost its discharge port. "Bizerte, Tunisia" normalizes to
+  // "bizerte tunisia" and is matched with ilike against a row named
+  // "Bizerte" — so it missed, and with it went the reachability circle.
+  const db = fakeDb({
+    ports: [
+      { unlocode: "TNBIZ", name: "Bizerte", country: "TN", geo: "(9.8739,37.2744)" },
+      { unlocode: "ESVLC", name: "Valencia", country: "ES", geo: "(-0.3167,39.45)" },
+      { unlocode: "VEVLN", name: "Valencia", country: "VE", geo: "(-68.0,10.1667)" },
+    ],
+  }).client as unknown as Parameters<typeof resolvePlace>[0];
+
+  const bizerte = await resolvePlace(db, "Bizerte, Tunisia");
+  assert.equal(bizerte.code, "TNBIZ", "the port segment resolves");
+  assert.equal(bizerte.routable, true, "…and carries coordinates, so the circle can be drawn");
+  assert.match(bizerte.note!, /Port, Country/, "the note names why this path exists");
+
+  // the country segment DISAMBIGUATES a name that is ambiguous across countries
+  const spain = await resolvePlace(db, "Valencia, Spain");
+  assert.equal(spain.code, "ESVLC", "Spain picks the Spanish Valencia");
+  const venez = await resolvePlace(db, "Valencia, Venezuela");
+  assert.equal(venez.code, "VEVLN", "Venezuela picks the Venezuelan one — the same text, two answers, both right");
+
+  // and a country that CONTRADICTS the only match is a refusal, not a relocation
+  const wrong = await resolvePlace(db, "Bizerte, Spain");
+  assert.equal(wrong.code, null, "a contradicting country refuses rather than silently relocating the port");
+  assert.match(wrong.note!, /CONTRADICTS/);
+});

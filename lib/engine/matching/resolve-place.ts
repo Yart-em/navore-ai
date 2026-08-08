@@ -20,6 +20,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
+import { COUNTRY_ISO } from "@/lib/engine/matching/geo-match";
 
 export interface PlaceResolution {
   /** the identity answer — a UN/LOCODE when the place is known */
@@ -95,6 +96,50 @@ export async function resolvePlace(
   }
   if (exact.length > 1) {
     return NONE(`"${raw}" matches ${exact.length} gazetteer names (${exact.map((r) => (r as { unlocode: string }).unlocode).join(", ")}) — ambiguous, never an order-dependent guess`);
+  }
+
+  // 5. "PORT, COUNTRY" — how brokers actually write a port.
+  //
+  // The whole string normalizes to "bizerte tunisia" and matches nothing,
+  // so every order written the ordinary way ("Bizerte, Tunisia", "Rosario,
+  // Argentina") lost its port and, with it, its reachability circle. The
+  // trailing segment is not noise to be stripped and forgotten either — it
+  // is a DISAMBIGUATOR: it turns a name that is ambiguous across countries
+  // into a single answer, which is strictly better than refusing.
+  if (raw.includes(",")) {
+    const head = raw.split(",")[0];
+    const tail = raw.slice(raw.indexOf(",") + 1).trim().toLowerCase();
+    const headNorm = head.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/^port of /, "");
+    if (headNorm && headNorm !== normName) {
+      const { data: byHead, error: hErr } = await db
+        .from("ports").select("unlocode, name, geo, country").ilike("name", headNorm).limit(20);
+      if (hErr) throw new Error(`resolvePlace gazetteer head read: ${hErr.message}`);
+      let hits = (byHead ?? []).filter((r) => String((r as { name?: string }).name ?? "").trim().toLowerCase() === headNorm);
+      // the tail narrows by country when it names one (ISO-2 or country name)
+      const iso = COUNTRY_ISO[tail] ?? (/^[a-z]{2}$/.test(tail) ? tail.toUpperCase() : null);
+      if (iso && hits.length > 1) {
+        const narrowed = hits.filter((r) => String((r as { country?: string }).country ?? "").toUpperCase() === iso.toUpperCase());
+        if (narrowed.length > 0) hits = narrowed;
+      }
+      if (hits.length === 1) {
+        const row = hits[0] as { unlocode: string; name: string | null; geo: string | null; country: string | null };
+        // a stated country that CONTRADICTS the row is a refusal, not a fix:
+        // "Valencia, Venezuela" must not resolve to the Spanish Valencia
+        if (iso && row.country && row.country.toUpperCase() !== iso.toUpperCase()) {
+          return NONE(`"${raw}" names ${head.trim()} in ${tail}, but the gazetteer's ${row.unlocode} (${row.name}) sits in ${row.country} — the country CONTRADICTS the name, refused rather than silently relocated`);
+        }
+        const coords = parseGeo(row.geo);
+        return {
+          code: row.unlocode, lat: coords?.lat ?? null, lon: coords?.lon ?? null,
+          via: "gazetteer_name",
+          routable: coords != null,
+          note: `"${raw}" → ${row.unlocode} (${row.name}) by gazetteer name on the port segment, ${iso ? `country ${iso} confirming` : "country segment carried"} — brokers write "Port, Country" and that is not an unknown place (X43 live QA)`,
+        };
+      }
+      if (hits.length > 1) {
+        return NONE(`"${raw}" matches ${hits.length} gazetteer names for "${head.trim()}"${iso ? ` even within ${iso}` : ""} — ambiguous, never an order-dependent guess`);
+      }
+    }
   }
   return NONE(`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`);
 }

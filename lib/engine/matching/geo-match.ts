@@ -29,7 +29,7 @@ const FILLER = /\b(eta|etd|open|opening|openning|prompt|early|mid|late|end|begin
  *  NAMES ("MOROCCO"), so the country step maps name → ISO → that country's
  *  port codes. The desk's trading world; a missing name is simply not a
  *  country match (never a guessed one). */
-const COUNTRY_ISO: Record<string, string> = {
+export const COUNTRY_ISO: Record<string, string> = {
   morocco: "MA", algeria: "DZ", tunisia: "TN", libya: "LY", egypt: "EG",
   mauritania: "MR", senegal: "SN", gambia: "GM", guinea: "GN", "sierra leone": "SL", liberia: "LR",
   "ivory coast": "CI", "cote d'ivoire": "CI", ghana: "GH", togo: "TG", benin: "BJ", nigeria: "NG",
