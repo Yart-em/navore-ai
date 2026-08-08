@@ -77,14 +77,33 @@ async function runBackfill(
     return out;
   }
 
-  const { data: companies, error: cErr } = await db
-    .from("companies")
-    .select("id, name, domain")
-    .eq("tenant_id", args.tenant_id)
-    .not("domain", "is", null)
-    .limit(20_000);
-  if (cErr) throw new Error(`companies read: ${cErr.message}`);
-  const byDomain = indexByDomain((companies ?? []) as { id: string; name: string; domain: string | null }[]);
+  // PAGED, not one big unpaged read. PostgREST caps a single response at its own
+  // ceiling (1,000 rows here) no matter what limit is asked for, so the index
+  // was built from 1,000 of the 2,412 domain-carrying companies and every
+  // company in the missing 1,412 looked NEW. A live dry run proved it: 4 of
+  // the top 5 domains were already on file and all 5 were reported "create".
+  // Running that for real would have minted duplicate companies — which
+  // decideLink then refuses to link through, manufacturing the very deadlock
+  // the desk question exists to resolve. Same defect class as the 2,000-row
+  // country map (X43 bounty 4).
+  const COMPANY_PAGE = 1000;
+  const companies: { id: string; name: string; domain: string | null }[] = [];
+  for (let from = 0; ; from += COMPANY_PAGE) {
+    const { data, error: cErr } = await db
+      .from("companies")
+      .select("id, name, domain")
+      .eq("tenant_id", args.tenant_id)
+      .not("domain", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + COMPANY_PAGE - 1);
+    if (cErr) throw new Error(`companies read: ${cErr.message}`);
+    const page = (data ?? []) as { id: string; name: string; domain: string | null }[];
+    companies.push(...page);
+    if (page.length < COMPANY_PAGE) break;
+    if (from > 200_000) throw new Error("companies read did not terminate — refusing a partial domain index rather than minting duplicates");
+  }
+  out.notes.push(`domain index built from ${companies.length} company row(s) — paged, so the index is the whole book`);
+  const byDomain = indexByDomain(companies);
 
   for (const row of rows) {
     let verdict: LinkVerdict;

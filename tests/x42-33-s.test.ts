@@ -152,3 +152,16 @@ test("X42.33(s): the migration carries the ask surface and the volume ordering",
   assert.ok(/revoke insert, update, delete on desk_questions from anon, authenticated/.test(migration),
     "the ask table is service-role write only");
 });
+
+test("X42.33(s): the domain index is PAGED — a single-request row cap silently mints duplicates", () => {
+  // Live proof (2026-08-08): 2,412 companies carry a domain, PostgREST caps a
+  // response at 1,000, and the dry run reported "create" for 5 top domains of
+  // which 4 were already on file. A real run would have minted duplicates —
+  // and decideLink refuses to link through a duplicated domain, so the pass
+  // would have manufactured the deadlock the desk question exists to resolve.
+  // match a CALL, not the comment that explains the removal
+  assert.ok(!/\n\s*\.limit\(20_000\)/.test(routeSrc), "the unpaged 20k read is gone");
+  assert.ok(/\.range\(from, from \+ COMPANY_PAGE - 1\)/.test(routeSrc), "the companies read pages");
+  assert.ok(routeSrc.includes("did not terminate"), "…with a runaway guard that refuses a PARTIAL index rather than minting duplicates");
+  assert.ok(routeSrc.includes("domain index built from"), "the pass reports how much of the book the index actually covers");
+});

@@ -131,31 +131,77 @@ const ais_repoll: Capability = {
   class: "engine",
   freshnessHours: 0,
   description:
-    "one FRESH position poll for named hulls — the one-fresh-poll-before-quarantine rule, on demand. " +
-    "Use when a trim or state reading is ambiguous and a live draught would settle it. Priced per hull.",
+    "one FRESH pro-tier position poll for named hulls — the one-fresh-poll-before-quarantine rule, on demand. " +
+    "Use when a trim or state reading is ambiguous and a live draught would settle it. PRICED: 1 vendor call per hull. " +
+    "Stored positions carry a draught only ~0.5% of the time, so reading the table instead of polling answers nothing.",
   input: z.object({ imos: z.array(z.number().int().positive()).min(1).max(40) }),
   handler: async (args, ctx): Promise<CapabilityResult> => {
     const a = args as { imos: number[] };
-    const { data, error } = await ctx.db
-      .from("vessel_positions")
-      .select("imo, lat, lon, speed_kn, draught_m, destination_text, observed_at")
-      .in("imo", a.imos)
-      .order("observed_at", { ascending: false })
-      .limit(a.imos.length * 4);
-    if (error) throw new Error(`position read: ${error.message}`);
-    const latest = new Map<number, Record<string, unknown>>();
-    for (const r of (data ?? []) as Record<string, unknown>[]) {
-      const imo = Number(r.imo);
-      if (!latest.has(imo)) latest.set(imo, r);
+    // A LIVE poll, not a table read. The first cut of this handler selected
+    // from vessel_positions and called the result "fresh" — live data says
+    // draught_m is populated on 95 of 18,109 stored rows, so the instrument
+    // would have reported a priced fresh poll and handed back a stale row
+    // without the one field it exists to fetch.
+    let fixes: { imo: number; draught_m: number | null; observed_at: string | null; destination_text: string | null; speed_kn: number | null }[] = [];
+    let polled = false;
+    let note = "";
+    try {
+      const { DatalasticProvider, AisNotConfigured } = await import("@/lib/ais/provider");
+      try {
+        const provider = new DatalasticProvider();
+        const batch = await provider.latestPositions(a.imos, { pro: true });
+        polled = true;
+        fixes = batch.fixes.map((f) => ({
+          imo: f.imo,
+          draught_m: f.draughtM ?? null,
+          observed_at: f.observedAt ?? null,
+          destination_text: f.destinationText ?? null,
+          speed_kn: f.speedKn ?? null,
+        }));
+      } catch (e) {
+        if (e instanceof AisNotConfigured) note = "DATALASTIC_API_KEY not configured — no live poll was made";
+        else note = `the vendor poll failed: ${(e as Error).message.slice(0, 160)}`;
+      }
+    } catch {
+      note = "the AIS provider could not be loaded in this runtime";
     }
-    const missing = a.imos.filter((i) => !latest.has(i));
+
+    if (!polled) {
+      // Fall back to the STORED position, labelled as stored — never as fresh.
+      const { data, error } = await ctx.db
+        .from("vessel_positions")
+        .select("imo, lat, lon, speed_kn, draught_m, destination_text, observed_at")
+        .in("imo", a.imos)
+        .order("observed_at", { ascending: false })
+        .limit(a.imos.length * 4);
+      if (error) throw new Error(`position read: ${error.message}`);
+      const latest = new Map<number, Record<string, unknown>>();
+      for (const r of (data ?? []) as Record<string, unknown>[]) {
+        const imo = Number(r.imo);
+        if (!latest.has(imo)) latest.set(imo, r);
+      }
+      const withDraught = [...latest.values()].filter((r) => r.draught_m != null).length;
+      return {
+        summary: `NO fresh poll (${note}) — falling back to ${latest.size} STORED position(s), ${withDraught} carrying a draught`,
+        payload: { fresh: false, reason: note, positions: [...latest.values()], price: "none — nothing was bought" },
+        evidence_refs: a.imos.map(String),
+        gaps: [
+          `this is NOT a fresh poll (${note}) — the positions are whatever the table last stored, and a stale draught cannot settle a trim question`,
+          ...(withDraught < latest.size ? [`${latest.size - withDraught} of ${latest.size} stored position(s) carry no draught at all`] : []),
+        ],
+      };
+    }
+
+    const missing = a.imos.filter((i) => !fixes.some((f) => f.imo === i));
+    const noDraught = fixes.filter((f) => f.draught_m == null).map((f) => f.imo);
     return {
-      summary: `${latest.size} of ${a.imos.length} hull(s) have a stored position${missing.length ? `; ${missing.length} with none` : ""}`,
-      payload: { positions: [...latest.values()], missing, price: INSTRUMENT_PRICES.ais_repoll },
+      summary: `fresh pro poll: ${fixes.length} of ${a.imos.length} hull(s) answered${noDraught.length ? `, ${noDraught.length} without a draught` : ""}`,
+      payload: { fresh: true, positions: fixes, missing, price: INSTRUMENT_PRICES.ais_repoll },
       evidence_refs: a.imos.map(String),
-      gaps: missing.length
-        ? [`${missing.length} hull(s) have no position on file — absence of a fix is not evidence of absence; they stay unresolved and named`]
-        : [],
+      gaps: [
+        ...(missing.length ? [`${missing.length} hull(s) returned no fix — absence of a fix is not evidence of absence; they stay unresolved and named`] : []),
+        ...(noDraught.length ? [`${noDraught.length} hull(s) answered without a draught — the trim question stays open for them, and a re-poll will not fix it`] : []),
+      ],
     };
   },
 };
