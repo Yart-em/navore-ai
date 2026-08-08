@@ -2,11 +2,11 @@
   "crons": [
     {
       "path": "/api/workers/extract",
-      "schedule": "23 * * * *"
+      "schedule": "*/5 * * * *"
     },
     {
       "path": "/api/workers/resolve",
-      "schedule": "41 * * * *"
+      "schedule": "*/15 * * * *"
     },
     {
       "path": "/api/workers/anonymize",
@@ -66,7 +66,7 @@
     },
     {
       "path": "/api/workers/graph-update",
-      "schedule": "29 * * * *"
+      "schedule": "*/15 * * * *"
     },
     {
       "path": "/api/workers/reply-resolve",

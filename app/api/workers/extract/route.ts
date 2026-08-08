@@ -153,7 +153,15 @@ export async function GET(req: NextRequest) {
   try {
     // X28.5 keep-up: loop until the eligible queue is empty, inside the
     // budget; X42.31(c): the dead-round guard rides it too.
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(25, { loop: true, deadlineMs: 240_000, livenessMs: 15_000 }), extractMap);
+    //
+    // VOLUME PER INVOCATION (Artem, 2026-08-08 — "more input per cron, not
+    // more crons"): the limit is the PAGE cap, not a work target — pageSize =
+    // max(limit*2,10) and loop mode claims the page. At 25 the invocation
+    // could never take more than 50 rows however much of its 240 s budget
+    // remained (measured: 14:23Z run spent 290 s on exactly 50). 200 lets the
+    // DEADLINE be the only limiter; a fast page then flows straight into the
+    // next one instead of ending the round early.
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(200, { loop: true, deadlineMs: 240_000, livenessMs: 15_000 }), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
