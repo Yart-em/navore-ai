@@ -61,7 +61,10 @@ test("X42.33(p) call site: an unpriceable board says COST-RANKED, never a silent
 });
 
 test("X42.33(p) call site: the idea is derived AFTER the laden leg is known", () => {
-  const laden = src.indexOf("ladenNm = routeNm(order.load_port, order.disch_port)");
+  // the laden leg is now computed via coordinate-snap refs (a gazetteer
+  // discharge port is routable only that way), so track the assignment, not
+  // the old bare-code call it replaced
+  const laden = src.indexOf("ladenNm = routeNm(loadRef as PortRef, dischRef as PortRef)");
   const idea = src.indexOf("marketImpliedIdea(db, {");
   assert.ok(laden > 0 && idea > 0, "both sites exist");
   assert.ok(laden < idea, "distance scaling cannot run before the distance is computed");

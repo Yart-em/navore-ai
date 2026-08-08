@@ -25,7 +25,7 @@ import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
-import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand } from "@/lib/engine/matching/x40";
@@ -69,7 +69,7 @@ export async function runLaneForOrder(
       // ---- the order
       const { data: co, error: coErr } = await db
         .from("cargo_orders")
-        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, reach_radius_nm, sweep_log")
+        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, sweep_log")
         .eq("id", cargo_order_id)
         .eq("tenant_id", tenant_id)
         .maybeSingle();
@@ -166,9 +166,41 @@ export async function runLaneForOrder(
 
       // ---- the band first (it decides the sweep windows) — the desk's
       // explicit range used verbatim, never re-derived from a stem (X42.21a)
+      // X42.33(n) applied to the LADEN LEG. This passed bare code strings to
+      // the router, so a port the baked artifact never heard of (UAORL,
+      // SYLTK, TNBIZ, VEPBL — all resolved, all real, all gazetteer-only)
+      // threw, ladenNm stayed null, and with no laden leg NOTHING prices:
+      // the board came back with zero candidates and "fixability UNPRICED —
+      // discharge port needed" while the discharge port sat on the order.
+      // The gazetteer carries {lat, lon}; the router's coordinate-snap routes
+      // on those. Identity and routability are different things, and this is
+      // where the split was being lost. (Found running three real orders.)
+      const laneRef = async (code: string | null | undefined, lat: unknown, lon: unknown): Promise<PortRef | string | null> => {
+        if (!code) return null;
+        if (isRoutingPortCode(code)) return code;           // the baked graph knows her
+        const la = typeof lat === "number" ? lat : null;
+        const lo = typeof lon === "number" ? lon : null;
+        if (la != null && lo != null) return { code, lat: la, lon: lo };
+        const g = await portCoordsAny(db, code);            // gazetteer / registry fallback
+        return g ? { code, lat: g.lat, lon: g.lon } : code; // no coords → let the router say so
+      };
+      const loadRef = await laneRef(order.load_port, co.load_lat, co.load_lon);
+      const dischRef = order.disch_port ? await laneRef(order.disch_port, co.disch_lat, co.disch_lon) : null;
       let ladenNm: number | null = null;
-      if (order.disch_port) {
-        try { ladenNm = routeNm(order.load_port, order.disch_port); } catch { ladenNm = null; }
+      let ladenNote: string | null = null;
+      if (dischRef) {
+        try {
+          ladenNm = routeNm(loadRef as PortRef, dischRef as PortRef);
+          if (typeof loadRef !== "string" || typeof dischRef !== "string") {
+            ladenNote = `laden leg ${Math.round(ladenNm)} nm routed by coordinate-snap — ${[
+              typeof loadRef === "string" ? null : `load ${order.load_port}`,
+              typeof dischRef === "string" ? null : `discharge ${order.disch_port}`,
+            ].filter(Boolean).join(" and ")} are gazetteer places the baked graph never heard (X42.33n)`;
+          }
+        } catch (e) {
+          ladenNm = null;
+          ladenNote = `laden leg UNROUTABLE (${order.load_port}→${order.disch_port}): ${(e as Error).message.slice(0, 140)} — every candidate stays unpriced, and this is the reason`;
+        }
       }
 
       // X42.33(p): never an unpriced board by default. The desk's own number
@@ -684,7 +716,7 @@ export async function runLaneForOrder(
 
       // ---- the lane
       const lane = await runTonnageLane(order, fleet, env);
-      const notes = [positionNote, dwellNote, staticsNote, ideaNote, circleNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+      const notes = [positionNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
       // owner-fleet pivot (X37.4 order), or enrichment-queued. Part of the
