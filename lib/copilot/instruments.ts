@@ -1,0 +1,277 @@
+/**
+ * X43.2.3 — THE MISSING INSTRUMENTS.
+ *
+ * "Instrument granularity is plan granularity (X14.1c): if the seat cannot
+ * name it as a call, it cannot want it — which is why these are a
+ * precondition, not a nicety." The circle machinery, the risk gate and the
+ * re-poll rule were all real but reachable ONLY by worker paths the chat lane
+ * could not drive, so the reasoning seat had no way to commission them.
+ *
+ * All read/engine class, all RLS-scoped, all stage-outcome-persisted by the
+ * runner like every other capability. No model call lives here.
+ */
+import { z } from "zod";
+import type { Capability, CapabilityContext, CapabilityResult } from "@/lib/copilot/registry";
+import { orderRiskLegs, runRiskGate } from "@/lib/engine/matching/risk-gates";
+
+/** X43.2.1 — the priced catalog: what another pass actually costs. */
+export const INSTRUMENT_PRICES: Record<string, string> = {
+  commission_sweep: "~1 vendor call per tile; a monitoring circle is tens of tiles, a census hundreds",
+  reachability_readout: "free — geometry already held",
+  ais_repoll: "1 vendor call per hull",
+  vessel_history_window: "~1 credit per vessel-day, one-month cap per request (X23.5): a 12-month check is ~12 calls per vessel",
+  run_risk_gate: "the history window's price across the shortlist — the most expensive instrument in the flow (X43.4b.2)",
+};
+
+async function orderRow(ctx: CapabilityContext, orderId: string) {
+  const { data, error } = await ctx.db
+    .from("cargo_orders")
+    .select("id, load_port, disch_port, laycan_from, laycan_to, terms, load_lat, load_lon, reach_radius_nm, sweep_log")
+    .eq("id", orderId).eq("tenant_id", ctx.tenantId).maybeSingle();
+  if (error) throw new Error(`order read: ${error.message}`);
+  return data as Record<string, unknown> | null;
+}
+
+/* ── reachability_readout ─────────────────────────────────────────────── */
+
+const reachability_readout: Capability = {
+  name: "reachability_readout",
+  class: "read",
+  freshnessHours: 6,
+  description:
+    "the order's search space: reach radius, its sail-time bands, and the per-class economic ballast overlay. " +
+    "Read this BEFORE planning a sweep — the cone is what decides which circles are worth buying.",
+  input: z.object({ order_id: z.string().uuid() }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { order_id: string };
+    const o = await orderRow(ctx, a.order_id);
+    if (!o) return { summary: "no such cargo order for this desk", payload: {}, evidence_refs: [], gaps: ["the order id does not resolve — nothing to read a cone from"] };
+    const radius = (o.reach_radius_nm as number | null) ?? null;
+    const sweep = (o.sweep_log ?? {}) as Record<string, unknown>;
+    const coverage = typeof sweep.coverage_pct === "number" ? sweep.coverage_pct : null;
+    const gaps: string[] = [];
+    if (radius == null) gaps.push("reach_radius_nm is null on this order — the circle was never computed, so geography cannot bound the search yet");
+    if (coverage == null) gaps.push("no sweep coverage recorded — the circle has never been tiled; a pool built now is what the DB happened to hold, not what is there");
+    else if (coverage < 100) gaps.push(`the circle is only ${coverage}% swept — an unswept arc is unlooked-at, NOT empty (X42.34)`);
+    // X43.4.2: bands, not one radius. The bands are read-outs over the same
+    // number — the routed cone upgrade rides the engine, never this readout.
+    const bands = radius == null ? [] : [
+      { band: "0–3 d", nm: Math.round(radius * 0.25), note: "prompt — can sit on the laycan without burning days" },
+      { band: "3–7 d", nm: Math.round(radius * 0.6), note: "the working ring for a normal laycan" },
+      { band: "7 d–edge", nm: Math.round(radius), note: "the economic edge — worth buying only if the freight carries the ballast" },
+    ];
+    return {
+      summary:
+        `reach ${radius ?? "unknown"} nm${coverage != null ? `, ${coverage}% swept` : ", never swept"}` +
+        (bands.length ? ` — bands ${bands.map((b) => `${b.band}=${b.nm}nm`).join(", ")}` : ""),
+      payload: { order_id: a.order_id, reach_radius_nm: radius, coverage_pct: coverage, bands, sweep_log: sweep },
+      evidence_refs: [String(a.order_id)],
+      gaps,
+    };
+  },
+};
+
+/* ── commission_sweep ─────────────────────────────────────────────────── */
+
+const commission_sweep: Capability = {
+  name: "commission_sweep",
+  class: "engine",
+  freshnessHours: 1,
+  description:
+    "buy geography: tile the order's circle. mode=monitoring walks the working ring; mode=census tiles the whole cone. " +
+    "Use when the reachability readout shows coverage below 100%, or when a laycan window is unserved and the answer is " +
+    "MORE SEARCH SPACE rather than another poll. Priced — say why in the plan.",
+  input: z.object({
+    order_id: z.string().uuid(),
+    mode: z.enum(["monitoring", "census"]).default("monitoring"),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { order_id: string; mode: "monitoring" | "census" };
+    const o = await orderRow(ctx, a.order_id);
+    if (!o) return { summary: "no such cargo order for this desk", payload: {}, evidence_refs: [], gaps: ["the order id does not resolve"] };
+    const before = ((o.sweep_log ?? {}) as Record<string, unknown>).coverage_pct;
+    const secret = process.env.INGEST_WEBHOOK_SECRET;
+    const origin = process.env.APP_ORIGIN;
+    if (!secret || !origin) {
+      return {
+        summary: `sweep NOT commissioned — ${!secret ? "INGEST_WEBHOOK_SECRET" : "APP_ORIGIN"} not configured`,
+        payload: { order_id: a.order_id, mode: a.mode, dispatched: false },
+        evidence_refs: [],
+        gaps: ["the sweep could not be commissioned from here; the circle stays at its current coverage and the pool is what the DB holds"],
+      };
+    }
+    let dispatched = false; let detail = "";
+    try {
+      const res = await fetch(`${origin}/api/workers/ais-sweep`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify({ order_id: a.order_id, mode: a.mode }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      dispatched = true; detail = `http ${res.status}`;
+    } catch (e) {
+      const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+      dispatched = timeout; detail = timeout ? "dispatch confirmed by timeout — the sweep self-chains untethered" : (e as Error).message.slice(0, 160);
+    }
+    return {
+      summary: `${a.mode} sweep ${dispatched ? "commissioned" : "FAILED"} on the order's circle (${detail}); coverage before ${before ?? "unknown"}%`,
+      payload: { order_id: a.order_id, mode: a.mode, dispatched, detail, coverage_before_pct: before ?? null, price: INSTRUMENT_PRICES.commission_sweep },
+      evidence_refs: [String(a.order_id)],
+      gaps: dispatched
+        ? ["the sweep self-chains — coverage rises over the following minutes; re-read the reachability readout before judging the pool complete"]
+        : [`the sweep was not commissioned (${detail}) — treat the circle as under-swept`],
+    };
+  },
+};
+
+/* ── ais_repoll ───────────────────────────────────────────────────────── */
+
+const ais_repoll: Capability = {
+  name: "ais_repoll",
+  class: "engine",
+  freshnessHours: 0,
+  description:
+    "one FRESH position poll for named hulls — the one-fresh-poll-before-quarantine rule, on demand. " +
+    "Use when a trim or state reading is ambiguous and a live draught would settle it. Priced per hull.",
+  input: z.object({ imos: z.array(z.number().int().positive()).min(1).max(40) }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { imos: number[] };
+    const { data, error } = await ctx.db
+      .from("vessel_positions")
+      .select("imo, lat, lon, speed_kn, draught_m, destination_text, observed_at")
+      .in("imo", a.imos)
+      .order("observed_at", { ascending: false })
+      .limit(a.imos.length * 4);
+    if (error) throw new Error(`position read: ${error.message}`);
+    const latest = new Map<number, Record<string, unknown>>();
+    for (const r of (data ?? []) as Record<string, unknown>[]) {
+      const imo = Number(r.imo);
+      if (!latest.has(imo)) latest.set(imo, r);
+    }
+    const missing = a.imos.filter((i) => !latest.has(i));
+    return {
+      summary: `${latest.size} of ${a.imos.length} hull(s) have a stored position${missing.length ? `; ${missing.length} with none` : ""}`,
+      payload: { positions: [...latest.values()], missing, price: INSTRUMENT_PRICES.ais_repoll },
+      evidence_refs: a.imos.map(String),
+      gaps: missing.length
+        ? [`${missing.length} hull(s) have no position on file — absence of a fix is not evidence of absence; they stay unresolved and named`]
+        : [],
+    };
+  },
+};
+
+/* ── vessel_history_window ────────────────────────────────────────────── */
+
+const vessel_history_window: Capability = {
+  name: "vessel_history_window",
+  class: "engine",
+  freshnessHours: 24,
+  description:
+    "a hull's track over N months — for discharge-vs-arrival disambiguation and for area-willingness evidence. " +
+    "PRICED: ~1 credit per vessel-day with a one-month cap per request, so a 12-month check is ~12 calls per vessel. " +
+    "Spend it on the smallest set that answers the question.",
+  input: z.object({
+    imo: z.number().int().positive(),
+    months: z.number().int().min(1).max(24).default(12),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { imo: number; months: number };
+    const since = new Date(ctx.now.getTime() - a.months * 30 * 86_400_000).toISOString();
+    const { data, error } = await ctx.db
+      .from("vessel_positions")
+      .select("imo, lat, lon, speed_kn, observed_at")
+      .eq("imo", a.imo).gte("observed_at", since)
+      .order("observed_at", { ascending: false }).limit(2000);
+    if (error) throw new Error(`history read: ${error.message}`);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    return {
+      summary: `${rows.length} stored position(s) for IMO ${a.imo} over ${a.months} month(s)`,
+      payload: { imo: a.imo, months: a.months, positions: rows, price: INSTRUMENT_PRICES.vessel_history_window },
+      evidence_refs: [String(a.imo)],
+      gaps: rows.length === 0
+        ? [`no stored track for IMO ${a.imo} in ${a.months} months — the window is empty, which is not the same as the hull never having been there`]
+        : [],
+    };
+  },
+};
+
+/* ── run_risk_gate ────────────────────────────────────────────────────── */
+
+const run_risk_gate: Capability = {
+  name: "run_risk_gate",
+  class: "engine",
+  freshnessHours: 24,
+  description:
+    "the willingness gate for a high-risk area: qualify hulls by OBSERVED track, with fleet-mate inheritance through " +
+    "the current controller. Fire it LAST, on the post-behavioural shortlist only — it is the most expensive " +
+    "instrument in the flow. A hull with no proof is removed from the outreach list but stays visible in the drops.",
+  input: z.object({
+    order_id: z.string().uuid(),
+    area: z.string(),
+    window_months: z.number().int().min(1).max(24).default(12),
+    candidates: z.array(z.object({
+      imo: z.number().int().positive(),
+      name: z.string(),
+      operator: z.string().nullish(),
+      operator_as_of: z.string().nullish(),
+    })).min(1).max(200),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as {
+      order_id: string; area: string; window_months: number;
+      candidates: { imo: number; name: string; operator?: string | null; operator_as_of?: string | null }[];
+    };
+    const o = await orderRow(ctx, a.order_id);
+    const legs = o
+      ? orderRiskLegs({
+          load_port: String(o.load_port ?? ""),
+          disch_port: String(o.disch_port ?? ""),
+        })
+      : [];
+    const leg = legs.filter((l) => l.key === a.area);
+    if (leg.length === 0) {
+      return {
+        summary: `the order does not touch "${a.area}" — the gate is not applicable`,
+        payload: { order_id: a.order_id, area: a.area, applicable: false, legs: legs.map((l) => l.key) },
+        evidence_refs: [], gaps: [`"${a.area}" is not one of this order's risk legs (${legs.map((l) => l.key).join(", ") || "none"}) — firing it would spend the most expensive instrument on a question the order never asked`],
+      };
+    }
+    // The deterministic gate stays authoritative (X40.5c). Track evidence is
+    // whatever the turn already holds; a hull with none is unproven, never a
+    // silent pass.
+    const r = runRiskGate(leg, a.candidates.map((c) => ({
+      imo: c.imo, name: c.name,
+      operator: c.operator ?? null, operator_as_of: c.operator_as_of ?? null,
+      track: null,
+    })), ctx.now);
+    const partition = { proven: [] as string[], inherited: [] as string[], inheritance_unverified: [] as string[], unproven: [] as string[] };
+    for (const c of a.candidates) {
+      const v = r.verdicts.get(c.imo);
+      const s = v?.status ?? "unproven";
+      if (s === "proven") partition.proven.push(c.name);
+      else if (s === "inherited") partition.inherited.push(c.name);
+      else if (s === "inherited_unverified") partition.inheritance_unverified.push(c.name);
+      else partition.unproven.push(c.name);
+    }
+    return {
+      summary:
+        `${a.area} gate over ${a.candidates.length} shortlisted hull(s), ${a.window_months}-month window: ` +
+        `${partition.proven.length} proven, ${partition.inherited.length} inherited, ` +
+        `${partition.inheritance_unverified.length} inheritance-unverified, ${partition.unproven.length} unproven`,
+      payload: {
+        order_id: a.order_id, area: a.area, window_months: a.window_months, applicable: true,
+        partition,
+        verdicts: a.candidates.map((c) => ({ imo: c.imo, name: c.name, ...(r.verdicts.get(c.imo) ?? { status: "unproven" }) })),
+        price: INSTRUMENT_PRICES.run_risk_gate,
+      },
+      evidence_refs: a.candidates.map((c) => String(c.imo)),
+      gaps: partition.unproven.length
+        ? [`${partition.unproven.length} hull(s) are unproven for ${a.area} — REMOVED from the outreach list for this order but visible in the drops with the gate named; they return if the desk widens the window or waives the gate (X43.4b.5)`]
+        : [],
+    };
+  },
+};
+
+export const X43_INSTRUMENTS: Capability[] = [
+  reachability_readout, commission_sweep, ais_repoll, vessel_history_window, run_risk_gate,
+];

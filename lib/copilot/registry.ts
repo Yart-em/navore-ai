@@ -1651,6 +1651,25 @@ import { fetchInsurancePrelude } from "@/lib/engine/voyage-v2/ap-table";
 import { ecsa, suez, baltic } from "@/lib/engine/voyage-v2/fixtures";
 import { routeBetween } from "@/lib/engine/routing";
 import { runMatchingFunnel } from "@/lib/engine/matching/funnel";
+import { X43_INSTRUMENTS } from "@/lib/copilot/instruments";
+import { runLaneForOrder } from "@/lib/engine/matching/lane-run";
+import { supabaseAdmin } from "@/lib/supabase-admin";
+
+/** X43.1: the lane WRITES (matching_runs/matching_candidates, sweep log) and
+ *  dispatches workers, so it runs on the module-owned admin handle like the
+ *  other write-capable helpers — the tenant is passed explicitly and every
+ *  query inside the lane is tenant-filtered. Reads in this registry stay on
+ *  the RLS-scoped client. */
+const adminDbForLane = () => supabaseAdmin();
+
+/** X43.2.1 — the new instruments' value-of-information metadata. */
+const X43_INSTRUMENT_VOI: Record<string, { cost: "free" | "cheap" | "priced"; produces: string[]; impact: "high" | "medium" | "low" }> = {
+  reachability_readout:  { cost: "free",   produces: ["reach_radius_nm", "bands", "coverage_pct"], impact: "high" },
+  commission_sweep:      { cost: "priced", produces: ["coverage_pct", "swept_positions"],          impact: "high" },
+  ais_repoll:            { cost: "priced", produces: ["draught_m", "destination_text", "speed_kn"], impact: "medium" },
+  vessel_history_window: { cost: "priced", produces: ["track", "port_calls"],                      impact: "medium" },
+  run_risk_gate:         { cost: "priced", produces: ["risk_partition", "inherited_via"],          impact: "high" },
+};
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { deadweightBand } from "@/lib/engine/matching/x40";
 import { runCargoFunnel, CLASS_PRESET, type VesselSpec, type CargoStem } from "@/lib/engine/matching/cargo-funnel";
@@ -1758,6 +1777,12 @@ const run_matching: Capability = {
     /** m³/mt (or cft — normalized inside the band rule) — decides the
      *  deadweight-vs-cubic regime and feeds the intake check */
     stowage_factor: z.number().positive().nullish(),
+    /** X43.1: the lane is keyed on a registered order — the chat path runs the
+     *  SAME code as the worker, and that path needs the row. Falls back to the
+     *  thread's linked order when the ask does not name one. */
+    cargo_order_id: z.string().uuid().nullish(),
+    /** the desk's freight idea ($/mt) — overrides the order's terms copy */
+    freight_idea_usd_mt: z.number().positive().nullish(),
   }),
   handler: async (args, ctx) => {
     const a = run_matching.input.parse(args) as {
@@ -1765,6 +1790,7 @@ const run_matching: Capability = {
       commodity?: string | null; max_age_y?: number | null; needs_geared?: boolean | null;
       dwt_min?: number | null; dwt_max?: number | null; tolerance?: number | null;
       option_direction?: "owners" | "charterers" | null; stowage_factor?: number | null;
+      cargo_order_id?: string | null; freight_idea_usd_mt?: number | null;
     };
     const load = matchPortCode(a.load_port) ?? a.load_port.toUpperCase();
     const disch = a.disch_port ? (matchPortCode(a.disch_port) ?? a.disch_port.toUpperCase()) : undefined;
@@ -1798,38 +1824,83 @@ const run_matching: Capability = {
       gaps.push(...band.notes);
       gaps.push(`dwt band derived (X40.1): ${minDwt.toLocaleString()}–${maxDwt.toLocaleString()} — the spec stage drops out-of-band hulls loudly, stage+reason named`);
     }
-    // the shared market-wide pool — the SAME builder the matching route uses
-    // (own ∪ released ∪ AIS-inferred, registry-enriched, positions resolved)
-    const { pool, counts } = await buildTonnagePool(ctx.db, ctx.tenantId);
-    const funnel = runMatchingFunnel(
-      {
-        qty_mt: a.qty_mt, load_port: load, disch_port: disch,
-        laycan_from: a.laycan_from, laycan_to: a.laycan_to,
-        stowage_factor: a.stowage_factor ?? undefined,
-        min_dwt: minDwt ?? undefined, max_dwt: maxDwt ?? undefined,
-        max_age_y: a.max_age_y ?? undefined, needs_geared: a.needs_geared ?? undefined,
-      },
-      pool,
-      { portDraft: (code) => draftByPort.get(code) ?? null },
-    );
-    if (pool.length === 0) gaps.push("the tonnage pool is empty — nothing to rank (own positions ∪ market ∪ AIS all empty)");
-    const partFits = funnel.survivors.filter((s) => s.part_fit_mt != null);
-    if (partFits.length) {
-      gaps.push(`${partFits.length} candidate(s) are part-fit on draft (X19.2) — they lift less than the stem, priced on the liftable program, options named per candidate`);
+    const assumedBand = gaps;
+    {
     }
+    // ── X43.1: ONE MATCHING FLOW ────────────────────────────────────────
+    // The audit's finding #3: this handler called the bare `runMatchingFunnel`
+    // over `buildTonnagePool` — no reachability circle, no sweep, no
+    // dest-capture, no trim/draft/blocked-port gates, no economics gate, no
+    // fixability ranking and no `matching_runs` row. The desk's chat answer
+    // was the weak old funnel while the real lane ran only behind the worker
+    // route. That is exactly the observed symptom, and it is repealed here:
+    // chat executes the SAME code path and writes the SAME rows.
+    const orderId = a.cargo_order_id ?? ctx.linkedRefs?.cargo_order_id ?? null;
+    if (!orderId) {
+      // The bare-funnel path is RETIRED from chat (X43.1). Refusing loudly
+      // beats quietly answering from a weaker instrument: a ranked list with
+      // no circle, no sweep and no gates looks identical to a real one.
+      return {
+        summary:
+          "this ask needs a registered cargo order — the chat lane runs the full X40 lane (circle → sweep → " +
+          "dest-capture → gates → economics → ranking), and that path is keyed on an order row",
+        payload: { requirement: { qty_mt: a.qty_mt, load_port: load, disch_port: disch ?? null, laycan: [a.laycan_from, a.laycan_to], commodity: a.commodity ?? null } },
+        evidence_refs: [],
+        gaps: [
+          "no cargo_order_id on the ask or the thread — register the order first (register_order), then this lane " +
+          "runs end to end. The old bare-funnel shortcut is retired (X43.1): it produced a ranked list with no " +
+          "reachability circle, no sweep coverage and no gates, which is indistinguishable from a real answer and is not one.",
+          ...assumedBand,
+        ],
+      };
+    }
+    const laneRun = await runLaneForOrder(adminDbForLane(), {
+      tenant_id: ctx.tenantId,
+      cargo_order_id: orderId,
+      ...(a.freight_idea_usd_mt != null ? { freight_idea_usd_mt: a.freight_idea_usd_mt } : {}),
+      persist: true,
+      origin: process.env.APP_ORIGIN ?? "",
+    });
+    if (laneRun.status >= 400) {
+      return {
+        summary: `the lane refused: ${String(laneRun.body.error ?? laneRun.body.reason ?? "unknown")}`,
+        payload: laneRun.body,
+        evidence_refs: [String(orderId)],
+        gaps: [`the X40 lane returned ${laneRun.status} — no candidate list was produced, and the reason is on the payload rather than swallowed`],
+      };
+    }
+    const lb = laneRun.body as Record<string, unknown>;
+    const cands = (lb.candidates ?? []) as Record<string, unknown>[];
+    const fleet = (lb.fleet ?? {}) as Record<string, unknown>;
+    const stages = (lb.stages ?? {}) as Record<string, unknown>;
+    const circle = (stages.circle ?? {}) as Record<string, unknown>;
+    const laneGaps: string[] = [...assumedBand];
+    for (const n of (lb.notes ?? []) as string[]) laneGaps.push(n);
     return {
-      summary: `${funnel.survivors.length} candidate(s) for ${a.qty_mt}mt ${load}${disch ? `→${disch}` : ""}: ` +
-        (funnel.survivors.slice(0, 5).map((s) => `${s.name}${s.part_fit_mt != null ? ` part-fit ${s.part_fit_mt}mt` : ""} (score ${Math.round((s.score ?? 0) * 100) / 100})`).join("; ") || "none") +
-        (funnel.dropped.length ? ` — ${funnel.dropped.length} dropped, each with stage+reason` : ""),
+      summary:
+        `${cands.length} candidate(s) for ${a.qty_mt}mt ${load}${disch ? `→${disch}` : ""} — full X40 lane, run ${String(lb.run_id ?? "unpersisted")}: ` +
+        (cands.slice(0, 5).map((c) => `${String(c.name)}${c.be_freight_usd_mt != null ? ` BE $${c.be_freight_usd_mt}/mt` : " (unpriced)"}`).join("; ") || "none") +
+        `${circle.radius_nm != null ? ` · circle ${circle.radius_nm} nm` : ""}` +
+        `${circle.coverage_pct != null ? `, ${circle.coverage_pct}% swept` : ""}` +
+        `${(lb.dropped as unknown[] | undefined)?.length ? ` — ${(lb.dropped as unknown[]).length} dropped, each with stage + reason` : ""}`,
       payload: {
-        candidate_set: funnel.survivors.slice(0, 10) as unknown as Record<string, unknown>[],
-        dropped: funnel.dropped as unknown as Record<string, unknown>[],
-        stages: funnel.stages as unknown as Record<string, unknown>,
-        requirement: { qty_mt: a.qty_mt, load_port: load, disch_port: disch ?? null, laycan: [a.laycan_from, a.laycan_to], commodity: a.commodity ?? null },
-        pool_counts: counts,
+        // X43.5 — the FULL ranked list, never the first ten
+        candidate_set: cands,
+        dropped: (lb.dropped ?? []) as Record<string, unknown>[],
+        unpriced: (lb.unpriced ?? []) as Record<string, unknown>[],
+        unresolved: (lb.unresolved ?? []) as Record<string, unknown>[],
+        stages,
+        headlines: lb.headlines ?? [],
+        band: lb.band ?? null,
+        run_id: lb.run_id ?? null,
+        lane_statuses: lb.lane_statuses ?? null,
+        // X43.7.5 — the answer must be able to state circle + coverage
+        reachability: { radius_nm: circle.radius_nm ?? null, coverage_pct: circle.coverage_pct ?? null },
+        fleet,
+        requirement: { qty_mt: a.qty_mt, load_port: load, disch_port: disch ?? null, laycan: [a.laycan_from, a.laycan_to], commodity: a.commodity ?? null, cargo_order_id: orderId },
       },
-      evidence_refs: [],
-      gaps,
+      evidence_refs: [String(orderId), ...(lb.run_id ? [String(lb.run_id)] : [])],
+      gaps: laneGaps,
     };
   },
 };
@@ -1913,7 +1984,11 @@ const run_cargo_matching: Capability = {
         (funnel.survivors.slice(0, 5).map((s) => `${s.commodity ?? "stem"} ${s.qty_mt}mt ${s.load_port}→${s.disch_port}${s.tce_usd_day != null ? ` TCE $${s.tce_usd_day.toLocaleString("en-US")}/d` : " (unpriced)"}`).join("; ") || "none") +
         (funnel.dropped.length ? ` — ${funnel.dropped.length} dropped with stage+reason` : ""),
       payload: {
-        candidate_set: funnel.survivors.slice(0, 10) as unknown as Record<string, unknown>[],
+        // X43.5 — THE FULL-LIST CONTRACT. `slice(0, 10)` here was pure
+        // presentation-layer damage: the funnel returns every survivor, and
+        // the desk was shown ten. The answer is the full ranked list, best to
+        // worst; presentation may paginate, it may never hide.
+        candidate_set: funnel.survivors as unknown as Record<string, unknown>[],
         dropped: funnel.dropped as unknown as Record<string, unknown>[],
         stages: funnel.stages as unknown as Record<string, unknown>,
         pool_dropped: poolDrops,
@@ -2272,7 +2347,10 @@ export const CAPABILITY_REGISTRY: Capability[] = [
   ...READ_CAPABILITIES_PART2,
   run_estimate, run_matching, run_cargo_matching, run_laytime, route_distance, signals_impact,
   propose_outreach, draft_cp_clause,
-].map((c) => ({ ...c, voi: VOI[c.name] }));
+  // X43.2.3 — the instruments the reasoning seat needs in order to WANT
+  // them: instrument granularity is plan granularity (X14.1c).
+  ...X43_INSTRUMENTS,
+].map((c) => ({ ...c, voi: VOI[c.name] ?? X43_INSTRUMENT_VOI[c.name] }));
 
 const byName = new Map(CAPABILITY_REGISTRY.map((c) => [c.name, c]));
 

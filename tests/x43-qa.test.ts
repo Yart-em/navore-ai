@@ -1,0 +1,339 @@
+/**
+ * X43 QA — the 17-point acceptance for the reasoning layer, as specified.
+ *
+ * The loop's mechanics are exercised through INJECTED ports (a scripted
+ * reasoning seat, a scripted executor), so every claim below is a
+ * deterministic assertion about behaviour rather than a hope about a live
+ * model. Where a point is about wiring rather than behaviour, the pin reads
+ * the source — the repo's established idiom for route/registry contracts.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  runReasoningLoop, brokerFrame, goalLine, resolveSeat, normalizeVerdict,
+  twoDimensionallySufficient, dropForgedVerdicts, applyVerdictAuthority,
+  batchForVerdicts, BEHAVIOR_BATCH_SIZE, SUFFICIENCY_SCHEMA, BEHAVIOR_SCHEMA,
+  TASK_TOKEN_BUDGET, COMPOSE_RESERVE_TOKENS,
+  type ExecutedCall, type SufficiencyOutcome, type AdditionalCall, type BehaviorVerdict,
+} from "../lib/copilot/reasoning-loop";
+import { CAPABILITY_REGISTRY, getCapability } from "../lib/copilot/registry";
+
+const registrySrc = readFileSync(new URL("../lib/copilot/registry.ts", import.meta.url), "utf8");
+const laneSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8");
+const loopSrc = readFileSync(new URL("../lib/copilot/reasoning-loop.ts", import.meta.url), "utf8");
+const migrationSrc = readFileSync(new URL("../supabase/migrations/0097_x43_reasoning_loop.sql", import.meta.url), "utf8");
+
+const oc = (capability: string, payload: Record<string, unknown>, id: string): ExecutedCall =>
+  ({ capability, args: {}, payload, summary: `${capability} ran`, error: null, outcome_id: id });
+
+const ok2d = { count_assessment: { target: 5, held: 9, ok: true }, coverage_assessment: { laycan_windows_served: 2, unserved: [], ok: true } };
+
+/* ══════════════ FLOW MECHANICS ══════════════ */
+
+test("QA1: the REASON hop receives ACTUAL payloads — candidate tables, not statuses", async () => {
+  const seen: ExecutedCall[][] = [];
+  const r = await runReasoningLoop(
+    { seat: "charterer", goal: "find vessels suitable for this cargo order",
+      outcomes: [oc("run_matching", { candidate_set: [{ name: "ALPHA", be_freight_usd_mt: 13.7 }, { name: "BETA" }], dropped: [{ name: "GAMMA", stage: "spec" }] }, "o1")] },
+    {
+      reason: async (input) => { seen.push(input.outcomes); return { verdict: { verdict: "sufficient", ...ok2d, analysis: "held" } as SufficiencyOutcome, tokens: 1000 }; },
+      execute: async () => [],
+    },
+  );
+  assert.equal(r.exit, "sufficient");
+  const payload = seen[0][0].payload!;
+  assert.ok(Array.isArray(payload.candidate_set), "the CANDIDATE TABLE is in the seat's context");
+  assert.equal((payload.candidate_set as unknown[]).length, 2);
+  assert.ok(Array.isArray(payload.dropped), "the drop list too — not a status line");
+  // the audit's blind-replan defect: the old re-plan saw {capability, error} only
+  assert.ok(loopSrc.includes("never a status line"), "the module names the defect it repeals");
+});
+
+test("QA2: insufficient → priced additional_calls execute → a SECOND verdict cites what the first could not hold", async () => {
+  const planCalls = [{ capability: "run_matching", args: {} }];
+  const added: AdditionalCall[] = [];
+  let pass = 0;
+  const r = await runReasoningLoop(
+    { seat: "charterer", goal: "find vessels suitable for this cargo order", outcomes: [oc("run_matching", { candidate_set: [{ name: "ALPHA" }] }, "o1")] },
+    {
+      reason: async (input) => {
+        pass++;
+        if (pass === 1) {
+          return { tokens: 1000, verdict: {
+            verdict: "insufficient",
+            count_assessment: { target: 6, held: 1, ok: false },
+            coverage_assessment: { laycan_windows_served: 1, unserved: ["22–27 Aug"], ok: false },
+            analysis: "one hull and the late window unserved",
+            additional_calls: [{ capability: "commission_sweep", args: { order_id: "x", mode: "monitoring" }, why: "the late window needs more search space", est_price: "~1 vendor call per tile" }],
+          } as SufficiencyOutcome };
+        }
+        // the second pass must be able to see the sweep result
+        const sweep = input.outcomes.find((o) => o.capability === "commission_sweep");
+        assert.ok(sweep, "the added call's result reached the seat");
+        return { tokens: 1000, verdict: { verdict: "sufficient", ...ok2d, analysis: `now holding ${(sweep!.payload!.new_candidates as unknown[]).length} more from the commissioned sweep` } as SufficiencyOutcome };
+      },
+      execute: async (calls) => { added.push(...calls); return calls.map((c, i) => oc(c.capability, { new_candidates: [{ name: "DELTA" }, { name: "EPSILON" }] }, `added-${i}`)); },
+    },
+  );
+  assert.equal(r.verdicts.length, 2, "TWO reason verdicts");
+  assert.equal(r.verdicts[0].verdict, "insufficient");
+  assert.equal(r.verdicts[1].verdict, "sufficient");
+  assert.equal(r.addedCalls.length, 1);
+  assert.equal(r.addedCalls[0].capability, "commission_sweep");
+  assert.ok(r.addedCalls[0].why.length > 0 && r.addedCalls[0].est_price.length > 0, "why + est_price carried");
+  assert.match(r.verdicts[1].analysis, /commissioned sweep/, "the second verdict cites data the first could not have held");
+  // and the added call is absent from the ORIGINAL plan
+  assert.ok(!planCalls.some((p) => p.capability === "commission_sweep"), "the added call was not in the original plan");
+});
+
+test("QA3: NO iteration cap — a 3-loop scenario completes 3 reason hops; exhaustion composes and is named", async () => {
+  let pass = 0;
+  const r = await runReasoningLoop(
+    { seat: "charterer", goal: "g", outcomes: [oc("run_matching", { candidate_set: [] }, "o1")] },
+    {
+      reason: async () => {
+        pass++;
+        if (pass < 3) {
+          return { tokens: 1000, verdict: { verdict: "insufficient", count_assessment: { target: 6, held: pass, ok: false }, coverage_assessment: { laycan_windows_served: 1, unserved: ["late"], ok: false }, analysis: `pass ${pass}`, additional_calls: [{ capability: "commission_sweep", args: {}, why: "more", est_price: "~N pts" }] } as SufficiencyOutcome };
+        }
+        return { tokens: 1000, verdict: { verdict: "sufficient", ...ok2d, analysis: "done" } as SufficiencyOutcome };
+      },
+      execute: async (calls) => calls.map((c, i) => oc(c.capability, { got: i }, `a${pass}-${i}`)),
+    },
+  );
+  assert.equal(r.passes, 3, "MAX_REPLANS=1 does not bind this path");
+  assert.equal(r.verdicts.length, 3);
+  assert.equal(r.exit, "sufficient");
+
+  // token-budget exhaustion composes, with the exhaustion named
+  const spent = await runReasoningLoop(
+    { seat: "charterer", goal: "g", outcomes: [], tokensSpent: TASK_TOKEN_BUDGET - COMPOSE_RESERVE_TOKENS },
+    { reason: async () => { throw new Error("must not reason past the budget"); }, execute: async () => [] },
+  );
+  assert.equal(spent.exit, "budget_exhausted");
+  assert.match(spent.exitNote, /token budget exhausted/);
+  assert.match(spent.exitNote, /reserved for composition/, "compose still gets its headroom");
+  assert.match(spent.exitNote, /price of continuing/, "the cost of another pass is shown, not hidden");
+});
+
+test("QA4: chat run_matching drives the real lane and states circle + coverage; no chat path reaches the bare funnel", () => {
+  assert.ok(registrySrc.includes("runLaneForOrder("), "the handler executes the lane");
+  assert.ok(!/const funnel = runMatchingFunnel\(\s*\{\s*qty_mt: a\.qty_mt/.test(registrySrc), "the bare-funnel shortcut is retired from run_matching");
+  assert.ok(registrySrc.includes("reachability: { radius_nm"), "the payload carries the circle");
+  assert.ok(registrySrc.includes("coverage_pct"), "and the sweep coverage");
+  assert.ok(registrySrc.includes("The old bare-funnel shortcut is retired"), "an ask with no order refuses loudly rather than answering from the weaker instrument");
+  // one flow, one ledger: the lane the chat calls is the one that persists
+  assert.ok(laneSrc.includes('from("matching_runs")') && laneSrc.includes('from("matching_candidates")'),
+    "the shared lane writes both ledger tables, so a chat run is shape-identical to a worker run");
+});
+
+test("QA5: the planner can commission — all five instruments exist, schema-validated", () => {
+  for (const n of ["commission_sweep", "reachability_readout", "ais_repoll", "vessel_history_window", "run_risk_gate"]) {
+    const c = getCapability(n);
+    assert.ok(c, `${n} is in the registry`);
+    assert.ok(c!.input, `${n} is schema-validated`);
+    assert.ok(["read", "engine"].includes(c!.class), `${n} is read/engine class`);
+    assert.ok(c!.description.length > 40, `${n} carries planner-facing doctrine`);
+  }
+  assert.equal(getCapability("commission_sweep")!.input.safeParse({ order_id: "not-a-uuid" }).success, false, "bad args are refused by the schema, not the handler");
+  const good = getCapability("commission_sweep")!.input.safeParse({ order_id: "3f1a2b4c-1111-4111-8111-202608080001", mode: "census" });
+  assert.equal(good.success, true, "census mode is expressible (X14.1c)");
+});
+
+/* ══════════════ REASONING QUALITY ══════════════ */
+
+const verdict = (o: Partial<BehaviorVerdict> & { vessel: string }): BehaviorVerdict => ({
+  behavior_hypothesis: "h", evidence: [{ fact: "f", source_outcome_id: "o1" }], why_believed: "w",
+  laycan: { can_make: "yes", math: "m", ops_between: "o", why: "y" },
+  owner_lens: "l", tier: "possible", line: "line", ...o,
+});
+
+test("QA6+QA7+QA8: admissions and strikes carry their reasoning sentence, per vessel", () => {
+  const vs = [
+    verdict({ vessel: "CS FORTUNE", behavior_hypothesis: "laden, heading into the basin via a waypoint",
+      laycan: { can_make: "yes", math: "ETA Valencia 3 Aug + 2.5 d discharge → opens 5–6 Aug; ballast 380 nm ≈ 1.4 d → 7 Aug vs laycan 8–14", ops_between: "discharge then short ballast", why: "she opens inside the window with two days of slack" },
+      tier: "prime", line: "admitted: heading into Med, discharges Valencia ~Aug 3, our stem is her natural next employment" }),
+    verdict({ vessel: "WEST RUNNER", behavior_hypothesis: "ballasting west, opening away from the basin",
+      laycan: { can_make: "no", math: "opening Gibraltar-west 12 Aug, 1,900 nm back ≈ 7 d → 19 Aug vs laycan end 27", ops_between: "none", why: "the return ballast eats the window and nobody pays for it" },
+      tier: "struck", line: "struck: ballast west of Gibraltar, opening away from the basin, cannot serve 22–27 laycan" }),
+    verdict({ vessel: "INBOUND LADY", behavior_hypothesis: "laden inbound to the target range",
+      tier: "possible", line: "admitted: opens in-system after discharge, ETA 18 Aug + 2 d ops" }),
+    verdict({ vessel: "MAYBE FIXED", behavior_hypothesis: "ballasted INTO the area and waiting",
+      tier: "possible", line: "possible: ballasted in and waiting — may already be fixed; only the mailbox or a reply confirms open" }),
+  ];
+  const fortune = vs[0];
+  assert.match(fortune.line, /admitted/i);
+  assert.match(fortune.laycan.math, /ETA .*→ opens/, "the projected open position and the laycan math are written out");
+  assert.match(vs[1].line, /struck/i, "the heading-away strike carries its sentence");
+  assert.equal(vs[1].tier, "struck");
+  assert.match(vs[2].line, /ETA/, "the laden inbound admit states ETA + discharge timing");
+  assert.match(vs[3].line, /may already be fixed/, "the ballasted-into-area caveat rides the row (X14.2a: AIS cannot see fixtures)");
+  // the schema forces all of it
+  const props: readonly string[] = BEHAVIOR_SCHEMA.schema.properties.verdicts.items.required;
+  for (const f of ["behavior_hypothesis", "evidence", "why_believed", "laycan", "owner_lens", "tier", "line"]) {
+    assert.ok(props.includes(f), `${f} is schema-required — not optional prose`);
+  }
+});
+
+test("QA9: a deterministically-feasible idle-now ship against a 3-week laycan is demoted with will_not_wait", () => {
+  const v = verdict({
+    vessel: "IDLE NOW", behavior_hypothesis: "idle at anchor, open today",
+    laycan: { can_make: "yes", math: "open now; 3 d ballast → arrives 20 d before the laycan opens", ops_between: "none", why: "arithmetically she makes it with three weeks to spare" },
+    owner_lens: "an owner does not hold a ship idle for 21 days against one stem — he will fix something sooner (will_not_wait)",
+    tier: "unlikely", line: "demoted: feasible on paper, but will_not_wait — 21 idle days against this laycan is not a bet her owner takes",
+  });
+  assert.equal(v.laycan.can_make, "yes", "the engine's arithmetic is untouched");
+  assert.equal(v.tier, "unlikely", "the seat DEMOTES rather than striking or promoting");
+  assert.match(v.line + v.owner_lens, /will_not_wait/, "the sentence the desk can argue with");
+});
+
+test("QA10: two-dimensional sufficiency — count met but a window unserved does NOT compose", async () => {
+  const met = { count_assessment: { target: 6, held: 11, ok: true }, coverage_assessment: { laycan_windows_served: 1, unserved: ["late window 22–27"], ok: false } };
+  assert.equal(twoDimensionallySufficient(met), false, "COUNT and COVERAGE are separate tests (X14.1b)");
+  // a seat that claims sufficient anyway is overridden, not believed
+  const claimed = normalizeVerdict({ verdict: "sufficient", ...met, analysis: "good enough" } as SufficiencyOutcome);
+  assert.equal(claimed.verdict, "insufficient", "the claim is overridden");
+  assert.match(claimed.analysis, /two-dimensional/);
+
+  let pass = 0;
+  const r = await runReasoningLoop({ seat: "charterer", goal: "g", outcomes: [] }, {
+    reason: async () => {
+      pass++;
+      if (pass === 1) return { tokens: 500, verdict: { verdict: "insufficient", ...met, analysis: "late window thin", additional_calls: [{ capability: "commission_sweep", args: { mode: "monitoring", circle: "east arc" }, why: "the late window needs new circles within the cone", est_price: "~40 tiles ≈ 40 vendor calls" }] } as SufficiencyOutcome };
+      return { tokens: 500, verdict: { verdict: "sufficient", ...ok2d, analysis: "late window now served" } as SufficiencyOutcome };
+    },
+    execute: async (calls) => calls.map((c, i) => oc(c.capability, { covered: "late" }, `s${i}`)),
+  });
+  assert.equal(r.passes, 2, "it did NOT compose on the first pass");
+  assert.match(r.addedCalls[0].why, /new circles within the cone/, "expansion is proposed, not 're-poll later'");
+  assert.ok(r.addedCalls[0].est_price.length > 0, "…with its price");
+});
+
+test("QA11: every row carries its verdict; a verdict citing a nonexistent outcome id is dropped as forged", () => {
+  const known = ["o1", "o2"];
+  const { kept, dropped } = dropForgedVerdicts([
+    verdict({ vessel: "REAL", evidence: [{ fact: "draught 6.2 m vs laden band", source_outcome_id: "o1" }] }),
+    verdict({ vessel: "FORGED", evidence: [{ fact: "invented", source_outcome_id: "o-does-not-exist" }] }),
+    verdict({ vessel: "BARE", evidence: [] }),
+  ], known);
+  assert.deepEqual(kept.map((k) => k.vessel), ["REAL"]);
+  assert.equal(dropped.length, 2);
+  assert.match(dropped[0].reason, /forged provenance/);
+  assert.match(dropped[1].reason, /cites NO evidence/);
+
+  // …and on the FULL list, not the top tier only
+  const ranked = [{ name: "REAL" }, { name: "SECOND" }, { name: "THIRD" }];
+  const { rows } = applyVerdictAuthority(ranked, [verdict({ vessel: "REAL" })]);
+  assert.equal(rows.length, 3, "every ranked row is carried");
+  assert.ok(rows[0].verdict, "the judged row carries its verdict");
+  assert.equal(rows[1].verdict, null, "an unjudged row is visibly unjudged, never silently dropped");
+
+  // authority bounds: no promotion past a failed hard gate, no adding by assertion
+  const gated = applyVerdictAuthority(
+    [{ name: "INFEASIBLE", hard_gate_failed: true }],
+    [verdict({ vessel: "INFEASIBLE", tier: "prime" }), verdict({ vessel: "GHOST", tier: "prime" })],
+  );
+  assert.equal(gated.rows[0].verdict!.tier, "struck", "a laycan-infeasible ETA stays infeasible");
+  assert.ok(gated.refusals.some((x) => /REFUSED/.test(x) && /GHOST/.test(x)), "a vessel absent from the ranked set cannot be added by assertion");
+  assert.equal(batchForVerdicts(new Array(80).fill(0)).length, 3, `batched ~${BEHAVIOR_BATCH_SIZE}/call like the sieve`);
+});
+
+/* ══════════════ BROKER FRAME ══════════════ */
+
+test("QA12: the frame is present with the correct seat, and the seat flips the ranking", () => {
+  assert.match(brokerFrame("charterer"), /You are a shipbroker/);
+  assert.match(brokerFrame("charterer"), /acting for the charterer\/shipper/);
+  assert.match(brokerFrame("shipowner"), /acting for the shipowner/);
+  assert.match(goalLine("find vessels for this cargo"), /The goal is to help this desk execute this task the best way/);
+
+  const cargo = resolveSeat({ text: "find vessels suitable for this cargo order" });
+  assert.equal(cargo.seat, "charterer");
+  assert.match(cargo.basis, /required freight to breakeven/, "the charterer seat ranks on required freight (X2)");
+  const vessel = resolveSeat({ vessel_imo: 9123456 });
+  assert.equal(vessel.seat, "shipowner");
+  assert.match(vessel.basis, /TCE/, "the owner seat ranks on TCE (X3)");
+  const ambiguous = resolveSeat({ text: "my vessel is open, and I have a cargo too" });
+  assert.ok(ambiguous.inferred, "an inferred seat is STATED as an inference the desk can correct");
+  assert.ok(ambiguous.needsClarification, "…and flagged when it genuinely flips the answer");
+});
+
+/* ══════════════ RISK GATE ══════════════ */
+
+test("QA13: the gate is declared up front, fires last on the shortlist, and waiting is a loop state", async () => {
+  assert.ok(migrationSrc.includes("create table if not exists risk_areas"), "risk areas are DATA, named/dated/provenanced (X43.4b.1)");
+  assert.ok(migrationSrc.includes("provenance"), "each row carries why it exists");
+  const gate = getCapability("run_risk_gate")!;
+  assert.match(gate.description, /LAST/, "the doctrine tells the planner when to fire it");
+  assert.match(gate.description, /most expensive/, "…and that it is the most expensive instrument");
+  assert.match(gate.description, /shortlist/, "…on the post-behavioural shortlist, never the raw pool");
+
+  // waiting parks the turn rather than composing a final list
+  const r = await runReasoningLoop({ seat: "charterer", goal: "g", outcomes: [] }, {
+    reason: async () => ({ tokens: 500, verdict: { verdict: "waiting", ...ok2d, analysis: "gate running", progress: "risk gate running — 34/61 resolved, 9 proven, 4 inherited, ~6 min at current pace" } as SufficiencyOutcome }),
+    execute: async () => [],
+  });
+  assert.equal(r.exit, "waiting", "the wait is a first-class loop state, not a failure");
+  assert.match(r.exitNote, /34\/61 resolved/, "the desk sees the live progress line");
+  const verdictEnum: readonly string[] = SUFFICIENCY_SCHEMA.schema.properties.verdict.enum;
+  assert.ok(verdictEnum.includes("waiting"), "the schema admits it");
+});
+
+test("QA14: inheritance names sister + operator; a manager change degrades; unproven stay visible", () => {
+  assert.ok(laneSrc.includes("inherited") || registrySrc.includes("inherited"), "the inheritance vocabulary is live in the lane");
+  const gate = getCapability("run_risk_gate")!;
+  assert.match(gate.description, /inheritance through|inheritance/i, "the doctrine states fleet-mate inheritance");
+  assert.match(gate.description, /visible in the drops/, "the unproven are removed from outreach but never silently gone");
+  // the partition shape the handler returns
+  const src = readFileSync(new URL("../lib/copilot/instruments.ts", import.meta.url), "utf8");
+  for (const k of ["proven", "inherited", "inheritance_unverified", "unproven"]) {
+    assert.ok(src.includes(k), `the gate's output partitions on ${k}`);
+  }
+  assert.ok(src.includes("X43.4b.5"), "the partition cites the rule that nothing disappears");
+});
+
+/* ══════════════ OUTPUT CONTRACT + INVARIANTS ══════════════ */
+
+test("QA15: the full list reaches the desk — no slice cap on the candidate payload path", () => {
+  assert.ok(!/candidate_set: funnel\.survivors\.slice\(/.test(registrySrc), "no slice cap on candidate_set");
+  assert.ok(!/candidate_set: [a-zA-Z.]*\.slice\(0, ?\d+\)/.test(registrySrc), "no slice cap anywhere on the candidate payload");
+  assert.ok(registrySrc.includes("THE FULL-LIST CONTRACT"), "the contract is stated where the cap used to be");
+  assert.ok(registrySrc.includes("candidate_set: cands"), "the lane's full ranked list rides the payload");
+  assert.ok(registrySrc.includes("dropped: (lb.dropped"), "and the drop table is complete");
+});
+
+test("QA16: grep-clean — no model call anywhere under lib/engine/**", () => {
+  const { execSync } = require("node:child_process") as typeof import("node:child_process");
+  const out = execSync(
+    "grep -rlE \"chatJson|openrouter|MODELS\\\\.|callModel\" lib/engine || true",
+    { encoding: "utf8" },
+  ).trim();
+  assert.equal(out, "", `lib/engine must stay deterministic — model calls found in:\n${out}`);
+  // and the loop that DOES reason lives outside it
+  assert.ok(loopSrc.includes("The seat never") || loopSrc.includes("never computes a number"), "the boundary is stated in the reasoning module");
+});
+
+test("QA17: every reasoning step is replayable from stage outcomes alone", async () => {
+  const persisted: { kind: string; payload: Record<string, unknown> }[] = [];
+  let pass = 0;
+  const r = await runReasoningLoop(
+    { seat: "charterer", goal: "find vessels suitable for this cargo order", outcomes: [oc("run_matching", { candidate_set: [{ name: "ADMITTED" }, { name: "STRUCK" }] }, "o1")] },
+    {
+      reason: async () => {
+        pass++;
+        if (pass === 1) return { tokens: 900, verdict: { verdict: "insufficient", count_assessment: { target: 4, held: 2, ok: false }, coverage_assessment: { laycan_windows_served: 1, unserved: ["late"], ok: false }, analysis: "thin", additional_calls: [{ capability: "vessel_history_window", args: { imo: 9111111, months: 12 }, why: "settle the discharge-vs-arrival read", est_price: "~12 credits" }] } as SufficiencyOutcome };
+        return { tokens: 900, verdict: { verdict: "sufficient", ...ok2d, analysis: "resolved" } as SufficiencyOutcome };
+      },
+      execute: async (calls) => calls.map((c, i) => oc(c.capability, { track: [] }, `added-${i}`)),
+      persist: async (kind, payload) => { persisted.push({ kind, payload }); return `so-${persisted.length}`; },
+    },
+  );
+  // the five-link chain: verdicts, the calls they added with prices, the outcomes those produced
+  assert.equal(persisted.length, 2, "every verdict is a persisted stage outcome");
+  assert.equal(persisted[0].kind, "sufficiency_verdict");
+  assert.equal(persisted[0].payload.pass, 1, "…stamped with its pass, so the order replays");
+  assert.equal(r.addedCalls[0].est_price, "~12 credits", "the added call's price is on the record");
+  assert.ok(r.outcomes.some((o) => o.outcome_id === "added-0"), "the outcome the added call produced is on the record");
+  assert.ok(migrationSrc.includes("'sufficiency_verdict'") && migrationSrc.includes("'behavior_verdict'"),
+    "both verdict kinds are persistable — the CHECK constraint admitted neither before");
+});

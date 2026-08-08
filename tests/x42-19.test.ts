@@ -55,7 +55,12 @@ test("X42.19(a): run_matching exposes the band inputs and derives through deadwe
   assert.equal(parsed.tolerance, 0.05);
   assert.equal(parsed.dwt_max, 45000);
   assert.ok(registrySrc.includes("deadweightBand({"), "the capability derives through the X40 rule — the SAME arithmetic as the worker lane");
-  assert.ok(registrySrc.includes("min_dwt: minDwt ?? undefined"), "the band reaches the funnel requirement");
+  // X43.1: the band no longer reaches a bare-funnel requirement literal — the
+  // handler runs the FULL lane, which derives and enforces the band itself off
+  // the order row. The derivation is what this pin protects; the consumer moved.
+  assert.ok(registrySrc.includes("runLaneForOrder("), "the chat path executes the real X40 lane, not the bare funnel (X43.1)");
+  assert.ok(!/const funnel = runMatchingFunnel\(\s*\{\s*qty_mt: a\.qty_mt/.test(registrySrc),
+    "the bare-funnel shortcut is retired from run_matching");
 });
 
 /* ── (b) the assumed-DWT exclusion ── */
