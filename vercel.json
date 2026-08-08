@@ -21,10 +21,6 @@
       "schedule": "17 * * * *"
     },
     {
-      "path": "/api/workers/sanctions",
-      "schedule": "33 * * * *"
-    },
-    {
       "path": "/api/workers/signals-fit",
       "schedule": "47 3 * * 0"
     },
@@ -47,10 +43,6 @@
     {
       "path": "/api/workers/release",
       "schedule": "13 * * * *"
-    },
-    {
-      "path": "/api/workers/voyage-progress",
-      "schedule": "19 * * * *"
     },
     {
       "path": "/api/workers/ais-sweep",
