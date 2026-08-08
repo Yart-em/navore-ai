@@ -5,6 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { resolvePlace, codeCandidate } from "../lib/engine/matching/resolve-place";
 import { matchPortCode } from "../lib/engine/matching/candidates";
 import { runMatchingFunnel } from "../lib/engine/matching/funnel";
