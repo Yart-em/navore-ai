@@ -5797,3 +5797,16 @@ Integration test EXECUTES the wire (not source-inspection): loop fires, a valid 
 Suite 2038 green, build clean. QA 17/17 + 3 wire tests.
 
 **Still open on X43** (tasks 10/11): behavior_verdicts are produced by `reasoning-seat.produceBehaviorVerdicts` but are NOT yet called from the turn or attached to candidate rows; the golden set asserts the verdict CONTRACT rather than seeded vessels through a live run; the X43.4 engine helpers (dead-reckoning projection, `indeterminate` trim rung, river-leg direction) are unbuilt; the risk gate's `waiting` re-entry is modelled in the loop but has no background job behind it. A full live lane run on a real order also remains undone.
+
+### [kimi2] X43 open items closed — verdicts, engine rungs, the gate's wait · 2026-08-09
+
+`55123a8`. Suite 2047 green, build clean.
+
+- **X43.4 engine rungs** (`lib/engine/matching/behavior-facts.ts`): great-circle dead reckoning (refuses under 1 kn — a course at anchor is swinging on the hook); the X14.2a three-way trim where `indeterminate` ≠ `unknown` and the alternatives are named; draught-trend-down as the discharge signal; river-leg direction by distance-from-mouth; openness with the "may already be fixed" caveat as a per-row flag.
+- **X43.4a verdicts produced BY THE TURN**, attached to the full ranked list, each a citable stage outcome. Authority ENFORCED: hard-gate failures forced to `struck`, vessels-by-assertion refused, both surfaced as warnings. A failing verdict pass costs reason strings, never the list.
+- **X43.4b.3 the wait** (`POST /api/workers/risk-gate`): self-chaining, 15 hulls/slice with its own cursor, four-way partition merged across slices, live progress line, depth cap leaves the rest UNPROVEN and visible. Bounded slices are the direct lesson from resolve/anonymize/release dying on a 60 s timeout.
+
+Two defects caught while building: a mangled longitude expression that would have put an eastbound antimeridian crossing in the wrong ocean; and the forged-provenance check living in the seat ADAPTER rather than the turn boundary — the QA seam walked straight past it. Both fixed, both pinned.
+
+**Genuinely remaining on X43** — one item, and it needs supervision, not code:
+a full LIVE lane run on a real order, end to end, with the loop and verdicts firing against real candidates. Everything is wired and unit-green; what is unproven is the behaviour of the real model on real payloads (verdict quality, how often forgery/authority refusals fire, token spend per pass). That is an observation run, and it costs a sweep plus LLM spend — worth doing with someone watching. The 17-point QA covers the contract; it cannot cover whether K3 writes a good broker sentence.
