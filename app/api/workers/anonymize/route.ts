@@ -4,7 +4,7 @@ import { runAnonymizer, type AnonymizeStats } from "@/lib/pipeline/anonymize";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300; // was 60: the corpus outgrew it — resolve alone pages 4.5k aliases + 8.6k vessels before any work, and a 60 s death writes NOTHING (silent since 2026-08-06; facets froze at 424, 1,502 rows un-anonymized)
 
 // X11.2 heartbeat projection: claimed = anonymize candidates taken this run,
 // processed = rows published to the shared market plane.
