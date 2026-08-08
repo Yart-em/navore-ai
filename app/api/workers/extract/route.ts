@@ -161,7 +161,13 @@ export async function GET(req: NextRequest) {
     // remained (measured: 14:23Z run spent 290 s on exactly 50). 200 lets the
     // DEADLINE be the only limiter; a fast page then flows straight into the
     // next one instead of ending the round early.
-    const stats = await withHeartbeat("extract", () => runExtractionBatch(200, { loop: true, deadlineMs: 240_000, livenessMs: 15_000 }), extractMap);
+    // The liveness budget MUST scale with the page: 15 s was sized for a
+    // 50-row page (limit 25). At limit 200 the page is 400 rows and its
+    // fetch+claim phase legitimately exceeds 15 s, so every run threw
+    // (measured 2026-08-08 17:15-17:45Z: 7 consecutive liveness throws, zero
+    // evidence). 100 → a 200-row page, with 45 s to prove itself alive — the
+    // guard still kills a genuinely dead cold start, never a working one.
+    const stats = await withHeartbeat("extract", () => runExtractionBatch(100, { loop: true, deadlineMs: 240_000, livenessMs: 45_000 }), extractMap);
     return NextResponse.json({ status: "ok", ...stats });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
