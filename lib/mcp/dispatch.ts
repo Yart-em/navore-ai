@@ -14,6 +14,7 @@ import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
 import { inferLaycanFromTerms } from "@/lib/engine/matching/laycan-inference";
+import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, loadCountryPorts, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
@@ -389,11 +390,21 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       // FK). An unresolved text stays null + named, never a guessed code.
       const resolvePort = async (text: string | undefined) => {
         if (!text) return { code: null as string | null, note: null as string | null };
-        const code = matchPortCode(text);
-        if (!code) return { code: null, note: `"${text}" did not resolve to a routable port — carried as free text, never a guess` };
-        const { data: portRow } = await db.from("ports").select("unlocode").eq("unlocode", code).maybeSingle();
-        if (!portRow) return { code: null, note: `"${text}" → ${code} in the artifact but ABSENT from the ports table — carried as free text, the FK stays clean` };
-        return { code, note: null };
+        // X42.33(n) applied AT REGISTRATION, which is where it was missing.
+        // This resolved ports with `matchPortCode` alone — the routing
+        // artifact's 178-name index — while the shared gazetteer-first
+        // resolver (17,525 ports) was wired only into the lane. So every
+        // order the desk registered lost any port outside those 178:
+        // Bizerte, Rosario, Latakia and Orlivka all came back "did not
+        // resolve to a routable port", which killed the reachability circle
+        // and left the order unworkable. Found running three real orders
+        // end to end (2026-08-09).
+        const r = await resolvePlace(db, text);
+        if (!r.code) return { code: null, note: r.note ?? `"${text}" did not resolve to a routable port — carried as free text, never a guess` };
+        // the FK still binds: a code the ports table does not hold stays text
+        const { data: portRow } = await db.from("ports").select("unlocode").eq("unlocode", r.code).maybeSingle();
+        if (!portRow) return { code: null, note: `"${text}" → ${r.code} via ${r.via} but ABSENT from the ports table — carried as free text, the FK stays clean` };
+        return { code: r.code, note: r.via && r.via !== "artifact_code" ? `"${text}" → ${r.code} via ${r.via}` : null };
       };
       const load = await resolvePort(q.load_text);
       const disch = await resolvePort(q.disch_text);

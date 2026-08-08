@@ -133,3 +133,18 @@ test('X43 QA: "Bizerte, Tunisia" resolves — a comma is a DISAMBIGUATOR, not a 
   assert.equal(wrong.code, null, "a contradicting country refuses rather than silently relocating the port");
   assert.match(wrong.note!, /CONTRADICTS/);
 });
+
+test("X43 QA: register_order resolves through the GAZETTEER, not the 178-name artifact", () => {
+  // The resolver shipped in X42.33(n) was wired into the lane and NOT into
+  // registration — where an order's ports are first set. So every order the
+  // desk registered resolved against the routing artifact's 178 names, and
+  // any port outside them (Bizerte, Rosario, Latakia, Orlivka) came back
+  // "did not resolve to a routable port". That killed the reachability
+  // circle, which killed the sweep, which left the order unworkable — while
+  // the port sat in the 17,525-row gazetteer the whole time.
+  const src = readFileSync(new URL("../lib/mcp/dispatch.ts", import.meta.url), "utf8");
+  const reg = src.slice(src.indexOf("const resolvePort ="), src.indexOf("const load = await resolvePort"));
+  assert.ok(reg.includes("await resolvePlace(db, text)"), "registration uses the shared gazetteer-first resolver");
+  assert.ok(!/const code = matchPortCode\(text\);/.test(reg), "the artifact-only lookup is gone from registration");
+  assert.ok(reg.includes('select("unlocode")'), "the ports FK still binds — a code the table lacks stays text");
+});
