@@ -5778,3 +5778,22 @@ This is the **third** instance of the same defect class (after the 2,000-row cou
 - vessel_positions column assumptions checked against the real schema (`observed_at` fully populated on 18,109 rows; `destination` is a dead column, always NULL).
 
 **NOT yet done, and not claimable:** a full lane run end-to-end on a real order (costs a sweep + LLM spend and needs supervision), and the reasoning loop is still not called by the live turn — `runSourcingLoop` ends at its MAX_REPLANS block. Next session: swap that call site for `runReasoningLoop` + `makeReasonPort`.
+
+### [kimi2] X43.3 IS LIVE — the reasoning loop is called by the turn · 2026-08-09
+
+`5f1fa43`. The gap the last entry named is closed: `runSourcingLoop` no longer ends at `MAX_REPLANS = 1`.
+
+A matching turn is now `plan → execute → REASON(actual payloads) → (execute added calls → REASON)* → compose`.
+
+- **Trigger is the CALL, not a label** (`isMatchingTurn` reads the executed capabilities) — "guided, not free" was true only of the ask_type enum.
+- **Other ask types are untouched**: the guard is `!reasoning && MAX_REPLANS > 0`, so the loop and the legacy revision can never both run.
+- **Payloads cross, not statuses**: candidate tables with engine numbers, drop lists, coverage, each addressable by `outcome_id`; a failure crosses NAMED.
+- **Added calls hit the same walls**: registry zod schema → unknown capability dropped+named, bad args dropped+named, survivors through `executeCapabilityCall` with the same outcome persistence and citation eligibility.
+- **Trace on the record**: `stated_goal` (with resolved seat + basis, correctable) and every `sufficiency_verdict` in order. `SourcingLoopResult.reasoning` carries seat/goal/verdicts/added_calls/passes/exit/tokens for the composer.
+- **Addition, not dependency**: a throwing seat degrades to "answering from the plan's own results, unjudged" — it never kills the turn.
+
+Integration test EXECUTES the wire (not source-inspection): loop fires, a valid added call runs, an unknown capability and a schema-invalid one are both dropped and named, second verdict lands, goal + both verdicts persist. Also proves the runner↔reasoning-turn import cycle resolves at runtime.
+
+Suite 2038 green, build clean. QA 17/17 + 3 wire tests.
+
+**Still open on X43** (tasks 10/11): behavior_verdicts are produced by `reasoning-seat.produceBehaviorVerdicts` but are NOT yet called from the turn or attached to candidate rows; the golden set asserts the verdict CONTRACT rather than seeded vessels through a live run; the X43.4 engine helpers (dead-reckoning projection, `indeterminate` trim rung, river-leg direction) are unbuilt; the risk gate's `waiting` re-entry is modelled in the loop but has no background job behind it. A full live lane run on a real order also remains undone.
