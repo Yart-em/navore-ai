@@ -5759,3 +5759,22 @@ candidates), `mine-mailbox` (redundant with email-sync), plus an audit of news-r
 detect-fixtures.
 → `kimi2` lane. NOTE: until (a) lands, new contacts stay sanctions_status='unknown' and outreach
 only soft-flags — fire the sanctions lane manually before any campaign.
+
+### [kimi2] Live edge-case testing found two defects a green suite could not · 2026-08-09
+
+Two loops, five live cases each, all against the deployed app and the live DB.
+
+**Loop 1 — found:**
+1. **`ais_repoll` lied about its own freshness.** It claimed "one FRESH pro poll, 1 vendor call per hull" and read `vessel_positions`. Live: `draught_m` is populated on **95 of 18,109** stored rows (0.5%) — and settling an ambiguous trim with a live draught is the instrument's whole purpose. It now polls the provider pro tier (the same call `repollFor` makes); with no vendor configured it returns the stored row LABELLED stored, priced "none — nothing was bought", staleness named.
+2. **The backfill's domain index covered 41% of the book.** PostgREST caps a response at ~1,000 rows regardless of `.limit(20_000)`; this tenant has **2,412** companies with a domain. The live dry run proved the consequence: of the top five domains it reported `create` for, **four were already on file**. A real run would have minted duplicates — which `decideLink` then refuses to link through, manufacturing exactly the deadlock the desk question exists to resolve. Now paged, with a runaway guard that refuses a PARTIAL index rather than minting duplicates.
+
+This is the **third** instance of the same defect class (after the 2,000-row country map). Rule for this repo: **a single-request row cap is never "that is all there is" — page it.**
+
+**Loop 2 — verified live, post-deploy:**
+- backfill: `linked 0 → 10`, `created 26 → 16`, `domain index built from 2412 row(s)`. The four known domains now link. ~10 duplicate companies prevented in the top 40 alone.
+- 0097 constraint: `sufficiency_verdict` / `behavior_verdict` / `stated_goal` all insert against the real CHECK (probe rows removed).
+- `risk_areas` seeded live (russia, goa, yemen).
+- **The X43.1 lane extraction runs in production**: bad input → clean 400 from the adapter; real tenant + nonexistent order → 404 carrying the message from INSIDE `runLaneForOrder`. The 810-line move and its NextResponse→{status,body} conversion are live-verified on the error paths.
+- vessel_positions column assumptions checked against the real schema (`observed_at` fully populated on 18,109 rows; `destination` is a dead column, always NULL).
+
+**NOT yet done, and not claimable:** a full lane run end-to-end on a real order (costs a sweep + LLM spend and needs supervision), and the reasoning loop is still not called by the live turn — `runSourcingLoop` ends at its MAX_REPLANS block. Next session: swap that call site for `runReasoningLoop` + `makeReasonPort`.
