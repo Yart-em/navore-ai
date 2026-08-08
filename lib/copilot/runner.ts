@@ -3,6 +3,7 @@ import { recordOutcome } from "@/lib/chat/store";
 import type { StageOutcome } from "@/lib/chat/types";
 import { getCapability, catalogText, shadowScore, type CapabilityContext, type CapabilityResult } from "@/lib/copilot/registry";
 import { PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } from "@/lib/copilot/plans";
+import { runReasoningTurn, isMatchingTurn } from "@/lib/copilot/reasoning-turn";
 import { planRetrieval, PlannerError, type RetrievalPlanT } from "@/lib/copilot/planner";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 
@@ -122,6 +123,20 @@ export interface SourcingLoopResult {
   degraded: { reason: string } | null;
   replanned: boolean;
   warnings: string[];
+  /** X43.3 — the reasoning trace for matching turns: every sufficiency
+   *  verdict in order, everything the seat commissioned, and why the loop
+   *  stopped. Absent on non-matching turns, which keep the old path. */
+  reasoning?: {
+    seat: "shipowner" | "charterer";
+    seat_basis: string;
+    goal: string;
+    verdicts: import("@/lib/copilot/reasoning-loop").SufficiencyOutcome[];
+    added_calls: import("@/lib/copilot/reasoning-loop").AdditionalCall[];
+    passes: number;
+    exit: string;
+    exit_note: string;
+    tokens_spent: number;
+  } | null;
 }
 
 export interface ExecutedCall {
@@ -561,7 +576,41 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   const usable = results.filter((r) => (r.status === "ok" || r.status === "reused") && r.result);
   const errored = results.filter((r) => r.status === "error");
   let replanned = false;
-  if (MAX_REPLANS > 0 && !input.plan && plan.calls.length > 0 && (errored.length > 0 || (usable.length === 0 && results.length > 0))) {
+
+  // ---- 4b. X43.3 — THE REASONING LOOP, for matching turns.
+  //
+  // This is the seat the audit found missing: "nothing between execution and
+  // composition thinks today". For a tonnage_screening / match_run ask the
+  // turn no longer ends at one blind re-plan fed a flat status list — the
+  // reasoning seat reads the ACTUAL payloads, judges count and coverage, and
+  // commissions more instruments until it judges the goal served or the
+  // budget is spent. MAX_REPLANS is repealed on THIS path only; every other
+  // ask type keeps the thin template and the single revision below (X43.2.2).
+  let reasoning: Awaited<ReturnType<typeof runReasoningTurn>> = null;
+  if (!input.plan && isMatchingTurn(results)) {
+    try {
+      reasoning = await runReasoningTurn({
+        db: input.db, tenantId: input.tenantId, threadId: input.threadId,
+        userMessage: input.userMessage, results, env: executeEnv,
+        linkedRefs: input.linkedRefs ?? null,
+        tokensSpent: plannerUsage?.total_tokens ?? 0,
+      });
+    } catch (e) {
+      // the loop is an ADDITION: if the seat fails, the turn still answers
+      // from what the plan already gathered, and says the reasoning was lost
+      warnings.push(`the reasoning seat failed (${(e as Error).message.slice(0, 160)}) — answering from the plan's own results, unjudged`);
+    }
+    if (reasoning) {
+      results.push(...reasoning.addedResults);
+      outcomeIds.push(...reasoning.addedOutcomeIds);
+      for (const w of reasoning.loop.verdicts.slice(0, 1)) {
+        if (w.verdict === "clarify" && w.question) warnings.push(`the seat asks: ${w.question}`);
+      }
+      if (reasoning.loop.exit === "budget_exhausted") warnings.push(reasoning.loop.exitNote);
+    }
+  }
+
+  if (!reasoning && MAX_REPLANS > 0 && !input.plan && plan.calls.length > 0 && (errored.length > 0 || (usable.length === 0 && results.length > 0))) {
     try {
       const revision = await planRetrieval({
         message: input.userMessage,
@@ -628,6 +677,14 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     clarify: null,
     degraded: null,
     replanned,
+    reasoning: reasoning
+      ? {
+          seat: reasoning.seat, seat_basis: reasoning.seatBasis, goal: reasoning.goal,
+          verdicts: reasoning.loop.verdicts, added_calls: reasoning.loop.addedCalls,
+          passes: reasoning.loop.passes, exit: reasoning.loop.exit,
+          exit_note: reasoning.loop.exitNote, tokens_spent: reasoning.loop.tokensSpent,
+        }
+      : null,
     plannerUsage,
     warnings,
   };

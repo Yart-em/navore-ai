@@ -368,3 +368,119 @@ test("QA1+QA12 on the REAL prompts: payloads not statuses, frame + seat on every
   assert.ok(seatSrc.includes("Valid ids:"), "the verdict batch is told which outcome ids exist — forgery is checked, not trusted");
   assert.ok(seatSrc.includes("NEVER promote a vessel past a failed"), "the authority bound is in the prompt as well as enforced in code");
 });
+
+/* ══════════ THE WIRE: the loop is called by the live turn ══════════ */
+
+test("QA-WIRE: runSourcingLoop runs the reasoning loop on a matching turn, and the old blind re-plan on others", async () => {
+  const runnerSrc = readFileSync(new URL("../lib/copilot/runner.ts", import.meta.url), "utf8");
+  // the loop is invoked from the runner, before the legacy re-plan
+  assert.ok(runnerSrc.includes("runReasoningTurn({"), "the runner calls the loop");
+  const loopAt = runnerSrc.indexOf("runReasoningTurn({");
+  const replanAt = runnerSrc.indexOf("if (!reasoning && MAX_REPLANS > 0");
+  assert.ok(loopAt > 0 && replanAt > loopAt, "the loop runs BEFORE the legacy re-plan");
+  assert.ok(runnerSrc.includes("!reasoning && MAX_REPLANS > 0"),
+    "MAX_REPLANS is repealed only when the seat ran — other ask types keep the thin template (X43.2.2)");
+  assert.ok(runnerSrc.includes("results.push(...reasoning.addedResults)"), "what the seat commissioned joins the turn's results");
+  assert.ok(runnerSrc.includes("outcomeIds.push(...reasoning.addedOutcomeIds)"), "…and its outcome ids become citable");
+  assert.ok(runnerSrc.includes("answering from the plan's own results, unjudged"),
+    "a failing seat degrades the turn, never kills it — and says so");
+
+  // the trigger is the CALL, not a label
+  const { isMatchingTurn, toLoopCalls } = await import("../lib/copilot/reasoning-turn");
+  assert.equal(isMatchingTurn([{ capability: "run_matching" }]), true);
+  assert.equal(isMatchingTurn([{ capability: "run_cargo_matching" }]), true);
+  assert.equal(isMatchingTurn([{ capability: "market_read" }]), false, "a non-matching turn keeps the old path");
+
+  // the runner's results reach the seat WITH their payloads
+  const loopCalls = toLoopCalls([
+    { capability: "run_matching", args: { qty_mt: 60000 }, status: "ok", note: null,
+      result: { summary: "9 candidates", payload: { candidate_set: [{ name: "ALPHA" }] }, evidence_refs: [], gaps: [] }, outcomeId: "so-1" },
+    { capability: "commission_sweep", args: {}, status: "error", note: "vendor 429", result: undefined },
+  ]);
+  assert.deepEqual(loopCalls[0].payload, { candidate_set: [{ name: "ALPHA" }] }, "the payload crosses into the seat");
+  assert.equal(loopCalls[0].outcome_id, "so-1", "…addressable, so a verdict can cite it");
+  assert.equal(loopCalls[1].error, "vendor 429", "a failure crosses as a NAMED failure, not a silence");
+});
+
+test("QA-WIRE: the seat's added calls are validated by the SAME registry schema as plan calls", () => {
+  const turnSrc = readFileSync(new URL("../lib/copilot/reasoning-turn.ts", import.meta.url), "utf8");
+  assert.ok(turnSrc.includes("cap.input.safeParse(c.args)"), "the registry's own zod schema validates them");
+  assert.ok(turnSrc.includes("unknown capability — not in the registry"), "an unknown capability is dropped and named");
+  assert.ok(turnSrc.includes("args rejected"), "bad args are dropped and named, never executed");
+  assert.ok(turnSrc.includes("executeCapabilityCall("), "valid ones run through the SAME executor as the plan's");
+  assert.ok(turnSrc.includes('"stated_goal"'), "X21.5 stage 1: the goal is persisted and correctable");
+});
+
+test("QA-WIRE: the whole wire EXECUTES — loop → validated added call → second verdict → persisted trace", async () => {
+  const { runReasoningTurn } = await import("../lib/copilot/reasoning-turn");
+  const persisted: { kind: string; payload: Record<string, unknown> }[] = [];
+  // a db that records stage_outcomes inserts and answers the capability's reads
+  const db = {
+    from(table: string) {
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      b.insert = (row: Record<string, unknown>) => { if (table === "stage_outcomes") persisted.push({ kind: String(row.kind), payload: row.payload as Record<string, unknown> }); return chain(); };
+      b.select = () => chain();
+      b.eq = () => chain(); b.in = () => chain(); b.not = () => chain();
+      b.gte = () => chain(); b.order = () => chain(); b.limit = () => chain(); b.range = () => chain();
+      b.single = () => Promise.resolve({ data: { id: `so-${persisted.length}` }, error: null });
+      b.maybeSingle = () => Promise.resolve({ data: null, error: null });
+      b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(ok);
+      return b;
+    },
+  } as unknown as import("@supabase/supabase-js").SupabaseClient;
+
+  let pass = 0;
+  const r = await runReasoningTurn({
+    db, tenantId: "t-1", threadId: "th-1",
+    userMessage: "find vessels suitable for this cargo order",
+    results: [{
+      capability: "run_matching", args: { qty_mt: 60000 }, status: "ok", note: null,
+      result: { summary: "2 candidates", payload: { candidate_set: [{ name: "ALPHA" }, { name: "BETA" }] }, evidence_refs: [], gaps: [] },
+      outcomeId: "so-plan-1",
+    }],
+    env: {
+      db, tenantId: "t-1", threadId: "th-1", deskId: null, threadIsPrivate: false,
+      linkedRefs: null, now: new Date("2026-08-09T00:00:00Z"), planModelId: null,
+    },
+    reasonPort: async () => {
+      pass++;
+      if (pass === 1) {
+        return { tokens: 800, verdict: {
+          verdict: "insufficient" as const,
+          count_assessment: { target: 6, held: 2, ok: false },
+          coverage_assessment: { laycan_windows_served: 1, unserved: ["late window"], ok: false },
+          analysis: "two hulls and the late window unserved",
+          additional_calls: [
+            // one VALID, one that must be dropped by the schema
+            { capability: "reachability_readout", args: { order_id: "3f1a2b4c-1111-4111-8111-202608090001" }, why: "read the cone before buying circles", est_price: "free" },
+            { capability: "not_a_capability", args: {}, why: "should be dropped", est_price: "n/a" },
+            { capability: "commission_sweep", args: { order_id: "not-a-uuid" }, why: "should be rejected by the schema", est_price: "~N" },
+          ],
+        } };
+      }
+      return { tokens: 800, verdict: {
+        verdict: "sufficient" as const,
+        count_assessment: { target: 6, held: 7, ok: true },
+        coverage_assessment: { laycan_windows_served: 2, unserved: [], ok: true },
+        analysis: "the cone readout settled it",
+      } };
+    },
+  });
+
+  assert.ok(r, "a matching turn runs the loop");
+  assert.equal(r!.loop.passes, 2, "plan → reason → execute → reason");
+  assert.equal(r!.loop.exit, "sufficient");
+  assert.equal(r!.seat, "charterer", "a cargo in hand is the charterer seat");
+
+  // the two bad calls were DROPPED AND NAMED, never executed
+  const dropped = r!.addedResults.filter((x) => x.status === "dropped");
+  assert.equal(dropped.length, 2, "unknown capability + bad args both dropped");
+  assert.ok(dropped.some((d) => /not in the registry/.test(d.note ?? "")));
+  assert.ok(dropped.some((d) => /args rejected/.test(d.note ?? "")));
+
+  // the trace is persisted: the goal + both verdicts
+  assert.ok(persisted.some((p) => p.kind === "stated_goal"), "X21.5 stage 1 is on the record");
+  assert.equal(persisted.filter((p) => p.kind === "sufficiency_verdict").length, 2, "both verdicts persisted, replayable");
+  assert.equal(persisted.find((p) => p.kind === "stated_goal")!.payload.seat, "charterer");
+});
