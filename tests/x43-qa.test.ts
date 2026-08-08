@@ -337,3 +337,34 @@ test("QA17: every reasoning step is replayable from stage outcomes alone", async
   assert.ok(migrationSrc.includes("'sufficiency_verdict'") && migrationSrc.includes("'behavior_verdict'"),
     "both verdict kinds are persistable — the CHECK constraint admitted neither before");
 });
+
+/* ══════════════ the production seat (the "one prompt" path) ══════════════ */
+
+test("QA1+QA12 on the REAL prompts: payloads not statuses, frame + seat on every backbone call", async () => {
+  const { reasonUserPrompt, compactPayload, MODEL_INVESTIGATOR } = await import("../lib/copilot/reasoning-seat");
+  const prompt = reasonUserPrompt({
+    seat: "charterer", goal: "find vessels suitable for this cargo order", pass: 1, tokensSpent: 0,
+    outcomes: [oc("run_matching", { candidate_set: [{ name: "ALPHA", be_freight_usd_mt: 13.7 }], dropped: [{ name: "GAMMA", stage: "spec", reason: "out of band" }], reachability: { radius_nm: 1200, coverage_pct: 68 } }, "o1")],
+  });
+  assert.match(prompt, /ALPHA/, "the candidate table is IN the prompt");
+  assert.match(prompt, /be_freight_usd_mt/, "…with its engine numbers");
+  assert.match(prompt, /GAMMA/, "the drop list too");
+  assert.match(prompt, /coverage_pct/, "and the sweep coverage");
+  assert.match(prompt, /outcome_id: o1/, "every payload is addressable, so a verdict can cite it");
+  assert.match(prompt, /TWO-DIMENSIONAL/, "both sufficiency tests are asked for");
+  assert.match(prompt, /GEOGRAPHIC-EXPANSION trigger/, "an unserved window expands geography, never 're-poll later'");
+  assert.match(prompt, /may not compute a freight, a TCE, a distance or an ETA/, "X43.6 is stated to the seat");
+
+  // a big table is compacted but never reduced to a status line
+  const big = compactPayload({ candidate_set: new Array(200).fill(0).map((_, i) => ({ name: `V${i}` })) });
+  assert.match(big, /TRUNCATED: 200 rows total/, "truncation NAMES the full length so the seat knows to read the outcome");
+  assert.match(big, /V0/, "…and still carries real rows, not a count");
+
+  assert.ok(MODEL_INVESTIGATOR.length > 0, "X18.3: the reasoning tier is env-separable from the planner");
+  const seatSrc = readFileSync(new URL("../lib/copilot/reasoning-seat.ts", import.meta.url), "utf8");
+  // the frame rides EVERY backbone call in the flow
+  assert.equal((seatSrc.match(/brokerFrame\(/g) ?? []).length, 2, "both the REASON hop and the behavior_verdict batch carry the frame");
+  assert.ok(seatSrc.includes("goalLine("), "…and the stated goal is threaded after it");
+  assert.ok(seatSrc.includes("Valid ids:"), "the verdict batch is told which outcome ids exist — forgery is checked, not trusted");
+  assert.ok(seatSrc.includes("NEVER promote a vessel past a failed"), "the authority bound is in the prompt as well as enforced in code");
+});
