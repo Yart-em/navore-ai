@@ -132,6 +132,12 @@ export interface SourcingLoopResult {
     goal: string;
     verdicts: import("@/lib/copilot/reasoning-loop").SufficiencyOutcome[];
     added_calls: import("@/lib/copilot/reasoning-loop").AdditionalCall[];
+    /** X43.4a — one per candidate on the FULL list, each with its cited evidence */
+    behavior_verdicts: import("@/lib/copilot/reasoning-loop").BehaviorVerdict[];
+    /** verdicts refused: forged provenance, or an assertion with no evidence */
+    forged: import("@/lib/copilot/reasoning-loop").ForgedDrop[];
+    /** authority refusals — promotions past a hard gate, vessels added by assertion */
+    authority_refusals: string[];
     passes: number;
     exit: string;
     exit_note: string;
@@ -607,6 +613,9 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         if (w.verdict === "clarify" && w.question) warnings.push(`the seat asks: ${w.question}`);
       }
       if (reasoning.loop.exit === "budget_exhausted") warnings.push(reasoning.loop.exitNote);
+      // forged provenance and refused promotions are DESK-VISIBLE, not swallowed
+      for (const f of reasoning.forged.slice(0, 5)) warnings.push(`verdict dropped — ${f.vessel}: ${f.reason}`);
+      for (const r of reasoning.authorityRefusals.slice(0, 5)) warnings.push(r);
     }
   }
 
@@ -681,6 +690,9 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       ? {
           seat: reasoning.seat, seat_basis: reasoning.seatBasis, goal: reasoning.goal,
           verdicts: reasoning.loop.verdicts, added_calls: reasoning.loop.addedCalls,
+          behavior_verdicts: reasoning.behaviorVerdicts,
+          forged: reasoning.forged,
+          authority_refusals: reasoning.authorityRefusals,
           passes: reasoning.loop.passes, exit: reasoning.loop.exit,
           exit_note: reasoning.loop.exitNote, tokens_spent: reasoning.loop.tokensSpent,
         }

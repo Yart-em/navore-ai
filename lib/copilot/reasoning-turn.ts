@@ -16,10 +16,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getCapability, catalogText } from "@/lib/copilot/registry";
 import { executeCapabilityCall, type ExecuteCallEnv, type ExecutedCall as RunnerCall } from "@/lib/copilot/runner";
-import { makeReasonPort } from "@/lib/copilot/reasoning-seat";
+import { makeReasonPort, produceBehaviorVerdicts } from "@/lib/copilot/reasoning-seat";
 import {
-  runReasoningLoop, resolveSeat,
+  runReasoningLoop, resolveSeat, applyVerdictAuthority, dropForgedVerdicts,
   type AdditionalCall, type ExecutedCall as LoopCall, type LoopResult, type Seat,
+  type BehaviorVerdict, type ForgedDrop,
 } from "@/lib/copilot/reasoning-loop";
 
 /**
@@ -48,6 +49,12 @@ export function toLoopCalls(results: RunnerCall[]): LoopCall[] {
 
 export interface ReasoningTurnResult {
   loop: LoopResult;
+  /** X43.4a — one verdict per candidate, on the FULL list */
+  behaviorVerdicts: BehaviorVerdict[];
+  /** verdicts refused as forged provenance, or as assertions with no evidence */
+  forged: ForgedDrop[];
+  /** authority refusals: promotions past a hard gate, vessels added by assertion */
+  authorityRefusals: string[];
   /** the results of everything the seat commissioned, in runner shape */
   addedResults: RunnerCall[];
   addedOutcomeIds: string[];
@@ -74,6 +81,9 @@ export async function runReasoningTurn(args: {
   budget?: number;
   /** test seam — inject a scripted seat instead of the model */
   reasonPort?: Parameters<typeof runReasoningLoop>[1]["reason"];
+  /** test seam — inject scripted behavioural verdicts */
+  behaviorPort?: (a: { seat: Seat; goal: string; rows: Record<string, unknown>[]; outcomes: LoopCall[] })
+    => Promise<{ verdicts: BehaviorVerdict[]; dropped: ForgedDrop[] }>;
 }): Promise<ReasoningTurnResult | null> {
   if (!isMatchingTurn(args.results)) return null;
 
@@ -133,7 +143,64 @@ export async function runReasoningTurn(args: {
     },
   );
 
-  return { loop, addedResults, addedOutcomeIds, seat: seatRes.seat, seatBasis: seatRes.basis, goal };
+  // ── X43.4a: per-vessel behavioural verdicts, on the FULL ranked list ──
+  // Steps 4-6 of the playbook are not aggregate judgments: each vessel's
+  // reasoning is a first-class record. Run AFTER the loop settles, so the
+  // verdicts judge the final candidate set rather than an interim one.
+  let behaviorVerdicts: BehaviorVerdict[] = [];
+  let forged: ForgedDrop[] = [];
+  let authorityRefusals: string[] = [];
+  const allCalls = [...toLoopCalls(args.results), ...toLoopCalls(addedResults)];
+  const ranked = candidateRows(allCalls);
+  if (ranked.length > 0 && loop.exit !== "clarify") {
+    try {
+      const produced = args.behaviorPort
+        ? await args.behaviorPort({ seat: seatRes.seat, goal, rows: ranked, outcomes: allCalls })
+        : await produceBehaviorVerdicts({ seat: seatRes.seat, goal, rows: ranked, outcomes: allCalls });
+      // The forgery check runs HERE, on whatever the producer returned —
+      // not inside one implementation of the port. A guard that lives in the
+      // adapter is a guard the next producer silently skips; this is the
+      // boundary that owns the invariant. (Idempotent: the seat filters too.)
+      const checked = dropForgedVerdicts(produced.verdicts, allCalls.map((c) => c.outcome_id));
+      forged = [...produced.dropped, ...checked.dropped];
+      // the authority bounds are ENFORCED here, not requested in the prompt
+      const applied = applyVerdictAuthority(
+        ranked.map((r) => ({
+          name: String(r.name ?? ""),
+          hard_gate_failed: r.hard_gate_failed === true,
+          be_freight_usd_mt: (r.be_freight_usd_mt as number | null) ?? null,
+        })),
+        checked.kept,
+      );
+      authorityRefusals = applied.refusals;
+      behaviorVerdicts = applied.rows.map((x) => x.verdict).filter((v): v is BehaviorVerdict => v != null);
+      for (const v of behaviorVerdicts) {
+        await persistOutcome(args.db, args.tenantId, args.threadId, "behavior_verdict", v as unknown as Record<string, unknown>);
+      }
+    } catch (e) {
+      // the verdicts are an OVERLAY: losing them costs the reason strings,
+      // never the list — and the loss is named rather than silent
+      authorityRefusals.push(`the behavioural verdicts failed (${(e as Error).message.slice(0, 160)}) — the ranked list stands on the engine's own gates, unannotated`);
+    }
+  }
+
+  return {
+    loop, addedResults, addedOutcomeIds, behaviorVerdicts, forged, authorityRefusals,
+    seat: seatRes.seat, seatBasis: seatRes.basis, goal,
+  };
+}
+
+/**
+ * The candidate rows the verdicts judge — the FULL set the lane returned
+ * (X43.5), never a top slice. Reads whichever matching call produced them.
+ */
+export function candidateRows(calls: LoopCall[]): Record<string, unknown>[] {
+  for (const c of calls) {
+    if (!MATCHING_CAPABILITIES.has(c.capability)) continue;
+    const set = c.payload?.candidate_set;
+    if (Array.isArray(set) && set.length) return set as Record<string, unknown>[];
+  }
+  return [];
 }
 
 /** A verdict that cannot be persisted is still a verdict — the turn must not

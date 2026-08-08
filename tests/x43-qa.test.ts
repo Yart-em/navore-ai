@@ -484,3 +484,117 @@ test("QA-WIRE: the whole wire EXECUTES — loop → validated added call → sec
   assert.equal(persisted.filter((p) => p.kind === "sufficiency_verdict").length, 2, "both verdicts persisted, replayable");
   assert.equal(persisted.find((p) => p.kind === "stated_goal")!.payload.seat, "charterer");
 });
+
+/* ══════════ X43.4a wired: verdicts on the FULL list, from the turn ══════════ */
+
+test("QA-VERDICTS: the turn produces a verdict per candidate, drops forged ones, refuses illegal authority", async () => {
+  const { runReasoningTurn } = await import("../lib/copilot/reasoning-turn");
+  const persisted: { kind: string }[] = [];
+  const db = {
+    from() {
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      b.insert = (row: Record<string, unknown>) => { persisted.push({ kind: String(row.kind) }); return chain(); };
+      b.select = () => chain(); b.eq = () => chain(); b.order = () => chain(); b.limit = () => chain();
+      b.single = () => Promise.resolve({ data: { id: `so-${persisted.length}` }, error: null });
+      b.maybeSingle = () => Promise.resolve({ data: null, error: null });
+      b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(ok);
+      return b;
+    },
+  } as unknown as import("@supabase/supabase-js").SupabaseClient;
+
+  const candidates = [
+    { name: "ALPHA", be_freight_usd_mt: 13.7 },
+    { name: "BETA", be_freight_usd_mt: 15.1 },
+    { name: "INFEASIBLE", be_freight_usd_mt: 21.0, hard_gate_failed: true },
+  ];
+  const v = (vessel: string, tier: BehaviorVerdict["tier"], outcomeId = "so-plan-1"): BehaviorVerdict => ({
+    vessel, behavior_hypothesis: "h", evidence: [{ fact: "draught vs marks", source_outcome_id: outcomeId }],
+    why_believed: "w", laycan: { can_make: "yes", math: "m", ops_between: "o", why: "y" },
+    owner_lens: "l", tier, line: `${tier}: ${vessel}`,
+  });
+
+  const r = await runReasoningTurn({
+    db, tenantId: "t-1", threadId: "th-1",
+    userMessage: "find vessels suitable for this cargo order",
+    results: [{
+      capability: "run_matching", args: {}, status: "ok", note: null,
+      result: { summary: "3", payload: { candidate_set: candidates }, evidence_refs: [], gaps: [] },
+      outcomeId: "so-plan-1",
+    }],
+    env: { db, tenantId: "t-1", threadId: "th-1", deskId: null, threadIsPrivate: false, linkedRefs: null, now: new Date(), planModelId: null },
+    reasonPort: async () => ({ tokens: 500, verdict: {
+      verdict: "sufficient" as const,
+      count_assessment: { target: 3, held: 3, ok: true },
+      coverage_assessment: { laycan_windows_served: 1, unserved: [], ok: true },
+      analysis: "held",
+    } }),
+    behaviorPort: async ({ rows }) => {
+      assert.equal(rows.length, 3, "the verdicts judge the FULL list, not a top slice");
+      return {
+        verdicts: [
+          v("ALPHA", "prime"),
+          v("BETA", "possible", "so-DOES-NOT-EXIST"),   // forged provenance
+          v("INFEASIBLE", "prime"),                      // illegal promotion
+          v("GHOST", "prime"),                           // added by assertion
+        ],
+        dropped: [],
+      };
+    },
+  });
+
+  assert.ok(r, "the turn ran");
+  // forged provenance is dropped before the desk sees it
+  assert.ok(r!.forged.some((f) => f.vessel === "BETA"), "a verdict citing a nonexistent outcome is dropped");
+  assert.ok(!r!.behaviorVerdicts.some((x) => x.vessel === "BETA"));
+  // a hard-gate failure cannot be promoted
+  const inf = r!.behaviorVerdicts.find((x) => x.vessel === "INFEASIBLE");
+  assert.equal(inf?.tier, "struck", "a laycan-infeasible hull stays struck whatever the seat tiers her");
+  assert.ok(r!.authorityRefusals.some((x) => /INFEASIBLE/.test(x) && /REFUSED/.test(x)));
+  // a vessel not in the ranked set cannot be added by assertion
+  assert.ok(r!.authorityRefusals.some((x) => /GHOST/.test(x)));
+  assert.ok(!r!.behaviorVerdicts.some((x) => x.vessel === "GHOST"));
+  // and every surviving verdict is persisted as its own stage outcome
+  assert.ok(persisted.filter((p) => p.kind === "behavior_verdict").length >= 2, "verdicts are citable, replayable records");
+});
+
+test("QA-VERDICTS: losing the verdicts costs the reason strings, never the list", async () => {
+  const { runReasoningTurn } = await import("../lib/copilot/reasoning-turn");
+  const db = {
+    from() {
+      const b: Record<string, unknown> = {};
+      const chain = () => b;
+      b.insert = () => chain(); b.select = () => chain(); b.eq = () => chain();
+      b.order = () => chain(); b.limit = () => chain();
+      b.single = () => Promise.resolve({ data: { id: "so-1" }, error: null });
+      b.maybeSingle = () => Promise.resolve({ data: null, error: null });
+      b.then = (ok: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(ok);
+      return b;
+    },
+  } as unknown as import("@supabase/supabase-js").SupabaseClient;
+  const r = await runReasoningTurn({
+    db, tenantId: "t", threadId: "th", userMessage: "find vessels for this cargo",
+    results: [{ capability: "run_matching", args: {}, status: "ok", note: null,
+      result: { summary: "1", payload: { candidate_set: [{ name: "ALPHA" }] }, evidence_refs: [], gaps: [] }, outcomeId: "o1" }],
+    env: { db, tenantId: "t", threadId: "th", deskId: null, threadIsPrivate: false, linkedRefs: null, now: new Date(), planModelId: null },
+    reasonPort: async () => ({ tokens: 100, verdict: { verdict: "sufficient" as const, count_assessment: { target: 1, held: 1, ok: true }, coverage_assessment: { laycan_windows_served: 1, unserved: [], ok: true }, analysis: "ok" } }),
+    behaviorPort: async () => { throw new Error("the seat fell over"); },
+  });
+  assert.ok(r, "the turn still returns a list");
+  assert.equal(r!.behaviorVerdicts.length, 0);
+  assert.ok(r!.authorityRefusals.some((x) => /the ranked list stands on the engine's own gates, unannotated/.test(x)),
+    "the loss is NAMED, never silent");
+});
+
+test("QA-GATE: the risk gate is a self-chaining background job with a live progress line", () => {
+  const src = readFileSync(new URL("../app/api/workers/risk-gate/route.ts", import.meta.url), "utf8");
+  assert.ok(src.includes("const SLICE = 15"), "bounded slices — a 60-hull check never dies on one platform timeout");
+  assert.ok(src.includes("/api/workers/risk-gate"), "it chains itself");
+  assert.ok(src.includes("cursor: resolved"), "…carrying its own cursor, so a killed hop resumes");
+  assert.ok(/risk gate running — \$\{resolved\}\/\$\{a\.candidates\.length\} resolved/.test(src),
+    "the live progress line the desk sees while it waits (X43.4b.3)");
+  assert.ok(src.includes("credits_spent"), "spend is reported, not hidden");
+  assert.ok(src.includes("post-behavioural shortlist") || src.includes("POST-BEHAVIOURAL"), "the shortlist only, never the raw pool");
+  assert.ok(src.includes("never silently passed"), "a depth-capped chain leaves the rest UNPROVEN and visible");
+  assert.ok(src.includes("inheritance_unverified"), "the four-way partition survives the chain");
+});
