@@ -5718,3 +5718,24 @@ Cause, as far as SQL can see it: PostgREST cannot complete its schema-cache load
 Tried and reverted: `authenticator` `statement_timeout` 8s→60s plus terminating its backends to force reconnect. Did not clear it, so it was not the binding constraint; **put back to 8s**, production config left as found.
 
 **The fix is a click I cannot make:** restart the API/project in the Supabase dashboard, and take the compute bump. `pause_project`/`restore_project` exist in the Supabase MCP but pausing production unasked is not on.
+
+## 2026-08-08 · [copilot] THREE WORKERS SILENTLY DEAD SINCE 08-06: maxDuration 60 outgrown; + the cron-vs-on-demand audit
+
+`resolve`, `anonymize`, `release` last completed 2026-08-06 ~09:00 and have failed EVERY hour
+since — invisibly, because a FUNCTION_INVOCATION_TIMEOUT writes no worker_runs row (the heartbeat
+never runs). Verified by hand: `POST /api/workers/resolve` → **504 after 60.7 s**. Cause: the
+corpus outgrew the 60 s budget — resolve pages 4,575 aliases + 8,624 vessels into memory before
+touching 3,246 evidence rows, on shared-CPU Postgres. Cost: evidence_facets frozen at 424,
+1,502 rows un-anonymized, the market plane fed nothing for two days, and every downstream read
+(matching pool, decay, corroboration) working off stale facets.
+Shipped now: maxDuration 60 → 300 on all three.
+STILL NEEDED (lane work): (a) these need extract's DEADLINE + PARTIAL-PROGRESS shape — a bounded
+slice that always writes what it finished, never all-or-nothing; (b) resolve's full-table alias +
+vessel load should be an incremental/keyed lookup, not 13 paginated round trips per run; (c) an
+ops alarm on WORKER SILENCE — "no worker_runs row for lane X in N intervals" is the only signal
+that catches a route dying before its heartbeat, and it is the third silent-failure class this
+week (queue_empty:true, mining-wrong-tenant, now timeout-before-heartbeat).
+Also stale and worth the same audit: `ais` (83 h) and `ais-sweep` (28 h) — ais tracks IMOs from
+open-tonnage claims and the anonymous-pool defect (X42.22) starves its subject list; ais-sweep is
+daily by design but its last run was a manual fire.
+→ `kimi2` lane.
