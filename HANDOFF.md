@@ -5706,3 +5706,15 @@ lib/ais/stream.ts code is untouched. To RE-ENABLE after the compute bump: restor
 a watched-geometry fallback when the DB read times out (the 20:03Z Sentry class), (b) coverage vs
 a Datalastic sample for one busy circle. Datalastic remains the only ACTIVE position source
 meanwhile — the radius-first lane's S1/S4 work unchanged, just vendor-polled.
+
+### [kimi2] PLATFORM DOWN ~19 h — every worker stopped 2026-08-07 15:29 UTC · checked 2026-08-08 10:21 UTC
+
+`worker_runs` shows **0 runs in the last 12 hours for every worker**. Last successful run of each: extract 15:29, email-sync 15:28, voyage-progress 15:19, watch 15:17, detect-fixtures 15:11, mine-mailbox 15:10, outreach-send 15:07, vessel-find 14:51, graph-update 14:34, sanctions 14:33 — all 2026-08-07. Nothing has ingested, extracted, synced or sent since.
+
+**This predates my deploy** (pushed 19:07 UTC, ~3.5 h after the stop) and predates every commit in it. The stop time lines up with the pool saturation this session's brief already recorded at ~16:15 UTC.
+
+Cause, as far as SQL can see it: PostgREST cannot complete its schema-cache load. Direct probes of `hnregoxhlyqwwibqdkty.supabase.co/rest/v1/...` with the anon key now HANG (45 s, zero bytes) on most attempts and return `PGRST002` 503 otherwise — so it is project-wide and app-independent. The database answers SQL fine (12/60 connections, no locks, catalog introspection 330 ms, only 137 public functions — nothing pathological), but it also drops roughly every other connection at the pooler with "Connection terminated due to connection timeout". PostgREST cannot get a clean run under that.
+
+Tried and reverted: `authenticator` `statement_timeout` 8s→60s plus terminating its backends to force reconnect. Did not clear it, so it was not the binding constraint; **put back to 8s**, production config left as found.
+
+**The fix is a click I cannot make:** restart the API/project in the Supabase dashboard, and take the compute bump. `pause_project`/`restore_project` exist in the Supabase MCP but pausing production unasked is not on.
