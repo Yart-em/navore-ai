@@ -86,7 +86,7 @@
     },
     {
       "path": "/api/workers/email-sync",
-      "schedule": "* * * * *"
+      "schedule": "*/5 * * * *"
     },
     {
       "path": "/api/workers/company-link-backfill",
