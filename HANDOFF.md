@@ -5739,3 +5739,23 @@ Also stale and worth the same audit: `ais` (83 h) and `ais-sweep` (28 h) — ais
 open-tonnage claims and the anonymous-pool defect (X42.22) starves its subject list; ais-sweep is
 daily by design but its last run was a manual fire.
 → `kimi2` lane.
+
+## 2026-08-08 · [copilot] X42.35 — sanctions + voyage-progress crons REMOVED; on-demand is both cheaper and safer
+
+Artem: "sanctions I don't need, should be checked on demand; voyage-progress same. It all produces
+unnecessary frequency of data I could never need." Correct on both, and the sanctions case is
+stronger than it looks: guardrails.ts hard-blocks only `sanctions_status='flagged'` and merely
+SOFT-FLAGS 'unknown' — so the hourly sweep never guaranteed a screened counterparty, it just
+sprayed the whole book hoping to have covered whoever we message. Crons removed (23 → 21); both
+routes stay deployed and callable (sanctions via MCP lane_trigger, voyage-progress by URL).
+SOW X42.35 specs the replacements: (a) screen the counterparty AT THE SEND, cached with
+sanctions_checked_at + a 30-day freshness window, FAIL-CLOSED on unresolvable — ~1000× fewer calls
+and a real guarantee; (b) voyage ETA/demurrage computed ON READ with the fix's age stated, a slow
+cron only for voyages with an active watcher; (c) THE RULE: a lane earns a clock only if the world
+changes while nobody is asking (embargo, reply decay, laycan) — everything downstream of our own
+writes CHAINS (extract→graph→resolve→anonymize is a cascade, not four hopeful timers, and it was
+two days stale); (d) next candidates: `ais` (should fire from a matching run for that run's
+candidates), `mine-mailbox` (redundant with email-sync), plus an audit of news-refresh/watch/
+detect-fixtures.
+→ `kimi2` lane. NOTE: until (a) lands, new contacts stay sanctions_status='unknown' and outreach
+only soft-flags — fire the sanctions lane manually before any campaign.
