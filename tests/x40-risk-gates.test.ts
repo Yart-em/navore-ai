@@ -314,7 +314,7 @@ test("verify NEW-1/#4 residual: the dwell window is TIME-bounded — a dense wat
   // the route's dwell block needs 60 days of evidence for a dense ship; the
   // pure rule already fires on any populated value > 45 — this pins the
   // remaining contract: the computation is time-windowed, not row-bounded
-  const src = require("node:fs").readFileSync("app/api/workers/tonnage-lane/route.ts", "utf8");
+  const src = require("node:fs").readFileSync("lib/engine/matching/lane-run.ts", "utf8");
   assert.ok(src.includes("60 * 86_400_000"), "the dwell window is 60 days of time, not 30 rows");
   assert.ok(!src.includes(".limit(30)"), "no row-bounded window survives");
   assert.ok(src.includes("ascending: true"), "the oldest-in-window query decides the long-dwell case");

@@ -99,6 +99,27 @@ function workerStem(cronPath: string): string {
  */
 const UNSCHEDULED_WORKERS: { worker: string; reason: string }[] = [
   {
+    worker: "sanctions",
+    reason:
+      "Cron REMOVED deliberately (69fa503, Artem): screening is on-demand, not on a clock — it runs at the " +
+      "subs stage and before outreach, where it is mandatory and fail-closed. Declared so the tab shows a " +
+      "worker with no scheduler rather than a worker nobody watches.",
+  },
+  {
+    worker: "voyage-progress",
+    reason:
+      "Cron REMOVED deliberately (69fa503, Artem): recomputed on demand per voyage rather than sweeping every " +
+      "tenant hourly.",
+  },
+  {
+    worker: "ais-stream",
+    reason:
+      "Cron PAUSED deliberately (88c0751) during the 2026-08-07 pool-saturation recovery — the route " +
+      "stays deployed and the worker is sound; it simply has no scheduler entry right now. Declared " +
+      "rather than deleted so the pause stays visible on the tab instead of looking like a worker " +
+      "nobody watches. Re-enable = restore the vercel.json entry and drop this row.",
+  },
+  {
     worker: "client-profile",
     reason:
       "GET handler is gated on CRON_SECRET like every other cron worker, but there is no vercel.json entry — " +

@@ -8,7 +8,11 @@ import { readFileSync } from "node:fs";
 import { contactSendable } from "../lib/engine/matching/lanes";
 import { runMatchingFunnel } from "../lib/engine/matching/funnel";
 
-const laneRouteSrc = readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
+const laneRouteSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8")
+  // X43.1: the lane orchestration moved out of the Next route into this
+  // engine module so chat executes the same path in-process; the route is
+  // now a thin adapter and these pins follow the behaviour, not the door.
+  + readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
 
 test("X42.33(f): the lane itself claims the run-intent — unique per order per window, 23505 → the refusal envelope", () => {
   assert.ok(laneRouteSrc.includes('from("lane_run_intents")'), "the intent table is claimed IN the lane, not at the dispatch door");

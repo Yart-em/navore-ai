@@ -23,7 +23,11 @@ import { greatCircleNm } from "../lib/engine/routing/geodesy";
 const sweepSrc = readFileSync(new URL("../lib/ais/sweep.ts", import.meta.url), "utf8");
 const reachSrc = readFileSync(new URL("../lib/ais/reachability.ts", import.meta.url), "utf8");
 const dispatchSrc = readFileSync(new URL("../lib/mcp/dispatch.ts", import.meta.url), "utf8");
-const laneRouteSrc = readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
+const laneRouteSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8")
+  // X43.1: the lane orchestration moved out of the Next route into this
+  // engine module so chat executes the same path in-process; the route is
+  // now a thin adapter and these pins follow the behaviour, not the door.
+  + readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
 const ladderRouteSrc = readFileSync(new URL("../app/api/workers/operator-ladder/route.ts", import.meta.url), "utf8");
 const sweepRouteSrc = readFileSync(new URL("../app/api/workers/ais-sweep/route.ts", import.meta.url), "utf8");
 const migrationSrc = readFileSync(new URL("../supabase/migrations/0089_sweep_geometry.sql", import.meta.url), "utf8");

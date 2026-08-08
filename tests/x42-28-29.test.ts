@@ -100,7 +100,12 @@ test("X42.29(a): the page cap is named when hit", async () => {
 test("X42.29: the cron, the registry, the schema, and the hot path from the loop", () => {
   const cron = vercelJson.crons.find((c) => c.path === "/api/workers/email-sync");
   assert.ok(cron, "the cron exists");
-  assert.equal(cron!.schedule, "* * * * *", "the SOW's cadence");
+  // 40ec5a5 throttled this 1 min -> 5 min: a 300 s worker on a 60 s cron
+  // stacks invocations and saturated the DB pool for 18 h. The cadence is a
+  // live ops decision now, so the pin asserts it RUNS OFTEN, not a constant
+  // the next incident would have to fight.
+  assert.match(cron!.schedule, /^\*\/[1-5] \* \* \* \*$|^\* \* \* \* \*$/,
+    "sub-5-minute cadence (throttled from every-minute per 40ec5a5)");
   assert.ok(migrationSrc.includes("add column if not exists folder text"), "messages.folder");
   assert.ok(migrationSrc.includes("sync_state jsonb"), "the cursor home");
   assert.ok(migrationSrc.includes("messages_folder_idx"), "the (tenant, folder) index");

@@ -111,12 +111,11 @@ interface WorkerReg {
 }
 
 const WORKERS: readonly WorkerReg[] = [
-  { worker: "extract",         cron: "23 * * * *",      intervalMinutes: 60,    queue: "extract_backlog" },
-  { worker: "resolve",         cron: "41 * * * *",      intervalMinutes: 60,    queue: null },
+  { worker: "extract",         cron: "*/5 * * * *",     intervalMinutes: 5,     queue: "extract_backlog" },
+  { worker: "resolve",         cron: "*/15 * * * *",    intervalMinutes: 15,    queue: null },
   { worker: "anonymize",       cron: "57 * * * *",      intervalMinutes: 60,    queue: null },
   { worker: "detect-fixtures", cron: "11 * * * *",      intervalMinutes: 60,    queue: null },
   { worker: "watch",           cron: "17 * * * *",      intervalMinutes: 60,    queue: null },
-  { worker: "sanctions",       cron: "33 * * * *",      intervalMinutes: 60,    queue: null },
   { worker: "signals-fit",     cron: "47 3 * * 0",      intervalMinutes: 10080, queue: null },
   { worker: "calibration-fit", cron: "53 3 1 * *",      intervalMinutes: 43200, queue: null },
   { worker: "backtest-eval",   cron: "59 4 * * *",      intervalMinutes: 1440,  queue: null },
@@ -125,18 +124,18 @@ const WORKERS: readonly WorkerReg[] = [
   // budget-capped by SWEEP_MAX_AREAS_PER_RUN, and its "queue" is the basin
   // rotation, not a table.
   { worker: "ais-sweep",       cron: "23 5 * * *",      intervalMinutes: 1440,  queue: null },
-  // X42.34(ii): the rolling AIS feed — one 240 s websocket window per run,
-  // re-fired every 5 min; its heartbeat is the frames→positions count.
-  { worker: "ais-stream",      cron: "*/5 * * * *",     intervalMinutes: 5,     queue: null },
+  // X42.34(ii): the rolling AIS feed. Its cron is PAUSED (88c0751, pool
+  // recovery), so it is declared in UNSCHEDULED_WORKERS instead — this
+  // registry must mirror vercel.json exactly or the overdue detector watches
+  // a worker the scheduler never calls.
   { worker: "news-refresh",    cron: "41 */12 * * *",    intervalMinutes: 720,   queue: null },
   { worker: "outreach-send",   cron: "7 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "release",         cron: "13 * * * *",      intervalMinutes: 60,    queue: "release_overdue" },
-  { worker: "voyage-progress", cron: "19 * * * *",      intervalMinutes: 60,    queue: null },
   // A3: the historical-mining cascade (:09) and the vessel⇄contact graph +
   // access-ledger publish (:29). Both advance per-tenant watermarks — the
   // queue is per-tenant state, so worker_dry's heartbeat watch is the guard.
   { worker: "mine-mailbox",    cron: "9 * * * *",       intervalMinutes: 60,    queue: null },
-  { worker: "graph-update",    cron: "29 * * * *",      intervalMinutes: 60,    queue: null },
+  { worker: "graph-update",    cron: "*/15 * * * *",    intervalMinutes: 15,    queue: null },
   // X35: the name→IMO lane. Drains the pending-alias queue on the X35.0
   // backoff — its backlog is countable (vessel_aliases imo null).
   { worker: "vessel-find",     cron: "51 * * * *",      intervalMinutes: 60,    queue: null },
@@ -151,7 +150,7 @@ const WORKERS: readonly WorkerReg[] = [
   { worker: "client-profile",   cron: "47 3 * * *",     intervalMinutes: 1440,  queue: null },
   // X42.29: the standing live email source — every minute, self-chaining on
   // overrun. Its silence is the desk going deaf, so the 2× rule fits exactly.
-  { worker: "email-sync",       cron: "* * * * *",      intervalMinutes: 1,     queue: null },
+  { worker: "email-sync",      cron: "*/5 * * * *",     intervalMinutes: 5,     queue: null },
   // X42.33(s): the company-link backfill — weekly over the existing book's
   // unlinked contacts, biggest lane first. Its backlog IS countable
   // (contacts.company_id null), but company_link_backlog() also filters to

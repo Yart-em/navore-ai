@@ -15,7 +15,11 @@ import { fakeSupabase } from "./fake-supabase";
 const resolveSrc = readFileSync(new URL("../lib/pipeline/resolve.ts", import.meta.url), "utf8");
 const findSrc = readFileSync(new URL("../lib/pipeline/vessel-find.ts", import.meta.url), "utf8");
 const dispatchSrc = readFileSync(new URL("../lib/mcp/dispatch.ts", import.meta.url), "utf8");
-const laneRouteSrc = readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
+const laneRouteSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8")
+  // X43.1: the lane orchestration moved out of the Next route into this
+  // engine module so chat executes the same path in-process; the route is
+  // now a thin adapter and these pins follow the behaviour, not the door.
+  + readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
 const laneSrc = readFileSync(new URL("../lib/engine/matching/x40-lane.ts", import.meta.url), "utf8");
 const anomaliesSrc = readFileSync(new URL("../app/api/ops/anomalies/route.ts", import.meta.url), "utf8");
 const toolsSrc = readFileSync(new URL("../lib/mcp/tools.ts", import.meta.url), "utf8");

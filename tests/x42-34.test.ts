@@ -10,7 +10,11 @@ import { ensureStatics } from "../lib/ais/statics";
 import { runTonnageLane } from "../lib/engine/matching/x40-lane";
 import type { VesselStatics } from "../lib/ais/provider";
 
-const laneRouteSrc = readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
+const laneRouteSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8")
+  // X43.1: the lane orchestration moved out of the Next route into this
+  // engine module so chat executes the same path in-process; the route is
+  // now a thin adapter and these pins follow the behaviour, not the door.
+  + readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
 
 // ---------- the route's control flow (source pins — the inversion is structural) ----------
 

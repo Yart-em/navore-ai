@@ -10,7 +10,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const src = readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
+const src = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8")
+  // X43.1: the lane orchestration moved out of the Next route into this
+  // engine module so chat executes the same path in-process; the route is
+  // now a thin adapter and these pins follow the behaviour, not the door.
+  + readFileSync(new URL("../app/api/workers/tonnage-lane/route.ts", import.meta.url), "utf8");
 
 test("X42.33(r): the ladder queue is ORDERED by breakeven, not first-come", () => {
   assert.ok(src.includes("byBoardValue"), "a board-value comparator exists");
