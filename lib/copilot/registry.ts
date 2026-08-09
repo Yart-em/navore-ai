@@ -1664,6 +1664,7 @@ const adminDbForLane = () => supabaseAdmin();
 
 /** X43.2.1 — the new instruments' value-of-information metadata. */
 const X43_INSTRUMENT_VOI: Record<string, { cost: "free" | "cheap" | "priced"; produces: string[]; impact: "high" | "medium" | "low" }> = {
+  market_density:        { cost: "free",   produces: ["prior_distinct_hulls"],                     impact: "high" },
   reachability_readout:  { cost: "free",   produces: ["reach_radius_nm", "bands", "coverage_pct"], impact: "high" },
   commission_sweep:      { cost: "priced", produces: ["coverage_pct", "swept_positions"],          impact: "high" },
   ais_repoll:            { cost: "priced", produces: ["draught_m", "destination_text", "speed_kn"], impact: "medium" },

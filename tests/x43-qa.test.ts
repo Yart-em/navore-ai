@@ -351,7 +351,8 @@ test("QA1+QA12 on the REAL prompts: payloads not statuses, frame + seat on every
   assert.match(prompt, /GAMMA/, "the drop list too");
   assert.match(prompt, /coverage_pct/, "and the sweep coverage");
   assert.match(prompt, /outcome_id: o1/, "every payload is addressable, so a verdict can cite it");
-  assert.match(prompt, /TWO-DIMENSIONAL/, "both sufficiency tests are asked for");
+  assert.match(prompt, /THREE-DIMENSIONAL/, "all three sufficiency tests are asked for (X44.9 added plausibility)");
+  assert.match(prompt, /INSTRUMENT FAILURE/, "and a board under the market prior is named as an instrument failure");
   assert.match(prompt, /GEOGRAPHIC-EXPANSION trigger/, "an unserved window expands geography, never 're-poll later'");
   assert.match(prompt, /may not compute a freight, a TCE, a distance or an ETA/, "X43.6 is stated to the seat");
 

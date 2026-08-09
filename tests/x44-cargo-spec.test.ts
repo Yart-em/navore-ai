@@ -118,3 +118,46 @@ test("X44.1: sf normalization handles both conventions", () => {
   assert.equal(sfToM3mt(1.33), 1.33, "m³/mt passes through");
   assert.equal(sfToM3mt(null), null);
 });
+
+/* ── X44.9 the plausibility guard ── */
+
+test("X44.9: a board an order of magnitude under the market prior is an INSTRUMENT FAILURE", async () => {
+  const { normalizeVerdict, plausible, threeDimensionallySufficient } = await import("../lib/copilot/reasoning-loop");
+  const thin = {
+    verdict: "sufficient" as const,
+    count_assessment: { target: 6, held: 6, ok: true },
+    coverage_assessment: { laycan_windows_served: 1, unserved: [], ok: true },
+    plausibility_assessment: { prior: 146, held: 6, ok: false, suspect_instrument: "sweep coverage — the circle is 13% tiled" },
+    analysis: "six candidates, all workable",
+  };
+  // count and coverage both pass — only the prior catches it
+  assert.equal(plausible(thin), false);
+  assert.equal(threeDimensionallySufficient(thin), false);
+  const n = normalizeVerdict(thin);
+  assert.equal(n.verdict, "insufficient", "the claim is OVERRIDDEN, not believed");
+  assert.match(n.analysis, /SUSPECT THE INSTRUMENTS, NOT THE MARKET/);
+  assert.match(n.analysis, /sweep coverage/, "the doubted instrument is named");
+
+  // no prior available → not a failure; absence of a base rate is not evidence
+  const noPrior = { ...thin, plausibility_assessment: { prior: null, held: 6, ok: true } };
+  assert.equal(plausible(noPrior), true);
+  assert.equal(normalizeVerdict(noPrior).verdict, "sufficient");
+
+  // a board consistent with the prior passes
+  const healthy = { ...thin, plausibility_assessment: { prior: 146, held: 84, ok: true } };
+  assert.equal(normalizeVerdict(healthy).verdict, "sufficient");
+});
+
+test("X44.9: market_density is registry-resident and reachable by the seat (X44.0)", async () => {
+  const { getCapability } = await import("../lib/copilot/registry");
+  const cap = getCapability("market_density");
+  assert.ok(cap, "the prior is a first-class instrument the seat can commission");
+  assert.equal(cap!.class, "read");
+  assert.match(cap!.description, /base rate/i);
+  assert.match(cap!.description, /instrument failure/i, "the doctrine tells the planner what a low count means");
+  assert.equal(cap!.input.safeParse({ basin: "black sea" }).success, true);
+  const { reasonUserPrompt } = await import("../lib/copilot/reasoning-seat");
+  const prompt = reasonUserPrompt({ seat: "charterer", goal: "g", pass: 1, tokensSpent: 0, outcomes: [] });
+  assert.match(prompt, /PLAUSIBILITY/, "the third dimension is asked for in the real prompt");
+  assert.match(prompt, /market_density/, "…and the instrument that answers it is named");
+});

@@ -76,10 +76,16 @@ export function reasonUserPrompt(input: ReasonInput): string {
     lines.push("");
   }
   lines.push(
-    "Judge whether the GOAL is served. Sufficiency is TWO-DIMENSIONAL and both tests are separate:",
-    "  COUNT    — do we hold enough workable candidates for this desk to act on?",
-    "  COVERAGE — is every laycan window served? An unserved window is a GEOGRAPHIC-EXPANSION trigger",
-    "             (new circles within the cone, proposed with their price) — never 're-poll later'.",
+    "Judge whether the GOAL is served. Sufficiency is THREE-DIMENSIONAL and each test is separate:",
+    "  COUNT        — do we hold enough workable candidates for this desk to act on?",
+    "  COVERAGE     — is every laycan window served? An unserved window is a GEOGRAPHIC-EXPANSION trigger",
+    "                 (new circles within the cone, proposed with their price) — never 're-poll later'.",
+    "  PLAUSIBILITY — is this board BELIEVABLE for this market? Call `market_density` for the basin's base",
+    "                 rate. A count an order of magnitude under the prior is NOT a thin market: it is an",
+    "                 INSTRUMENT FAILURE. Suspect, in order: sweep coverage (was the circle actually",
+    "                 tiled?), the statics answer rate (how many hulls came back unsized?), and the band's",
+    "                 own arithmetic (did it cap a floor-with-open-ceiling cargo, or use the wrong",
+    "                 constants?). Name the instrument you doubt and commission the check.",
     "",
     "If insufficient, name the exact capability calls that would fix it, each with why and est_price.",
     "Same-instrument rework (different args, a narrower window) is considered BEFORE substitution.",

@@ -39,8 +39,7 @@ const reachability_readout: Capability = {
   class: "read",
   freshnessHours: 6,
   description:
-    "the order's search space: reach radius, its sail-time bands, and the per-class economic ballast overlay. " +
-    "Read this BEFORE planning a sweep — the cone is what decides which circles are worth buying.",
+    "the order's search space: reach radius, sail-time bands, per-class ballast overlay. Read BEFORE planning a sweep.",
   input: z.object({ order_id: z.string().uuid() }),
   handler: async (args, ctx): Promise<CapabilityResult> => {
     const a = args as { order_id: string };
@@ -78,9 +77,8 @@ const commission_sweep: Capability = {
   class: "engine",
   freshnessHours: 1,
   description:
-    "buy geography: tile the order's circle. mode=monitoring walks the working ring; mode=census tiles the whole cone. " +
-    "Use when the reachability readout shows coverage below 100%, or when a laycan window is unserved and the answer is " +
-    "MORE SEARCH SPACE rather than another poll. Priced — say why in the plan.",
+    "buy geography: tile the order's circle. monitoring=working ring, census=whole cone. Use when coverage <100% or a " +
+    "laycan window needs MORE SEARCH SPACE rather than another poll. Priced.",
   input: z.object({
     order_id: z.string().uuid(),
     mode: z.enum(["monitoring", "census"]).default("monitoring"),
@@ -131,9 +129,8 @@ const ais_repoll: Capability = {
   class: "engine",
   freshnessHours: 0,
   description:
-    "one FRESH pro-tier position poll for named hulls — the one-fresh-poll-before-quarantine rule, on demand. " +
-    "Use when a trim or state reading is ambiguous and a live draught would settle it. PRICED: 1 vendor call per hull. " +
-    "Stored positions carry a draught only ~0.5% of the time, so reading the table instead of polling answers nothing.",
+    "one FRESH pro-tier poll (position+draught+destination) for named hulls. Use when trim/state is ambiguous and a " +
+    "live draught would settle it. PRICED: 1 call per hull. Stored rows carry a draught ~0.5% of the time.",
   input: z.object({ imos: z.array(z.number().int().positive()).min(1).max(40) }),
   handler: async (args, ctx): Promise<CapabilityResult> => {
     const a = args as { imos: number[] };
@@ -213,9 +210,8 @@ const vessel_history_window: Capability = {
   class: "engine",
   freshnessHours: 24,
   description:
-    "a hull's track over N months — for discharge-vs-arrival disambiguation and for area-willingness evidence. " +
-    "PRICED: ~1 credit per vessel-day with a one-month cap per request, so a 12-month check is ~12 calls per vessel. " +
-    "Spend it on the smallest set that answers the question.",
+    "a hull's track over N months — discharge-vs-arrival, and area-willingness evidence. PRICED ~1 credit/vessel-day, " +
+    "one-month cap per request (12 months ≈ 12 calls). Spend on the smallest set that answers the question.",
   input: z.object({
     imo: z.number().int().positive(),
     months: z.number().int().min(1).max(24).default(12),
@@ -248,9 +244,9 @@ const run_risk_gate: Capability = {
   class: "engine",
   freshnessHours: 24,
   description:
-    "the willingness gate for a high-risk area: qualify hulls by OBSERVED track, with fleet-mate inheritance through " +
-    "the current controller. Fire it LAST, on the post-behavioural shortlist only — it is the most expensive " +
-    "instrument in the flow. A hull with no proof is removed from the outreach list but stays visible in the drops.",
+    "willingness gate for a high-risk area: qualify by OBSERVED track, fleet-mate inheritance via current controller. " +
+    "Fire LAST on the post-behavioural shortlist only — most expensive instrument in the flow. Unproven hulls leave " +
+    "the outreach list but stay visible in the drops.",
   input: z.object({
     order_id: z.string().uuid(),
     area: z.string(),
@@ -318,6 +314,65 @@ const run_risk_gate: Capability = {
   },
 };
 
+/* ── X44.9 market_density: the base rate a board is judged against ────── */
+
+const market_density: Capability = {
+  name: "market_density",
+  class: "read",
+  freshnessHours: 24,
+  description:
+    "the basin's BASE RATE: distinct hulls circularising opens in a window. Read before calling a board sufficient " +
+    "— a count an order of magnitude under the prior is instrument failure, not a thin market. Free.",
+  input: z.object({
+    basin: z.string().describe("free text — 'black sea', 'east med', 'river plate'"),
+    class_hint: z.string().nullish(),
+    window_days: z.number().int().min(7).max(365).default(30),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { basin: string; class_hint?: string | null; window_days: number };
+    const since = new Date(ctx.now.getTime() - a.window_days * 86_400_000).toISOString();
+    // open-tonnage facts are the market SAYING who is available; that is the
+    // honest base rate for "how many ships work this basin"
+    const { data, error } = await ctx.db
+      .from("evidence")
+      .select("imo, payload, observed_at")
+      .eq("tenant_id", ctx.tenantId)
+      .eq("fact_type", "open_tonnage")
+      .eq("quarantined", false)
+      .gte("observed_at", since)
+      .limit(2000);
+    if (error) throw new Error(`market_density read: ${error.message}`);
+    const rows = (data ?? []) as { imo: number | null; payload: Record<string, unknown> }[];
+    const token = a.basin.trim().toLowerCase().split(/\s+/)[0] ?? "";
+    const hulls = new Set<string>();
+    let inBasin = 0;
+    for (const r of rows) {
+      const p = r.payload ?? {};
+      const blob = `${String(p.open_port ?? "")} ${String(p.subject ?? "")} ${String(p.load_port ?? "")}`.toLowerCase();
+      const hit = token.length >= 3 && blob.includes(token);
+      if (hit) inBasin++;
+      const key = r.imo != null ? String(r.imo) : String(p.subject ?? "").toLowerCase();
+      if (key && (hit || !token)) hulls.add(key);
+    }
+    const prior = hulls.size;
+    return {
+      summary:
+        `${prior} distinct hull(s) circularised opens${token ? ` matching "${a.basin}"` : ""} in the last ${a.window_days} d ` +
+        `(${inBasin} open-tonnage facts) — the base rate a board for this basin should be judged against`,
+      payload: {
+        basin: a.basin, window_days: a.window_days, prior_distinct_hulls: prior,
+        open_facts: inBasin, total_open_facts_scanned: rows.length,
+        note: "a candidate board an ORDER OF MAGNITUDE under this prior indicates a truncated read, a half-swept circle or a wrong band — suspect the instruments (X44.9)",
+      },
+      evidence_refs: [],
+      gaps: prior === 0
+        ? [`no open-tonnage facts matched "${a.basin}" in ${a.window_days} d — the prior is UNKNOWN, so plausibility cannot be judged (not the same as a thin market)`]
+        : [],
+    };
+  },
+};
+
 export const X43_INSTRUMENTS: Capability[] = [
+  market_density,
   reachability_readout, commission_sweep, ais_repoll, vessel_history_window, run_risk_gate,
 ];

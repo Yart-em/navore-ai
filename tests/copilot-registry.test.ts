@@ -20,7 +20,7 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 20 read + 11 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 21 read + 11 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
@@ -33,13 +33,15 @@ test("the SOW catalog is complete: 20 read + 11 engine + 2 draft, no send/write/
     // cannot name a call, it cannot ask for it, which is why the circle
     // machinery and the risk gate were unreachable from chat.
     "reachability_readout", "commission_sweep", "ais_repoll", "vessel_history_window", "run_risk_gate",
+    // X44.9 — the market's own base rate, so a truncated board is loud
+    "market_density",
   ].sort();
   assert.deepEqual(names, expected);
   // X42.19(c): sieve_recheck moved read → engine (it drives model batches;
   // the chain gives engine calls their own 240 s hop) — 20+6 became 19+7.
   // X43.2.3: +1 read (reachability_readout) and +4 engine (commission_sweep,
   // ais_repoll, vessel_history_window, run_risk_gate).
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 20);
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 21);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 11);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally

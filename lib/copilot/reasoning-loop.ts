@@ -93,6 +93,11 @@ export interface SufficiencyOutcome {
   count_assessment: { target: number; held: number; ok: boolean };
   /** test 2 — COVERAGE; an unserved laycan window is a geographic-expansion trigger */
   coverage_assessment: { laycan_windows_served: number; unserved: string[]; ok: boolean };
+  /** X44.9 test 3 — PLAUSIBILITY against the basin's own base rate. Every
+   *  silent failure of the 2026-08-09 QA week (row caps, a 13%-swept circle,
+   *  a band built on the wrong constants) LOOKED like a thin market. No
+   *  arithmetic catches that; a prior does. */
+  plausibility_assessment?: { prior: number | null; held: number; ok: boolean; suspect_instrument?: string };
   analysis: string;
   additional_calls?: AdditionalCall[];
   question?: string;
@@ -120,6 +125,16 @@ export const SUFFICIENCY_SCHEMA = {
           laycan_windows_served: { type: "number" },
           unserved: { type: "array", items: { type: "string" } },
           ok: { type: "boolean" },
+        },
+      },
+      plausibility_assessment: {
+        type: "object", additionalProperties: false,
+        required: ["prior", "held", "ok"],
+        properties: {
+          prior: { type: ["number", "null"] },
+          held: { type: "number" },
+          ok: { type: "boolean" },
+          suspect_instrument: { type: "string" },
         },
       },
       analysis: { type: "string" },
@@ -151,8 +166,43 @@ export function twoDimensionallySufficient(v: Pick<SufficiencyOutcome, "count_as
   return v.count_assessment.ok === true && v.coverage_assessment.ok === true;
 }
 
+/**
+ * X44.9 — sufficiency is THREE-dimensional. Count and coverage ask "is this
+ * enough for the desk"; plausibility asks "is this board even believable for
+ * this market". Six candidates for a Danube wheat cargo is not a market
+ * condition, it is an instrument failure — and every truncation bug this
+ * codebase has produced looked exactly like a thin market.
+ */
+export function plausible(v: Pick<SufficiencyOutcome, "plausibility_assessment">): boolean {
+  const p = v.plausibility_assessment;
+  if (!p || p.prior == null) return true;   // no prior to judge against — not a failure
+  return p.ok === true;
+}
+
+export function threeDimensionallySufficient(
+  v: Pick<SufficiencyOutcome, "count_assessment" | "coverage_assessment" | "plausibility_assessment">,
+): boolean {
+  return twoDimensionallySufficient(v) && plausible(v);
+}
+
 /** A verdict claiming `sufficient` while a dimension fails is not sufficient. */
 export function normalizeVerdict(v: SufficiencyOutcome): SufficiencyOutcome {
+  // X44.9 — a board an order of magnitude under the market's own base rate is
+  // overridden BEFORE the count/coverage check, because the instruments are
+  // the thing in doubt and no amount of "enough candidates" fixes a truncated
+  // read. The seat names which instrument it suspects.
+  if (v.verdict === "sufficient" && !plausible(v)) {
+    const p = v.plausibility_assessment!;
+    return {
+      ...v,
+      verdict: "insufficient",
+      analysis:
+        `${v.analysis}\n[X44.9] the board holds ${p.held} against a market prior of ${p.prior} for this basin — ` +
+        "an order of magnitude under the base rate is not a thin market, it is an INSTRUMENT FAILURE. " +
+        `SUSPECT THE INSTRUMENTS, NOT THE MARKET${p.suspect_instrument ? `: ${p.suspect_instrument}` : ""} — ` +
+        "check sweep coverage, the statics answer rate, and the band's own arithmetic before composing.",
+    };
+  }
   if (v.verdict === "sufficient" && !twoDimensionallySufficient(v)) {
     const unserved = v.coverage_assessment.unserved.join(", ");
     return {
