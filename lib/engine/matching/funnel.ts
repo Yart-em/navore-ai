@@ -19,6 +19,20 @@ export interface CargoRequirement {
    *  candidate's ballast prices to her NEAREST member, the member named.
    *  load_port stays the anchor (laden leg, war, port costs). */
   load_ports?: string[];
+  /** The load port's coordinates, when the baked routing artifact does not
+   *  know its code. Same identity-vs-routability split as the candidate's
+   *  `open_coords`: UAORL, RUNVS-side river berths and other gazetteer-only
+   *  places resolve cleanly and route only by coordinate-snap. Without this the
+   *  ballast leg to the load port fails for EVERY candidate, so no ETA, no free
+   *  date, and the whole board falls to "no breakeven AND no free date". */
+  load_coords?: { lat: number; lon: number } | null;
+  /** the discharge port's coordinates — same reason as `load_coords`. Without
+   *  it the funnel's laden leg is unroutable, every survivor loses its
+   *  breakeven, and the whole board sits below the pricing fold. */
+  disch_coords?: { lat: number; lon: number } | null;
+  /** the laden leg in nm, already routed by the caller — preferred over
+   *  re-deriving it here. One fact, one derivation. */
+  laden_nm?: number | null;
   /** Stem's discharge — required for TCE ranking (X2.5); without it survivors stay score-ranked and say why. */
   disch_port?: string;
   laycan_from: string; // ISO date
@@ -272,6 +286,11 @@ export function runMatchingFunnel(
       // X42.33(i): a ranged load prices the NEAREST member per candidate —
       // the arithmetic picks the port, never the desk's hand
       const loadMembers = req.load_ports?.length ? req.load_ports : [req.load_port];
+      // the load end snaps to coordinates too when the graph never heard its code
+      const memberRef = (member: string): string | { lat: number; lon: number; code: string } =>
+        member === req.load_port && req.load_coords
+          ? { ...req.load_coords, code: member }
+          : member;
       for (const ref of positionRefs) {
         const refLabel = typeof ref === "string" ? ref : (ref.code ?? `${ref.lat.toFixed(2)},${ref.lon.toFixed(2)}`);
         for (const member of loadMembers) {
@@ -280,7 +299,7 @@ export function runMatchingFunnel(
             // for sea-river designs; ocean hulls were bar-checked above and
             // must NOT trip the class-cap throw on the shared lane
             const enforceClassCap = c.draft_m != null && !(loadRiver && !seaRiverClass);
-            const r = routeBetween(ref, member, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
+            const r = routeBetween(ref, memberRef(member) as never, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
             if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: refLabel, loadMember: member };
           } catch (e) {
             if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
@@ -349,7 +368,10 @@ export function runMatchingFunnel(
     intakeStage = { in: layOut.length, out: 0 };
     let ladenNm: number | null = null;
     try {
-      ladenNm = routeBetween(req.load_port, req.disch_port).distance_nm;
+      ladenNm = req.laden_nm ?? routeBetween(
+        req.load_coords ? { ...req.load_coords, code: req.load_port } as never : req.load_port,
+        req.disch_coords ? { ...req.disch_coords, code: req.disch_port } as never : req.disch_port,
+      ).distance_nm;
     } catch (e) {
       if (!(e instanceof RoutingError)) throw e;
       // lane unresolvable: survivors keep the old score as primary, loudly

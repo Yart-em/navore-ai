@@ -186,6 +186,11 @@ export async function runLaneForOrder(
         load_port: co.load_port as string,
         disch_port: (co.disch_port as string | null) ?? dischAssumption?.code ?? undefined,
         disch_assumed: dischAssumption != null,
+        // X44.1 — the spec's own band inputs, so the lane derives the SAME band
+        // lane-run just used to filter the swept pool (it used to re-derive
+        // supramax's 1,300 t on a coaster stem and re-exclude them)
+        ...(specClass ? { constants_mt: specClass.constants_mt } : {}),
+        open_ceiling: cargoSpec.quantity.max_mt == null,
         dwt_band: explicitBand,
         laycan_from: co.laycan_from as string,
         laycan_to: co.laycan_to as string,
@@ -260,12 +265,24 @@ export async function runLaneForOrder(
       // made all three desk boards come back empty while this value sat here,
       // correct, the whole time.
       order.laden_nm = ladenNm;
+      // and the coordinates behind both ends, so every routing call site below
+      // can snap the same way this one just did. Four separate sites re-derived
+      // a leg from bare codes and four separate stages failed on the same
+      // gazetteer-only ports: the lane's laden leg, the funnel's ballast leg to
+      // the load port, the funnel's laden leg, and the band's constants regime.
+      if (co.load_lat != null && co.load_lon != null) {
+        order.load_coords = { lat: co.load_lat as number, lon: co.load_lon as number };
+      }
+      if (co.disch_lat != null && co.disch_lon != null) {
+        order.disch_coords = { lat: co.disch_lat as number, lon: co.disch_lon as number };
+      }
 
       // X42.33(p): never an unpriced board by default. The desk's own number
       // always wins and is labelled DESK; absent one, the ladder derives an
       // idea — vault benchmark at matching coordinates first, then the
       // evidence plane's quotes (geography-resolved, scaled, staleness-
       // weighted). Placed here because the scalings need the laden distance.
+      laneStamp(laneT0, "laden leg routed — deriving the freight idea");
       let ideaNote: string | null = null;
       if (order.freight_idea_usd_mt != null) {
         ideaNote = deskIdea(order.freight_idea_usd_mt).basis;
@@ -312,6 +329,7 @@ export async function runLaneForOrder(
       if (order.sf_note) band.notes.push(order.sf_note);
       for (const n of cargoSpec.notes) band.notes.push(`cargo spec (X44.1): ${n}`);
 
+      laneStamp(laneT0, "order + cargo spec + band derived");
       // ---- X42.34 S1: DISCOVER BY GEOGRAPHY — the order's circle, DB-first.
       // The vessel_find dwt-window fan-out is DEMOTED to a resolution tool:
       // the fleet is the swept positions INSIDE the reach circle ∪
@@ -381,6 +399,7 @@ export async function runLaneForOrder(
             country_iso: null, type: null, type_specific: null,
           } as never);
         }
+        laneStamp(laneT0, `circle RPC + in-radius filter done (${sweptPos.size} hulls)`);
         // the commissioned sweep tiles the circle — fire it when coverage is
         // incomplete (the chain self-continues; the 5s timeout confirms dispatch)
         const sweepLog = Array.isArray(co.sweep_log) ? (co.sweep_log as { coverage_pct?: number }[]) : [];

@@ -60,6 +60,21 @@ export interface LaneOrder {
    *  computations of one fact, disagreeing, and the broken one decided the
    *  board. The caller routes it once; this is where the answer arrives. */
   laden_nm?: number | null;
+  /** X44.1 — the cargo spec's resolved class constants, and whether the
+   *  quantity clause leaves the ceiling OPEN ("min 6300 upto FCC in OO").
+   *
+   *  Same defect as `laden_nm`, one field over: lane-run derives the band from
+   *  the cargo spec (coaster constants 200, no upper cap) and uses it to filter
+   *  the swept pool, and then the lane re-derived its OWN band from the stem
+   *  alone — supramax's 1,300 t on a 6,300 t coaster stem, floor 7,600, cap
+   *  ×1.10 — and re-excluded the very hulls lane-run had just admitted. The
+   *  derivation stays here; the spec's inputs arrive with the order. */
+  constants_mt?: number | null;
+  open_ceiling?: boolean;
+  /** the load port's coordinates — see CargoRequirement.load_coords */
+  load_coords?: { lat: number; lon: number } | null;
+  /** the discharge port's coordinates — see CargoRequirement.disch_coords */
+  disch_coords?: { lat: number; lon: number } | null;
   laycan_from: string;
   laycan_to: string;
   needs_geared?: boolean;
@@ -308,6 +323,9 @@ export async function runTonnageLane(
           laden_nm: ladenNm,
           geared: order.needs_geared === true, // X40.5b.3: the geared floor
           vessel_class: order.vessel_class, // X42.33(m): the class stowage ratio
+          // X44.1 — the spec's own figures when the caller resolved them
+          ...(order.constants_mt != null ? { constants_mt: order.constants_mt } : {}),
+          ...(order.open_ceiling === true ? { open_ceiling: true } : {}),
         },
         cfg,
       );
@@ -711,6 +729,9 @@ export async function runTonnageLane(
       qty_mt: order.qty_mt,
       load_port: order.load_port,
       load_ports: order.load_members ?? undefined, // X42.33(i): the range's member set
+      load_coords: order.load_coords ?? null,
+      disch_coords: order.disch_coords ?? null,
+      laden_nm: ladenNm,
       disch_port: order.disch_port,
       laycan_from: order.laycan_from,
       laycan_to: order.laycan_to,
