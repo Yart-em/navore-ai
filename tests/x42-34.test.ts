@@ -166,20 +166,21 @@ test("X42.34(S5): an uncurated port never silently passes — the gap is flagged
   assert.ok(row.flags.some((f) => f.includes("no curated max_draft_m")), "the unverifiable check is named");
 });
 
-test("X42.34 S1: the circle read is SQL-filtered and PAGED — a row cap is not a thin market", () => {
-  // Measured live 2026-08-09: 2,438 hulls sat inside the Orlivka circle and
-  // the lane saw TWO. It asked for .limit(5000) with no ordering and no
-  // geographic predicate; PostgREST capped the response at 1,000, so it got
-  // an arbitrary sample of ~16,000 recent positions — and with ~7 positions
-  // per hull that covered a couple hundred hulls. Every board came back
-  // empty and the run reported a thin market rather than a truncated read.
-  assert.ok(!/\.from\("vessel_positions"\)[\s\S]{0,400}\.limit\(5000\)/.test(laneRouteSrc),
-    "the unpaged 5,000-row circle read is gone");
-  assert.ok(laneRouteSrc.includes("circleToBox(circleCenter.lat"), "the box is the SQL predicate");
-  assert.ok(/\.gte\("lat", box\.latMin\)\.lte\("lat", box\.latMax\)/.test(laneRouteSrc), "lat bounds filter in SQL");
-  assert.ok(/\.gte\("lon", box\.lonMin\)\.lte\("lon", box\.lonMax\)/.test(laneRouteSrc), "lon bounds too");
-  assert.ok(/\.range\(from, from \+ PAGE - 1\)/.test(laneRouteSrc), "and the read PAGES past the response cap");
-  assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the exact circle test still runs per row — the box is only a superset");
-  assert.ok(laneRouteSrc.includes("circle read:"), "the run reports how many positions it actually read");
-  assert.ok(laneRouteSrc.includes("never presented as the whole circle"), "a genuinely enormous box says the picture is partial");
+test("X42.34 S1 / X44.5: the circle read is SQL-filtered and DEDUPED — cap-free and inside the ceiling", () => {
+  // Two defects, one line of code. First the read sampled an arbitrary 1,000
+  // of ~16,000 rows (112 hulls found where 1,770 sat). Paging fixed that but
+  // shipped 20,740 rows over 21 round-trips, which pushed the run past the
+  // 300 s platform ceiling — the 14:20 run claimed its intent and wrote NO
+  // matching_run row at all. Only the latest fix per hull is ever used, so
+  // the distinct-on belongs in Postgres.
+  assert.ok(!/\.from\("vessel_positions"\)[\s\S]{0,400}\.limit\(5000\)/.test(laneRouteSrc), "the unpaged 5,000-row read is gone");
+  assert.ok(laneRouteSrc.includes('db.rpc("circle_positions"'), "one RPC call, not a page loop");
+  assert.ok(laneRouteSrc.includes("circleToBox(circleCenter.lat"), "the box is still the SQL predicate");
+  assert.ok(/p_lat_min: box\.latMin/.test(laneRouteSrc) && /p_lon_max: box\.lonMax/.test(laneRouteSrc), "bounds are passed to SQL");
+  assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the exact circle test still runs per row — the box is a superset");
+  assert.ok(laneRouteSrc.includes("latest-per-hull, deduped in SQL"), "the run reports what it read");
+
+  const mig = readFileSync(new URL("../supabase/migrations/0099_circle_positions.sql", import.meta.url), "utf8");
+  assert.ok(mig.includes("distinct on (vp.imo)"), "the dedup is in Postgres");
+  assert.ok(/order by vp\.imo, vp\.observed_at desc/.test(mig), "…and it keeps the LATEST fix, not an arbitrary one");
 });

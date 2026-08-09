@@ -328,27 +328,21 @@ export async function runLaneForOrder(
         // great-circle test still runs per row below. Fourth instance of the
         // single-request row cap in this codebase — page it, always.
         const box = circleToBox(circleCenter.lat, circleCenter.lon, circleRadius);
-        const PAGE = 1000;
-        const posRows: Record<string, unknown>[] = [];
-        for (let from = 0; ; from += PAGE) {
-          const { data: page, error: posErr } = await db
-            .from("vessel_positions")
-            .select("imo, lat, lon, draught_m, destination_text, observed_at")
-            .gte("observed_at", since)
-            .gte("lat", box.latMin).lte("lat", box.latMax)
-            .gte("lon", box.lonMin).lte("lon", box.lonMax)
-            .order("observed_at", { ascending: false })
-            .range(from, from + PAGE - 1);
-          if (posErr) throw new Error(`circle read: ${posErr.message}`);
-          const rows = (page ?? []) as Record<string, unknown>[];
-          posRows.push(...rows);
-          if (rows.length < PAGE) break;
-          if (posRows.length >= 60_000) {
-            resliceLog.push(`circle read stopped at ${posRows.length} positions — the box is enormous; the picture is partial and SAID so, never presented as the whole circle`);
-            break;
-          }
-        }
-        resliceLog.push(`circle read: ${posRows.length} position rows in the ${Math.round(circleRadius)} nm box over 96 h (paged, SQL-filtered)`);
+        // ONE call, deduped in SQL (0099). The paged read fixed the truncation
+        // but shipped 20,740 rows over 21 round-trips to do it, and that pushed
+        // the run past the 300 s platform ceiling — the 14:20 run claimed its
+        // intent and wrote NO row, the same silent-timeout signature that
+        // killed resolve/anonymize. Only the latest fix per hull is ever used,
+        // so the distinct-on belongs in Postgres where it costs nothing.
+        const { data: posData, error: posErr } = await db.rpc("circle_positions", {
+          p_since: new Date(Date.now() - 96 * 3600_000).toISOString(),
+          p_lat_min: box.latMin, p_lat_max: box.latMax,
+          p_lon_min: box.lonMin, p_lon_max: box.lonMax,
+          p_limit: 20000,
+        });
+        if (posErr) throw new Error(`circle read: ${posErr.message}`);
+        const posRows = (posData ?? []) as Record<string, unknown>[];
+        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the ${Math.round(circleRadius)} nm box over 96 h (latest-per-hull, deduped in SQL)`);
         for (const p of posRows) {
           const imo = p.imo as number | null;
           if (imo == null || p.lat == null || p.lon == null) continue;
