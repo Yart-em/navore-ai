@@ -144,3 +144,21 @@ test("X42.34(S5): an uncurated port never silently passes — the gap is flagged
   assert.ok(row, "she is listed — the gate does not drop on missing data");
   assert.ok(row.flags.some((f) => f.includes("no curated max_draft_m")), "the unverifiable check is named");
 });
+
+test("X42.34 S1: the circle read is SQL-filtered and PAGED — a row cap is not a thin market", () => {
+  // Measured live 2026-08-09: 2,438 hulls sat inside the Orlivka circle and
+  // the lane saw TWO. It asked for .limit(5000) with no ordering and no
+  // geographic predicate; PostgREST capped the response at 1,000, so it got
+  // an arbitrary sample of ~16,000 recent positions — and with ~7 positions
+  // per hull that covered a couple hundred hulls. Every board came back
+  // empty and the run reported a thin market rather than a truncated read.
+  assert.ok(!/\.from\("vessel_positions"\)[\s\S]{0,400}\.limit\(5000\)/.test(laneRouteSrc),
+    "the unpaged 5,000-row circle read is gone");
+  assert.ok(laneRouteSrc.includes("circleToBox(circleCenter.lat"), "the box is the SQL predicate");
+  assert.ok(/\.gte\("lat", box\.latMin\)\.lte\("lat", box\.latMax\)/.test(laneRouteSrc), "lat bounds filter in SQL");
+  assert.ok(/\.gte\("lon", box\.lonMin\)\.lte\("lon", box\.lonMax\)/.test(laneRouteSrc), "lon bounds too");
+  assert.ok(/\.range\(from, from \+ PAGE - 1\)/.test(laneRouteSrc), "and the read PAGES past the response cap");
+  assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the exact circle test still runs per row — the box is only a superset");
+  assert.ok(laneRouteSrc.includes("circle read:"), "the run reports how many positions it actually read");
+  assert.ok(laneRouteSrc.includes("never presented as the whole circle"), "a genuinely enormous box says the picture is partial");
+});

@@ -25,6 +25,7 @@ import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
+import { circleToBox } from "@/lib/ais/stream";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -267,13 +268,43 @@ export async function runLaneForOrder(
       const circleRadius = co.reach_radius_nm as number;
       {
         const since = new Date(Date.now() - 96 * 3600_000).toISOString();
-        const { data: posRows, error: posErr } = await db
-          .from("vessel_positions")
-          .select("imo, lat, lon, draught_m, destination_text, observed_at")
-          .gte("observed_at", since)
-          .limit(5000);
-        if (posErr) throw new Error(`circle read: ${posErr.message}`);
-        for (const p of posRows ?? []) {
+        // THE CIRCLE READ, filtered in SQL and PAGED.
+        //
+        // This asked for `.limit(5000)` with no ordering and no geographic
+        // predicate, then filtered in memory. PostgREST caps a response at
+        // 1,000 rows, so it received an ARBITRARY 1,000 of ~16,000 recent
+        // positions — and because a hull carries ~7 positions in the window,
+        // that sample covered a couple of hundred hulls. Measured live on
+        // 2026-08-09: 2,438 hulls sat inside the Orlivka circle and the lane
+        // saw TWO. Every board came back empty and the run reported it as a
+        // thin market rather than a truncated read.
+        //
+        // The box is the SQL predicate (a superset of the circle); the exact
+        // great-circle test still runs per row below. Fourth instance of the
+        // single-request row cap in this codebase — page it, always.
+        const box = circleToBox(circleCenter.lat, circleCenter.lon, circleRadius);
+        const PAGE = 1000;
+        const posRows: Record<string, unknown>[] = [];
+        for (let from = 0; ; from += PAGE) {
+          const { data: page, error: posErr } = await db
+            .from("vessel_positions")
+            .select("imo, lat, lon, draught_m, destination_text, observed_at")
+            .gte("observed_at", since)
+            .gte("lat", box.latMin).lte("lat", box.latMax)
+            .gte("lon", box.lonMin).lte("lon", box.lonMax)
+            .order("observed_at", { ascending: false })
+            .range(from, from + PAGE - 1);
+          if (posErr) throw new Error(`circle read: ${posErr.message}`);
+          const rows = (page ?? []) as Record<string, unknown>[];
+          posRows.push(...rows);
+          if (rows.length < PAGE) break;
+          if (posRows.length >= 60_000) {
+            resliceLog.push(`circle read stopped at ${posRows.length} positions — the box is enormous; the picture is partial and SAID so, never presented as the whole circle`);
+            break;
+          }
+        }
+        resliceLog.push(`circle read: ${posRows.length} position rows in the ${Math.round(circleRadius)} nm box over 96 h (paged, SQL-filtered)`);
+        for (const p of posRows) {
           const imo = p.imo as number | null;
           if (imo == null || p.lat == null || p.lon == null) continue;
           if (greatCircleNm([circleCenter.lat, circleCenter.lon], [p.lat as number, p.lon as number]) > circleRadius) continue;
