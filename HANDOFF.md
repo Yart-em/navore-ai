@@ -6001,3 +6001,11 @@ Loop 2 (class band, no prefetch yet) in flight; loop 3 runs the complete path.
 Per Artem's rule (max 3 loops, then flag): **order 3 is flagged here, not failed.** Re-run it after the sweep chain has laps — the same command, nothing else needed. If the board is still thin at high coverage, the X44.9 market-density prior is the right instrument to say whether that is the market or the instruments.
 
 **Three-order QA final tally:** order 1 PASSED (36 priced, coaster-led, economics doctrine); order 2 PASSED (23 priced, $16.4–17 vs $50 idea); order 3 flagged on sweep coverage with all its code blockers cleared.
+
+### [kimi2] The superseded DB-first S1 is DEAD — X44.5(a) now runs · 2026-08-09
+
+Artem caught the real root cause of order 3's empty board: not sweep patience — **the lane was still running the superseded X42.34-S1 algorithm.** X44.5(a) ("every matching run OPENS with a fresh vessel_inradius sweep") went into the SOW this morning and the old flow was never killed: the lane read STORED positions and dispatched the fresh sweep for later, composing every board from yesterday's sea.
+
+The run now opens with his three steps in order: **(1) fresh vendor discovery** — `runCommissionedSweep` inline (the worker's own engine: tiles, cursor, sweep_log, write path), capped at `LANE_INLINE_TILES = 120` so resolution/enrichment/pricing still fit the 300 s; tiles spiral outward from the load port, so the inline slice is the near zone that decides the laycan; the chain finishes the rest. **(2) resolve against the DB** — the circle read consumes what step 1 just wrote; `vessel_positions` is the resolution/behavioural layer, never again the discovery source. **(3) enrich the unresolved via Datalastic** — the existing X44.6-budgeted statics stage. A vendor-down open degrades to stored data AND SAYS SO. Pinned: ordering, cap, doctrine sentence, and that "DB-first" no longer appears in the lane.
+
+**The general lesson, fourth appearance today:** a doctrine change that does not delete the old code path has changed nothing — the widened statics trigger (re-narrowed at its call site), the draft-gate revisions, the double laden leg, and now this. When the SOW supersedes a flow, the commit that lands the new doctrine must kill the old one in the same diff, or the system runs on the memo it never read.
