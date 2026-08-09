@@ -94,6 +94,8 @@ export interface ResolveStats {
   suppliers: number;
   roles: Record<string, number>;
   model_calls: number;
+  /** X45.4: owner/operator verdicts that enumerated a fleet this run. */
+  fleet_syncs?: number;
   /** R8: the lane's latency + observed concurrency (X38 — measurable, never a feeling). */
   latency?: PoolMetrics;
   errors: string[];
@@ -245,6 +247,21 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
       stats.resolved++;
       stats.roles[verdict.role] = (stats.roles[verdict.role] ?? 0) + 1;
       if (verdict.can_supply_tonnage) stats.suppliers++;
+
+      // X45.4 trigger 1: an owner/operator verdict IS the fleet-sync event —
+      // enumerate her registry fleet from the local directory (free, local;
+      // a stale/missing directory returns a note, never an error). Failures
+      // are named and non-fatal: the verdict stands regardless.
+      if (verdict.role === "shipowner" || verdict.role === "operator") {
+        try {
+          const { syncCompanyFleet } = await import("@/lib/discovery/fleet-sync");
+          const fs = await syncCompanyFleet(db, tenantId, co.id as string);
+          stats.fleet_syncs = (stats.fleet_syncs ?? 0) + (fs.fleet_size != null ? 1 : 0);
+          if (fs.errors.length) stats.errors.push(`${co.name}: fleet-sync — ${fs.errors[0]}`);
+        } catch (e) {
+          stats.errors.push(`${co.name}: fleet-sync — ${(e as Error).message.slice(0, 160)}`);
+        }
+      }
     } catch (e) {
       stats.errors.push(`${co.name}: verdict — ${(e as Error).message}`);
     }
