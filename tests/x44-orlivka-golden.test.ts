@@ -108,11 +108,12 @@ test("GOLDEN: the band is floor-only and coaster-constant — the FCC clause is 
 
 /* ───────── the draft gate may not admit on ignorance ───────── */
 
-test("GOLDEN: a draft-limited cargo HOLDS a hull whose draft is unknown", async () => {
-  // The live Orlivka board: 33 of 36 candidates carried "the port draft gate
-  // did NOT run", 33 of 36 were over 15,000 dwt (up to 46,000) on a cargo
-  // limited to 7 m at the berth. They were on the board BECAUSE they had not
-  // been checked — the gate flagged the miss and passed them through.
+test("GOLDEN: unknown draft is PRICED on the class curve — never held, never silently passed", async () => {
+  // Doctrine (Artem, 2026-08-09): draft is an economics input, not a
+  // disqualifier. The previous revision held 640 of 676 in-circle hulls for
+  // want of statics; the revision before that passed them unexamined. Both
+  // wrong: the class curve supplies an expected mark, the flag says ASSUMED,
+  // and the ranking decides.
   const unsized: LaneFleetRow[] = [
     { imo: 9100003, name: "NO STATICS", dwt: 28000, built_year: 2012, confidence: 0.8,
       position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
@@ -122,12 +123,10 @@ test("GOLDEN: a draft-limited cargo HOLDS a hull whose draft is unknown", async 
     unsized,
     { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
   );
-  assert.equal(r.candidates.filter((c) => c.name === "NO STATICS").length, 0,
-    "an unchecked hull must not reach the ranked board");
-  const held = r.unresolved.find((u) => u.name === "NO STATICS");
-  assert.ok(held, "she is HELD, and visible — never silently dropped");
-  assert.match(held!.reason, /summer draft is UNKNOWN/);
-  assert.match(held!.reason, /UAORL allows 7 m/, "the reason names the limit that decided it");
+  const c = r.candidates.find((x) => x.name === "NO STATICS");
+  assert.ok(c, "she reaches the board — priced, not held");
+  assert.ok(c!.flags.some((f) => /class curve.*ASSUMED/.test(f)),
+    "the assumption is on the row, loudly");
 });
 
 test("GOLDEN: with NO draft limit anywhere, an unknown draft decides nothing", async () => {
@@ -145,12 +144,11 @@ test("GOLDEN: with NO draft limit anywhere, an unknown draft decides nothing", a
     "no curated maximum at either end means the gate holds nobody");
 });
 
-test("GOLDEN: corrupt statics are HELD, not passed — the MOONBOW case", async () => {
-  // Live vendor payload: MOONBOW, 35,106 dwt, draught_max 6.3 m. The power law
-  // expects ~10.7 m, so draftPlausible marks the pair suspect — and the gate
-  // used to flag "neither passed nor failed" and fall through to PASSED,
-  // putting her on a 7 m river cargo on the strength of numbers we had just
-  // declared untrustworthy.
+test("GOLDEN: corrupt statics are RE-PRICED on the class curve — the MOONBOW case", async () => {
+  // MOONBOW, 35,106 dwt on a vendor-reported 6.3 m mark (curve expects
+  // ≈10.7 m). A false SHALLOW mark once passed her unexamined; a false mark
+  // must not hold her out either — she is real, only her record is broken.
+  // She prices on the curve's mark, flagged, and ranks on her (worse) $/mt.
   const suspect: LaneFleetRow[] = [
     { imo: 9558737, name: "MOONBOW", dwt: 35106, built_year: 2009, confidence: 0.8, draft_m: 6.3,
       position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
@@ -160,12 +158,48 @@ test("GOLDEN: corrupt statics are HELD, not passed — the MOONBOW case", async 
     suspect,
     { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
   );
-  assert.equal(r.candidates.filter((c) => c.name === "MOONBOW").length, 0,
-    "a hull with implausible statics must not reach the ranked board");
-  const held = r.unresolved.find((u) => u.name === "MOONBOW");
-  assert.ok(held, "she is held and visible");
-  assert.match(held!.reason, /NOT a plausible pair/);
-  assert.match(held!.reason, /35,106 dwt on 6\.3 m marks/, "the reason shows the arithmetic that condemned it");
+  const c = r.candidates.find((x) => x.name === "MOONBOW");
+  assert.ok(c, "a real ship with a broken record is priced, not held");
+  assert.ok(c!.flags.some((f) => /NOT a plausible pair/.test(f) && /class curve/.test(f)),
+    "the corrupt record and the substitution are both named on the row");
+});
+
+test("GOLDEN: a 20,000-tonner part-loading to 7 m is a CANDIDATE — ranked on economics, not excluded", async () => {
+  // Artem's example verbatim: even 20,000 dwt can come and load in half at
+  // exactly 7 m. She lifts less, her $/mt is worse, the ranking handles it.
+  const big: LaneFleetRow[] = [
+    { imo: 9100005, name: "PART LOADER", dwt: 20000, built_year: 2010, confidence: 0.8, draft_m: 9.2,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    big,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  const c = r.candidates.find((x) => x.name === "PART LOADER");
+  assert.ok(c, "deep-marked tonnage is IN — no ceiling, no marks disqualification");
+  assert.ok(c!.flags.some((f) => /PERFORMS at reduced intake|volume binds/.test(f)),
+    "the row says how she performs, and her deadfreight rides her economics");
+});
+
+test("GOLDEN: the cubic direction — a wheat-full ship SAILS ABOVE her marks, and the row says so", async () => {
+  // SF 47 cft ≈ 1.33 m³/mt vs ≈1.24 m³/dwt stowage: holds fill at ~93% of
+  // deadweight, so the full ship draws LESS than her marks. KAUNAS-shaped
+  // coaster: 7,664 dwt on 6.4 m marks — grain-full she sails ≈6.2 m.
+  const coaster: LaneFleetRow[] = [
+    { imo: 8311924, name: "KAUNAS", dwt: 7664, built_year: 1989, confidence: 0.8, draft_m: 6.4,
+      vessel_class: "coaster",
+      position: { lat: 43.2, lon: 27.9, status: "anchored", draught_m: 4.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    coaster,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  const c = r.candidates.find((x) => x.name === "KAUNAS");
+  assert.ok(c, "she is a candidate");
+  assert.ok(c!.flags.some((f) => /volume binds before the water/.test(f) && /SAILS at/.test(f)),
+    `the cubic-full sailing draft is on the row; flags were: ${c!.flags.join(" | ")}`);
 });
 
 test("GOLDEN: a plausible deep-marked hull still PASSES on intake — X44.2 is not repealed", async () => {

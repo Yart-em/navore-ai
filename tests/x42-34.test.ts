@@ -151,7 +151,7 @@ test("X44.2 (supersedes X42.34-S5): the draft gate tests INTAKE, not summer mark
 
   const kept = [...r.candidates, ...r.unpriced].find((c) => c.name === "FITS");
   assert.ok(kept, "the comfortably-fitting hull is listed");
-  assert.ok(kept.flags.some((f) => f.includes("draft gate passed on INTAKE")), "the check names what it tested");
+  assert.ok(kept.flags.some((f) => f.includes("draft gate: economics only")), "the check names what it tested — intake priced onto the row, nobody excluded for marks (X44.2 rev)");
 });
 
 test("X42.34(S5): an uncurated port never silently passes — the gap is flagged on the row", async () => {

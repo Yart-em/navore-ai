@@ -16,7 +16,7 @@
 import { runMatchingFunnel, type TonnageCandidate, type ScoredCandidate } from "./funnel";
 import { CLASS_PRESET } from "./cargo-funnel";
 import { threeWayTrim } from "./behavior-facts";
-import { intakeAtDraft, draftPlausible } from "./cargo-spec";
+import { intakeAtDraft, draftPlausible, expectedSummerDraftM, cubicFullMt, ladenDraftAtLoadM } from "./cargo-spec";
 import { pool } from "@/lib/concurrency";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
@@ -24,7 +24,7 @@ import {
   type DeadweightBand, type DayRates, type Readiness, type TrimClass,
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
 } from "./x40";
-import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config } from "./x40-config";
+import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config , classStowageRatio } from "./x40-config";
 import type { PlaceResolution } from "./resolve-place";
 import { orderRiskLegs, runRiskGate, dwellQuarantine, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
 
@@ -382,97 +382,88 @@ export async function runTonnageLane(
       flags.push(`trim resolved from context: ${trimVerdict.basis} (X42.23b)`);
     }
 
-    // X42.34(S5): THE REAL DRAFT GATE — summer_draft_m against the ports'
-    // curated max_draft_m, BOTH ends. A hull too deep for the load or the
-    // discharge is a definitive NO with the arithmetic shown, never priced
-    // through. An uncurated port or an unsized hull is flagged, never a
-    // silent pass.
+    // X44.2 rev. 2026-08-09 (Artem): DRAFT IS AN ECONOMICS INPUT, NEVER A
+    // DISQUALIFIER. A 20,000 dwt hull part-loading to exactly 7 m is a
+    // legitimate candidate — she lifts fewer tonnes at a higher $/mt, and the
+    // fixability ranking already knows what to do with that. The only
+    // definitive NO this block may produce is physics: at the water available
+    // she cannot lift the order's MINIMUM parcel.
+    //
+    // Missing or implausible marks are therefore not a hold either (the
+    // previous revision held 640 of 676 in-circle hulls for want of statics):
+    // the class curve supplies an EXPECTED mark, loudly flagged as assumed,
+    // and she is priced on it. The statics stage fills the real figure on a
+    // later run and the assumption retires itself.
+    //
+    // And the cubic side (Artem's check, direction verified): a ship stows
+    // ≈ratio m³ per deadweight-tonne; a cargo needing MORE cubic than that
+    // (wheat 47 cft ≈ 1.33 m³/mt vs ≈1.24 ratio) fills the holds first —
+    // volume-full ≈ 93% of dwt — so a FULL ship sails ABOVE her marks. The
+    // sailing draft rides the row so the desk sees why a deep-marked hull
+    // still clears a 7 m river.
     let draftDropped: { name: string; stage: string; reason: string } | null = null;
     if (env.portMaxDraftFor) {
-      // Is this order draft-limited AT ALL? A deep-water cargo has no curated
-      // maximum at either end, and an unknown draft there decides nothing.
       const draftLimits = ([["load", order.load_port], ["discharge", order.disch_port]] as const)
         .filter(([, code]) => code)
         .map(([leg, code]) => ({ leg, code: code as string, maxD: env.portMaxDraftFor!(code as string) }))
         .filter((x) => x.maxD != null) as { leg: string; code: string; maxD: number }[];
-      if (row.draft_m == null && draftLimits.length > 0) {
-        // A GATE MAY NOT ADMIT ON IGNORANCE. This branch used to flag the miss
-        // and let her through, and on the live Orlivka board that put 33 of 36
-        // candidates — up to 46,000 dwt — on a cargo whose terms read "6.5m FW
-        // or chopt 7m max sailing allowed draft" into a Danube berth. Not one
-        // of them had been draft-checked; they were there BECAUSE they had not
-        // been. The physical constraint is hard, so unknown resolves against
-        // the hull, exactly as X40.6b.1 already does for unknown trim: she goes
-        // to the loud-unresolved list where the desk can see her and the reason,
-        // never onto the ranked board as though she had passed.
-        draftDropped = {
-          name: row.name,
-          stage: "draft_gate",
-          reason: `${draftLimits.map((d) => `${d.code} allows ${d.maxD} m`).join("; ")}, and her summer draft is UNKNOWN — no statics (starvation or a vendor miss). The intake check (X44.2) cannot run, so she is held rather than passed: a draft-limited cargo may not admit a hull on ignorance of the one dimension that decides it.`,
-        };
-      } else if (row.draft_m == null) {
-        flags.push("summer_draft_m unknown — no curated max_draft_m at either end, so the port draft gate decides nothing here (X42.34-S5, named)");
-      } else if (draftLimits.length > 0 && row.dwt != null && !draftPlausible(row.dwt, row.draft_m)) {
-        // Plausibility must be tested BEFORE, and independently of, the
-        // "is she deeper than the port allows" comparison — because corrupt
-        // statics usually read SHALLOW, which skips that comparison entirely
-        // and passes her unexamined. Live: MOONBOW, 35,106 dwt on a
-        // vendor-reported 6.3 m mark (the power law expects ≈10.7 m). Her
-        // false mark is under Orlivka's 7 m limit, so nothing looked at her,
-        // and she ranked 6th on a coaster cargo.
-        draftDropped = {
-          name: row.name,
-          stage: "draft_gate",
-          reason: `her statics are NOT a plausible pair — ${row.dwt.toLocaleString()} dwt on ${row.draft_m} m marks (X44.2) — and this cargo is draft-limited (${draftLimits.map((d) => `${d.code} ${d.maxD} m`).join("; ")}). A mark this far from the class curve is more likely a bad record than a real ship, and a shallow false mark would otherwise pass her UNEXAMINED; held, re-check her particulars.`,
-        };
+      // an uncurated end is a NAMED gap on every row — X42.34(S5)'s pin:
+      // "unverifiable" must never be indistinguishable from "verified fine"
+      for (const [leg, code] of [["load", order.load_port], ["discharge", order.disch_port]] as const) {
+        if (code && env.portMaxDraftFor(code) == null) {
+          flags.push(`no curated max_draft_m for ${code} — the ${leg}-end draft check is unverifiable (X42.34-S5, named)`);
+        }
+      }
+      if (draftLimits.length === 0) {
+        if (row.draft_m == null) flags.push("summer_draft_m unknown — no curated max_draft_m at either end, so the port draft gate decides nothing here (X42.34-S5, named)");
+      } else if (row.dwt == null) {
+        flags.push("no deadweight — the intake economics cannot be computed (unsized; the band already quarantines her)");
       } else {
-        for (const [leg, code] of [["load", order.load_port], ["discharge", order.disch_port]] as const) {
-          if (!code) continue;
-          const maxD = env.portMaxDraftFor(code);
-          if (maxD == null) {
-            flags.push(`no curated max_draft_m for ${code} — the ${leg}-end draft check is unverifiable (X42.34-S5, named)`);
-            continue;
-          }
-          if (row.draft_m > maxD) {
-            // X44.2 — SHE LOADS SHALLOWER, she is not barred. Comparing summer
-            // marks to the port maximum excluded ships that perform the cargo
-            // perfectly well at reduced intake (live: OPTIMAX I, 7,846 dwt on
-            // 7.8 m marks, thrown off a 7 m river cargo she can lift 6,300 on).
-            // The real question is her INTAKE at the allowed draft.
-            const need = order.min_parcel_mt ?? order.qty_mt;
+        // 1. a usable mark: hers when plausible, else the class curve's, said
+        let marks = row.draft_m ?? null;
+        if (marks != null && !draftPlausible(row.dwt, marks)) {
+          const est = expectedSummerDraftM(row.dwt);
+          flags.push(`her recorded marks are NOT a plausible pair (${row.dwt.toLocaleString()} dwt on ${marks} m — corrupt statics usually read SHALLOW and would pass unexamined); intake priced on the class curve's ${est} m instead, ASSUMED and named (X44.2)`);
+          marks = est;
+        } else if (marks == null) {
+          const est = expectedSummerDraftM(row.dwt);
+          flags.push(`summer_draft_m missing — intake priced on the class curve's expected ${est} m, ASSUMED and named; the statics stage fills the real figure and retires this assumption (X44.2: draft is an economics input, never a disqualifier)`);
+          marks = est;
+        }
+        if (marks == null) {
+          flags.push("no usable mark even from the class curve — intake economics unverifiable, named");
+        } else {
+          const need = order.min_parcel_mt ?? order.qty_mt;
+          const { ratio, named: ratioBasis } = classStowageRatio(row.vessel_class ?? null);
+          const cubicCap = cubicFullMt(row.dwt, order.stowage_factor, ratio);
+          for (const { leg, code, maxD } of draftLimits) {
             const ik = intakeAtDraft({
-              dwt: row.dwt, summer_draft_m: row.draft_m,
+              dwt: row.dwt, summer_draft_m: marks,
               allowed_draft_m: maxD, fresh_water: leg === "load" ? order.load_fresh_water === true : false,
             });
-            if (ik.data_suspect || ik.intake_mt == null) {
-              // The same rule as the unknown-draft branch above, one level
-              // down. "Neither passed nor failed" used to fall through to
-              // PASSED, so a hull with corrupt statics reached the board on the
-              // strength of numbers we had just declared untrustworthy — live:
-              // MOONBOW, 35,106 dwt on a vendor-reported 6.3 m mark (expected
-              // ≈10.7 m), on a 7 m river cargo. A draft-limited cargo holds
-              // what it cannot measure.
+            if (ik.intake_mt == null) {
+              flags.push(`${code} intake at ${maxD} m unverifiable (${ik.basis}) — priced without the check, named`);
+              continue;
+            }
+            // the cubic side may bind BELOW the water: she cubes out lighter
+            const effective = cubicCap != null ? Math.min(ik.intake_mt, cubicCap) : ik.intake_mt;
+            if (effective < need) {
               draftDropped = {
                 name: row.name,
                 stage: "draft_gate",
-                reason: ik.data_suspect
-                  ? `${code} allows ${maxD} m and her statics are NOT a plausible pair — ${row.dwt?.toLocaleString()} dwt on ${row.draft_m} m marks (X44.2). The intake cannot be computed from numbers this suspect, so she is held rather than passed; re-check her particulars.`
-                  : `${code} allows ${maxD} m but her intake there is unknown (${ik.basis}) — the draft check is unverifiable, so she is held rather than passed (X44.2).`,
+                reason: `at ${code}'s ${maxD} m she lifts ${effective.toLocaleString()} mt${cubicCap != null && cubicCap < ik.intake_mt ? ` (cubic-bound: ${ratioBasis} ratio)` : ""} — SHORT of the ${need.toLocaleString()} mt minimum (${ik.basis}). The one definitive NO — she can enter, she cannot carry the parcel at the water available (X44.2)`,
               };
               break;
-            } else if (ik.intake_mt < need) {
-              draftDropped = {
-                name: row.name,
-                stage: "draft_gate",
-                reason: `at ${code}'s ${maxD} m she lifts ${ik.intake_mt.toLocaleString()} mt — SHORT of the ${need.toLocaleString()} mt minimum (${ik.basis}). Out definitively: she can enter, she cannot carry the parcel (X44.2)`,
-              };
-              break;
+            }
+            if (cubicCap != null && cubicCap < ik.intake_mt) {
+              const sail = ladenDraftAtLoadM({ dwt: row.dwt, summer_draft_m: marks, load_mt: cubicCap, constants_mt: ik.constants_mt });
+              flags.push(`${code} ${maxD} m: volume binds before the water — grain-full ≈ ${cubicCap.toLocaleString()} mt (${ratioBasis} ratio ÷ SF) and she SAILS at ≈${sail} m, above her marks (X44.2 cubic: a full ship of this cargo draws LESS than her marks)`);
             } else {
-              flags.push(`${code} ${maxD} m: loads to marks-limit and lifts ${ik.intake_mt.toLocaleString()} mt ≥ ${need.toLocaleString()} mt minimum — PERFORMS at reduced intake (X44.2: deeper marks are not a disqualification)`);
+              flags.push(`${code} ${maxD} m: lifts ${effective.toLocaleString()} mt ≥ ${need.toLocaleString()} mt minimum — ${maxD >= marks ? "full at her marks" : "PERFORMS at reduced intake; deadfreight rides her economics, not her eligibility"} (X44.2)`);
             }
           }
+          if (!draftDropped) flags.push("draft gate: economics only — intake at each curated maximum priced onto the row; no hull is excluded for her marks (X44.2 rev)");
         }
-        if (!draftDropped) flags.push(`draft gate passed on INTAKE at each port's curated maximum (X44.2), not on summer marks`);
       }
     }
     if (draftDropped) {

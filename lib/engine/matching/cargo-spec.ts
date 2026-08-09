@@ -232,6 +232,49 @@ export function plausibleDraftCeilingM(dwt: number): number {
   return 0.30 * Math.pow(dwt, 0.34) * 1.35;
 }
 
+/**
+ * The class curve's EXPECTED summer draft for a hull of `dwt` — the fallback
+ * mark when statics are missing or implausible. Doctrine (Artem, 2026-08-09):
+ * draft is an ECONOMICS input, never a disqualifier — a 20,000 dwt hull
+ * part-loading to exactly 7 m is a legitimate candidate who lifts fewer
+ * tonnes at a higher $/mt, and the ranking already knows what to do with
+ * that. So an absent or corrupt mark is replaced by this estimate, LOUDLY
+ * flagged as assumed, and she is priced — never held out for want of a
+ * number we can approximate.
+ */
+export function expectedSummerDraftM(dwt: number): number | null {
+  if (!(dwt > 0)) return null;
+  return Math.round(0.30 * Math.pow(dwt, 0.34) * 100) / 100;
+}
+
+/**
+ * Cubic-side intake and the LADEN SAILING DRAFT that goes with a load.
+ *
+ * The physics Artem asked to encode: a ship stows ≈`ratio` m³ per
+ * deadweight-tonne (coaster/handy ≈1.24); a cargo needing MORE cubic per
+ * tonne than that (wheat at 47 cft ≈ 1.33 m³/mt) fills the holds before the
+ * deadweight — volume-full ≈ dwt × ratio ÷ SF ≈ 93% of dwt for wheat — so a
+ * FULL ship sails ABOVE her marks. Denser-than-ratio cargoes reach the marks.
+ * Linear immersion approximates the sailing draft at any load; the same
+ * approximation intakeAtDraft already leans on, and flagged the same way.
+ */
+export function cubicFullMt(dwt: number, sf: number | null | undefined, ratio_m3dwt: number): number | null {
+  if (!(dwt > 0) || sf == null || !(sf > 0) || !(ratio_m3dwt > 0)) return null;
+  // Normalize the unit HERE, not at the call sites — the first caller passed
+  // the order's raw 47 (cft) where m³/mt was expected and computed a 739 mt
+  // "grain-full" load for a 28,000 dwt hull. Values > 3 can only be cft
+  // (the band applies the identical rule).
+  const sfM3mt = sf <= 3 ? sf : sf / 35.3147;
+  if (sfM3mt <= ratio_m3dwt) return null; // dense cargo — deadweight binds, no cubic cap
+  return Math.round((dwt * ratio_m3dwt) / sfM3mt);
+}
+
+export function ladenDraftAtLoadM(args: { dwt: number; summer_draft_m: number; load_mt: number; constants_mt: number }): number | null {
+  const { dwt, summer_draft_m, load_mt, constants_mt } = args;
+  if (!(dwt > 0) || !(summer_draft_m > 0) || !(load_mt >= 0)) return null;
+  return Math.round(summer_draft_m * Math.min(1, (load_mt + constants_mt) / dwt) * 100) / 100;
+}
+
 /* ─────────────────── X44.3 the laycan basis point ─────────────────── */
 
 export interface DetourRead {
