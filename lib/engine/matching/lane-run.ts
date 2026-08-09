@@ -129,7 +129,12 @@ export async function runLaneForOrder(
       // and SPEED then drive the band and the geometry instead of a
       // fleet-wide supramax default. This is what turned 146 in-circle
       // coasters into 11 on the live Orlivka run.
-      const termsText = `${(terms.terms_text as string | null) ?? ""} ${(terms.text as string | null) ?? ""}`.trim();
+      // register_order persists the desk's verbatim line under `raw` — reading
+      // only terms_text/text found nothing, so the FCC clause was invisible and
+      // the band kept its ceiling. Read all three; the clause is the whole
+      // point of the spec.
+      const termsText = [terms.raw, terms.terms_text, terms.text, terms.cargo]
+        .filter((x): x is string => typeof x === "string" && x.length > 0).join(" ").trim();
       // read the load berth's curated maximum directly — the spec is built
       // before the port-draft map, and the spec needs the draft to size the
       // floor (X44.2: intake at THAT draft is what qualifies a hull)

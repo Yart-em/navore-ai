@@ -5,6 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   classFor, classByName, readQuantity, intakeAtDraft, draftPlausible,
   detourTest, buildCargoSpec, sfToM3mt, specServiceSpeedKn, CLASS_CONSTANTS,
@@ -160,4 +161,16 @@ test("X44.9: market_density is registry-resident and reachable by the seat (X44.
   const prompt = reasonUserPrompt({ seat: "charterer", goal: "g", pass: 1, tokensSpent: 0, outcomes: [] });
   assert.match(prompt, /PLAUSIBILITY/, "the third dimension is asked for in the real prompt");
   assert.match(prompt, /market_density/, "…and the instrument that answers it is named");
+});
+
+test("X44.1: the FCC clause is read from `raw` — where register_order actually stores it", () => {
+  // Live miss: the lane read terms.terms_text / terms.text, register_order
+  // persists the desk's verbatim line under `raw`. The clause was invisible,
+  // the ceiling stayed on, and the board kept its 11 candidates.
+  const src = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8");
+  assert.ok(/\[terms\.raw, terms\.terms_text, terms\.text, terms\.cargo\]/.test(src),
+    "all the keys the desk's line might live under are read");
+  assert.ok(src.includes("buildCargoSpec({"), "and the spec is built from them");
+  assert.ok(src.includes("open_ceiling: cargoSpec.quantity.max_mt == null"), "the band takes the spec's ceiling");
+  assert.ok(src.includes("constants_mt: specClass.constants_mt"), "…and the resolved class's constants");
 });
