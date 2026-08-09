@@ -5910,3 +5910,26 @@ nearest navigable water — beyond the 45 nm snap radius
 Rosario sits ~300 km up the Paraná. The artifact carries `carved_cells` (8 entries) for exactly this problem — the Danube approach is carved, which is why Orlivka (45.30/28.48) routes to Latakia at 1,116 nm without complaint. The Paraná is not. **So today's coordinate-snap fix cannot rescue order 3**: coordinates only help when they land within 45 nm of water the grid believes in. It needs Paraná cells carved (and the same question applies to every upriver load port the desk works — check before assuming a South American or inland cargo can price at all).
 
 Order 3's other blocker is unrelated and additive: its `disch_lat`/`disch_lon` are null (one of the 17 rows noted above). Order 2 (RUNVS→TNBIZ) routes cleanly at both ends and is the one genuinely unblocked by today's work.
+
+### [kimi2] Why 33 of 36 had no draft check: the hulls were never ASKED · 2026-08-09
+
+Not vendor gaps, not the X44.6 budget. Registry state for the hulls that crowded the first real board:
+
+```
+BLUE SHARK   27,362 dwt   summer_draft_m NULL   statics_checked_at NULL
+ZULFIKAR     28,373 dwt   summer_draft_m NULL   statics_checked_at NULL
+MOONBOW      35,106 dwt   summer_draft_m NULL   statics_checked_at NULL
+KAUNAS        7,664 dwt   summer_draft_m 6.40   statics_checked_at SET
+```
+
+0094 stamps `statics_checked_at` on every completed `vessel_info` call, hit **or** miss. NULL therefore means *never asked* — these are absences, not misses.
+
+**Two fixes, both shipped:**
+
+1. **The draft gate no longer admits on ignorance.** It flagged the missing statics and passed the hull through, so the hulls with no statics were exactly the ones nothing could stop. On a draft-limited cargo an unknown draft now resolves AGAINST the hull (loud-unresolved with the limit named), matching X40.6b.1's treatment of unknown trim. Pinned both ways — with no curated `max_draft_m` at either end the gate holds nobody, or every deep-water cargo loses its board.
+
+2. **The statics call site was re-narrowing the widened trigger.** X42.34(S2) widened `ensureStatics` from dwt-null to ANY-missing-static *precisely because* `summer_draft_m` never fills for already-sized hulls — and `lane-run` then filtered `!r || r.dwt == null` before calling it, removing exactly those hulls before the widened trigger could see them. **The widening has never once reached production.** The module comment describing it has been right about intent and wrong about effect since it was written.
+
+Expect more vendor calls per run and the 90 s statics budget to bind. That is deliberate: a draft-limited cargo cannot be worked from hulls whose draft nobody ever requested. If the budget starves the ask, the answer is a bigger slice or the self-chaining shape — not a gate that passes the unmeasured.
+
+**Worth generalising, because it is the third instance today:** a widened rule that a caller pre-filters is indistinguishable from a rule that was never widened. Same shape as the double laden leg and the double band — the fix lives in one place and something upstream quietly decides it never applies.
