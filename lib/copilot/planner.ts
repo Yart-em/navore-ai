@@ -117,7 +117,7 @@ export interface PlanInput {
  * that to the memory-only degrade (labeled, never silent). One re-plan max
  * is enforced by the RUNNER calling this at most MAX_REPLANS+1 times.
  */
-export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string; provider: string | null; usage: ModelUsage | null }> {
+export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string; provider: string | null; usage: ModelUsage | null; prompt: { system: string; user: string } }> {
   const system =
     P_PLAN +
     "\n\nAsk types and their capability templates:\n" + input.catalogText +
@@ -156,7 +156,7 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
       plan.calls = [];
       plan.stretch = `${plan.stretch ?? ""} [model violated clarify-XOR: calls dropped — the question wins]`.trim();
     }
-    return { plan, modelId: raw.modelId, provider: raw.provider ?? null, usage: raw.usage ?? null };
+    return { plan, modelId: raw.modelId, provider: raw.provider ?? null, usage: raw.usage ?? null, prompt: { system, user } };
   } catch (e) {
     if (e instanceof PlannerError) throw e;
     const wrapped = new PlannerError((e as Error).message);

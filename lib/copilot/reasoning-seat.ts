@@ -97,7 +97,15 @@ export function reasonUserPrompt(input: ReasonInput): string {
 }
 
 /** The real REASON port. */
-export function makeReasonPort(opts: { catalogText: string; onUsage?: (t: number) => void }) {
+export function makeReasonPort(opts: {
+  catalogText: string;
+  onUsage?: (t: number) => void;
+  /** Trace capture for the audit door (turn-trace): the EXACT prompts and the
+   *  raw model verdict per hop. Telemetry deliberately never stores content
+   *  (model/latency/tokens only), so this is the one place the desk can see
+   *  what the evaluator was actually asked and actually answered. */
+  onTrace?: (e: { pass: number; system: string; user: string; raw_verdict: unknown; tokens: number }) => void;
+}) {
   return async (input: ReasonInput): Promise<{ verdict: SufficiencyOutcome; tokens: number }> => {
     const system =
       `${brokerFrame(input.seat)}\n\n` +
@@ -109,12 +117,13 @@ export function makeReasonPort(opts: { catalogText: string; onUsage?: (t: number
     const r = await chatJson<SufficiencyOutcome>({
       model: MODEL_INVESTIGATOR,
       system,
-      user: reasonUserPrompt(input),
+      user: reasonUserPrompt(input), // rebuilt identically in onTrace — pure function of input
       jsonSchema: SUFFICIENCY_SCHEMA as unknown as { name: string; schema: Record<string, unknown> },
       reasoning: { effort: "medium" },
     });
     const tokens = r.usage?.total_tokens ?? 0;
     opts.onUsage?.(tokens);
+    opts.onTrace?.({ pass: input.pass, system, user: reasonUserPrompt(input), raw_verdict: r.data, tokens });
     return { verdict: normalizeVerdict(r.data), tokens };
   };
 }
@@ -130,6 +139,7 @@ export async function produceBehaviorVerdicts(args: {
   rows: Record<string, unknown>[];
   outcomes: ExecutedCall[];
   onUsage?: (t: number) => void;
+  onTrace?: (e: { batch: number; system: string; user: string; raw: unknown }) => void;
 }): Promise<{ verdicts: BehaviorVerdict[]; dropped: { vessel: string; cited: string; reason: string }[] }> {
   const knownIds = args.outcomes.map((o) => o.outcome_id);
   const system =
@@ -142,7 +152,9 @@ export async function produceBehaviorVerdicts(args: {
     "`line` is the one sentence the desk reads — broker logic, not a rule id " +
     "(\"struck: ballast west of Gibraltar, opening away from the basin, cannot serve 22–27 laycan\").";
   const all: BehaviorVerdict[] = [];
+  let batchNo = 0;
   for (const batch of batchForVerdicts(args.rows)) {
+    batchNo++;
     const r = await chatJson<{ verdicts: BehaviorVerdict[] }>({
       model: MODEL_INVESTIGATOR,
       system,
@@ -153,6 +165,12 @@ export async function produceBehaviorVerdicts(args: {
       reasoning: { effort: "medium" },
     });
     args.onUsage?.(r.usage?.total_tokens ?? 0);
+    args.onTrace?.({
+      batch: batchNo, system,
+      user: `Vessels to judge:\n${JSON.stringify(batch, null, 1)}\n\n` +
+        `The evidence available, by outcome:\n${args.outcomes.map((o) => `[${o.outcome_id}] ${o.capability}: ${compactPayload(o.payload)}`).join("\n\n")}`,
+      raw: r.data,
+    });
     all.push(...(r.data.verdicts ?? []));
   }
   const { kept, dropped } = dropForgedVerdicts(all, knownIds);

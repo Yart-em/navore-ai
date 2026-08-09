@@ -44,6 +44,13 @@ export interface SourcingLoopInput {
   now?: Date;
   /** per-call wall-clock budget (tests inject a small one) */
   capabilityTimeoutMs?: number;
+  /** trace capture (the turn-trace audit door): the planner's exact prompt and
+   *  raw plan, per resolution path. Telemetry never stores content; this is
+   *  how the desk sees what the planner was asked. */
+  onPlan?: (e: { path: "planned" | "replanned" | "reused-retry" | "injected"; prompt: { system: string; user: string } | null; plan: RetrievalPlanT; modelId: string | null }) => void;
+  /** trace passthroughs to the reasoning seat (wrap the real ports to capture) */
+  reasonPort?: Parameters<typeof runReasoningTurn>[0]["reasonPort"];
+  behaviorPort?: Parameters<typeof runReasoningTurn>[0]["behaviorPort"];
 }
 
 /**
@@ -461,11 +468,13 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   const retryPlan = !input.plan && isRetryAsk(input.userMessage) ? latestUsablePlan(input.priorOutcomes) : null;
   if (input.plan) {
     plan = input.plan;
+    input.onPlan?.({ path: "injected", prompt: null, plan, modelId: planModelId });
   } else if (retryPlan) {
     plan = retryPlan.plan;
     planModelId = retryPlan.modelId;
     reusedFrom = retryPlan.reusedFrom;
     warnings.push(`retry ask — the thread's persisted plan is reused (X20.2): no planner call, zero timeout exposure, cited from ${retryPlan.reusedFrom.slice(0, 8)}`);
+    input.onPlan?.({ path: "reused-retry", prompt: null, plan, modelId: planModelId });
   } else {
     try {
       const planned = await planRetrieval({
@@ -477,6 +486,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
       });
       plan = planned.plan;
       planModelId = planned.modelId;
+      input.onPlan?.({ path: "planned", prompt: planned.prompt, plan, modelId: planned.modelId });
       plannerUsage = planned.usage ?? null;
     } catch (e) {
       plannerUsage = (e as PlannerError).usage ?? null; // burned tokens count even on the degrade path
@@ -600,6 +610,8 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         userMessage: input.userMessage, results, env: executeEnv,
         linkedRefs: input.linkedRefs ?? null,
         tokensSpent: plannerUsage?.total_tokens ?? 0,
+        ...(input.reasonPort ? { reasonPort: input.reasonPort } : {}),
+        ...(input.behaviorPort ? { behaviorPort: input.behaviorPort } : {}),
       });
     } catch (e) {
       // the loop is an ADDITION: if the seat fails, the turn still answers
@@ -632,6 +644,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         tenantId: input.tenantId,
       });
       replanned = true;
+      input.onPlan?.({ path: "replanned", prompt: revision.prompt, plan: revision.plan, modelId: revision.modelId });
       // X21.7: the replan's tokens are billed too — merge them into the
       // ledger, never leave the first plan carrying the whole turn's cost
       if (revision.usage) {
