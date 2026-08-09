@@ -58,6 +58,8 @@ export interface Capability {
    *  fills, impact the heuristic decision weight. SHADOW LOGGING ONLY in
    *  Phase 1 — nothing allocates yet; cure ladders and doctrines unchanged. */
   voi?: CapabilityVoi;
+  /** per-capability wall-clock override — a model-batch engine cannot live inside the 45 s default */
+  timeoutMs?: number;
 }
 
 export interface CapabilityVoi {
@@ -1476,6 +1478,7 @@ const vessel_ownership: Capability = {
 const sieve_recheck: Capability = {
   name: "sieve_recheck",
   // X42.19(c): ENGINE class — it drives model batches, not a ledger read.
+  timeoutMs: 150_000, // model batches over the tonnage list — the 45 s default timed it out in traces 4 AND 5
   // The chain gives engine calls a hop of their own with a fresh 240 s (the
   // 45 s shared-wrapper arithmetic is what killed it twice in one turn), and
   // its outcome persists as engine_run with 12 h reuse.
@@ -1901,12 +1904,26 @@ const run_matching: Capability = {
       // THE FULL-LIST CONTRACT (X43.5): the verdicts judge the FULL ranked
       // list, never a top slice — read every candidate row of the run, and be
       // LOUD if the transport cap is hit (PostgREST answers at most 1,000).
-      const { data: candRows } = run
+      // dwt / breakevens are NOT columns — they live in the enrichment jsonb.
+      // The first read selected phantom columns, the error was destructured
+      // away, and a 37-candidate board rendered as "0 candidates" — a read
+      // that lies is worse than one that crashes (trace 5, measured).
+      const { data: candRows, error: candErr } = run
         ? await adminDbForLane().from("matching_candidates")
-            .select("imo, name, dwt, be_freight_usd_mt, eta_date, score, lane_status")
+            .select("imo, name, score, eta_date, lane_status, enrichment")
             .eq("run_id", run.id).order("score", { ascending: false }).range(0, 999)
-        : { data: null };
-      const cands = (candRows ?? []) as Record<string, unknown>[];
+        : { data: null, error: null };
+      if (candErr) throw new Error(`matching_candidates read: ${candErr.message}`);
+      const liftCandidate = (r: Record<string, unknown>) => {
+        const en = (r.enrichment ?? {}) as Record<string, unknown>;
+        return {
+          imo: r.imo, name: r.name, score: r.score, eta_date: r.eta_date, lane_status: r.lane_status,
+          dwt: en.dwt ?? null, be_freight_usd_mt: en.be_freight_usd_mt ?? null,
+          clearing_freight_usd_mt: en.clearing_freight_usd_mt ?? null,
+          free_at: en.free_at ?? null, cost_rank: en.cost_rank ?? null, readiness: en.readiness ?? null,
+        };
+      };
+      const cands = ((candRows ?? []) as Record<string, unknown>[]).map(liftCandidate) as Record<string, unknown>[];
       const st = (run?.stages ?? {}) as Record<string, unknown>;
       const headlines = Array.isArray(st.headlines) ? (st.headlines as string[]) : [];
       const ageMin = run ? Math.round((Date.now() - Date.parse(String(run.created_at))) / 60_000) : null;
@@ -2438,6 +2455,19 @@ function argSpec(key: string, schema: unknown): string {
       return `${key}${optional ? "?" : ""}${suffix}`;
     } else if (t === "boolean") {
       return `${key}${optional ? "?" : ""}:bool${suffix}`;
+    } else if (t === "array") {
+      // trace 5: the seat wrote mailbox_xref imos and run_risk_gate candidates
+      // in the wrong SHAPE — a bare name reads as scalar. Render the element.
+      const el = (def as { element?: unknown }).element as { _zod?: { def?: { type?: string; shape?: Record<string, unknown> } } } | undefined;
+      const elDef = el?._zod?.def;
+      const elType = String(elDef?.type ?? "");
+      if (elType === "object" && elDef?.shape) {
+        return `${key}${optional ? "?" : ""}:[{${Object.keys(elDef.shape).join(",")}}]${suffix}`;
+      }
+      return `${key}${optional ? "?" : ""}:${elType === "number" ? "num" : elType || "any"}[]${suffix}`;
+    } else if (t === "object") {
+      const shp = (def as { shape?: Record<string, unknown> }).shape;
+      return `${key}${optional ? "?" : ""}:{${shp ? Object.keys(shp).join(",") : "…"}}${suffix}`;
     } else break;
   }
   return `${key}${optional ? "?" : ""}${suffix}`;

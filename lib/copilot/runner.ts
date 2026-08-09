@@ -375,7 +375,10 @@ export async function executeCapabilityCall(env: ExecuteCallEnv, p: PreparedCall
     // X12.2's wall-clock sub-budget: a hung capability degrades loudly
     // inside the turn, never rides to the platform's 504 (round-1 MEDIUM).
     // X42.18: a heavy engine call in its OWN hop gets the generous budget.
-    const timeoutMs = env.capabilityTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
+    // per-capability override first (a model-batch engine like sieve_recheck
+    // cannot finish in 45 s — trace 4 and 5 both timed it out), then the
+    // env's (tests), then the default
+    const timeoutMs = cap.timeoutMs ?? env.capabilityTimeoutMs ?? CAPABILITY_TIMEOUT_MS;
     const result = await Promise.race([
       cap.handler(p.args, { ...ctxBase, now: env.now }),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`capability timed out at ${timeoutMs / 1000}s`)), timeoutMs)),

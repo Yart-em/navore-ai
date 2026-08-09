@@ -72,7 +72,7 @@ export const PORT_RANGES: PortRange[] = [
     // (global)" for a Danube coaster ask. The basin this desk works most was
     // not in its own range grammar.
     key: "black_sea",
-    aliases: ["black sea", "blacksea", "black-sea", "bsea", "blk sea"],
+    aliases: ["black sea", "blacksea", "black-sea", "bsea", "blk sea", "sulina", "danube", "danube mouth", "west black sea"],
     boxes: [{ latMin: 40.9, latMax: 47.4, lonMin: 27.3, lonMax: 41.8 }],
   },
   {

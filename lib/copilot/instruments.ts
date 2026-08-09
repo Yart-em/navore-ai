@@ -259,7 +259,9 @@ const run_risk_gate: Capability = {
     "Fire LAST on the post-behavioural shortlist only — most expensive instrument in the flow. Unproven hulls leave " +
     "the outreach list but stay visible in the drops.",
   input: z.object({
-    order_id: z.string().uuid(),
+    /** resolves from the thread's linked cargo_order_id when omitted (trace 5:
+     *  the seat wrote an invalid placeholder here too) */
+    order_id: z.string().uuid().nullish(),
     area: z.string(),
     window_months: z.number().int().min(1).max(24).default(12),
     candidates: z.array(z.object({
@@ -271,10 +273,14 @@ const run_risk_gate: Capability = {
   }),
   handler: async (args, ctx): Promise<CapabilityResult> => {
     const a = args as {
-      order_id: string; area: string; window_months: number;
+      order_id?: string | null; area: string; window_months: number;
       candidates: { imo: number; name: string; operator?: string | null; operator_as_of?: string | null }[];
     };
-    const o = await orderRow(ctx, a.order_id);
+    // trace 5: the seat wrote an invalid placeholder here too — context supplies it
+    const riskOrderId = a.order_id ?? ctx.linkedRefs?.cargo_order_id ?? null;
+    if (!riskOrderId) return { summary: "no order — none in the args and none on the thread's linked refs", payload: {}, evidence_refs: [], gaps: ["pass order_id or link the thread"] };
+    a.order_id = riskOrderId;
+    const o = await orderRow(ctx, riskOrderId);
     const legs = o
       ? orderRiskLegs({
           load_port: String(o.load_port ?? ""),
@@ -426,18 +432,28 @@ const board_read: Capability = {
         gaps: ["no persisted board — commission run_matching and re-read once the phases complete"],
       };
     }
-    const { data: cands, error: cErr } = await ctx.db
+    const { data: candRows, error: cErr } = await ctx.db
       .from("matching_candidates")
-      .select("imo, name, dwt, be_freight_usd_mt, eta_date, score, lane_status")
+      .select("imo, name, score, eta_date, lane_status, enrichment")
       .eq("run_id", run.id)
       .order("score", { ascending: false })
       .limit(a.limit);
     if (cErr) throw new Error(`matching_candidates read: ${cErr.message}`);
+    // dwt/breakevens live in the enrichment jsonb, not as columns (trace 5)
+    const cands = ((candRows ?? []) as Record<string, unknown>[]).map((r) => {
+      const en = (r.enrichment ?? {}) as Record<string, unknown>;
+      return {
+        imo: r.imo, name: r.name, score: r.score, eta_date: r.eta_date, lane_status: r.lane_status,
+        dwt: en.dwt ?? null, be_freight_usd_mt: en.be_freight_usd_mt ?? null,
+        clearing_freight_usd_mt: en.clearing_freight_usd_mt ?? null,
+        free_at: en.free_at ?? null, cost_rank: en.cost_rank ?? null, readiness: en.readiness ?? null,
+      };
+    });
     const st = (run.stages ?? {}) as Record<string, unknown>;
     const band = (st.band ?? {}) as Record<string, unknown>;
     const headlines = Array.isArray(st.headlines) ? (st.headlines as string[]) : [];
     const ageMin = Math.round((ctx.now.getTime() - Date.parse(String(run.created_at))) / 60_000);
-    const rows = cands ?? [];
+    const rows = cands;
     return {
       summary:
         `board for ${orderId.slice(0, 8)} — run ${String(run.id).slice(0, 8)}, ${ageMin} min old: ${rows.length} candidate(s)` +
