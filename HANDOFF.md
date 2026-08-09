@@ -5975,3 +5975,13 @@ Artem enabled the add-on (it 402'd for ~30 min after purchase, then came up). Me
 Built: `lib/ais/sea-route.ts` (`vendorSeaRouteNm`) + `sea_route_cache` (0100, applied). Contract: **grid-first, vendor only where the grid is blind, cache permanent** (a pair is bought once ever, both directions on one fetch). Coordinates always — their UNLOCODE table is thinner than our gazetteer. Distance read ONLY from `total_dist_nm`; an envelope without it is refused, never unit-guessed. Wired at the lane's laden leg; the run says "VENDOR-routed" with cache provenance.
 
 **Remaining piece, designed but not built:** the funnel's per-candidate ballast legs still route grid-only, so an off-raster LOAD port (Rosario) prices no ballast legs even with the laden leg vendor-routed. Design: lane-run knows the fleet's positions before calling the funnel — when the load port is off-grid, prefetch vendor routes position→load through the shared pool (bounded, cached), pass the answers as a distance map through `MatchOptions`, and let the funnel consult map-then-grid. Do NOT call the vendor inside the funnel's per-candidate loop — that is the dest-capture mistake with a slower vendor.
+
+### [kimi2] Orders 2 & 3 QA + the ballast prefetch · 2026-08-09
+
+**Order 2 (RUNVS→TNBIZ, 25,000 mt 10% MOLOO wheat): PASSED loop 1.** 23 priced candidates, all 28–32k dwt handies, breakevens $16.4–17.0/mt against the $50 idea (all clear), free dates 11–13 Aug on a 20–25 Aug laycan. 242 s, 509 loud-unresolved, nothing silent.
+
+**Order 3 (ARROS→VEPBL "panamax wheat"): loop 1 refused honestly** — no stem, no dwt figures. Fixed: `classDwtWindow()` inverts `classFor`'s own boundaries, so "panamax" = 65,000–100,000 dwt band with the stem falling to the floor per X42.21a, the note naming the CLASS as its source. Brokers name classes more often than numbers; a class-only order is a complete order.
+
+**The ballast prefetch shipped** (the piece flagged as designed-not-built): when the laden leg proves the load port off-raster, lane-run buys every candidate's ballast distance BEFORE the funnel — pool-bounded (8), 60 s budget, all answers into the permanent cache — and the funnel consults the map only where the grid failed. The funnel itself makes no network calls, ever (pinned). Coverage is a reslice line, so a partial prefetch never reads as a thin board.
+
+Loop 2 (class band, no prefetch yet) in flight; loop 3 runs the complete path.
