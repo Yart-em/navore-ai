@@ -29,6 +29,13 @@ import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
  *  room. A run that finishes and names 400 unasked hulls is worth more than one
  *  that asks all of them and dies writing nothing. */
 const STATICS_BUDGET_MS = 90_000;
+
+/** Stage timing. A run that dies at the platform ceiling writes NOTHING —
+ *  no matching_run, no worker_runs — so the only way to learn WHERE it died is
+ *  to say so as it goes. Two 504s were spent guessing; this is cheaper. */
+function laneStamp(t0: number, label: string) {
+  console.log(`[lane] +${((Date.now() - t0) / 1000).toFixed(1)}s ${label}`);
+}
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
@@ -71,6 +78,7 @@ export async function runLaneForOrder(
   db: ReturnType<typeof supabaseAdmin>,
   args: LaneRunArgs,
 ): Promise<LaneRunResult> {
+  const laneT0 = Date.now();
   const secret = process.env.INGEST_WEBHOOK_SECRET ?? "";
   const tenant_id = args.tenant_id;
   const cargo_order_id = args.cargo_order_id;
@@ -442,6 +450,7 @@ export async function runLaneForOrder(
         }
       }
 
+      laneStamp(laneT0, "sweep + circle read done");
       // ---- registry particulars (built year, summer draft, class) for the swept fleet
       const imos = [...vendorRows.keys()];
       const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null; vessel_class: string | null }>();
@@ -450,6 +459,7 @@ export async function runLaneForOrder(
         for (const v of vs ?? []) registryByImo.set(v.imo as number, v as never);
       }
 
+      laneStamp(laneT0, "registry particulars read");
       // ---- X42.33(b) STATICS-ON-SIGHT: a swept hull the registry can't size
       // gets vessel_info NOW (unlimited credits; the vendor pool is the only
       // ceiling) and the answer writes BACK — the 1,197 "unresolved" were
@@ -498,6 +508,7 @@ export async function runLaneForOrder(
         }
       }
 
+      laneStamp(laneT0, "statics stage done");
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
       // Unsized-after-statics = a vendor miss, named; out-of-band = dropped,
       // named. Only survivors cost a pro position (S4).
@@ -575,6 +586,7 @@ export async function runLaneForOrder(
         });
       }
 
+      laneStamp(laneT0, "band filter done");
       // ---- the desk's tonnage pool rides the same list. Bounty #3: only OWN
       // heard rows override a paid live fix (a heard position outranks the
       // vendor snapshot); market-released and AIS-inferred pool rows FILL
@@ -650,6 +662,7 @@ export async function runLaneForOrder(
       {
         const dwellErrors: string[] = [];
         const windowStart = new Date(Date.now() - 60 * 86_400_000).toISOString();
+        laneStamp(laneT0, `behaviour facts: walking ${fleet.filter((f) => f.imo != null && f.position != null).length} hull(s)`);
         await pool(fleet.filter((f) => f.imo != null && f.position != null), 16, async (row) => {
           const [recent, oldestInWindow] = await Promise.all([
             db.from("vessel_positions").select("ts, lat, lon").eq("imo", row.imo!).order("ts", { ascending: false }).limit(200),
@@ -822,7 +835,9 @@ export async function runLaneForOrder(
       };
 
       // ---- the lane
+      laneStamp(laneT0, `fleet assembled (${fleet.length} rows) — entering the lane`);
       const lane = await runTonnageLane(order, fleet, env);
+      laneStamp(laneT0, `lane returned (${lane.candidates.length} candidates)`);
       const notes = [positionNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
