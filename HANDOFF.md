@@ -5899,3 +5899,14 @@ Two follow-ups, in order:
 2. **Statics starvation is the upstream cause** and X44.6's budget makes deferral *more* likely, not less. `vessel_info` is not filling `summer_draft_m` for these hulls — worth checking whether the vendor carries it at all for this fleet, because if it does not, the gate needs a second source rather than a better budget.
 
 **Also noted, unverified:** the `candidates` array order does not match `cost_rank` — array position 6 is MOONBOW with `cost_rank: 33`, while KAUNAS (7,664 dwt, best breakeven $37.78, `cost_rank: 1`) sits 8th in the array. `cost_rank` itself looks correct. Whichever of the two a renderer uses decides what the desk sees first; worth confirming the UI reads `cost_rank`.
+
+**Order 3 (Rosario→Puerto Cabello) has a SECOND, independent blocker: the load port is not on the navigable grid.** The routing artifact's water raster is 0.25° (1440×720, ~15 nm cells), so a river narrower than a cell simply is not navigable water:
+
+```
+Rosario → Puerto Cabello: ERR origin at -33.000,-60.640 is 132 nm from the
+nearest navigable water — beyond the 45 nm snap radius
+```
+
+Rosario sits ~300 km up the Paraná. The artifact carries `carved_cells` (8 entries) for exactly this problem — the Danube approach is carved, which is why Orlivka (45.30/28.48) routes to Latakia at 1,116 nm without complaint. The Paraná is not. **So today's coordinate-snap fix cannot rescue order 3**: coordinates only help when they land within 45 nm of water the grid believes in. It needs Paraná cells carved (and the same question applies to every upriver load port the desk works — check before assuming a South American or inland cargo can price at all).
+
+Order 3's other blocker is unrelated and additive: its `disch_lat`/`disch_lon` are null (one of the 17 rows noted above). Order 2 (RUNVS→TNBIZ) routes cleanly at both ends and is the one genuinely unblocked by today's work.
