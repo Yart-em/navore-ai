@@ -6009,3 +6009,18 @@ Artem caught the real root cause of order 3's empty board: not sweep patience �
 The run now opens with his three steps in order: **(1) fresh vendor discovery** — `runCommissionedSweep` inline (the worker's own engine: tiles, cursor, sweep_log, write path), capped at `LANE_INLINE_TILES = 120` so resolution/enrichment/pricing still fit the 300 s; tiles spiral outward from the load port, so the inline slice is the near zone that decides the laycan; the chain finishes the rest. **(2) resolve against the DB** — the circle read consumes what step 1 just wrote; `vessel_positions` is the resolution/behavioural layer, never again the discovery source. **(3) enrich the unresolved via Datalastic** — the existing X44.6-budgeted statics stage. A vendor-down open degrades to stored data AND SAYS SO. Pinned: ordering, cap, doctrine sentence, and that "DB-first" no longer appears in the lane.
 
 **The general lesson, fourth appearance today:** a doctrine change that does not delete the old code path has changed nothing — the widened statics trigger (re-narrowed at its call site), the draft-gate revisions, the double laden leg, and now this. When the SOW supersedes a flow, the commit that lands the new doctrine must kill the old one in the same diff, or the system runs on the memo it never read.
+
+### [kimi2] The phase chain PROVEN live on the coaster order · 2026-08-09
+
+Full chain, one trigger, watched end to end:
+
+```
+17:51:37  start   202 in 54 s — 120 fresh tiles, 42 vessels surfaced, coverage 27%→48.1%
+17:52:26  enrich  202 — statics drained in 10.5 s, dispatched price
+17:52:36  price   ran ~235 s on its OWN clock — composed and persisted
+17:56:31  matching_run 48f7e5eb — 37 priced candidates
+```
+
+No invocation near its ceiling; the board can no longer die at a platform timer. Meanwhile the sweep chain pushed Orlivka coverage to 52.3% (2,524/4,830 tiles) in parallel. The board itself: 37 priced (up from 36), BLUE SHARK now leads on a real 10 m mark at $46.88 with intake-at-7m arithmetic, the FCC open ceiling active ("no upper deadweight cap — a bigger ship is more cargo, not more deadfreight"), 607 loud-unresolved.
+
+**And the run's own log caught a fifth PostgREST row cap:** "circle read: 1000 hull(s)" — exactly 1,000. The transport caps RPC responses like table reads, so 0099's p_limit 20000 never mattered; fixed with `.range(0, 19_999)` on the call. Round numbers at known caps are a tell — pinned as such.
