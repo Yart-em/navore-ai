@@ -1,0 +1,99 @@
+/**
+ * The vendor sea-route source (Datalastic /api/ext/route) behind its
+ * permanent cache — and the lane's grid-first, vendor-fallback contract.
+ *
+ * Why it exists: the baked grid is a 0.25° raster and Rosario sits 132 nm
+ * from water it believes in; the vendor routes Rosario→Puerto Cabello at
+ * 4,852 nm (measured live 2026-08-09). Why it is NOT a substitution: routing
+ * runs per candidate, the vendor costs ~0.5 s per call, and this codebase
+ * already paid 175 s for per-row network calls once today.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { vendorSeaRouteNm, routeCacheKey } from "../lib/ais/sea-route";
+
+const runSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8");
+
+/** the live envelope, verbatim shape */
+function vendorEnvelope(nm: number) {
+  return {
+    ok: true,
+    json: async () => ({
+      meta: { success: true },
+      data: { route: { type: "Feature", properties: { total_dist: nm * 1.852, total_dist_nm: nm }, geometry: { type: "LineString", coordinates: [[-60.63, -32.95], [-68.01, 10.47]] } } },
+    }),
+  } as unknown as Response;
+}
+
+function cacheDb(store: Map<string, { distance_nm: number }>) {
+  return {
+    from() {
+      const chain: Record<string, unknown> = {};
+      const self = () => chain as never;
+      let key: string | null = null;
+      chain.select = () => self();
+      chain.eq = (_c: string, v: string) => { key = v; return self(); };
+      chain.maybeSingle = async () => ({ data: store.get(key!) ?? null, error: null });
+      chain.upsert = async (rows: { route_key: string; distance_nm: number }[]) => {
+        for (const r of rows) if (!store.has(r.route_key)) store.set(r.route_key, { distance_nm: r.distance_nm });
+        return { error: null };
+      };
+      return chain as never;
+    },
+  } as never;
+}
+
+test("a route is bought ONCE — the second ask and the REVERSE ask are cache hits", async () => {
+  const store = new Map<string, { distance_nm: number }>();
+  let calls = 0;
+  const fetchImpl = (async () => { calls++; return vendorEnvelope(4852.413); }) as typeof fetch;
+  const from = { lat: -32.95, lon: -60.63 }, to = { lat: 10.47, lon: -68.01 };
+
+  const first = await vendorSeaRouteNm(cacheDb(store), from, to, { fetchImpl, apiKey: "k" });
+  assert.equal(first!.source, "datalastic");
+  assert.equal(Math.round(first!.distance_nm), 4852);
+
+  const second = await vendorSeaRouteNm(cacheDb(store), from, to, { fetchImpl, apiKey: "k" });
+  assert.equal(second!.source, "cache", "same pair never bought twice");
+
+  const reverse = await vendorSeaRouteNm(cacheDb(store), to, from, { fetchImpl, apiKey: "k" });
+  assert.equal(reverse!.source, "cache", "a sea route is symmetric — the reverse rides the same purchase");
+
+  assert.equal(calls, 1, "one vendor call total across three asks");
+});
+
+test("no total_dist_nm in the envelope → REFUSED, never unit-guessed", async () => {
+  const bad = (async () => ({
+    ok: true,
+    json: async () => ({ meta: { success: true }, data: { route: { properties: { total_dist: 8986 }, geometry: {} } } }),
+  })) as unknown as typeof fetch;
+  await assert.rejects(
+    () => vendorSeaRouteNm(cacheDb(new Map()), { lat: 0, lon: 0 }, { lat: 1, lon: 1 }, { fetchImpl: bad, apiKey: "k" }),
+    /refusing to guess units/,
+    "a km figure must never be silently read as nm — that is a board wrong by 1.852",
+  );
+});
+
+test("not configured → null, and the caller keeps its grid answer", async () => {
+  const r = await vendorSeaRouteNm(cacheDb(new Map()), { lat: 0, lon: 0 }, { lat: 1, lon: 1 }, { apiKey: undefined, fetchImpl: (async () => { throw new Error("must not be called"); }) as never });
+  assert.equal(r, null);
+});
+
+test("the cache key rounds to 2 decimals — same berth shares a row, distinct ports never collide", () => {
+  assert.equal(routeCacheKey({ lat: 45.301, lon: 28.479 }, { lat: 35.5167, lon: 35.7833 }),
+               routeCacheKey({ lat: 45.299, lon: 28.481 }, { lat: 35.5167, lon: 35.7833 }));
+  assert.notEqual(routeCacheKey({ lat: 45.30, lon: 28.48 }, { lat: 35.52, lon: 35.78 }),
+                  routeCacheKey({ lat: 45.30, lon: 28.48 }, { lat: 37.27, lon: 9.87 }));
+});
+
+test("the lane is GRID-FIRST and vendor only where the grid is blind", () => {
+  assert.ok(runSrc.includes("vendorSeaRouteNm(db, { lat: loadRef.lat"),
+    "the fallback exists at the laden leg");
+  const gridTry = runSrc.indexOf("ladenNm = routeNm(loadRef as PortRef");
+  const vendorTry = runSrc.indexOf("vendorSeaRouteNm(db, { lat: loadRef.lat");
+  assert.ok(gridTry > 0 && vendorTry > gridTry, "the in-process grid is tried FIRST — sub-ms and free");
+  assert.ok(/if \(ladenNm == null && loadRef != null && dischRef != null/.test(runSrc),
+    "the vendor fires only when the grid failed");
+  assert.ok(runSrc.includes("VENDOR-routed"), "a vendor-routed leg says so on the run");
+});

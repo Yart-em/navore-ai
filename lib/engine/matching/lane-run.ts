@@ -18,6 +18,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
+import { vendorSeaRouteNm } from "@/lib/ais/sea-route";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { buildCargoSpec, classByName, classFor } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
@@ -258,6 +259,24 @@ export async function runLaneForOrder(
         } catch (e) {
           ladenNm = null;
           ladenNote = `laden leg UNROUTABLE (${order.load_port}→${order.disch_port}): ${(e as Error).message.slice(0, 140)} — every candidate stays unpriced, and this is the reason`;
+        }
+        // ---- THE VENDOR FALLBACK (Artem, 2026-08-09). The grid is a 0.25°
+        // raster: a berth 300 km up the Paraná is 132 nm from water it
+        // believes in, and no coordinate-snap can bridge that. Datalastic's
+        // sea-route API can (Rosario→Puerto Cabello: 4,852 nm, measured), and
+        // the permanent cache makes the second ask free. Grid first — it is
+        // sub-millisecond and in-process; the vendor is the authority only
+        // where the grid is blind.
+        if (ladenNm == null && loadRef != null && dischRef != null && typeof loadRef !== "string" && typeof dischRef !== "string") {
+          try {
+            const vr = await vendorSeaRouteNm(db, { lat: loadRef.lat, lon: loadRef.lon }, { lat: dischRef.lat, lon: dischRef.lon });
+            if (vr != null) {
+              ladenNm = vr.distance_nm;
+              ladenNote = `laden leg ${Math.round(ladenNm).toLocaleString()} nm VENDOR-routed (${vr.source === "cache" ? "cached — no call spent" : "Datalastic, now cached"}) — the baked grid cannot reach ${order.load_port}→${order.disch_port} (off-raster water, e.g. an uncarved river)`;
+            }
+          } catch (e) {
+            ladenNote = `${ladenNote} · vendor route also failed: ${(e as Error).message.slice(0, 120)}`;
+          }
         }
       }
       // ONE laden leg for the whole run. The lane used to route its own from
