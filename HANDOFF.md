@@ -5949,3 +5949,21 @@ Plausibility is now tested up front, independently of the limit comparison, and 
 **A check placed inside a narrower branch than its purpose is indistinguishable from no check.** That is the second instance today (with the re-narrowed statics trigger), and the same family as the double laden leg and double band: the logic is right, and something upstream decides it never runs.
 
 **Operational note for anyone doing live lane QA:** `lane_run_intents` claims a **10-minute window bucket** (`window_start` rounds down to :00, :10, :20…), so you get exactly one lane run per order per bucket and a second attempt inside it returns **409 in ~1.5 s**. That is the dispatch lock working, not a failure — but it costs a wasted round trip if you retry immediately after a run finishes. Fire into the next bucket.
+
+### [kimi2] Doctrine correction from Artem: draft is an ECONOMICS input, never a disqualifier · 2026-08-09
+
+His words, on reviewing the held-640 board: *"the draft limitation is only about whether we can make the full cargo, or there will be some deadweight. Even 20,000 tons can come and load in half and have this exact draft. The thing is not to disqualify on the draft — resolve how much the vessel could load for this kind of draft, understand the real economics for the owner, and range the vessels. No ceiling — any kind of coasters."*
+
+The gate's three revisions in one day, closing at the right answer:
+
+| rev | unknown/corrupt marks | result on the live board |
+|---|---|---|
+| 1 | passed unexamined | 33 of 36 candidates unchecked, 46k dwt tonnage on a 7 m river cargo |
+| 2 | held | 640 of 676 held — an honest but starved board |
+| 3 | **priced on the class curve's expected mark, flagged ASSUMED** | everyone ranks; the $/mt sorts them |
+
+The only definitive NO remaining is physics: at the water available she cannot lift the order's **minimum** parcel. Deep marks = a deadfreight number in her economics, not an exclusion.
+
+**The cubic side, direction verified:** a ship stows ≈1.24 m³/dwt-tonne; wheat (47 cft ≈ 1.33 m³/mt) fills holds at ~93% of deadweight, so **a wheat-full ship sails ABOVE her marks** — `cubicFullMt()` caps intake on the volume side and `ladenDraftAtLoadM()` puts the expected sailing draft on the row. General rule: cargo lighter than the ship's m³/dwt ratio → shallower when full; denser → she reaches her marks. (Also: `cubicFullMt` normalizes cft-vs-m³/mt itself, after its first caller fed it raw 47 cft and got a 739 mt "grain-full" load on a 28,000 dwt hull.)
+
+Golden set is 9 cases including the 20,000-tonner part-load example verbatim. Suite 2088.
