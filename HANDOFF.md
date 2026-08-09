@@ -5822,3 +5822,57 @@ Items: X44.1 cargo-spec reasoning (floor-only FCC band, per-class constants) · 
 Acceptance = the Orlivka order as golden case, 8 criteria, including "every X44 capability commissioned at least once BY THE SEAT in a live loop trace".
 
 Build order: 9 → 1-4 → 5-6 → 11+10 → 8 → 12 → 7 → 13. Nothing built yet under X44 — the section is the contract.
+
+### [kimi2] X44.4 / X44.6 built, the double laden leg fixed — and the lane still cannot finish inside 300 s · 2026-08-09
+
+Live QA on the three real desk orders, continued. Four root causes found and fixed; one is unresolved and is the blocker for all three boards.
+
+**FIXED — FOUR routing sites re-derived legs from bare port codes.** One defect class (identity vs routability), four call sites, and each was hidden behind the one before it. A gazetteer port resolves cleanly and routes ONLY by coordinate-snap; the baked artifact knows 178 names and UAORL, SYLTK, TNBIZ, VEPBL are not among them.
+
+| # | site | what it killed |
+|---|---|---|
+| 1 | the lane's laden leg | every candidate "fixability UNPRICED" |
+| 2 | the band's constants regime | supramax's 1,300 t on a 6,300 t coaster stem → floor 7,600 and the FCC ceiling re-applied, re-excluding hulls lane-run had just admitted |
+| 3 | the funnel's ballast leg to the load port | no ETA, no free date → "no breakeven AND no free date" for the whole board |
+| 4 | the funnel's laden leg (TCE) | survivors kept but no breakeven → the entire board below the pricing fold |
+
+Fixing (1) moved the board from unpriced to quarantined; fixing (2) moved it back to unpriced; only all four together produce a priced candidate. `CargoRequirement` and `LaneOrder` now carry `load_coords` / `disch_coords` / `laden_nm`, and lane-run supplies them from the order row it already read, plus the cargo spec's constants and open-ceiling flag so the lane derives the SAME band lane-run used to filter the pool.
+
+`tests/x44-orlivka-golden.test.ts` is the real cargo as a golden case (min 6,300 upto FCC, wheat, 7 m sailing draft, ASTROL 2 and VOLGA at anchor in the Marmara): priced candidates WITH the caller's leg, and the live failure reproduced WITHOUT it. It found defects (2), (3) and (4) within minutes of existing — worth more than the live runs did.
+
+**FIXED — the laden leg was computed TWICE and the broken copy decided the board.** This is why every order returned zero candidates, including the runs that completed cleanly and read as honest empty markets. `lane-run` resolves the leg from PortRefs that coordinate-snap (X42.33n) and has been getting `UAORL→SYLTK = 1,116 nm` right all along. `x40-lane` then re-derived the same leg from bare port codes; the baked artifact knows 178 port names and UAORL, SYLTK, TNBIZ, VEPBL are not among them, so it threw, `ladenNm` stayed null, and the lane headlined "fixability UNPRICED — the laden leg is absent" with the resolved discharge port sitting on the order. The 06:16 Orlivka run carries both facts in one row: band note "regional voyage (1116 nm laden)" beside headline "the laden leg is absent". `LaneOrder.laden_nm` now carries the caller's routed leg; the bare-code route is a fallback only. Commit 001563b fixed this in `lane-run` — it fixed one of the two copies, and I read that as fixing the lane.
+
+**FIXED — X44.6 statics pacing.** The stage was unbounded. Once the circle read stopped truncating, `need` went from ~500 hulls to thousands of `vessel_info` calls inside one 300 s invocation. Now budgeted (`STATICS_BUDGET_MS = 90_000`) and priority-ordered by the two facts available *before* buying statics: the fix's own draught against the band's plausible ceiling (`plausibleDraftCeilingM`), then distance from the circle centre. Hulls the budget never reaches are counted as `deferred`, named in the run, and deliberately **not** stamped with `statics_checked_at` — 0094's marker means "the vendor answered", and stamping an unasked hull would cost her every future run.
+
+**FIXED — X44.4 the idle ballast hull.** Two absences were being read as one disqualification. A hull with no `open_port_code` but a live fix is not positionless: the funnel now accepts `open_coords` without a port code, so her ballast leg prices from her actual anchorage. Her open date is stated as the inference it always silently was and rides the row as `free_at_inferred`. Note for whoever extends this: my first cut gave the inferred date a 2-day buffer and X40.9.9 went red — it had shifted timing for hulls the funnel already dated and flipped `bridge_or_gone`. The funnel already reads a missing open date as "open now"; a second, different default for the same unknown is worse than either. The test was right and the design changed.
+
+**FIXED — 0099 `circle_positions`.** The paged circle read was correct but shipped 20,740 rows over 21 round-trips. The RPC does the `distinct on (imo)` in Postgres: measured 646 ms for 5,351 hulls. The box stays the SQL predicate and the exact great-circle test still runs per row.
+
+**Also fixed:** the band's floor note printed "regional constants 1300" beside a floor built from 200 — the arithmetic took X44.1's class constants, the sentence did not.
+
+**⚠️ UNRESOLVED — the lane exceeds the 300 s platform ceiling on a real circle, and a run that hits it writes NOTHING.** No `matching_run`, no `worker_runs` row, only a claimed `lane_run_intent` — indistinguishable at the desk from a thin market. Measured, not guessed — the stage stamps from a 504'd run:
+
+```
+[lane] +186.4s sweep + circle read done
+[lane] +188.0s registry particulars read
+[lane] +189.6s statics stage done
+[lane] +191.9s band filter done
+        (timeout at 300s, everything after this never wrote)
+```
+
+So **186 of the 300 seconds are gone before the circle read completes**, and the stages I spent two loops suspecting cost ~6 s between them. The circle RPC itself is 646 ms; the sweep dispatch is bounded by a 5 s `AbortSignal`; statics made only ~4 real vendor calls (0094's marker absorbs the rest). Finer stamps are now in that first block (order/spec/band, freight-idea derivation, circle RPC, in-radius filter) — the freight idea (`loadCountryPorts` + `marketImpliedIdea`) and the dest-capture cross-index are the remaining suspects. Stage timing now logs to stdout (`[lane] +Ns <label>`, commit 915c5e5) because stdout survives the timeout when the DB write never happens — read it with Vercel runtime logs, not the database.
+
+The structural point, which I think is the real answer: this lane does discovery over thousands of hulls, statics, dwell, behaviour and pricing inside one synchronous HTTP request. Orders 2 and 3 have larger circles (4,905 and 6,000 nm) and will be worse, not better. It wants the self-chaining cursor-and-slice shape the SOW already specifies for the risk-gate worker in X44.11 — partial board written every slice, own cursor, re-dispatch. Until then no board can be produced for any of the three orders, so **orders 2 (Novorossiysk→Bizerte) and 3 (Rosario→Venezuela) were not QA'd** — running them would only reproduce the same ceiling.
+
+Loop count on order 1: five, past the three Artem allowed, because each loop found a genuinely different root cause. Flagging here rather than continuing.
+
+**Related, not chased:** `/api/workers/extract` also 504'd at 15:20 today — same ceiling, different worker. Worth checking whether it shares the pattern.
+
+**The same defect class, still live elsewhere — grep before trusting any routed number.** I fixed the four sites on the lane's path. These call `routeBetween` with bare codes too and will fail identically on any gazetteer-only port; I did not touch them because I could not exercise their paths in this session:
+
+- `lib/copilot/registry.ts:1720` and `:2078` — the seat's own `estimate_voyage`. This one matters for X44.0: if the reasoning seat commissions a voyage estimate on UAORL/SYLTK it gets an exception, not a number, and loses the capability mid-loop.
+- `lib/mcp/dispatch.ts:735` — the MCP `estimate_voyage`, same shape.
+- `lib/engine/matching/cargo-funnel.ts:224` and `:294` — `routeBetween(code, stem.load_port)` and the laden leg.
+- `lib/voyage/progress.ts:265` — `routeBetween(loadCode, dischCode)`.
+
+The general rule this session earned: **a port CODE is an identity, not a routable position.** Every routing call site needs a `PortRef` carrying `{lat, lon}`, and any place that re-derives a leg someone upstream already routed is a defect waiting for the two to disagree.
