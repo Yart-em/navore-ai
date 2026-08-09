@@ -6065,3 +6065,11 @@ His two-part question, answered from the trace's own data:
 3. The planner's user prompt opens with `Today is YYYY-MM-DD.` — it wrote laycan **2025**-08-16 for an August-2026 cargo; a model with no clock resolves "16-18 Aug" into its training year.
 
 Trace 3 (fixed contracts, dead-man's model) is in flight to verify run_matching lands. Still open from the trace: `outcome_search`'s SQL crash (`jsonb ~~* unknown` — ilike on jsonb without a cast), the placeholder-chaining gap (`order_id: "<from cargo_search outcome>"` — either catalog language "you cannot chain outputs" or plan-level output refs), and the reasoning seat's missing model ladder (planner has X42.18a; the seat rides bare MODEL_INVESTIGATOR and died on tonight's K3 degradation).
+
+### [kimi2] Loops 1-2 of the trace QA: the evaluator DIAGNOSED MY BUG in its own verdict · 2026-08-10
+
+Worth recording verbatim, because it is X44.9 doing exactly what it was written for. Trace 5's reason pass 2 (raw): *"board_read itself errored (column matching_candidates.dwt does not exist), so the '0 candidates' headline may be a read-path failure, not a true empty funnel; 37 priced rows exist underneath… That is an instrument/read-path failure signature (X44.9), not a thin market."* The seat cited the density prior it commissioned itself (11 hulls/30 d), suspected the exact instrument I had broken, and flagged hull 9221645's 9.9 m draught against the 7 m cap from the ais_repoll data it bought (7/7 fresh pro polls — the seat reaching Datalastic, X44.0 live).
+
+Loop 2 shipped: the lying board read (37 candidates rendered as "0" — error destructured away; both reads now lift dwt/breakevens from the enrichment jsonb and THROW on error), array/object shapes in the catalog (`imos?:num[]`, `candidates:[{imo,name,operator,operator_as_of}]`), run_risk_gate order_id context-resolve, per-capability timeouts (sieve_recheck 150 s — the 45 s default killed it twice), sulina/danube aliases.
+
+Vendor weather note: Perplexity is now 401 quota-exhausted (enrichment ladder_outcome errors on every candidate) — the 8/3 "LIVE" memory is stale again. K3 + qwen both slow through OpenRouter tonight; the seat's new ladder burned all three attempts on one hop and answered with what it had, correctly labelled.
