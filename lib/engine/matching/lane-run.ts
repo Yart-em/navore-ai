@@ -19,6 +19,13 @@ import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { vendorSeaRouteNm } from "@/lib/ais/sea-route";
+import { runCommissionedSweep } from "@/lib/ais/sweep";
+
+/** X44.5(a) — the inline discovery slice. Smaller than the worker's 200: this
+ *  invocation must also resolve, enrich and price inside 300 s. At 6-pooled
+ *  ~1 s calls this is ~20 s of wall clock buying the ~120 tiles nearest the
+ *  load port — the zone that decides the laycan. */
+const LANE_INLINE_TILES = 120;
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { buildCargoSpec, classByName, classFor, classDwtWindow } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
@@ -52,7 +59,7 @@ import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { x40Config } from "@/lib/engine/matching/x40-config";
 import { type FindCandidate } from "@/lib/pipeline/vessel-find";
-import { DatalasticProvider, AisNotConfigured } from "@/lib/ais/provider";
+import { DatalasticProvider, AisNotConfigured, defaultProvider } from "@/lib/ais/provider";
 import { nearestPort } from "@/lib/ais/port-calls";
 import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
 import { pool } from "@/lib/concurrency";
@@ -370,12 +377,20 @@ export async function runLaneForOrder(
       for (const n of cargoSpec.notes) band.notes.push(`cargo spec (X44.1): ${n}`);
 
       laneStamp(laneT0, "order + cargo spec + band derived");
-      // ---- X42.34 S1: DISCOVER BY GEOGRAPHY — the order's circle, DB-first.
-      // The vessel_find dwt-window fan-out is DEMOTED to a resolution tool:
-      // the fleet is the swept positions INSIDE the reach circle ∪
-      // dest-capture ∪ own-book. The commissioned sweep tiles the circle;
-      // when coverage is incomplete the lane FIRES it and says the coverage
-      // out loud (a partial picture is never presented as complete).
+      // ---- S1, X44.5(a): DISCOVERY IS THE VENDOR'S, RESOLUTION IS OURS.
+      // Artem, 2026-08-09, on catching the old algo still running: "the first
+      // step is Datalastic surfaces all the vessels inside the area; we
+      // resolve these vessels against our database; if the database does not
+      // resolve some, we go for Datalastic and enrich." The superseded
+      // X42.34-S1 flow read STORED positions and merely dispatched the fresh
+      // sweep for later — a board composed from yesterday's sea. Now the run
+      // OPENS by buying fresh tiles itself (nearest the load port first —
+      // that is where laycan-feasible tonnage physically is), inline and
+      // capped so the 300 s also fits resolution, enrichment and pricing;
+      // the chain still finishes whatever the inline slice could not buy.
+      // The vessel_positions table is the RESOLUTION/behavioural layer
+      // (identity, statics, history, the fixes the inline sweep just wrote) —
+      // never again the discovery source.
       if (!process.env.DATALASTIC_API_KEY) {
         return { status: 500, body: { error: "DATALASTIC_API_KEY not configured — the market-wide sweep cannot run" } };
       }
@@ -391,6 +406,29 @@ export async function runLaneForOrder(
       const circleCenter = { lat: co.load_lat as number, lon: co.load_lon as number };
       const circleRadius = co.reach_radius_nm as number;
       {
+        // ── step 1: FRESH VENDOR DISCOVERY, inline ──────────────────────────
+        // The same engine the worker runs (tiles, cursor, sweep_log, stub +
+        // position writes), called directly — a smaller slice than the
+        // worker's 200 because this invocation must also resolve and price.
+        // circleTiles spirals outward from the load port, so the inline slice
+        // is exactly the near zone that decides the laycan.
+        try {
+          const provider = await defaultProvider();
+          const sweepRes = await runCommissionedSweep(db, provider, {
+            id: co.id as string, tenant_id, load_port: co.load_port as string,
+            laycan_from: co.laycan_from as string, laycan_to: co.laycan_to as string,
+            terms: co.terms, sweep_log: co.sweep_log, reach_radius_nm: co.reach_radius_nm as number,
+            reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null, status: "active",
+          } as never, { kind: "lane-inline", maxTiles: LANE_INLINE_TILES });
+          resliceLog.push(`S1 fresh discovery (X44.5a): ${sweepRes.swept.length} tile(s) bought THIS RUN (${sweepRes.discovered} vessel(s) surfaced), coverage now ${sweepRes.coverage_pct}%${sweepRes.remaining > 0 ? ` — ${sweepRes.remaining} tile(s) remain for the chain` : " — the circle is fully tiled"}; the vendor discovers, the database resolves`);
+          if (sweepRes.stats.errors.length) resliceLog.push(...sweepRes.stats.errors.slice(0, 3).map((e) => `S1 sweep: ${e}`));
+          co.sweep_log = [...(Array.isArray(co.sweep_log) ? (co.sweep_log as unknown[]) : []), { coverage_pct: sweepRes.coverage_pct, tiles: sweepRes.swept }];
+          laneStamp(laneT0, `S1 fresh vendor sweep done (${sweepRes.swept.length} tiles, ${sweepRes.discovered} vessels)`);
+        } catch (e) {
+          resliceLog.push(`S1 fresh discovery FAILED (${(e as Error).message.slice(0, 120)}) — composing from stored positions, and saying so (X44.5a: a degraded open is named, never silent)`);
+        }
+
+        // ── step 2 begins: the circle read now RESOLVES what step 1 wrote ───
         const since = new Date(Date.now() - 96 * 3600_000).toISOString();
         // THE CIRCLE READ, filtered in SQL and PAGED.
         //
@@ -440,8 +478,8 @@ export async function runLaneForOrder(
           } as never);
         }
         laneStamp(laneT0, `circle RPC + in-radius filter done (${sweptPos.size} hulls)`);
-        // the commissioned sweep tiles the circle — fire it when coverage is
-        // incomplete (the chain self-continues; the 5s timeout confirms dispatch)
+        // the chain finishes what the inline slice could not buy — dispatched
+        // untethered (the 5 s timeout IS the confirmation)
         const sweepLog = Array.isArray(co.sweep_log) ? (co.sweep_log as { coverage_pct?: number }[]) : [];
         const coverage = sweepLog.length ? Math.max(...sweepLog.map((e) => e.coverage_pct ?? 0)) : 0;
         if (coverage < 100) {
@@ -454,9 +492,9 @@ export async function runLaneForOrder(
               signal: AbortSignal.timeout(5_000),
             });
           } catch { /* a timeout IS the dispatch confirmation */ }
-          circleNote = `discovery in progress — circle coverage ${coverage}% and tiling (X42.34-S1); candidates reflect the swept-so-far picture (${sweptPos.size} hulls in-radius), the chain completes the circle`;
+          circleNote = `coverage ${coverage}% after this run's fresh slice — the chain continues the circle; the board reflects fresh-first discovery with the stored tail LABELLED (X44.5a)`;
         } else {
-          circleNote = `circle fully tiled (coverage 100%) — ${sweptPos.size} hulls in-radius (X42.34-S1)`;
+          circleNote = `circle fully tiled (coverage 100%) — ${sweptPos.size} hulls in-radius, discovery vendor-first (X44.5a)`;
         }
         resliceLog.push(circleNote);
       }

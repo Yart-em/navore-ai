@@ -184,3 +184,24 @@ test("X42.34 S1 / X44.5: the circle read is SQL-filtered and DEDUPED — cap-fre
   assert.ok(mig.includes("distinct on (vp.imo)"), "the dedup is in Postgres");
   assert.ok(/order by vp\.imo, vp\.observed_at desc/.test(mig), "…and it keeps the LATEST fix, not an arbitrary one");
 });
+test("X44.5(a): discovery is the VENDOR'S — the run opens with a fresh inline sweep, the DB resolves", () => {
+  // Artem, catching the superseded algo still running: "the first step is
+  // Datalastic surfaces all the vessels inside the area; we resolve these
+  // vessels against our database; if the database does not resolve some, we
+  // go for Datalastic and enrich." The old X42.34-S1 flow read stored
+  // positions and dispatched the fresh sweep for LATER — a board composed
+  // from yesterday's sea.
+  const inlineSweep = laneRouteSrc.indexOf("runCommissionedSweep(db, provider");
+  const circleRead = laneRouteSrc.indexOf('db.rpc("circle_positions"');
+  const statics = laneRouteSrc.indexOf("ensureStatics(db, need");
+  assert.ok(inlineSweep > 0, "the inline fresh sweep exists");
+  assert.ok(circleRead > inlineSweep, "step 1 vendor discovery BEFORE step 2 DB resolution");
+  assert.ok(statics > circleRead, "step 3 (enrich the unresolved via Datalastic) comes after resolution");
+  assert.ok(laneRouteSrc.includes("kind: \"lane-inline\", maxTiles: LANE_INLINE_TILES"),
+    "the inline slice is capped — the 300 s must also fit resolution and pricing");
+  assert.ok(laneRouteSrc.includes("the vendor discovers, the database resolves"),
+    "the run states the doctrine on itself");
+  assert.ok(laneRouteSrc.includes("S1 fresh discovery FAILED"),
+    "a degraded open (vendor down) is NAMED, never a silent fall-back to stored data");
+  assert.ok(!laneRouteSrc.includes("DB-first"), "the superseded doctrine's words are gone from the lane");
+});

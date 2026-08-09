@@ -414,7 +414,12 @@ export async function runCommissionedSweep(
   db: ReturnType<typeof supabaseAdmin>,
   provider: AisProvider,
   order: CommissionableOrder,
-  opts: { kind: string; now?: Date },
+  opts: { kind: string; now?: Date;
+    /** X44.5(a): the LANE runs a slice of this sweep INLINE before composing —
+     *  a smaller cap than the worker's, because the lane's 300 s must also fit
+     *  resolution, enrichment and pricing. The cursor and the chain make the
+     *  split safe: whatever the inline slice does not buy, the next slice does. */
+    maxTiles?: number },
 ): Promise<CommissionedResult> {
   const now = opts.now ?? new Date();
   const stats = emptySweepStats();
@@ -458,8 +463,9 @@ export async function runCommissionedSweep(
     if (Array.isArray(tilesOf)) for (const k of tilesOf) sweptKeys.add(String(k));
   }
   const remaining = needed.filter((a) => !sweptKeys.has(a.key));
-  const slice = remaining.slice(0, COMMISSIONED_TILES_PER_SLICE);
-  base.deferred = remaining.slice(COMMISSIONED_TILES_PER_SLICE).map((a) => a.key);
+  const cap = opts.maxTiles ?? COMMISSIONED_TILES_PER_SLICE;
+  const slice = remaining.slice(0, cap);
+  base.deferred = remaining.slice(cap).map((a) => a.key);
 
   await sweepAnchors(provider, slice, db, stats, {});
   base.swept = slice.map((a) => a.key);
