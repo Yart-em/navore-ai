@@ -5850,7 +5850,11 @@ Fixing (1) moved the board from unpriced to quarantined; fixing (2) moved it bac
 
 **Also fixed:** the band's floor note printed "regional constants 1300" beside a floor built from 200 — the arithmetic took X44.1's class constants, the sentence did not.
 
-**⚠️ UNRESOLVED — the lane exceeds the 300 s platform ceiling on a real circle, and a run that hits it writes NOTHING.** No `matching_run`, no `worker_runs` row, only a claimed `lane_run_intent` — indistinguishable at the desk from a thin market. Measured, not guessed — the stage stamps from a 504'd run:
+**⚠️ UNRESOLVED — the lane exceeds the 300 s platform ceiling on a real circle, and a run that hits it writes NOTHING.** No `matching_run`, no `worker_runs` row, only a claimed `lane_run_intent` — indistinguishable at the desk from a thin market. **ROOT CAUSE FOUND AND FIXED (commit after `d675b1d`): the dest-capture cross-index resolved a port name once per ROW.** `await resolvePlace(db, p.destination_text)` ran strictly in sequence over up to 2,000 position rows, usually with a second `portCoordsAny` round-trip after it. Destination texts are port names and repeat hard across hulls, so the same handful of lookups were bought thousands of times, one at a time. That is **175 s of the 300 s**. The distinct set now resolves once each through the shared concurrency pool and the row walk reads a memo; the run logs the row-to-distinct ratio so a regression is visible instead of silent.
+
+Note for whoever picks this up: this does **not** by itself prove the lane fits. Everything after the band filter has never executed once in production, so its cost is unmeasured. The stage stamps are deliberately left in.
+
+Measured, not guessed — the stage stamps from a 504'd run:
 
 ```
 [lane] +186.4s sweep + circle read done
@@ -5860,7 +5864,7 @@ Fixing (1) moved the board from unpriced to quarantined; fixing (2) moved it bac
         (timeout at 300s, everything after this never wrote)
 ```
 
-So **186 of the 300 seconds are gone before the circle read completes**, and the stages I spent two loops suspecting cost ~6 s between them. The circle RPC itself is 646 ms; the sweep dispatch is bounded by a 5 s `AbortSignal`; statics made only ~4 real vendor calls (0094's marker absorbs the rest). Finer stamps are now in that first block (order/spec/band, freight-idea derivation, circle RPC, in-radius filter) — the freight idea (`loadCountryPorts` + `marketImpliedIdea`) and the dest-capture cross-index are the remaining suspects. Stage timing now logs to stdout (`[lane] +Ns <label>`, commit 915c5e5) because stdout survives the timeout when the DB write never happens — read it with Vercel runtime logs, not the database.
+A finer pass localised it exactly — `circle RPC + in-radius filter done` at **+8.6 s**, `sweep + circle read done` at **+183.7 s**: 175 s in the dest-capture block between them, with everything else in single digits. The stages I spent three loops suspecting cost ~6 s between them. The circle RPC itself is 646 ms; the sweep dispatch is bounded by a 5 s `AbortSignal`; statics made only ~4 real vendor calls (0094's marker absorbs the rest). Finer stamps are now in that first block (order/spec/band, freight-idea derivation, circle RPC, in-radius filter) — the freight idea (`loadCountryPorts` + `marketImpliedIdea`) and the dest-capture cross-index are the remaining suspects. Stage timing now logs to stdout (`[lane] +Ns <label>`, commit 915c5e5) because stdout survives the timeout when the DB write never happens — read it with Vercel runtime logs, not the database.
 
 The structural point, which I think is the real answer: this lane does discovery over thousands of hulls, statics, dwell, behaviour and pricing inside one synchronous HTTP request. Orders 2 and 3 have larger circles (4,905 and 6,000 nm) and will be worse, not better. It wants the self-chaining cursor-and-slice shape the SOW already specifies for the risk-gate worker in X44.11 — partial board written every slice, own cursor, re-dispatch. Until then no board can be produced for any of the three orders, so **orders 2 (Novorossiysk→Bizerte) and 3 (Rosario→Venezuela) were not QA'd** — running them would only reproduce the same ceiling.
 
