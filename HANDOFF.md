@@ -5947,3 +5947,5 @@ MOONBOW is the one worth remembering. **Corrupt statics usually read SHALLOW**, 
 Plausibility is now tested up front, independently of the limit comparison, and `data_suspect` / unknown-intake HOLD rather than falling through to passed. X44.2 is not repealed and is pinned so — BLUE SHARK on a real 10 m mark still passes, because at 7 m she lifts ~19,000 mt against a 6,300 mt minimum.
 
 **A check placed inside a narrower branch than its purpose is indistinguishable from no check.** That is the second instance today (with the re-narrowed statics trigger), and the same family as the double laden leg and double band: the logic is right, and something upstream decides it never runs.
+
+**Operational note for anyone doing live lane QA:** `lane_run_intents` claims a **10-minute window bucket** (`window_start` rounds down to :00, :10, :20…), so you get exactly one lane run per order per bucket and a second attempt inside it returns **409 in ~1.5 s**. That is the dispatch lock working, not a failure — but it costs a wasted round trip if you retry immediately after a run finishes. Fire into the next bucket.
