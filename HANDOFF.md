@@ -5967,3 +5967,11 @@ The only definitive NO remaining is physics: at the water available she cannot l
 **The cubic side, direction verified:** a ship stows ≈1.24 m³/dwt-tonne; wheat (47 cft ≈ 1.33 m³/mt) fills holds at ~93% of deadweight, so **a wheat-full ship sails ABOVE her marks** — `cubicFullMt()` caps intake on the volume side and `ladenDraftAtLoadM()` puts the expected sailing draft on the row. General rule: cargo lighter than the ship's m³/dwt ratio → shallower when full; denser → she reaches her marks. (Also: `cubicFullMt` normalizes cft-vs-m³/mt itself, after its first caller fed it raw 47 cft and got a 739 mt "grain-full" load on a 28,000 dwt hull.)
 
 Golden set is 9 cases including the 20,000-tonner part-load example verbatim. Suite 2088.
+
+### [kimi2] Datalastic Sea Routes LIVE — vendor routing behind a permanent cache · 2026-08-09
+
+Artem enabled the add-on (it 402'd for ~30 min after purchase, then came up). Measured before building: Orlivka→Latakia **1,066 nm** vendor vs 1,116 nm grid (4.5% — cross-validates); **Rosario→Puerto Cabello 4,852 nm — the leg the grid cannot route at all**; ~0.5 s per call.
+
+Built: `lib/ais/sea-route.ts` (`vendorSeaRouteNm`) + `sea_route_cache` (0100, applied). Contract: **grid-first, vendor only where the grid is blind, cache permanent** (a pair is bought once ever, both directions on one fetch). Coordinates always — their UNLOCODE table is thinner than our gazetteer. Distance read ONLY from `total_dist_nm`; an envelope without it is refused, never unit-guessed. Wired at the lane's laden leg; the run says "VENDOR-routed" with cache provenance.
+
+**Remaining piece, designed but not built:** the funnel's per-candidate ballast legs still route grid-only, so an off-raster LOAD port (Rosario) prices no ballast legs even with the laden leg vendor-routed. Design: lane-run knows the fleet's positions before calling the funnel — when the load port is off-grid, prefetch vendor routes position→load through the shared pool (bounded, cached), pass the answers as a distance map through `MatchOptions`, and let the funnel consult map-then-grid. Do NOT call the vendor inside the funnel's per-candidate loop — that is the dest-capture mistake with a slower vendor.
