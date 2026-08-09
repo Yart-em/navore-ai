@@ -389,8 +389,29 @@ export async function runTonnageLane(
     // silent pass.
     let draftDropped: { name: string; stage: string; reason: string } | null = null;
     if (env.portMaxDraftFor) {
-      if (row.draft_m == null) {
-        flags.push("summer_draft_m unknown — the port draft gate did NOT run (X42.34-S5; statics starvation or a vendor miss, named)");
+      // Is this order draft-limited AT ALL? A deep-water cargo has no curated
+      // maximum at either end, and an unknown draft there decides nothing.
+      const draftLimits = ([["load", order.load_port], ["discharge", order.disch_port]] as const)
+        .filter(([, code]) => code)
+        .map(([leg, code]) => ({ leg, code: code as string, maxD: env.portMaxDraftFor!(code as string) }))
+        .filter((x) => x.maxD != null) as { leg: string; code: string; maxD: number }[];
+      if (row.draft_m == null && draftLimits.length > 0) {
+        // A GATE MAY NOT ADMIT ON IGNORANCE. This branch used to flag the miss
+        // and let her through, and on the live Orlivka board that put 33 of 36
+        // candidates — up to 46,000 dwt — on a cargo whose terms read "6.5m FW
+        // or chopt 7m max sailing allowed draft" into a Danube berth. Not one
+        // of them had been draft-checked; they were there BECAUSE they had not
+        // been. The physical constraint is hard, so unknown resolves against
+        // the hull, exactly as X40.6b.1 already does for unknown trim: she goes
+        // to the loud-unresolved list where the desk can see her and the reason,
+        // never onto the ranked board as though she had passed.
+        draftDropped = {
+          name: row.name,
+          stage: "draft_gate",
+          reason: `${draftLimits.map((d) => `${d.code} allows ${d.maxD} m`).join("; ")}, and her summer draft is UNKNOWN — no statics (starvation or a vendor miss). The intake check (X44.2) cannot run, so she is held rather than passed: a draft-limited cargo may not admit a hull on ignorance of the one dimension that decides it.`,
+        };
+      } else if (row.draft_m == null) {
+        flags.push("summer_draft_m unknown — no curated max_draft_m at either end, so the port draft gate decides nothing here (X42.34-S5, named)");
       } else {
         for (const [leg, code] of [["load", order.load_port], ["discharge", order.disch_port]] as const) {
           if (!code) continue;

@@ -105,3 +105,42 @@ test("GOLDEN: the band is floor-only and coaster-constant — the FCC clause is 
   const withoutSpec = await runTonnageLane(order({ laden_nm: ORLIVKA_LADEN_NM }), FLEET, env());
   assert.equal(withoutSpec.band.min_dwt, 7600, "the stem-only derivation is unchanged");
 });
+
+/* ───────── the draft gate may not admit on ignorance ───────── */
+
+test("GOLDEN: a draft-limited cargo HOLDS a hull whose draft is unknown", async () => {
+  // The live Orlivka board: 33 of 36 candidates carried "the port draft gate
+  // did NOT run", 33 of 36 were over 15,000 dwt (up to 46,000) on a cargo
+  // limited to 7 m at the berth. They were on the board BECAUSE they had not
+  // been checked — the gate flagged the miss and passed them through.
+  const unsized: LaneFleetRow[] = [
+    { imo: 9100003, name: "NO STATICS", dwt: 28000, built_year: 2012, confidence: 0.8,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    unsized,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  assert.equal(r.candidates.filter((c) => c.name === "NO STATICS").length, 0,
+    "an unchecked hull must not reach the ranked board");
+  const held = r.unresolved.find((u) => u.name === "NO STATICS");
+  assert.ok(held, "she is HELD, and visible — never silently dropped");
+  assert.match(held!.reason, /summer draft is UNKNOWN/);
+  assert.match(held!.reason, /UAORL allows 7 m/, "the reason names the limit that decided it");
+});
+
+test("GOLDEN: with NO draft limit anywhere, an unknown draft decides nothing", async () => {
+  // The inverse must stay true, or every deep-water cargo loses its board.
+  const unsized: LaneFleetRow[] = [
+    { imo: 9100004, name: "DEEPWATER OK", dwt: 28000, built_year: 2012, confidence: 0.8,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    unsized,
+    { ...env(), portMaxDraftFor: () => null },
+  );
+  assert.ok(!r.unresolved.some((u) => /summer draft is UNKNOWN/.test(u.reason)),
+    "no curated maximum at either end means the gate holds nobody");
+});
