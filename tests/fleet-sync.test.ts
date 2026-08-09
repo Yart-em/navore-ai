@@ -19,9 +19,10 @@ function fakeDb(tables: Record<string, Row[]>) {
       const match = (r: Row) => filters.every(([m, col, v]) => {
         if (m === "eq") return String(r[col]) === String(v);
         if (m === "ilike") {
-          const pat = String(v).toLowerCase();
-          const val = String(r[col] ?? "").toLowerCase();
-          return pat.endsWith("%") ? val.startsWith(pat.slice(0, -1)) : val === pat;
+          // real ilike semantics: % is a wildcard anywhere (the loop-2 bug
+          // hid behind a startsWith fake — never again)
+          const rx = new RegExp("^" + String(v).toLowerCase().split("%").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$");
+          return rx.test(String(r[col] ?? "").toLowerCase());
         }
         if (m === "in") return Array.isArray(v) && v.map(String).includes(String(r[col]));
         return true;
@@ -152,4 +153,21 @@ test("X45.2 directory pull: cursor advances via meta.next, ends on empty page, s
 test("X45.2: the vendor mapper survives the measured shapes", () => {
   assert.equal(directoryRowFromVendor({ imo: "9344538", vessel_name: "ARKLOW VALE", built_year: "2015" })?.built_year, 2015);
   assert.equal(directoryRowFromVendor({ no: "imo" }), null);
+});
+
+test("QA loop-2 regression: punctuated directory spellings match — parens never hide a fleet", async () => {
+  const db = fakeDb({
+    reference_syncs: [{ ...FRESH }],
+    companies: [{ id: "co-1", tenant_id: "t-1", name: "PACIFIC BASIN SHIPPING (HK) LIMITED", company_imo: null, fleet_size: null }],
+    company_aliases: [],
+    ownership_directory: [
+      dirRow(9201, "Pacific Basin Shipping (HK)"),
+      dirRow(9202, "Pacific Basin Shipping (HK)"),
+      dirRow(9203, "Pacific Basin Chartering"), // different spelling — tokenized prefilter may return it, normalization must refuse it
+    ],
+    vessels: [], vessel_ownership: [],
+  });
+  const stats = await syncCompanyFleet(db.client as never, "t-1", "co-1");
+  assert.equal(stats.identity_tier, "name_keyed");
+  assert.equal(stats.fleet_size, 2, "both (HK) hulls match despite parens + caps + Limited; Chartering is refused");
 });

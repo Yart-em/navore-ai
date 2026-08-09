@@ -116,13 +116,17 @@ export async function syncCompanyFleet(
   const byName = new Map<number, DirRow>();
   for (const [nameField] of PARTY_FIELDS) {
     for (const spelling of spellings) {
-      // exact-lower match rides the expression index; suffix drift is closed
-      // by matching BOTH the raw spelling and re-checking normalized equality
-      // client-side on everything a broad ilike returns
+      // QA loop-2 bug (2026-08-10): the prefilter ran the NORMALIZED spelling
+      // as a plain prefix against the RAW column — "Pacific Basin Shipping
+      // (HK)" never matched "pacific basin shipping hk%" because of the
+      // parens, so the row died before the client-side check could accept
+      // it. The pattern is TOKENIZED now: '%' between tokens tolerates any
+      // punctuation/spacing; normalized EQUALITY below remains the decider.
+      const pattern = spelling.split(" ").map((t) => t.replace(/[%_]/g, "")).filter(Boolean).join("%") + "%";
       const { data, error } = await db
         .from("ownership_directory")
         .select("imo, registered_name, beneficial_owner, beneficial_owner_imo, operator, operator_imo, commercial_manager, commercial_manager_imo, flag, built_year, dwt")
-        .ilike(nameField, `${spelling.replace(/[%_]/g, "")}%`)
+        .ilike(nameField, pattern)
         .limit(2000);
       if (error) { stats.errors.push(`directory ${nameField} name: ${error.message}`); continue; }
       for (const r of (data ?? []) as DirRow[]) {
