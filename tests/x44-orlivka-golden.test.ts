@@ -218,3 +218,23 @@ test("GOLDEN: a plausible deep-marked hull still PASSES on intake — X44.2 is n
   assert.ok(!r.unresolved.some((u) => u.name === "BLUE SHARK" && /held/.test(u.reason)),
     "a measurable hull is judged on her intake, not held");
 });
+
+/* ───────── a class name IS a deadweight band ───────── */
+
+test("a class-only order derives its band from the class — never refused for a missing stem", async () => {
+  // Live order 84bb84d7: "panamax from argentina upriver to venezuela wheat,
+  // laycan 1-10 sept" — no stem, no dwt figures, vessel_class panamax. The
+  // lane refused it ("no stem quantity and no dwt_min") with the answer
+  // sitting in the class name. Brokers name classes more often than numbers.
+  const { classDwtWindow } = await import("../lib/engine/matching/cargo-spec");
+  const w = classDwtWindow("panamax");
+  assert.ok(w, "panamax resolves");
+  assert.equal(w!.min_dwt, 65_000);
+  assert.equal(w!.max_dwt, 100_000);
+  assert.equal(classDwtWindow("kamsarmax")!.cls, "panamax_kamsarmax", "aliases ride classByName");
+  assert.equal(classDwtWindow("nonsense"), null, "an unknown class stays a refusal — never a guess");
+  // and the window is the INVERSE of classFor's boundaries — one source of truth
+  const { classFor } = await import("../lib/engine/matching/cargo-spec");
+  assert.equal(classFor(w!.min_dwt).cls, "panamax_kamsarmax", "floor sits inside the class");
+  assert.equal(classFor(w!.max_dwt - 1).cls, "panamax_kamsarmax", "cap sits inside the class");
+});

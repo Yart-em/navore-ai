@@ -20,7 +20,7 @@ import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { vendorSeaRouteNm } from "@/lib/ais/sea-route";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
-import { buildCargoSpec, classByName, classFor } from "@/lib/engine/matching/cargo-spec";
+import { buildCargoSpec, classByName, classFor, classDwtWindow } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
 import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
 
@@ -128,7 +128,19 @@ export async function runLaneForOrder(
       // stem would produce a DIFFERENT band (39,680-41,800 was the walkthrough's)
       const explicitMin = typeof terms.dwt_min === "number" && terms.dwt_min > 0 ? terms.dwt_min : null;
       const explicitMax = typeof terms.dwt_max === "number" && terms.dwt_max > 0 ? terms.dwt_max : null;
-      const explicitBand = explicitMin != null && explicitMax != null ? { min_dwt: explicitMin, max_dwt: explicitMax } : null;
+      // X42.21(a) extended: a CLASS NAME is an explicit band too. "panamax
+      // from argentina upriver to venezuela wheat" carries no tonnage figure
+      // because the class IS the figure — the live order 84bb84d7 was refused
+      // ("no stem quantity and no dwt_min") with the answer sitting in
+      // vessel_class. Numbers still win when the desk gives them.
+      const classWindow = explicitMin == null && explicitMax == null
+        ? classDwtWindow(terms.vessel_class as string | null)
+        : null;
+      const explicitBand = explicitMin != null && explicitMax != null
+        ? { min_dwt: explicitMin, max_dwt: explicitMax }
+        : classWindow
+        ? { min_dwt: classWindow.min_dwt, max_dwt: classWindow.max_dwt }
+        : null;
       // X42.21(b): the honest port refusal is not a refusal to WORK — a
       // country-named discharge runs on its principal port, flagged on every
       // row; a genuinely ambiguous one asks the desk as the run's headline
@@ -161,7 +173,7 @@ export async function runLaneForOrder(
         loadMaxDraft = (lp?.max_draft_m as number | null) ?? null;
       }
       const cargoSpec = buildCargoSpec({
-        qty_mt: ((co.stem_qty as number | null) ?? explicitMin ?? 0) as number,
+        qty_mt: ((co.stem_qty as number | null) ?? explicitMin ?? (classWindow ? classWindow.min_dwt : 0)) as number,
         qty_max_mt: (terms.qty_max as number | null) ?? null,
         tolerance: (co.tolerance as number | null) ?? null,
         sf: (co.sf as number | null) ?? sfLadder.sfM3mt,
@@ -174,7 +186,7 @@ export async function runLaneForOrder(
       const order: LaneOrder = {
         // X42.21(a): a vessel-size order may carry NO stem quantity — the
         // pricing stem then falls to the band's floor, named, never invented
-        qty_mt: ((co.stem_qty as number | null) ?? (explicitMin ?? null)) as number,
+        qty_mt: ((co.stem_qty as number | null) ?? explicitMin ?? (classWindow ? classWindow.min_dwt : null)) as number,
         tolerance: (co.tolerance as number | null) ?? null,
         option_direction: optionDirection,
         stowage_factor: sfLadder.sfM3mt,
@@ -331,7 +343,9 @@ export async function runLaneForOrder(
         ? {
             min_dwt: explicitBand.min_dwt, max_dwt: explicitBand.max_dwt, constants_mt: 0,
             regime: "deadweight" as const, branch: "fixed_stem" as const, option_direction: optionDirection, widened_down: false,
-            notes: [`explicit order band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a), never re-derived from a stem`],
+            notes: [classWindow
+              ? `band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt from the order's CLASS "${classWindow.cls}" (X42.21a ext.: a class name IS a deadweight requirement; the pricing stem falls to the band floor, named, never invented)`
+              : `explicit order band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a), never re-derived from a stem`],
           }
         : deadweightBand(
             {

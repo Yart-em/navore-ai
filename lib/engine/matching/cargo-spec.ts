@@ -63,6 +63,26 @@ export function classFor(dwt: number): ClassConstants {
   return CLASS_CONSTANTS[4];
 }
 
+/** The dwt window a class NAME denotes — the inverse of classFor's
+ *  boundaries, so the two can never drift apart. "Panamax from Argentina"
+ *  IS a deadweight requirement: an order with a class and no stem was being
+ *  refused ("no stem quantity and no dwt_min") when the class had answered
+ *  the question the refusal asked. Broker orders name classes far more often
+ *  than they name numbers. */
+export function classDwtWindow(name: string | null | undefined): { min_dwt: number; max_dwt: number; cls: string } | null {
+  const c = classByName(name);
+  if (!c) return null;
+  const BOUNDS: Record<string, [number, number]> = {
+    coaster: [1_000, 10_000],
+    handysize: [10_000, 27_000],
+    handymax_supramax: [27_000, 65_000],
+    panamax_kamsarmax: [65_000, 100_000],
+    capesize: [100_000, 400_000],
+  };
+  const [min, max] = BOUNDS[c.cls];
+  return { min_dwt: min, max_dwt: max, cls: c.cls };
+}
+
 /** Named class → its constants; unknown name returns null rather than a guess. */
 export function classByName(name: string | null | undefined): ClassConstants | null {
   const n = (name ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
