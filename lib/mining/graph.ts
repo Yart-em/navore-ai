@@ -43,6 +43,8 @@ export interface GraphStats {
   fresh_orders_skipped_stale?: number;
   /** X42.7: vessel offers refused at the materializer (never minted as orders). */
   fresh_orders_skipped_offer?: number;
+  /** 2026-08-09 wedge: per-row write failures — loud, never a lane abort. */
+  fresh_orders_failed?: number;
   model_calls: 0;         // this worker is deterministic — it spends nothing
   errors: string[];
 }
@@ -376,11 +378,24 @@ export async function runGraphUpdate(
       fresh_orders_refreshed: stats.fresh_orders_refreshed ?? 0,
       fresh_orders_skipped_stale: stats.fresh_orders_skipped_stale ?? 0,
       fresh_orders_skipped_offer: stats.fresh_orders_skipped_offer ?? 0,
+      fresh_orders_failed: stats.fresh_orders_failed ?? 0,
+      errors: [] as string[],
     };
-    await materializeFreshOrders(db, tenantId, rows, msgById, foStats, { roleForSender });
+    // 2026-08-09 wedge: a fresh-orders failure must NEVER abort the graph pass
+    // — the materializer is per-row tolerant now, and this catch is the second
+    // wall for anything batch-level (a table read, a schema drift). Evidence
+    // graphing and the cursor advance are the lane's job; orders are a rider.
+    try {
+      await materializeFreshOrders(db, tenantId, rows, msgById, foStats, { roleForSender });
+    } catch (e) {
+      stats.errors.push(`fresh-orders pass: ${(e as Error).message.slice(0, 200)}`);
+    }
+    for (const err of foStats.errors) stats.errors.push(err);
     stats.fresh_orders_written = foStats.fresh_orders_written;
     stats.fresh_orders_refreshed = foStats.fresh_orders_refreshed;
     stats.fresh_orders_skipped_stale = foStats.fresh_orders_skipped_stale;
+    stats.fresh_orders_skipped_offer = foStats.fresh_orders_skipped_offer;
+    stats.fresh_orders_failed = foStats.fresh_orders_failed;
 
     // X31.2 — logical_sources gets USED: group THIS PAGE's evidence by the
     // common-root signature and backfill evidence.logical_source_id. The

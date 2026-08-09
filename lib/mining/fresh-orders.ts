@@ -62,6 +62,11 @@ export interface FreshOrderStats {
    *  ghost-alias investigation cost four queries because the gate said
    *  "skipped_offer" and named nothing. Capped; worker_runs carries it. */
   notes?: string[];
+  /** 2026-08-09 wedge: rows that failed to write — counted and named, never
+   *  a lane abort. One poison row cost two days of graphing; a fresh-order
+   *  failure is LOUD (errors below ride worker_runs) and ALONE. */
+  fresh_orders_failed?: number;
+  errors?: string[];
 }
 
 export interface FreshOrderEvidence {
@@ -153,11 +158,21 @@ export function freshOrderKey(ev: {
     .digest("hex").slice(0, 24);
 }
 
-/** Is this ISO date string a date (not a datetime)? cargo_orders.laycan_* are date columns. */
+/** ISO date/datetime → "YYYY-MM-DD", everything else → null. cargo_orders.laycan_*
+ *  are DATE columns, and this gate is ISO-SHAPED ONLY by hard lesson: the old
+ *  Date.parse() check accepted "05 September" (V8 parses it) and the slice(0,10)
+ *  returned "05 Septemb" — an invalid date literal that wedged graph-update for
+ *  two days (2026-08-06..09; earlier victims "22 August", "08-10"). Non-ISO text
+ *  must FALL THROUGH to the broker-format parser below, which reads it correctly. */
 const asDate = (v: unknown): string | null => {
   if (typeof v !== "string" || !v) return null;
-  const t = Date.parse(v);
-  return Number.isFinite(t) ? v.slice(0, 10) : null;
+  const m = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]|\s*$)/.exec(v);
+  if (!m) return null;
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  // real calendar dates only — "2026-02-29"/"2026-13-01" are the same crash class
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 };
 
 const MONTHS: Record<string, number> = {
@@ -191,7 +206,10 @@ export function parseLaycanDate(v: unknown, messageDate: string): string | null 
     const msgMonth = new Date(messageDate).getUTCMonth() + 1;
     if (month < msgMonth || (month === msgMonth && day < new Date(messageDate).getUTCDate())) year += 1;
   }
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  // "31 SEP"/"30 FEB" mean month-end, and an invalid literal must never reach
+  // the date column (the "05 Septemb" wedge class) — clamp to the real last day
+  const monthEnd = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${year}-${String(month).padStart(2, "0")}-${String(Math.min(day, monthEnd)).padStart(2, "0")}`;
 }
 
 export async function materializeFreshOrders(
@@ -213,11 +231,7 @@ export async function materializeFreshOrders(
   let vesselNames: Map<string, true> | null = null;
   const names = async () => (vesselNames ??= await loadVesselNameSet(db));
 
-  for (const ev of evidence) {
-    if (ev.fact_type !== "cargo_order") continue;
-    // X42.5 at write time — stale evidence maps the graph but never orders.
-    if (Date.parse(ev.observed_at) <= cutoff) { stats.fresh_orders_skipped_stale++; continue; }
-
+  const materializeOne = async (ev: FreshOrderEvidence): Promise<void> => {
     // X42.7: order-vs-offer discrimination. "ANTARI vessel deadweight" rows
     // are a hull SEEKING cargo — a tonnage offer, never an order (the desk's
     // own verify pass caught 30 of these). The rule rides the identity layer:
@@ -232,7 +246,7 @@ export async function materializeFreshOrders(
         // the reason off the run, never four queries into the identity plane
         const notes = (stats.notes ??= []);
         if (notes.length < 25) notes.push(`offer-skip: "${subj.slice(0, 80)}" matched vessel-plane "${matched}"`);
-        continue;
+        return;
       }
     }
 
@@ -288,6 +302,20 @@ export async function materializeFreshOrders(
       }
     }
 
+    // Belt over BOTH parsers (the "05 Septemb" wedge class): laycan_* are DATE
+    // columns — anything non-ISO at this point becomes null + a named label on
+    // terms (X42.33(o): never silently null), never an insert error.
+    const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+    const laycanParseFailed: string[] = [];
+    if (laycanFrom != null && !ISO_DATE.test(laycanFrom)) {
+      laycanParseFailed.push(`from:"${String(p.laycan_from ?? "").slice(0, 40)}"→"${laycanFrom}"`);
+      laycanFrom = null;
+    }
+    if (laycanTo != null && !ISO_DATE.test(laycanTo)) {
+      laycanParseFailed.push(`to:"${String(p.laycan_to ?? "").slice(0, 40)}"→"${laycanTo}"`);
+      laycanTo = null;
+    }
+
     const terms = {
       dedup_key: dedupKey,
       kind: ev.fact_type,
@@ -311,6 +339,7 @@ export async function materializeFreshOrders(
       indicated_rate_unit: typeof p.indicated_rate_unit === "string" ? p.indicated_rate_unit : null,
       stem_note: stemNote, // X42.33(a): the range→stem+tolerance conversion, named
       laycan_inferred: laycanInferred, // X42.33(o): the inference's rule, never silent
+      laycan_parse_failed: laycanParseFailed.length ? laycanParseFailed.join(" ") : null, // the belt, named
     };
     const row = {
       tenant_id: tenantId,
@@ -329,15 +358,32 @@ export async function materializeFreshOrders(
 
     if (incumbent) {
       const incHeard = String((incumbent.terms as Record<string, unknown>)?.heard_at ?? "");
-      if (incHeard && incHeard >= heardAt) continue; // X42.1: older never overwrites newer
+      if (incHeard && incHeard >= heardAt) return; // X42.1: older never overwrites newer
       const { error: upErr } = await db.from("cargo_orders").update(row).eq("id", incumbent.id as string);
       if (upErr) throw new Error(`fresh-order refresh: ${upErr.message}`);
       stats.fresh_orders_refreshed++;
     } else {
       const { error: insErr } = await db.from("cargo_orders").insert(row);
-      if (insErr && insErr.code === "23505") continue; // lost the race — the winner's row stands
+      if (insErr && insErr.code === "23505") return; // lost the race — the winner's row stands
       if (insErr) throw new Error(`fresh-order insert: ${insErr.message}`);
       stats.fresh_orders_written++;
+    }
+  };
+
+  for (const ev of evidence) {
+    if (ev.fact_type !== "cargo_order") continue;
+    // X42.5 at write time — stale evidence maps the graph but never orders.
+    if (Date.parse(ev.observed_at) <= cutoff) { stats.fresh_orders_skipped_stale++; continue; }
+    // 2026-08-09 wedge: one poison row ("05 Septemb" into a date column)
+    // aborted the whole batch — and with it the graph pass and its cursor —
+    // on every run for two days. A row now fails ALONE and LOUDLY: counted,
+    // named on the run, skipped; the rest of the batch lands.
+    try {
+      await materializeOne(ev);
+    } catch (e) {
+      stats.fresh_orders_failed = (stats.fresh_orders_failed ?? 0) + 1;
+      const errs = (stats.errors ??= []);
+      if (errs.length < 25) errs.push(`fresh-order ${ev.id}: ${(e as Error).message.slice(0, 200)}`);
     }
   }
 }

@@ -74,7 +74,15 @@ test("X42.2: the fact schema carries eta_port/eta_date, additive — pre-X42 pay
 // ── X42.8 fresh orders ──
 
 type Op = { op: string; table: string; payload?: unknown; filters: [string, string, unknown][]; matched?: { id: string }[] };
-function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqueOn?: Record<string, string> } = {}) {
+function fakeDb(
+  tables: Record<string, Record<string, unknown>[]>,
+  opts: {
+    uniqueOn?: Record<string, string>;
+    /** Per-table insert-failure hook — simulates Postgres rejections (e.g. the
+     *  22007 invalid-date literal of the 2026-08-09 wedge). Return null to pass. */
+    failInsert?: Record<string, (p: Record<string, unknown>) => { message: string; code?: string } | null>;
+  } = {},
+) {
   const ops: Op[] = [];
   const client = {
     from(table: string) {
@@ -115,6 +123,8 @@ function fakeDb(tables: Record<string, Record<string, unknown>[]>, opts: { uniqu
         ? { data: { ...(rec.payload as Record<string, unknown>), id: "new-1" }, error: null }
         : { data: filtered()[0] ?? null, error: null });
       const insertError = (p: unknown) => {
+        const hookErr = opts.failInsert?.[table]?.(p as Record<string, unknown>) ?? null;
+        if (hookErr) return hookErr;
         const uk = opts.uniqueOn?.[table];
         if (uk && rows.some((r) => String(r[uk]) === String((p as Record<string, unknown>)[uk]))) return { message: "dup", code: "23505" };
         return null;
@@ -332,4 +342,68 @@ test("X42.10: every resolve candidate is attempt-stamped so the queue rotates (n
   // and the scan itself carries the rotation order (static pin: the fake applies no ordering)
   const src = readFileSync(new URL("../lib/mining/resolve.ts", import.meta.url), "utf8");
   assert.match(src, /\.order\("resolve_attempted_at", \{ ascending: true, nullsFirst: true \}\)/);
+});
+
+// ── the 2026-08-09 production wedge: poison laycan text vs the DATE column ──
+// graph-update ran ok=true, claimed 0, for two days: asDate's Date.parse()
+// check accepted "05 September" and slice(0,10) shipped "05 Septemb" into a
+// Postgres date column; the throw aborted the tenant pass BEFORE the cursor
+// upsert, so the same row re-killed every run. Three walls now hold: the
+// ISO-shape gate, the per-row catch, and the graph-level catch.
+
+test("wedge: broker-format laycans reach the deterministic parser — never Date.parse+slice", async () => {
+  const { parseLaycanDate } = await import("../lib/mining/fresh-orders");
+  const heard = "2026-08-05T09:00:00Z";
+  assert.equal(parseLaycanDate("05 September", heard), "2026-09-05", "the exact production poison string");
+  assert.equal(parseLaycanDate("22 August", heard), "2026-08-22", "the 2026-08-06 variant");
+  assert.equal(parseLaycanDate("2026-08-10", heard), "2026-08-10", "ISO date passes through");
+  assert.equal(parseLaycanDate("2026-08-10T12:00:00Z", heard), "2026-08-10", "ISO datetime → date");
+  assert.equal(parseLaycanDate(" 2026-8-1 ", heard), "2026-08-01", "unpadded ISO re-pads");
+  assert.equal(parseLaycanDate("08-10", heard), null, "the 2026-08-07 variant: numeric-only is ambiguous — inference, never a guess");
+  assert.equal(parseLaycanDate("2026-02-29", heard), null, "not a real date in 2026 — same crash class");
+  assert.equal(parseLaycanDate("2026-13-01", heard), null, "month 13 never reaches the column");
+  assert.equal(parseLaycanDate("31 Sep 2026", heard), "2026-09-30", "day clamps to the month's real end");
+  assert.equal(parseLaycanDate("5-9 JAN", "2026-03-10T00:00:00Z"), "2027-01-09", "bare month/day rolls forward (unchanged)");
+});
+
+test("wedge: one poison row fails ALONE and LOUDLY — the rest of the batch lands, nothing throws", async () => {
+  const db = fakeDb({ cargo_orders: [] }, {
+    failInsert: {
+      cargo_orders: (p) => String((p.terms as Record<string, unknown>)?.cargo ?? "").includes("poison")
+        ? { message: 'invalid input syntax for type date: "05 Septemb"', code: "22007" }
+        : null,
+    },
+  });
+  const stats = foStats();
+  const poison = cargoEv("ev-1", "2026-08-04T09:00:00Z", { payload: { subject: "poison clinker 5,000 mt", value: 5000, load_port: "iskenderun", disch_port: "djibouti" } });
+  const good = cargoEv("ev-2", "2026-08-04T10:00:00Z", { source_message_id: "msg-ev-1" });
+  await materializeFreshOrders(db.client as never, "t-1", [poison, good], senders as never, stats, { now: () => NOW });
+  assert.equal(stats.fresh_orders_failed, 1, "the poison row is counted");
+  assert.ok((stats.errors ?? [])[0]?.includes("ev-1"), "…and NAMED — the run says which evidence row failed");
+  assert.equal(stats.fresh_orders_written, 1, "the good row landed regardless");
+  assert.equal(db.tables.cargo_orders.length, 1);
+});
+
+test("wedge: a fresh-orders failure never blocks graphing — the cursor still advances", async () => {
+  const db = fakeDb({
+    evidence: [cargoEv("ev-1", "2026-08-04T09:00:00Z", { extracted_at: "2026-08-04T10:00:00Z", imo: null, logical_source_id: null })],
+    messages: [{ id: "msg-ev-1", tenant_id: "t-1", sender: "charterer@cargo.co", channel: "email", is_own_origin: false, received_at: "2026-08-04T09:00:00Z" }],
+    contacts: [{ id: "c-1", tenant_id: "t-1", company_id: null, channel_ids: { email: [{ v: "charterer@cargo.co" }], wa: [] } }],
+    companies: [],
+    vessel_contacts: [],
+    vessel_positions: [],
+    logical_sources: [],
+    cargo_orders: [],
+    mining_cursor: [],
+    audit_log: [],
+  }, {
+    failInsert: { cargo_orders: () => ({ message: 'invalid input syntax for type date: "05 Septemb"', code: "22007" }) },
+  });
+  const stats = await runGraphUpdate("t-1", db.client as never, { pageSize: 10 });
+  assert.equal(stats.evidence_scanned, 1, "the page was graphed");
+  assert.equal(db.tables.mining_cursor.length, 1, "the cursor row was written");
+  assert.equal(db.tables.mining_cursor[0].graphed_before, "2026-08-04T10:00:00Z", "…and ADVANCED past the page — the wedge cannot recur");
+  assert.equal(stats.fresh_orders_failed, 1);
+  assert.ok(stats.errors.some((e) => e.includes("invalid input syntax")), "the failure is loud on the run, not fatal to the lane");
+  assert.equal(db.tables.cargo_orders.length, 0);
 });
