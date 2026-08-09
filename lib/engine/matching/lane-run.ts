@@ -499,12 +499,18 @@ export async function runLaneForOrder(
         // intent and wrote NO row, the same silent-timeout signature that
         // killed resolve/anonymize. Only the latest fix per hull is ever used,
         // so the distinct-on belongs in Postgres where it costs nothing.
+        // .range() on the RPC call, because PostgREST caps RPC responses at
+        // 1,000 rows exactly like table reads — the FIFTH instance of this
+        // cap, and it was hiding INSIDE the fix for the fourth: the function's
+        // own p_limit 20000 never mattered, the transport truncated at 1,000
+        // and the run logged "circle read: 1000 hull(s)" as though that were
+        // a fact about the sea. Round numbers at known caps are a tell.
         const { data: posData, error: posErr } = await db.rpc("circle_positions", {
           p_since: new Date(Date.now() - 96 * 3600_000).toISOString(),
           p_lat_min: box.latMin, p_lat_max: box.latMax,
           p_lon_min: box.lonMin, p_lon_max: box.lonMax,
           p_limit: 20000,
-        });
+        }).range(0, 19_999);
         if (posErr) throw new Error(`circle read: ${posErr.message}`);
         const posRows = (posData ?? []) as Record<string, unknown>[];
         resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the ${Math.round(circleRadius)} nm box over 96 h (latest-per-hull, deduped in SQL)`);

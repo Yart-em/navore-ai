@@ -233,3 +233,12 @@ test("the seat NEVER reads a started run as an empty market", () => {
   assert.ok(regSrc.includes("do NOT treat this as an empty market"),
     "the gap tells the seat exactly the mistake not to make");
 });
+
+test("the circle RPC carries .range() — PostgREST caps RPC responses at 1,000 like table reads", () => {
+  // Caught live: "circle read: 1000 hull(s)" — exactly the cap, silently the
+  // 1,000 lowest-IMO hulls. The function's p_limit never mattered; the
+  // TRANSPORT truncated. Fifth instance of this cap in the codebase, hiding
+  // inside the fix for the fourth. Round numbers at known caps are a tell.
+  assert.ok(/\.rpc\("circle_positions",[\s\S]{0,400}\)\.range\(0, 19_999\)/.test(laneRouteSrc),
+    "the range rides the RPC call itself");
+});
