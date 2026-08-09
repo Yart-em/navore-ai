@@ -40,6 +40,8 @@ const Body = z.object({
   tenant_id: z.string().uuid(),
   message: z.string().min(4),
   cargo_order_id: z.string().uuid().optional(),
+  /** 3+ = the dead-man's model (qwen) when the K3 backbone is degraded */
+  planner_attempt: z.number().int().min(1).max(5).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: "invalid input", issues: parsed.error.issues.slice(0, 5) }, { status: 400 });
   }
-  const { tenant_id, message, cargo_order_id } = parsed.data;
+  const { tenant_id, message, cargo_order_id, planner_attempt } = parsed.data;
   const db = supabaseAdmin();
 
   // a REAL thread — the loop's persistence lands where chat's would
@@ -80,6 +82,7 @@ export async function POST(req: NextRequest) {
     priorOutcomes: [],
     linkedRefs: cargo_order_id ? { cargo_order_id } : null,
     plannerTimeoutMs: 240_000,
+    ...(planner_attempt != null ? { plannerAttempt: planner_attempt } : {}),
     onPlan: (e) => trace.plan.push(e),
     reasonPort: makeReasonPort({
       catalogText: catalogText(),

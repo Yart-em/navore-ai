@@ -48,6 +48,11 @@ export interface SourcingLoopInput {
    *  hop ~240 s (X42.18a); the legacy default stays 90 s. The trace door runs
    *  headless with its own 300 s, so it passes the generous figure. */
   plannerTimeoutMs?: number;
+  /** ladder attempt override (X42.18a): 1-2 = the K3 backbone, 3+ = the
+   *  dead-man's model. The trace door passes 3 when the backbone is degraded
+   *  (observed: provider timeouts across every extract worker) — an audit run
+   *  should not fail on the primary vendor's bad night. */
+  plannerAttempt?: number;
   /** trace capture (the turn-trace audit door): the planner's exact prompt and
    *  raw plan, per resolution path. Telemetry never stores content; this is
    *  how the desk sees what the planner was asked. */
@@ -488,6 +493,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         priorOutcomesSummary: priorOutcomesSummary(input.priorOutcomes),
         tenantId: input.tenantId,
         ...(input.plannerTimeoutMs != null ? { timeoutMs: input.plannerTimeoutMs } : {}),
+        ...(input.plannerAttempt != null ? { attempt: input.plannerAttempt } : {}),
       });
       plan = planned.plan;
       planModelId = planned.modelId;
