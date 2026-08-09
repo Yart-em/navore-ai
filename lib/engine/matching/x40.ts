@@ -49,6 +49,14 @@ export function deadweightBand(
     /** X42.33(m)(ii): the order's target vessel class — picks the class
      *  stowage ratio for the cubic back-calc (default supramax, named). */
     vessel_class?: string | null;
+    /** X44.1: "min X upto FCC in OO" — a FLOOR with an OPEN ceiling. No upper
+     *  deadweight cap is applied; larger tonnage ranks on economics instead of
+     *  being excluded by a band that contradicts the clause. */
+    open_ceiling?: boolean;
+    /** X44.1: constants that SCALE with the ship. The flat 1,300/1,680 pair
+     *  put a supramax's ocean bunkers onto an 8,000 dwt coaster's floor —
+     *  21% of her deadweight, and the reason the band excluded her market. */
+    constants_mt?: number;
   },
   cfg: X40Config = x40Config(),
 ): DeadweightBand {
@@ -56,7 +64,12 @@ export function deadweightBand(
   // constants: regional vs ocean on the LADEN leg; unknown leg → ocean, the
   // conservative side, and said
   let constants: number;
-  if (order.laden_nm != null && Number.isFinite(order.laden_nm)) {
+  if (order.constants_mt != null && order.constants_mt >= 0) {
+    // X44.1 — the cargo spec resolved the class, so its constants win over the
+    // fleet-wide pair. Stated, so the desk can see which figure priced the floor.
+    constants = order.constants_mt;
+    notes.push(`constants ${constants} mt — from the CARGO SPEC's resolved class (X44.1), not the fleet-wide default`);
+  } else if (order.laden_nm != null && Number.isFinite(order.laden_nm)) {
     constants = order.laden_nm > cfg.ocean_voyage_nm ? cfg.constants_ocean_mt : cfg.constants_regional_mt;
     notes.push(`constants ${constants} mt — ${order.laden_nm > cfg.ocean_voyage_nm ? "ocean" : "regional"} voyage (${Math.round(order.laden_nm)} nm laden)`);
   } else {
@@ -105,6 +118,13 @@ export function deadweightBand(
   }
   let min: number;
   let max: number;
+  // X44.1 — THE OPEN CEILING. "Min 6300 upto FCC in OO" buys at least the
+  // minimum and takes whatever more the ship lifts, at owners' option. The
+  // band capped at stem × 1.10 and threw away every larger hull the clause
+  // invites: on the live Orlivka order that cut 146 in-circle coasters to 11.
+  // An open ceiling is expressed as a very high cap rather than Infinity so
+  // every downstream comparison, log line and serializer keeps working.
+  const OPEN_CEILING_DWT = 400_000;
   // X42.33(a2) — THE UNIFIED FLOOR: min-declarable + REGIONAL constants
   // (1,300) in BOTH branches, on every leg. Additive because non-cargo weight
   // is absolute tonnes, never a percentage of stem; regional even on ocean
@@ -115,7 +135,8 @@ export function deadweightBand(
   // (X40.5b.3's ×1.015 — the two rules take the MIN, the CS FORTUNE door
   // stays open).
   const minDecl = tol > 0 ? order.qty_mt * (1 - tol) : order.qty_mt;
-  const a2Floor = minDecl + cfg.constants_regional_mt;
+  const floorConstants = order.constants_mt ?? cfg.constants_regional_mt;
+  const a2Floor = minDecl + floorConstants;
   const gearedFloor = order.geared === true ? minDecl * cfg.geared_floor_mult : Infinity;
   const floorEdge = Math.min(a2Floor, gearedFloor);
   if (tol > 0) {
@@ -125,7 +146,10 @@ export function deadweightBand(
     // discards the mid-fleet.
     const maxDecl = order.qty_mt * (1 + tol);
     min = floorEdge;
-    max = Math.round(maxDecl * cfg.moloo_cap_mult);
+    max = order.open_ceiling === true ? OPEN_CEILING_DWT : Math.round(maxDecl * cfg.moloo_cap_mult);
+    if (order.open_ceiling === true) {
+      notes.push(`OPEN CEILING (X44.1): "up to full cargo capacity" — no upper deadweight cap; a larger ship simply lifts more at owners' option and ranks on economics, never excluded by band`);
+    }
     notes.push(`tolerance regime: floor ${Math.round(min)} = min-declarable ${Math.round(minDecl)} + regional constants ${cfg.constants_regional_mt}${order.geared === true && gearedFloor < a2Floor ? ` (geared edge ${Math.round(gearedFloor)} = min-declarable × ${cfg.geared_floor_mult} won the MIN — X40.5b.3)` : ""} (X42.33-a2: both branches, every leg); cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
   } else {
     min = floorEdge;
@@ -137,8 +161,13 @@ export function deadweightBand(
     // min/max regime: the ship is paid for exactly the stem — every tonne of
     // spare deadweight is hauled unpaid. Hard cap ~110% of the stem (the
     // desk's 10% deadfreight rule).
-    max = Math.round(order.qty_mt * cfg.fixed_cap_mult);
-    notes.push(`upper bound ${max} dwt = stem × ${cfg.fixed_cap_mult} — the desk's 10% deadfreight rule: a 43k ship on a 33k min/max dies on the owner's maths`);
+    if (order.open_ceiling === true) {
+      max = OPEN_CEILING_DWT;
+      notes.push(`OPEN CEILING (X44.1): "up to full cargo capacity" — no upper deadweight cap. The deadfreight rule does NOT apply: the charterer is buying the minimum and taking the rest, so a bigger ship is more cargo, not more deadfreight`);
+    } else {
+      max = Math.round(order.qty_mt * cfg.fixed_cap_mult);
+      notes.push(`upper bound ${max} dwt = stem × ${cfg.fixed_cap_mult} — the desk's 10% deadfreight rule: a 43k ship on a 33k min/max dies on the owner's maths`);
+    }
   }
 
   // the effective-intake edge (X40.1 rev. 2026-08-04, Novo wheat; X42.33-m

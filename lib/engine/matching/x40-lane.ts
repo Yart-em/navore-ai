@@ -16,6 +16,7 @@
 import { runMatchingFunnel, type TonnageCandidate, type ScoredCandidate } from "./funnel";
 import { CLASS_PRESET } from "./cargo-funnel";
 import { threeWayTrim } from "./behavior-facts";
+import { intakeAtDraft } from "./cargo-spec";
 import { pool } from "@/lib/concurrency";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
@@ -38,6 +39,12 @@ export interface LaneOrder {
   stowage_factor?: number | null;
   commodity?: string | null;
   load_port: string;
+  /** X44.1: the cargo spec's MINIMUM parcel — what a hull must actually be
+   *  able to lift. Distinct from qty_mt, which is the pricing stem. */
+  min_parcel_mt?: number | null;
+  /** X44.2: the load berth is fresh water (a river) — costs ~2.5% of
+   *  draft-limited deadweight against salt. */
+  load_fresh_water?: boolean;
   /** X42.33(i): a ranged load's member set — the funnel prices each
    *  candidate's ballast to her NEAREST member and names the member. */
   load_members?: string[] | null;
@@ -357,15 +364,33 @@ export async function runTonnageLane(
             continue;
           }
           if (row.draft_m > maxD) {
-            draftDropped = {
-              name: row.name,
-              stage: "draft_gate",
-              reason: `summer draft ${row.draft_m} m > ${code} max ${maxD} m — she cannot ${leg === "load" ? "load" : "discharge"} here (X42.34-S5, the check the Mundra run never ran)`,
-            };
-            break;
+            // X44.2 — SHE LOADS SHALLOWER, she is not barred. Comparing summer
+            // marks to the port maximum excluded ships that perform the cargo
+            // perfectly well at reduced intake (live: OPTIMAX I, 7,846 dwt on
+            // 7.8 m marks, thrown off a 7 m river cargo she can lift 6,300 on).
+            // The real question is her INTAKE at the allowed draft.
+            const need = order.min_parcel_mt ?? order.qty_mt;
+            const ik = intakeAtDraft({
+              dwt: row.dwt, summer_draft_m: row.draft_m,
+              allowed_draft_m: maxD, fresh_water: leg === "load" ? order.load_fresh_water === true : false,
+            });
+            if (ik.data_suspect) {
+              flags.push(`${code} draft check SKIPPED — ${row.dwt?.toLocaleString()} dwt on ${row.draft_m} m marks is not a plausible pair (corrupt statics, X44.2); she is neither passed nor failed on it`);
+            } else if (ik.intake_mt == null) {
+              flags.push(`${code} intake at ${maxD} m unknown (${ik.basis}) — the draft check is unverifiable, named (X44.2)`);
+            } else if (ik.intake_mt < need) {
+              draftDropped = {
+                name: row.name,
+                stage: "draft_gate",
+                reason: `at ${code}'s ${maxD} m she lifts ${ik.intake_mt.toLocaleString()} mt — SHORT of the ${need.toLocaleString()} mt minimum (${ik.basis}). Out definitively: she can enter, she cannot carry the parcel (X44.2)`,
+              };
+              break;
+            } else {
+              flags.push(`${code} ${maxD} m: loads to marks-limit and lifts ${ik.intake_mt.toLocaleString()} mt ≥ ${need.toLocaleString()} mt minimum — PERFORMS at reduced intake (X44.2: deeper marks are not a disqualification)`);
+            }
           }
         }
-        if (!draftDropped) flags.push(`draft gate passed: ${row.draft_m} m against both ports' curated maxima (X42.34-S5)`);
+        if (!draftDropped) flags.push(`draft gate passed on INTAKE at each port's curated maximum (X44.2), not on summer marks`);
       }
     }
     if (draftDropped) {

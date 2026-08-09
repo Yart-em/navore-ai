@@ -115,22 +115,43 @@ const mkEnv = (portMaxDraftFor?: (code: string) => number | null) => ({
 
 const ORDER = { qty_mt: 61000, load_port: "BRSSZ", disch_port: "NLRTM", laycan_from: "2026-08-04", laycan_to: "2026-09-01", stowage_factor: 0.70 };
 
-test("X42.34(S5): summer draft over the port's curated max is a definitive NO, arithmetic shown", async () => {
+test("X44.2 (supersedes X42.34-S5): the draft gate tests INTAKE, not summer marks", async () => {
+  // The old rule dropped any hull whose summer draft exceeded the port
+  // maximum — "she cannot load here". False: she loads BELOW her marks and
+  // lifts less. On the live Orlivka order that excluded OPTIMAX I (7,846 dwt
+  // on 7.8 m marks) from a 7 m river cargo she can carry 6,300 mt on.
+  //
+  // ORDER's stem is 61,000 mt. Both hulls sit INSIDE the band (so the band
+  // is not what decides them) and BOTH have marks deeper than BRSSZ's 13 m:
+  //   TOO-DEEP 63,800 dwt / 14.0 m → 13/14  → 59,243 at draft − 1,300 = 57,943  SHORT
+  //   CAN-LIFT 66,000 dwt / 13.5 m → 13/13.5 → 63,556 at draft − 1,800 = 61,756  AMPLE
+  // Under the old rule both were dropped for having deep marks. Only one
+  // should be.
   const fleet = [
     { imo: 9000031, name: "TOO-DEEP", dwt: 63800, built_year: 2012, confidence: 0.8, draft_m: 14.0, open_port_code: "BRSSZ",
+      position: { lat: -23.0, lon: -44.0, status: "underway", draught_m: 7.9, destination_text: "" } },
+    { imo: 9000034, name: "CAN-LIFT", dwt: 66000, built_year: 2012, confidence: 0.8, draft_m: 13.5, open_port_code: "BRSSZ",
       position: { lat: -23.0, lon: -44.0, status: "underway", draught_m: 7.9, destination_text: "" } },
     { imo: 9000032, name: "FITS", dwt: 63800, built_year: 2012, confidence: 0.8, draft_m: 12.0, open_port_code: "BRSSZ",
       position: { lat: -23.0, lon: -44.0, status: "underway", draught_m: 7.9, destination_text: "" } },
   ];
   const env = mkEnv((code) => (code === "BRSSZ" ? 13.0 : code === "NLRTM" ? 21.0 : null));
   const r = await runTonnageLane(ORDER as never, fleet as never, env as never);
+
+  // dropped for the RIGHT reason: short on intake, not "marks too deep"
   const gone = r.unresolved.find((u) => u.name === "TOO-DEEP");
-  assert.ok(gone, "the deep hull is out");
-  assert.ok(gone.reason.includes("14 m > BRSSZ max 13"), `the arithmetic is shown: ${gone.reason}`);
-  assert.ok(gone.reason.includes("draft_gate") || gone.reason.includes("X42.34-S5"));
+  assert.ok(gone, "a hull that cannot lift the parcel at the allowed draft is out");
+  assert.ok(/SHORT of the/.test(gone.reason), `the reason is intake, not marks: ${gone.reason}`);
+  assert.ok(/she can enter, she cannot carry the parcel/.test(gone.reason), "and it says exactly that");
+
+  // deeper marks than the port, but she still lifts the stem → KEPT
+  const deepButAble = [...r.candidates, ...r.unpriced].find((c) => c.name === "CAN-LIFT");
+  assert.ok(deepButAble, "deeper marks are NOT a disqualification when the intake clears (X44.2)");
+  assert.ok(deepButAble.flags.some((f) => /PERFORMS at reduced intake/.test(f)), "the row says she loads shallower and still performs");
+
   const kept = [...r.candidates, ...r.unpriced].find((c) => c.name === "FITS");
-  assert.ok(kept, "the fitting hull is listed");
-  assert.ok(kept.flags.some((f) => f.includes("draft gate passed")), "the check is named on the passing row");
+  assert.ok(kept, "the comfortably-fitting hull is listed");
+  assert.ok(kept.flags.some((f) => f.includes("draft gate passed on INTAKE")), "the check names what it tested");
 });
 
 test("X42.34(S5): an uncurated port never silently passes — the gap is flagged on the row", async () => {

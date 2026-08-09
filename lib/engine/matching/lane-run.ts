@@ -19,6 +19,7 @@ import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
+import { buildCargoSpec, classByName, classFor } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
@@ -121,6 +122,33 @@ export async function runLaneForOrder(
       // provenance rides sf_note into the band notes.
       const cargoText = (terms.commodity as string | null) ?? (terms.cargo as string | null) ?? null;
       const sfLadder = await resolveStowageFactor(db, { stowage_factor: (co.sf as number | null) ?? null, cargo_text: cargoText });
+      // ── X44.1: THE CARGO SPEC, before any vessel is filtered ──
+      // What does this cargo actually need? Quantity regime (a FCC clause is
+      // a floor with an open ceiling), SF → required cubic, the load port's
+      // allowed draft, and from those the implied classes — whose CONSTANTS
+      // and SPEED then drive the band and the geometry instead of a
+      // fleet-wide supramax default. This is what turned 146 in-circle
+      // coasters into 11 on the live Orlivka run.
+      const termsText = `${(terms.terms_text as string | null) ?? ""} ${(terms.text as string | null) ?? ""}`.trim();
+      // read the load berth's curated maximum directly — the spec is built
+      // before the port-draft map, and the spec needs the draft to size the
+      // floor (X44.2: intake at THAT draft is what qualifies a hull)
+      let loadMaxDraft: number | null = null;
+      if (co.load_port) {
+        const { data: lp } = await db.from("ports").select("max_draft_m").eq("unlocode", co.load_port as string).maybeSingle();
+        loadMaxDraft = (lp?.max_draft_m as number | null) ?? null;
+      }
+      const cargoSpec = buildCargoSpec({
+        qty_mt: ((co.stem_qty as number | null) ?? explicitMin ?? 0) as number,
+        qty_max_mt: (terms.qty_max as number | null) ?? null,
+        tolerance: (co.tolerance as number | null) ?? null,
+        sf: (co.sf as number | null) ?? sfLadder.sfM3mt,
+        terms_text: termsText,
+        allowed_draft_m: loadMaxDraft,
+        fresh_water: /\bfw\b|fresh\s*water|\briver\b/i.test(termsText),
+      });
+      const specClass = classByName((terms.vessel_class as string | null) ?? null)
+        ?? (cargoSpec.implied_min_dwt != null ? classFor(cargoSpec.implied_min_dwt) : null);
       const order: LaneOrder = {
         // X42.21(a): a vessel-size order may carry NO stem quantity — the
         // pricing stem then falls to the band's floor, named, never invented
@@ -129,6 +157,9 @@ export async function runLaneForOrder(
         option_direction: optionDirection,
         stowage_factor: sfLadder.sfM3mt,
         sf_note: sfLadder.note,
+        // X44.1/X44.2: the spec's minimum is what a hull must LIFT
+        min_parcel_mt: cargoSpec.quantity.min_mt,
+        load_fresh_water: cargoSpec.fresh_water,
         vessel_class: (terms.vessel_class as string | null) ?? null,
         commodity: cargoText,
         load_port: co.load_port as string,
@@ -241,10 +272,19 @@ export async function runLaneForOrder(
             notes: [`explicit order band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a), never re-derived from a stem`],
           }
         : deadweightBand(
-            { qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction, stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true, vessel_class: order.vessel_class },
+            {
+              qty_mt: order.qty_mt, tolerance: order.tolerance, option_direction: order.option_direction,
+              stowage_factor: order.stowage_factor, laden_nm: ladenNm, geared: order.needs_geared === true,
+              vessel_class: order.vessel_class,
+              // X44.1 — the spec drives the band: an open ceiling stays open,
+              // and the constants are the resolved class's, not supramax's
+              open_ceiling: cargoSpec.quantity.max_mt == null,
+              ...(specClass ? { constants_mt: specClass.constants_mt } : {}),
+            },
             cfg,
           );
       if (order.sf_note) band.notes.push(order.sf_note);
+      for (const n of cargoSpec.notes) band.notes.push(`cargo spec (X44.1): ${n}`);
 
       // ---- X42.34 S1: DISCOVER BY GEOGRAPHY — the order's circle, DB-first.
       // The vessel_find dwt-window fan-out is DEMOTED to a resolution tool:
