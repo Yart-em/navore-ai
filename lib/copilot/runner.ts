@@ -44,6 +44,10 @@ export interface SourcingLoopInput {
   now?: Date;
   /** per-call wall-clock budget (tests inject a small one) */
   capabilityTimeoutMs?: number;
+  /** planner wall-clock budget override — the chained chat path gives its PLAN
+   *  hop ~240 s (X42.18a); the legacy default stays 90 s. The trace door runs
+   *  headless with its own 300 s, so it passes the generous figure. */
+  plannerTimeoutMs?: number;
   /** trace capture (the turn-trace audit door): the planner's exact prompt and
    *  raw plan, per resolution path. Telemetry never stores content; this is
    *  how the desk sees what the planner was asked. */
@@ -483,6 +487,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         catalogText: catalogText(),
         priorOutcomesSummary: priorOutcomesSummary(input.priorOutcomes),
         tenantId: input.tenantId,
+        ...(input.plannerTimeoutMs != null ? { timeoutMs: input.plannerTimeoutMs } : {}),
       });
       plan = planned.plan;
       planModelId = planned.modelId;

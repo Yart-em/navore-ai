@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
     windowSummary: "(turn-trace audit run — no assembled chat window; the loop runs headless so every step's raw data can be captured)",
     priorOutcomes: [],
     linkedRefs: cargo_order_id ? { cargo_order_id } : null,
+    plannerTimeoutMs: 240_000,
     onPlan: (e) => trace.plan.push(e),
     reasonPort: makeReasonPort({
       catalogText: catalogText(),
