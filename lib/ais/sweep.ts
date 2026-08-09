@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { defaultProvider, AisNotConfigured, anchorTiles, type AisProvider, type DiscoveredVessel, type SweepAnchor, type SweepArea } from "@/lib/ais/provider";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
+import { tileTouchesWater } from "@/lib/engine/routing";
 import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
 import { RESWEEP_OFFSETS_D } from "@/lib/engine/matching/x40-config";
 import { ensureStatics } from "@/lib/ais/statics";
@@ -54,8 +55,22 @@ export function circleTiles(row: { key: string; lat: number; lon: number; radius
   // longitude degrees shrink with latitude; the guard keeps a polar circle sane
   const cosLat = Math.max(0.087, Math.abs(Math.cos((row.lat * Math.PI) / 180)));
   const lonSpan = row.radius_nm / (60 * cosLat);
-  const box: SweepArea = { key: row.key, latMin: row.lat - latSpan, latMax: row.lat + latSpan, lonMin: row.lon - lonSpan, lonMax: row.lon + lonSpan };
-  return anchorTiles(box).filter((a) => greatCircleNm([row.lat, row.lon], [a.lat, a.lon]) <= row.radius_nm);
+  const box: SweepArea = {
+    key: row.key,
+    // CLAMPED at the poles: order 3's 6,000 nm circle centred at -35° put
+    // tiles at latitude -135, and every one of them was a vendor 400
+    // ("lat must be no less than -90") counted as swept coverage.
+    latMin: Math.max(-89.5, row.lat - latSpan), latMax: Math.min(89.5, row.lat + latSpan),
+    lonMin: row.lon - lonSpan, lonMax: row.lon + lonSpan,
+  };
+  return anchorTiles(box)
+    .filter((a) => greatCircleNm([row.lat, row.lon], [a.lat, a.lon]) <= row.radius_nm)
+    // LAND-DROP (Artem's "only 42 vessels?" catch): a reachability circle
+    // over Orlivka covers most of inland Europe, and a tile whose whole disk
+    // is land can only ever return an empty sea — it is not coverage, it is
+    // latency. The routing artifact's water raster answers in-process for
+    // free. A coastal-clipping tile is KEPT (its rim water is real).
+    .filter((a) => tileTouchesWater(a.lat, a.lon));
 }
 
 /** The doctrine anchors: every enabled geometry row, priority order, tiled. */
@@ -198,6 +213,12 @@ export interface SweepStats {
   filtered_out_type: number;
   /** vendor params actually sent (probe-verified only) or the honest "none" */
   vendor_filters: string[];
+  /** anchors whose vendor call FAILED (429 storm, 400, network) — these are
+   *  NOT coverage. Eight consecutive 200-tile slices once advanced order 3's
+   *  coverage 5%→12% while buying nothing: every call was an instant 429,
+   *  every tile was marked swept, and the cursor never went back. A failed
+   *  tile stays out of sweep_log so the chain re-buys it. */
+  failed_anchors: string[];
   errors: string[];
   budget_cap: number;
   /** doctrine rows driving this run (0 = the table drives nothing — named) */
@@ -212,7 +233,7 @@ export function emptySweepStats(): SweepStats {
   return {
     basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,
     stubs_inserted: 0, stubs_updated: 0, positions_upserted: 0, skipped_mmsi_only: 0,
-    filtered_out_type: 0, vendor_filters: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
+    filtered_out_type: 0, vendor_filters: [], failed_anchors: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
   };
 }
 
@@ -233,6 +254,11 @@ export async function sweepAnchors(
   opts: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> } = {},
 ): Promise<void> {
   const sweptImos: number[] = [];
+  /** X42.33(c) widened: pooled tiles OVERLAP at circle edges, and the dedupe
+   *  was IMO-only — an IMO-less hull (MMSI-only coasters, exactly the small
+   *  tonnage this desk works) was counted once per overlapping tile. Every
+   *  identity dedupes: imo when present, else mmsi. */
+  const seenIdentity = new Set<string>();
   await pool(anchors, 6, async (anchor) => {
     // a provider-level failure poisons every anchor alike — say it once
     if (stats.errors.some((e) => e.includes("is not configured"))) return;
@@ -242,15 +268,30 @@ export async function sweepAnchors(
     } catch (e) {
       if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return; }
       stats.errors.push(`anchor ${anchor.key}: ${(e as Error).message}`);
+      stats.failed_anchors.push(anchor.key);
       return;
     }
     stats.errors.push(...batch.errors);
+    if (batch.errors.length > 0 && batch.vessels.length === 0) {
+      // the call reached the vendor and bought NOTHING with an error attached
+      // (429, 400, malformed envelope) — that is a failure, not an empty sea
+      stats.failed_anchors.push(anchor.key);
+      return;
+    }
     stats.basins_swept.push(anchor.key);
 
     for (const v of batch.vessels) {
       // the client-side dry-cargo boundary — the correctness boundary,
       // ALWAYS applied, even over a vendor-filtered pull (belt and braces:
       // a vendor filter that drifts can only waste credits, never coverage)
+      // the identity dedupe runs FIRST: every counter below counts SHIPS,
+      // never sightings — an edge-overlap duplicate must not inflate the
+      // filtered count any more than the discovered one
+      const identity = v.imo != null ? `i:${v.imo}` : v.mmsi != null ? `m:${v.mmsi}` : null;
+      if (identity != null) {
+        if (seenIdentity.has(identity)) continue; // an edge-overlap duplicate, not a second ship
+        seenIdentity.add(identity);
+      }
       if (opts.smallTonnageOnly && !keepsForDryCargo(v)) {
         stats.filtered_out_type++;
         continue;
@@ -468,12 +509,16 @@ export async function runCommissionedSweep(
   base.deferred = remaining.slice(cap).map((a) => a.key);
 
   await sweepAnchors(provider, slice, db, stats, {});
-  base.swept = slice.map((a) => a.key);
+  const failed = new Set(stats.failed_anchors);
+  base.swept = slice.filter((a) => !failed.has(a.key)).map((a) => a.key);
+  if (failed.size > 0) {
+    notes.push(`${failed.size} tile(s) FAILED at the vendor (429/400/network) — NOT counted as coverage; they stay un-cursored and the chain re-buys them (a failed call is not an empty sea)`);
+  }
   base.discovered = stats.vessels_discovered;
   const sweptTotal = sweptKeys.size + base.swept.length;
   base.tiles_swept_total = sweptTotal;
   base.coverage_pct = tiles.length > 0 ? Math.round(((covered.length + sweptTotal) / tiles.length) * 1000) / 10 : 100;
-  base.remaining = Math.max(0, remaining.length - slice.length);
+  base.remaining = Math.max(0, remaining.length - slice.length) + failed.size;
   if (base.remaining > 0) {
     notes.push(`coverage ${base.coverage_pct}% (${covered.length + sweptTotal}/${tiles.length} tiles) — ${base.remaining} remain; the chain continues (X42.33c: a partial sweep NEVER reads as complete)`);
   } else {

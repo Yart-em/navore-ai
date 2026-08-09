@@ -242,3 +242,23 @@ test("the circle RPC carries .range() — PostgREST caps RPC responses at 1,000 
   assert.ok(/\.rpc\("circle_positions",[\s\S]{0,400}\)\.range\(0, 19_999\)/.test(laneRouteSrc),
     "the range rides the RPC call itself");
 });
+
+test("sweep honesty (Artem's '42 vessels?' catch): failed tiles are NOT coverage, poles clamp, land drops", async () => {
+  const sweepSrc = readFileSync(new URL("../lib/ais/sweep.ts", import.meta.url), "utf8");
+  // 1. a 429/400-failed tile stays OUT of swept and OUT of the cursor — eight
+  //    consecutive 200-tile slices once advanced coverage 5%→12% buying nothing
+  assert.ok(sweepSrc.includes("failed_anchors"), "failures are tracked structurally");
+  assert.ok(/base\.swept = slice\.filter\(\(a\) => !failed\.has\(a\.key\)\)/.test(sweepSrc),
+    "swept excludes vendor failures — a failed call is not an empty sea");
+  assert.ok(/base\.remaining = Math\.max\(0, remaining\.length - slice\.length\) \+ failed\.size;/.test(sweepSrc),
+    "failed tiles count as REMAINING, so the chain re-buys them");
+  // 2. the pole clamp — order 3's circle generated lat -135 and every call 400'd
+  assert.ok(/latMin: Math\.max\(-89\.5, row\.lat - latSpan\)/.test(sweepSrc), "tiles never leave the earth");
+  // 3. land-drop through the routing raster
+  assert.ok(/\.filter\(\(a\) => tileTouchesWater\(a\.lat, a\.lon\)\)/.test(sweepSrc),
+    "an all-land tile never spends a vendor call");
+  const { tileTouchesWater } = await import("../lib/engine/routing");
+  assert.equal(tileTouchesWater(48.1, 11.6), false, "Munich is not a sweep target");
+  assert.equal(tileTouchesWater(44.17, 28.65), true, "the Constanta anchorage is");
+  assert.equal(tileTouchesWater(45.3, 28.48), true, "Orlivka (carved Danube) is");
+});

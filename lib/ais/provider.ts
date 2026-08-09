@@ -318,7 +318,13 @@ export class DatalasticProvider implements AisProvider {
         `&lat=${anchor.lat}&lon=${anchor.lon}&radius=${radius}` + vendorQs +
         (next ? `&next=${encodeURIComponent(next)}` : "");
       try {
-        const res = await vendorFetch(url, { signal: AbortSignal.timeout(30_000) });
+        let res = await vendorFetch(url, { signal: AbortSignal.timeout(30_000) });
+        if (res.status === 429) {
+          // one courtesy retry after a beat — a 429 storm is the CALLER's
+          // concurrency problem, but a lone throttle should not fail a tile
+          await new Promise((r) => setTimeout(r, 1_500));
+          res = await vendorFetch(url, { signal: AbortSignal.timeout(30_000) });
+        }
         if (!res.ok) return { vessels, errors: [...errors, `${anchor.key}: datalastic ${res.status}: ${(await res.text()).slice(0, 120)}`] };
         const payload = (await res.json()) as { data?: { vessels?: Record<string, unknown>[]; total?: number }; meta?: { next?: string | null; success?: boolean } };
         // a success:false envelope with HTTP 200 is a vendor-side failure —

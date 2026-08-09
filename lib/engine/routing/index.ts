@@ -118,3 +118,27 @@ export function samplePoints(path: [number, number][], n = 3): [number, number][
   }
   return out;
 }
+
+/**
+ * Does a 50 nm sweep tile centred here touch ANY navigable water? The sweep
+ * uses this to LAND-DROP tiles before spending vendor calls: Orlivka's
+ * 2,637 nm circle covers most of inland Europe, and every land tile was a
+ * vessel_inradius call that could only return an empty sea. Checked at the
+ * centre plus 8 ring points at ~35 nm — a tile centred inland whose rim
+ * clips the coast is KEPT (the anchorage it clips is real).
+ */
+export function tileTouchesWater(lat: number, lon: number, ringNm = 35): boolean {
+  const g = getRouter().graph;
+  const probe = (la: number, lo: number): boolean => {
+    if (la < -89.9 || la > 89.9) return false;
+    const snapped = g.snap(la, ((lo + 540) % 360) - 180, 1); // rings=1: the cell itself or its direct ring
+    return snapped != null && snapped.nm <= 20; // within one ~15 nm cell
+  };
+  if (probe(lat, lon)) return true;
+  const dLat = ringNm / 60;
+  const dLon = ringNm / (60 * Math.max(0.087, Math.abs(Math.cos((lat * Math.PI) / 180))));
+  for (const [a, b] of [[dLat, 0], [-dLat, 0], [0, dLon], [0, -dLon], [dLat * 0.7, dLon * 0.7], [dLat * 0.7, -dLon * 0.7], [-dLat * 0.7, dLon * 0.7], [-dLat * 0.7, -dLon * 0.7]] as const) {
+    if (probe(lat + a, lon + b)) return true;
+  }
+  return false;
+}
