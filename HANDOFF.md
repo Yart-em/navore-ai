@@ -6052,3 +6052,16 @@ Artem asked for the raw data of every step of the Latakia job — planner prompt
 What DID work, verbatim in the trace: kimi-k3 planned a sensible tonnage_screening (outcome_search → cargo_search → run_matching → market_density), `cargo_search` found the registered stems, `market_density` returned the Black Sea base rate (10 hulls/14 d), `tonnage_search` returned 25 opens, `insurance_read` answered honestly ("no war-risk context for Syria" — the risk_areas gap X44.11 already names), and the replan routed around the rejection. `outcome_search` also crashed on real SQL: `operator does not exist: jsonb ~~* unknown` — an ilike on jsonb without a cast, never caught because the capability had presumably never run against this shape.
 
 Trace artifacts delivered to Artem (latakia-trace.md + raw JSON); the thread's stage_outcomes are citable rows.
+
+### [kimi2] Artem's "where do the limits come from?" — answered, and the three enablers shipped · 2026-08-09
+
+His two-part question, answered from the trace's own data:
+
+**The limits (25, 14, 10) are the MODEL'S GUESSES inside schema bounds it could not see.** The catalog rendered bare arg names (`args: {…, limit}`); the schemas hold the truth (`limit 1..50 default 15`, `window_days 7..365 default 30`). The "10 hulls" in market_density's answer is a result count, not a limit. And he was right about the sweep: in that turn every successful call was a DATABASE READ; all three engine calls (run_matching ×2, commission_sweep) — the only doors to the radius circle and the vendor — were rejected on args. Zero Datalastic calls fired. (The radius itself is never the model's to compute — X43.6; ensureReachRadius owns it. The model's job is to REACH the engine.)
+
+**Shipped, all pinned:**
+1. `catalogText` renders each arg's CONTRACT from the zod schema itself (zod v4 `_zod.def` walk): `option_direction?:owners|charterers`, `limit:num 1..50=15`, `window_days:num 7..365=30`. Catalog pin raised 6,000 → 7,200 chars with the reason on it.
+2. `argRejectionNote` (shared by plan prep and the seat's additional calls) names the FIELD and the EXPECTED VALUES — "Invalid input" taught the replan nothing and it repeated the mistake.
+3. The planner's user prompt opens with `Today is YYYY-MM-DD.` — it wrote laycan **2025**-08-16 for an August-2026 cargo; a model with no clock resolves "16-18 Aug" into its training year.
+
+Trace 3 (fixed contracts, dead-man's model) is in flight to verify run_matching lands. Still open from the trace: `outcome_search`'s SQL crash (`jsonb ~~* unknown` — ilike on jsonb without a cast), the placeholder-chaining gap (`order_id: "<from cargo_search outcome>"` — either catalog language "you cannot chain outputs" or plan-level output refs), and the reasoning seat's missing model ladder (planner has X42.18a; the seat rides bare MODEL_INVESTIGATOR and died on tonight's K3 degradation).
