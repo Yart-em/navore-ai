@@ -41,10 +41,16 @@ const reachability_readout: Capability = {
   freshnessHours: 6,
   description:
     "the order's search space: reach radius, sail-time bands, per-class ballast overlay. Read BEFORE planning a sweep.",
-  input: z.object({ order_id: z.string().uuid() }),
+  // order_id resolves from the thread's linked refs when omitted — P_PLAN now
+  // TELLS the planner to omit thread-known ids, so EVERY order-scoped
+  // capability must honour the omission (trace 7: this one did not)
+  input: z.object({ order_id: z.string().uuid().nullish() }),
   handler: async (args, ctx): Promise<CapabilityResult> => {
-    const a = args as { order_id: string };
-    const o = await orderRow(ctx, a.order_id);
+    const a = args as { order_id?: string | null };
+    const roId = a.order_id ?? ctx.linkedRefs?.cargo_order_id ?? null;
+    if (!roId) return { summary: "no order — none in the args and none on the thread's linked refs", payload: {}, evidence_refs: [], gaps: ["pass order_id or link the thread"] };
+    a.order_id = roId;
+    const o = await orderRow(ctx, roId);
     if (!o) return { summary: "no such cargo order for this desk", payload: {}, evidence_refs: [], gaps: ["the order id does not resolve — nothing to read a cone from"] };
     const radius = (o.reach_radius_nm as number | null) ?? null;
     const sweep = (o.sweep_log ?? {}) as Record<string, unknown>;
