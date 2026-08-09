@@ -15,7 +15,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getCapability, catalogText } from "@/lib/copilot/registry";
-import { executeCapabilityCall, type ExecuteCallEnv, type ExecutedCall as RunnerCall } from "@/lib/copilot/runner";
+import { executeCapabilityCall, type ExecuteCallEnv, type ExecutedCall as RunnerCall , argRejectionNote } from "@/lib/copilot/runner";
 import { makeReasonPort, produceBehaviorVerdicts } from "@/lib/copilot/reasoning-seat";
 import {
   runReasoningLoop, resolveSeat, applyVerdictAuthority, dropForgedVerdicts,
@@ -118,7 +118,7 @@ export async function runReasoningTurn(args: {
       }
       const parsed = cap.input.safeParse(c.args);
       if (!parsed.success) {
-        const note = `args rejected: ${parsed.error.issues[0]?.message ?? "invalid"}`;
+        const note = argRejectionNote(parsed.error);
         const dropped: RunnerCall = { capability: c.capability, args: c.args, status: "dropped", note };
         addedResults.push(dropped);
         out.push({ capability: c.capability, args: c.args, payload: null, summary: "", error: note, outcome_id: `${c.capability}:dropped` });

@@ -407,7 +407,7 @@ test("QA-WIRE: the seat's added calls are validated by the SAME registry schema 
   const turnSrc = readFileSync(new URL("../lib/copilot/reasoning-turn.ts", import.meta.url), "utf8");
   assert.ok(turnSrc.includes("cap.input.safeParse(c.args)"), "the registry's own zod schema validates them");
   assert.ok(turnSrc.includes("unknown capability — not in the registry"), "an unknown capability is dropped and named");
-  assert.ok(turnSrc.includes("args rejected"), "bad args are dropped and named, never executed");
+  assert.ok(turnSrc.includes("argRejectionNote"), "bad args are dropped and NAMED — via the shared note that teaches (field + expected values)");
   assert.ok(turnSrc.includes("executeCapabilityCall("), "valid ones run through the SAME executor as the plan's");
   assert.ok(turnSrc.includes('"stated_goal"'), "X21.5 stage 1: the goal is persisted and correctable");
 });
@@ -598,4 +598,24 @@ test("QA-GATE: the risk gate is a self-chaining background job with a live progr
   assert.ok(src.includes("post-behavioural shortlist") || src.includes("POST-BEHAVIOURAL"), "the shortlist only, never the raw pool");
   assert.ok(src.includes("never silently passed"), "a depth-capped chain leaves the rest UNPROVEN and visible");
   assert.ok(src.includes("inheritance_unverified"), "the four-way partition survives the chain");
+});
+
+test("turn-trace enablers: the catalog carries contracts, rejections teach, the planner knows today", async () => {
+  // All three from the first live turn-trace (2026-08-09): run_matching was
+  // unreachable in BOTH plans on args the model had no way to get right.
+  const { catalogText } = await import("../lib/copilot/registry");
+  const cat = catalogText();
+  assert.ok(cat.includes("option_direction?:owners|charterers"),
+    "the enum the planner wrote 'OO'/'owner' against is now IN the catalog");
+  const { argRejectionNote } = await import("../lib/copilot/runner");
+  const { z } = await import("zod");
+  const S = z.object({ option_direction: z.enum(["owners", "charterers"]).nullish() });
+  const r = S.safeParse({ option_direction: "OO" });
+  assert.ok(!r.success);
+  const note = argRejectionNote((r as { error: { issues: unknown[] } }).error);
+  assert.match(note, /option_direction/, "the note names the FIELD");
+  assert.match(note, /owners/, "and the expected values — a replan can self-correct");
+  const plannerSrc = (await import("node:fs")).readFileSync(new URL("../lib/copilot/planner.ts", import.meta.url), "utf8");
+  assert.ok(plannerSrc.includes("`Today is ${new Date().toISOString().slice(0, 10)}.\\n\\n` +"),
+    "the planner is told the date — the 2025-laycan class dies");
 });

@@ -127,6 +127,11 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
     "a recall ask (thread_recall) or a capability_question needs NO calls. " +
     `Never more than ${MAX_CAPABILITY_CALLS} calls or ${MAX_ENGINE_RUNS} engine runs; at most ${MAX_REPLANS} re-plan happens after you — spend it well.`;
   const user =
+    // TODAY, stated first. The first live turn-trace showed the planner
+    // writing laycan dates in 2025 for an August-2026 cargo — a model with no
+    // clock resolves "16-18 Aug" into its training year, and every date-carrying
+    // arg inherits the error. One line, and the whole class dies.
+    `Today is ${new Date().toISOString().slice(0, 10)}.\n\n` +
     `Prior stage outcomes on this thread (reuse before fetching):\n${input.priorOutcomesSummary}\n\n` +
     `Window:\n${input.windowSummary}\n\nAsk: ${input.message}`;
 

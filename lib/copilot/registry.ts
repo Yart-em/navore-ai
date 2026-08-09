@@ -2386,6 +2386,47 @@ export function capabilityNames(): string[] {
  * shapes stay documented. The full descriptions stay on the registry for
  * every other consumer.
  */
+/** One arg rendered WITH its contract — enum values, ranges, defaults. The
+ *  first live turn-trace showed why names alone fail: the planner wrote
+ *  option_direction "OO" then "owner" against an owners|charterers enum it
+ *  had never been shown, and run_matching was unreachable in BOTH plans.
+ *  A bound the model cannot see is a bound it can only violate. */
+function argSpec(key: string, schema: unknown): string {
+  // zod v4: the walkable definition lives at _zod.def {type, innerType, ...}
+  let cur = schema as { _zod?: { def?: Record<string, unknown> } } | undefined;
+  let suffix = "";
+  let optional = false;
+  for (let i = 0; i < 6; i++) {
+    const def = cur?._zod?.def as (Record<string, unknown> & {
+      type?: string; innerType?: unknown; defaultValue?: unknown;
+      entries?: Record<string, unknown>; checks?: { _zod?: { def?: { check?: string; value?: number } } }[];
+    }) | undefined;
+    if (!def) break;
+    const t = String(def.type ?? "");
+    if (t === "default") {
+      const dv = typeof def.defaultValue === "function" ? (def.defaultValue as () => unknown)() : def.defaultValue;
+      if (dv !== undefined) suffix = `=${JSON.stringify(dv)}`;
+      cur = def.innerType as typeof cur;
+    } else if (t === "optional" || t === "nullable") {
+      optional = true;
+      cur = def.innerType as typeof cur;
+    } else if (t === "enum") {
+      return `${key}${optional ? "?" : ""}:${Object.keys(def.entries ?? {}).join("|")}${suffix}`;
+    } else if (t === "number") {
+      const cks = (def.checks ?? []).map((c) => c._zod?.def).filter(Boolean) as { check?: string; value?: number }[];
+      const min = cks.find((c) => c.check === "greater_than")?.value;
+      const max = cks.find((c) => c.check === "less_than")?.value;
+      const range = min != null || max != null ? `num ${min ?? ""}..${max ?? ""}` : "num";
+      return `${key}${optional ? "?" : ""}:${range}${suffix}`;
+    } else if (t === "string") {
+      return `${key}${optional ? "?" : ""}${suffix}`;
+    } else if (t === "boolean") {
+      return `${key}${optional ? "?" : ""}:bool${suffix}`;
+    } else break;
+  }
+  return `${key}${optional ? "?" : ""}${suffix}`;
+}
+
 export function catalogText(): string {
   return CAPABILITY_REGISTRY.map((c) => {
     const firstSentence = c.description.split(/(?<=[.!?])\s/)[0];
@@ -2394,7 +2435,7 @@ export function catalogText(): string {
     try {
       const inputDef = (c.input as { _def?: { shape?: (() => Record<string, unknown>) | Record<string, unknown> } })._def;
       const shape = typeof inputDef?.shape === "function" ? inputDef.shape() : inputDef?.shape;
-      if (shape) argNames = ` args: {${Object.keys(shape).join(", ")}}`;
+      if (shape) argNames = ` args: {${Object.entries(shape).map(([k, v]) => argSpec(k, v)).join(", ")}}`;
     } catch { /* arg names are a convenience, never a failure */ }
     return `- ${c.name} [${c.class}] ${doctrine}${argNames}`;
   }).join("\n");

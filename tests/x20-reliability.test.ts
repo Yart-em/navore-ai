@@ -59,7 +59,15 @@ test("X20.2: latestUsablePlan takes the newest NON-degraded plan; degraded plans
 test("X20.2: the catalog is compressed — bounded doctrine lines with arg names", () => {
   const t = catalogText();
   const lines = t.split("\n");
-  assert.ok(t.length < 6000, `${t.length} chars — the planner's largest token block must stay small`);
+  // 7,200: raised from 6,000 on 2026-08-09. The ~700 extra chars are the arg
+  // CONTRACTS (enum values, ranges, defaults) — the first live turn-trace
+  // showed the planner writing option_direction "OO"/"owner" against an
+  // owners|charterers enum it had never been shown, making run_matching
+  // unreachable in BOTH plans. A bound the model cannot see is a bound it can
+  // only violate; ~175 tokens is cheap against a plan that cannot fire.
+  assert.ok(t.length < 7200, `${t.length} chars — the planner's largest token block must stay small`);
+  assert.ok(t.includes("option_direction?:owners|charterers"), "enum contracts ride the catalog — the exact miss the trace caught");
+  assert.ok(/window_days:num 7\.\.365=30/.test(t), "ranges and defaults ride too");
   assert.ok(lines.length >= 25, "every capability still listed");
   assert.ok(lines[0].includes("tonnage_search [read]"));
   assert.ok(lines[0].includes("args: {"), "arg names ride the compressed line");

@@ -254,6 +254,25 @@ export interface PreparedCall { capability: string; args: Record<string, unknown
  * turn: the PLAN hop validates once and the SOURCE hops execute the
  * schedule. Pure — no DB, no model.
  */
+/** A rejection that TEACHES. The first live turn-trace showed the planner
+ *  failing run_matching in BOTH plans on `option_direction: "OO"` / `"owner"`
+ *  — and the note said only "Invalid input", so the replan repeated the same
+ *  class of mistake. Zod v4's issue carries the path and (for enums) the
+ *  expected values; the note now names both, so a replan can self-correct. */
+export function argRejectionNote(error: { issues: unknown[] }): string {
+  const parts = (error.issues as { path?: (string | number | symbol)[]; message?: string; values?: unknown[]; expected?: unknown }[]).slice(0, 3).map((i) => {
+    const field = (i.path ?? []).map(String).join(".") || "(root)";
+    const msg = i.message ?? "invalid";
+    // zod v4's enum message already names the expected values — no double-say
+    const expected = /expected/i.test(msg) ? ""
+      : Array.isArray(i.values) && i.values.length
+      ? ` — expected one of: ${i.values.map((v) => JSON.stringify(v)).join(" | ")}`
+      : i.expected != null ? ` — expected ${String(i.expected)}` : "";
+    return `${field}: ${msg}${expected}`;
+  });
+  return `args rejected: ${parts.join("; ")}`;
+}
+
 export function preparePlanCalls(plan: RetrievalPlanT): { prepared: PreparedCall[]; dropped: ExecutedCall[]; warnings: string[] } {
   const warnings: string[] = [];
   const prepared: PreparedCall[] = [];
@@ -275,7 +294,7 @@ export function preparePlanCalls(plan: RetrievalPlanT): { prepared: PreparedCall
     }
     const parsed = cap.input.safeParse(call.args);
     if (!parsed.success) {
-      dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: `args rejected: ${parsed.error.issues[0]?.message ?? "invalid"}` });
+      dropped.push({ capability: call.capability, args: call.args, status: "dropped", note: argRejectionNote(parsed.error) });
       continue;
     }
     // the engine cap counts VALIDATED calls; reuse is a READ and spends
