@@ -144,3 +144,43 @@ test("GOLDEN: with NO draft limit anywhere, an unknown draft decides nothing", a
   assert.ok(!r.unresolved.some((u) => /summer draft is UNKNOWN/.test(u.reason)),
     "no curated maximum at either end means the gate holds nobody");
 });
+
+test("GOLDEN: corrupt statics are HELD, not passed — the MOONBOW case", async () => {
+  // Live vendor payload: MOONBOW, 35,106 dwt, draught_max 6.3 m. The power law
+  // expects ~10.7 m, so draftPlausible marks the pair suspect — and the gate
+  // used to flag "neither passed nor failed" and fall through to PASSED,
+  // putting her on a 7 m river cargo on the strength of numbers we had just
+  // declared untrustworthy.
+  const suspect: LaneFleetRow[] = [
+    { imo: 9558737, name: "MOONBOW", dwt: 35106, built_year: 2009, confidence: 0.8, draft_m: 6.3,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    suspect,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  assert.equal(r.candidates.filter((c) => c.name === "MOONBOW").length, 0,
+    "a hull with implausible statics must not reach the ranked board");
+  const held = r.unresolved.find((u) => u.name === "MOONBOW");
+  assert.ok(held, "she is held and visible");
+  assert.match(held!.reason, /NOT a plausible pair/);
+  assert.match(held!.reason, /35,106 dwt on 6\.3 m marks/, "the reason shows the arithmetic that condemned it");
+});
+
+test("GOLDEN: a plausible deep-marked hull still PASSES on intake — X44.2 is not repealed", async () => {
+  // BLUE SHARK, 27,362 dwt on a real 10 m mark: at 7 m she lifts ~19,000 mt,
+  // far above the 6,300 minimum. Deeper marks are NOT a disqualification, and
+  // tightening the unknown/corrupt cases must not quietly change that.
+  const deep: LaneFleetRow[] = [
+    { imo: 9128142, name: "BLUE SHARK", dwt: 27362, built_year: 1997, confidence: 0.8, draft_m: 10,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    deep,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  assert.ok(!r.unresolved.some((u) => u.name === "BLUE SHARK" && /held/.test(u.reason)),
+    "a measurable hull is judged on her intake, not held");
+});

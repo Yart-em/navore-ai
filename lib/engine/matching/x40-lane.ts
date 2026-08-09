@@ -16,7 +16,7 @@
 import { runMatchingFunnel, type TonnageCandidate, type ScoredCandidate } from "./funnel";
 import { CLASS_PRESET } from "./cargo-funnel";
 import { threeWayTrim } from "./behavior-facts";
-import { intakeAtDraft } from "./cargo-spec";
+import { intakeAtDraft, draftPlausible } from "./cargo-spec";
 import { pool } from "@/lib/concurrency";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
@@ -412,6 +412,19 @@ export async function runTonnageLane(
         };
       } else if (row.draft_m == null) {
         flags.push("summer_draft_m unknown — no curated max_draft_m at either end, so the port draft gate decides nothing here (X42.34-S5, named)");
+      } else if (draftLimits.length > 0 && row.dwt != null && !draftPlausible(row.dwt, row.draft_m)) {
+        // Plausibility must be tested BEFORE, and independently of, the
+        // "is she deeper than the port allows" comparison — because corrupt
+        // statics usually read SHALLOW, which skips that comparison entirely
+        // and passes her unexamined. Live: MOONBOW, 35,106 dwt on a
+        // vendor-reported 6.3 m mark (the power law expects ≈10.7 m). Her
+        // false mark is under Orlivka's 7 m limit, so nothing looked at her,
+        // and she ranked 6th on a coaster cargo.
+        draftDropped = {
+          name: row.name,
+          stage: "draft_gate",
+          reason: `her statics are NOT a plausible pair — ${row.dwt.toLocaleString()} dwt on ${row.draft_m} m marks (X44.2) — and this cargo is draft-limited (${draftLimits.map((d) => `${d.code} ${d.maxD} m`).join("; ")}). A mark this far from the class curve is more likely a bad record than a real ship, and a shallow false mark would otherwise pass her UNEXAMINED; held, re-check her particulars.`,
+        };
       } else {
         for (const [leg, code] of [["load", order.load_port], ["discharge", order.disch_port]] as const) {
           if (!code) continue;
@@ -431,10 +444,22 @@ export async function runTonnageLane(
               dwt: row.dwt, summer_draft_m: row.draft_m,
               allowed_draft_m: maxD, fresh_water: leg === "load" ? order.load_fresh_water === true : false,
             });
-            if (ik.data_suspect) {
-              flags.push(`${code} draft check SKIPPED — ${row.dwt?.toLocaleString()} dwt on ${row.draft_m} m marks is not a plausible pair (corrupt statics, X44.2); she is neither passed nor failed on it`);
-            } else if (ik.intake_mt == null) {
-              flags.push(`${code} intake at ${maxD} m unknown (${ik.basis}) — the draft check is unverifiable, named (X44.2)`);
+            if (ik.data_suspect || ik.intake_mt == null) {
+              // The same rule as the unknown-draft branch above, one level
+              // down. "Neither passed nor failed" used to fall through to
+              // PASSED, so a hull with corrupt statics reached the board on the
+              // strength of numbers we had just declared untrustworthy — live:
+              // MOONBOW, 35,106 dwt on a vendor-reported 6.3 m mark (expected
+              // ≈10.7 m), on a 7 m river cargo. A draft-limited cargo holds
+              // what it cannot measure.
+              draftDropped = {
+                name: row.name,
+                stage: "draft_gate",
+                reason: ik.data_suspect
+                  ? `${code} allows ${maxD} m and her statics are NOT a plausible pair — ${row.dwt?.toLocaleString()} dwt on ${row.draft_m} m marks (X44.2). The intake cannot be computed from numbers this suspect, so she is held rather than passed; re-check her particulars.`
+                  : `${code} allows ${maxD} m but her intake there is unknown (${ik.basis}) — the draft check is unverifiable, so she is held rather than passed (X44.2).`,
+              };
+              break;
             } else if (ik.intake_mt < need) {
               draftDropped = {
                 name: row.name,
