@@ -24,6 +24,14 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+/** A route end: coordinates when we hold them, else a UN/LOCODE the VENDOR
+ *  resolves. 5,751 of our 17,526 gazetteer ports carry no geo (VEPBL among
+ *  them — order 3's discharge), and a code the vendor can place is strictly
+ *  better than a refusal. When the vendor answers a code-end, the resolved
+ *  point WRITES BACK to ports.geo (null-fill only — the statics doctrine:
+ *  pay once, know forever), so the gazetteer heals as orders run. */
+export type SeaRouteEnd = { lat: number; lon: number } | { unlocode: string };
+
 export interface SeaRouteResult {
   distance_nm: number;
   distance_km: number | null;
@@ -37,12 +45,12 @@ export interface SeaRouteResult {
 
 /** Round to 2 decimals (±0.6 nm) — close enough that two asks for the same
  *  berth share a row, far enough apart that distinct ports never collide. */
-function keyPart(lat: number, lon: number): string {
-  return `${lat.toFixed(2)},${lon.toFixed(2)}`;
+function keyPart(end: SeaRouteEnd): string {
+  return "unlocode" in end ? `U:${end.unlocode.toUpperCase()}` : `${end.lat.toFixed(2)},${end.lon.toFixed(2)}`;
 }
 
-export function routeCacheKey(from: { lat: number; lon: number }, to: { lat: number; lon: number }): string {
-  return `${keyPart(from.lat, from.lon)}|${keyPart(to.lat, to.lon)}`;
+export function routeCacheKey(from: SeaRouteEnd, to: SeaRouteEnd): string {
+  return `${keyPart(from)}|${keyPart(to)}`;
 }
 
 /**
@@ -52,8 +60,8 @@ export function routeCacheKey(from: { lat: number; lon: number }, to: { lat: num
  */
 export async function vendorSeaRouteNm(
   db: SupabaseClient,
-  from: { lat: number; lon: number },
-  to: { lat: number; lon: number },
+  from: SeaRouteEnd,
+  to: SeaRouteEnd,
   opts: { fetchImpl?: typeof fetch; apiKey?: string } = {},
 ): Promise<SeaRouteResult | null> {
   const key = routeCacheKey(from, to);
@@ -75,14 +83,22 @@ export async function vendorSeaRouteNm(
   const apiKey = opts.apiKey ?? process.env.DATALASTIC_API_KEY;
   if (!apiKey) return null; // not configured — the caller keeps its grid answer
   const f = opts.fetchImpl ?? fetch;
+  const endParams = (end: SeaRouteEnd, side: "from" | "to") =>
+    "unlocode" in end
+      ? `&port_unlocode_${side}=${encodeURIComponent(end.unlocode.toUpperCase())}`
+      : `&lat_${side}=${end.lat}&lon_${side}=${end.lon}`;
   const url =
     `https://api.datalastic.com/api/ext/route?api-key=${apiKey}` +
-    `&lat_from=${from.lat}&lon_from=${from.lon}&lat_to=${to.lat}&lon_to=${to.lon}`;
+    endParams(from, "from") + endParams(to, "to");
   const res = await f(url, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`datalastic route ${res.status}: ${(await res.text()).slice(0, 120)}`);
   const body = (await res.json()) as {
     meta?: { success?: boolean; message?: string };
-    data?: { route?: { properties?: { total_dist?: number; total_dist_nm?: number }; geometry?: { coordinates?: [number, number][] } } };
+    data?: {
+      from?: { geometry?: { coordinates?: [number, number] } };
+      to?: { geometry?: { coordinates?: [number, number] } };
+      route?: { properties?: { total_dist?: number; total_dist_nm?: number }; geometry?: { coordinates?: [number, number][] } };
+    };
   };
   if (body.meta?.success === false) throw new Error(`datalastic route: ${body.meta.message ?? "success=false"}`);
   const props = body.data?.route?.properties;
@@ -91,10 +107,26 @@ export async function vendorSeaRouteNm(
   const km = props?.total_dist ?? null;
   const waypoints = body.data?.route?.geometry?.coordinates ?? null;
 
+  // a code-end the vendor placed heals the gazetteer — null-fill only, the
+  // stored value never downgraded; a third of the book has no geo today
+  for (const [end, feat] of [[from, body.data?.from], [to, body.data?.to]] as const) {
+    if ("unlocode" in end && feat?.geometry?.coordinates?.length === 2) {
+      const [lon, lat] = feat.geometry.coordinates;
+      await db.from("ports").update({ geo: `(${lon},${lat})` }).eq("unlocode", end.unlocode.toUpperCase()).is("geo", null);
+    }
+  }
+
+  const endCoords = (end: SeaRouteEnd, feat?: { geometry?: { coordinates?: [number, number] } }) =>
+    "unlocode" in end
+      ? { lat: feat?.geometry?.coordinates?.[1] ?? 0, lon: feat?.geometry?.coordinates?.[0] ?? 0 }
+      : end;
+  const fromC = endCoords(from, body.data?.from);
+  const toC = endCoords(to, body.data?.to);
+
   // both directions, one purchase; conflicts are benign (same figure)
   const rows = [
-    { route_key: key, from_lat: from.lat, from_lon: from.lon, to_lat: to.lat, to_lon: to.lon, distance_nm: nm, distance_km: km, waypoints },
-    { route_key: routeCacheKey(to, from), from_lat: to.lat, from_lon: to.lon, to_lat: from.lat, to_lon: from.lon, distance_nm: nm, distance_km: km, waypoints },
+    { route_key: key, from_lat: fromC.lat, from_lon: fromC.lon, to_lat: toC.lat, to_lon: toC.lon, distance_nm: nm, distance_km: km, waypoints },
+    { route_key: routeCacheKey(to, from), from_lat: toC.lat, from_lon: toC.lon, to_lat: fromC.lat, to_lon: fromC.lon, distance_nm: nm, distance_km: km, waypoints },
   ];
   await db.from("sea_route_cache").upsert(rows, { onConflict: "route_key", ignoreDuplicates: true });
 

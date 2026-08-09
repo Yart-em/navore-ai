@@ -279,9 +279,16 @@ export async function runLaneForOrder(
         // the permanent cache makes the second ask free. Grid first — it is
         // sub-millisecond and in-process; the vendor is the authority only
         // where the grid is blind.
-        if (ladenNm == null && loadRef != null && dischRef != null && typeof loadRef !== "string" && typeof dischRef !== "string") {
+        if (ladenNm == null && loadRef != null && dischRef != null) {
           try {
-            const vr = await vendorSeaRouteNm(db, { lat: loadRef.lat, lon: loadRef.lon }, { lat: dischRef.lat, lon: dischRef.lon });
+            // a bare-code ref means WE hold no coordinates for the port
+            // (5,751 gazetteer rows carry geo NULL — VEPBL, order 3's
+            // discharge, is one). The vendor's own port table may still place
+            // it, and when it does the resolved point writes back to
+            // ports.geo, healing the gazetteer for every later run.
+            const asEnd = (ref: PortRef | string) =>
+              typeof ref === "string" ? { unlocode: ref } : { lat: ref.lat, lon: ref.lon };
+            const vr = await vendorSeaRouteNm(db, asEnd(loadRef), asEnd(dischRef));
             if (vr != null) {
               ladenNm = vr.distance_nm;
               ladenNote = `laden leg ${Math.round(ladenNm).toLocaleString()} nm VENDOR-routed (${vr.source === "cache" ? "cached — no call spent" : "Datalastic, now cached"}) — the baked grid cannot reach ${order.load_port}→${order.disch_port} (off-raster water, e.g. an uncarved river)`;
