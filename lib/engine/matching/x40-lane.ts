@@ -49,6 +49,17 @@ export interface LaneOrder {
    *  candidate's ballast to her NEAREST member and names the member. */
   load_members?: string[] | null;
   disch_port?: string;
+  /** The laden leg in nm, ALREADY ROUTED by the caller.
+   *
+   *  The lane used to re-derive this from bare port codes, and the artifact's
+   *  port table knows 178 names — UAORL, SYLTK, TNBIZ and VEPBL are not among
+   *  them. So `routeNm` threw, ladenNm stayed null, and EVERY candidate on
+   *  every one of the three live desk orders came back "fixability UNPRICED —
+   *  the laden leg is absent", while lane-run had the same leg resolved to
+   *  1,116 nm via coordinate-snap a few hundred lines earlier. Two
+   *  computations of one fact, disagreeing, and the broken one decided the
+   *  board. The caller routes it once; this is where the answer arrives. */
+  laden_nm?: number | null;
   laycan_from: string;
   laycan_to: string;
   needs_geared?: boolean;
@@ -271,8 +282,11 @@ export async function runTonnageLane(
 
   // 1. the band (X40.1) — the laden leg sets the constants regime.
   // X42.21(a): the desk's explicit band WINS — never re-derived from a stem.
-  let ladenNm: number | null = null;
-  if (order.disch_port) {
+  // The caller's routed leg wins — it is the one built from PortRefs that
+  // coordinate-snap (X42.33n). The bare-code route survives only as the
+  // fallback for callers that never routed one.
+  let ladenNm: number | null = order.laden_nm ?? null;
+  if (ladenNm == null && order.disch_port) {
     try {
       ladenNm = env.routeNm(order.load_port, order.disch_port);
     } catch {

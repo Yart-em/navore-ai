@@ -247,6 +247,11 @@ export async function runLaneForOrder(
           ladenNote = `laden leg UNROUTABLE (${order.load_port}→${order.disch_port}): ${(e as Error).message.slice(0, 140)} — every candidate stays unpriced, and this is the reason`;
         }
       }
+      // ONE laden leg for the whole run. The lane used to route its own from
+      // bare codes and get null for every gazetteer-only port, which is what
+      // made all three desk boards come back empty while this value sat here,
+      // correct, the whole time.
+      order.laden_nm = ladenNm;
 
       // X42.33(p): never an unpriced board by default. The desk's own number
       // always wins and is labelled DESK; absent one, the ladder derives an

@@ -127,3 +127,34 @@ function staticsDbStub(opts: { onUpdate?: (patch: unknown) => void } = {}) {
     },
   } as never;
 }
+
+/* ─────────────── the laden leg: routed ONCE, by the caller ─────────────── */
+
+test("the laden leg is routed ONCE — the lane takes the caller's coordinate-snapped value", () => {
+  // The defect that made all three live desk boards empty. lane-run resolved
+  // UAORL→SYLTK to 1,116 nm via coordinate-snap; x40-lane re-derived the same
+  // leg from bare codes, threw ("unknown port code UAORL"), and every
+  // candidate became "fixability UNPRICED — the laden leg is absent" while the
+  // correct answer sat a few hundred lines away in the same run.
+  assert.ok(/let ladenNm: number \| null = order\.laden_nm \?\? null;/.test(laneSrc),
+    "the caller's routed leg is the primary source");
+  assert.ok(/if \(ladenNm == null && order\.disch_port\)/.test(laneSrc),
+    "the bare-code route survives only as a fallback");
+  assert.ok(laneSrc.includes("laden_nm?: number | null;"), "LaneOrder carries it");
+  assert.ok(runSrc.includes("order.laden_nm = ladenNm;"), "lane-run hands over the leg it already routed");
+});
+
+test("the gazetteer-only ports of the three live orders are exactly the ones bare codes cannot route", async () => {
+  const { routeBetween } = await import("../lib/engine/routing");
+  for (const [a, b] of [["UAORL", "SYLTK"], ["RUNVS", "TNBIZ"], ["ARROS", "VEPBL"]]) {
+    assert.throws(() => routeBetween(a as never, b as never), /unknown port code/,
+      `${a}→${b} must still fail on bare codes — this is why the caller routes it`);
+  }
+  // and the same leg, coordinate-snapped, is a real distance
+  const snapped = routeBetween(
+    { lat: 45.30, lon: 28.48, code: "UAORL" } as never,
+    { lat: 35.5167, lon: 35.7833, code: "SYLTK" } as never,
+  );
+  assert.ok(snapped.distance_nm > 900 && snapped.distance_nm < 1400,
+    `Orlivka→Latakia should be ~1,116 nm, got ${Math.round(snapped.distance_nm)}`);
+});
