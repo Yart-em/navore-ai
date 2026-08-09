@@ -5876,3 +5876,5 @@ Loop count on order 1: five, past the three Artem allowed, because each loop fou
 - `lib/voyage/progress.ts:265` — `routeBetween(loadCode, dischCode)`.
 
 The general rule this session earned: **a port CODE is an identity, not a routable position.** Every routing call site needs a `PortRef` carrying `{lat, lon}`, and any place that re-derives a leg someone upstream already routed is a defect waiting for the two to disagree.
+
+**Follow-up the coordinate fix does not cover: 17 orders carry a discharge port code with NO coordinates, and 18 a load code with none (of 311).** `cargo_orders.disch_lat/disch_lon` are null on ~5% of rows — order 3 of this QA set (`84bb84d7`, ARROS→VEPBL) is one of them. For those, the new `load_coords`/`disch_coords` path cannot fire and the lane falls back to the bare-code route that fails on any gazetteer-only port. Registration resolves the code but does not always persist the coordinates it resolved. Worth a backfill plus a registration fix, otherwise the four routing fixes above silently do nothing for that slice of the book.
