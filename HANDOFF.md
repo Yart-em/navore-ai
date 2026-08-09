@@ -5933,3 +5933,17 @@ KAUNAS        7,664 dwt   summer_draft_m 6.40   statics_checked_at SET
 Expect more vendor calls per run and the 90 s statics budget to bind. That is deliberate: a draft-limited cargo cannot be worked from hulls whose draft nobody ever requested. If the budget starves the ask, the answer is a bigger slice or the self-chaining shape — not a gate that passes the unmeasured.
 
 **Worth generalising, because it is the third instance today:** a widened rule that a caller pre-filters is indistinguishable from a rule that was never widened. Same shape as the double laden leg and the double band — the fix lives in one place and something upstream quietly decides it never applies.
+
+**And a third admit-on-ignorance, found by reading the actual vendor payloads.** Three distinct statics states exist in the wild; the gate handled one:
+
+```
+BLUE SHARK  27,362 dwt  draught_max 10     real mark → judge her on intake
+ZULFIKAR    28,373 dwt  draught_max null   genuine vendor gap
+MOONBOW     35,106 dwt  draught_max 6.3    corrupt (class curve says ~10.7)
+```
+
+MOONBOW is the one worth remembering. **Corrupt statics usually read SHALLOW**, and the intake check only ran inside `if (row.draft_m > maxD)` — so her false 6.3 m mark sat under Orlivka's 7 m limit, the comparison was never entered, and a 35,106 dwt ship ranked 6th on a 6,300 mt coaster cargo *without any check running at all*. The plausibility test existed, and was placed where it could only ever fire for hulls that were already too deep.
+
+Plausibility is now tested up front, independently of the limit comparison, and `data_suspect` / unknown-intake HOLD rather than falling through to passed. X44.2 is not repealed and is pinned so — BLUE SHARK on a real 10 m mark still passes, because at 7 m she lifts ~19,000 mt against a 6,300 mt minimum.
+
+**A check placed inside a narrower branch than its purpose is indistinguishable from no check.** That is the second instance today (with the re-narrowed statics trigger), and the same family as the double laden leg and double band: the logic is right, and something upstream decides it never runs.
