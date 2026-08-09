@@ -434,7 +434,7 @@ const board_read: Capability = {
     }
     const { data: candRows, error: cErr } = await ctx.db
       .from("matching_candidates")
-      .select("imo, name, score, eta_date, lane_status, enrichment")
+      .select("imo, name, score, eta_date, enrichment")
       .eq("run_id", run.id)
       .order("score", { ascending: false })
       .limit(a.limit);
@@ -443,7 +443,7 @@ const board_read: Capability = {
     const cands = ((candRows ?? []) as Record<string, unknown>[]).map((r) => {
       const en = (r.enrichment ?? {}) as Record<string, unknown>;
       return {
-        imo: r.imo, name: r.name, score: r.score, eta_date: r.eta_date, lane_status: r.lane_status,
+        imo: r.imo, name: r.name, score: r.score, eta_date: r.eta_date, lane_status: en.lane_status ?? null,
         dwt: en.dwt ?? null, be_freight_usd_mt: en.be_freight_usd_mt ?? null,
         clearing_freight_usd_mt: en.clearing_freight_usd_mt ?? null,
         free_at: en.free_at ?? null, cost_rank: en.cost_rank ?? null, readiness: en.readiness ?? null,

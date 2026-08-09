@@ -1910,14 +1910,14 @@ const run_matching: Capability = {
       // that lies is worse than one that crashes (trace 5, measured).
       const { data: candRows, error: candErr } = run
         ? await adminDbForLane().from("matching_candidates")
-            .select("imo, name, score, eta_date, lane_status, enrichment")
+            .select("imo, name, score, eta_date, enrichment")
             .eq("run_id", run.id).order("score", { ascending: false }).range(0, 999)
         : { data: null, error: null };
       if (candErr) throw new Error(`matching_candidates read: ${candErr.message}`);
       const liftCandidate = (r: Record<string, unknown>) => {
         const en = (r.enrichment ?? {}) as Record<string, unknown>;
         return {
-          imo: r.imo, name: r.name, score: r.score, eta_date: r.eta_date, lane_status: r.lane_status,
+          imo: r.imo, name: r.name, score: r.score, eta_date: r.eta_date, lane_status: en.lane_status ?? null,
           dwt: en.dwt ?? null, be_freight_usd_mt: en.be_freight_usd_mt ?? null,
           clearing_freight_usd_mt: en.clearing_freight_usd_mt ?? null,
           free_at: en.free_at ?? null, cost_rank: en.cost_rank ?? null, readiness: en.readiness ?? null,
