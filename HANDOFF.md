@@ -6024,3 +6024,16 @@ Full chain, one trigger, watched end to end:
 No invocation near its ceiling; the board can no longer die at a platform timer. Meanwhile the sweep chain pushed Orlivka coverage to 52.3% (2,524/4,830 tiles) in parallel. The board itself: 37 priced (up from 36), BLUE SHARK now leads on a real 10 m mark at $46.88 with intake-at-7m arithmetic, the FCC open ceiling active ("no upper deadweight cap — a bigger ship is more cargo, not more deadfreight"), 607 loud-unresolved.
 
 **And the run's own log caught a fifth PostgREST row cap:** "circle read: 1000 hull(s)" — exactly 1,000. The transport caps RPC responses like table reads, so 0099's p_limit 20000 never mattered; fixed with `.range(0, 19_999)` on the call. Round numbers at known caps are a tell — pinned as such.
+
+### [kimi2] "Only 42 vessels?" — no: sweep coverage was lying, four ways · 2026-08-09
+
+Artem's challenge on the phased run's "42 vessels surfaced" exposed the sweep's accounting. The honest numbers: **~5,120 `vessel_inradius` calls today across 26 slices, 5,187 vessels surfaced.** The 42 was one 120-tile mostly-inland ring. But the audit found four real defects, all shipped fixed:
+
+1. **Failed tiles counted as coverage.** Eight consecutive 200-tile slices advanced order 3's coverage 5%→12% discovering ZERO — worker rows 8–14 s apart = 200 instant vendor failures per slice (429 storm; also `datalastic 400: lat must be no less than -90`). Every error swallowed, every tile cursored as swept, never re-bought. Now: failed tiles stay out of `sweep_log`, count as REMAINING, named in the notes.
+2. **Tiles beyond the poles** — the tile box clamps to ±89.5° (order 3's circle reached latitude −135).
+3. **No land-drop** — `tileTouchesWater` (routing raster, in-process, free) drops all-land tiles; coastal-clipping tiles kept. Pinned: Munich no, Constanta anchorage yes, carved Danube yes. Cuts a continental circle's call count massively.
+4. **Sightings counted as ships** — edge-overlap duplicates of MMSI-only hulls (this desk's coasters!) inflated both discovered and filtered counters; identity dedupe (imo else mmsi) now runs before the boundary.
+
+**Remediation:** `sweep_log` reset on all three QA orders — the chain re-buys their circles under honest accounting (re-bought tiles cost only what they find; credits are per vessel).
+
+**Open follow-up — the 429 driver:** two chain slices stamped 17:53:56 and 17:53:57 = **two chains walking the same order concurrently** (each slice dispatches the next; a lane trigger mid-walk starts a second). Concurrent chains double the call rate into the vendor limit and duplicate purchases. Wants a chain claim per order (the lane_run_intents pattern on ais-sweep). A courtesy 429 retry-once is in; the claim is the real fix.
