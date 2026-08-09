@@ -5987,3 +5987,17 @@ Built: `lib/ais/sea-route.ts` (`vendorSeaRouteNm`) + `sea_route_cache` (0100, ap
 Loop 2 (class band, no prefetch yet) in flight; loop 3 runs the complete path.
 
 **Order 3 loop 2's real blocker, and a third of the gazetteer with it: `ports.geo` is NULL on 5,751 of 17,526 rows.** VEPBL among them — so the laden leg failed "unknown port code VEPBL — no coordinates supplied", the vendor fallback skipped (it required coordinate ends), and the board sat unpriced. Fixed: `SeaRouteEnd` accepts `{unlocode}` — the vendor's own port table places codes we cannot — and the resolved point **null-fills `ports.geo`**, so the gazetteer heals as orders run (the statics pay-once doctrine applied to geography; no backfill job needed, though one would warm it faster). Loop 2 also proved the class band works: 65,000–100,000 derived from "panamax", 200 in 195 s. The 417 no-fix quarantines are heard-book rows without AIS — correct and loud, not a defect.
+
+### [kimi2] Order 3 final state — 3 loops spent, flagged per the rule · 2026-08-09
+
+**Loop 3 (complete path): HTTP 200 in 191 s.** Everything built this session works on it, verified in the run itself:
+- class band 65,000–100,000 from "panamax" ✓
+- laden leg **4,849 nm VENDOR-routed** (ARROS→VEPBL — the vendor placed VEPBL by code) ✓
+- **the gazetteer healed live**: `ports.geo` for VEPBL is now `(-68.01038,10.4775)`, written by the run's own vendor call ✓
+- ballast legs route and time honestly — the one laycan drop reads "8,104 nm ballast at 12 kn, ETA 14 Sep past 10 Sep cancelling", which is a correct exclusion ✓
+
+**But the board is still 0 priced, and the remaining reason is NOT a code defect: circle coverage is 2.9%.** The 6,000 nm discovery circle has barely begun tiling (595 hulls in-radius so far, mostly small SA coastal traffic without statics; the in-band panamax pool is undiscovered). The sweep chain self-continues — coverage grows run over run — so this resolves with time, not with another fix. Secondary contributors, both loud in the run: 465 in-circle hulls still lack statics (most previously miss-stamped, 2 fresh vendor misses); the 17 funnel survivors are heard-book rows whose open-port codes don't route and who carry no AIS fix (X40.6b.1 quarantine — correct).
+
+Per Artem's rule (max 3 loops, then flag): **order 3 is flagged here, not failed.** Re-run it after the sweep chain has laps — the same command, nothing else needed. If the board is still thin at high coverage, the X44.9 market-density prior is the right instrument to say whether that is the market or the instruments.
+
+**Three-order QA final tally:** order 1 PASSED (36 priced, coaster-led, economics doctrine); order 2 PASSED (23 priced, $16.4–17 vs $50 idea); order 3 flagged on sweep coverage with all its code blockers cleared.
