@@ -219,6 +219,19 @@ export function draftPlausible(dwt: number, summer_draft_m: number): boolean {
   return ratio >= 0.65 && ratio <= 1.35;
 }
 
+/**
+ * X44.6 — the deepest summer draft a hull of `dwt` could plausibly have, from
+ * the same power law. Its use is ORDERING, not exclusion: statics are what we
+ * are about to buy, so the only size signal available beforehand is the fix's
+ * own draught, and a hull already drawing more than the band's ceiling could
+ * ever draw is not the coaster we are shopping for. She sorts last, and if the
+ * budget never reaches her she is named as unasked — never silently dropped.
+ */
+export function plausibleDraftCeilingM(dwt: number): number {
+  if (!(dwt > 0)) return Infinity;
+  return 0.30 * Math.pow(dwt, 0.34) * 1.35;
+}
+
 /* ─────────────────── X44.3 the laycan basis point ─────────────────── */
 
 export interface DetourRead {

@@ -21,6 +21,14 @@ import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { buildCargoSpec, classByName, classFor } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
+import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
+
+/** X44.6 — the statics stage's wall-clock ceiling. The lane runs inside a 300 s
+ *  platform invocation and everything after statics (positions, the funnel,
+ *  pricing, the write) still has to fit; 90 s is the share that leaves the rest
+ *  room. A run that finishes and names 400 unasked hulls is worth more than one
+ *  that asks all of them and dies writing nothing. */
+const STATICS_BUDGET_MS = 90_000;
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
@@ -443,9 +451,33 @@ export async function runLaneForOrder(
       // starvation, never ambiguity. A dry run fetches but never writes.
       let staticsNote: string | null = null;
       {
-        const need = imos.filter((i) => { const r = registryByImo.get(i); return !r || r.dwt == null; });
+        const needRaw = imos.filter((i) => { const r = registryByImo.get(i); return !r || r.dwt == null; });
+        // ---- X44.6 STATICS PACING. Unbounded, this stage is a run-killer:
+        // once the circle read stopped truncating, `need` went from ~500 hulls
+        // to thousands, the stage ran past the 300 s ceiling, and the run died
+        // having written NO board — which the desk cannot tell apart from a
+        // thin market. So the spend is BUDGETED and PRIORITY-ORDERED.
+        //
+        // The ordering has to work without the very statics we are buying, so
+        // it uses the two facts the sweep already gave us: her fix's draught
+        // (a hull drawing deeper than the band's ceiling ever could is not our
+        // ship) and her distance from the circle's centre (nearest first —
+        // proximity is the cheapest proxy for a workable ballast leg).
+        const draftCeiling = plausibleDraftCeilingM(band.max_dwt);
+        const need = needRaw
+          .map((imo) => {
+            const pos = sweptPos.get(imo);
+            const d = pos?.draught_m ?? null;
+            const tooDeep = d != null && d > draftCeiling;
+            const nm = pos?.lat != null && pos?.lon != null
+              ? greatCircleNm([circleCenter.lat, circleCenter.lon], [pos.lat, pos.lon])
+              : Number.POSITIVE_INFINITY;
+            return { imo, tooDeep, nm };
+          })
+          .sort((a, b) => (a.tooDeep === b.tooDeep ? a.nm - b.nm : a.tooDeep ? 1 : -1))
+          .map((x) => x.imo);
         if (need.length) {
-          const st = await ensureStatics(db, need, { persist });
+          const st = await ensureStatics(db, need, { persist, budgetMs: STATICS_BUDGET_MS });
           for (const [imo, s] of st.resolved) {
             const prev = registryByImo.get(imo);
             registryByImo.set(imo, {
@@ -456,7 +488,7 @@ export async function runLaneForOrder(
               vessel_class: prev?.vessel_class ?? null,
             });
           }
-          staticsNote = `statics-on-sight: ${need.length} hulls lacked statics → ${st.written} written back to the registry, ${st.vendor_miss} vendor misses, ${st.errors.length} errors (X42.33b)`;
+          staticsNote = `statics-on-sight: ${need.length} hulls lacked statics → ${st.written} written back to the registry, ${st.vendor_miss} vendor misses, ${st.deferred} DEFERRED (budget ${Math.round(STATICS_BUDGET_MS / 1000)} s — never asked, re-queued next slice), ${st.errors.length} errors (X42.33b / X44.6, nearest-and-plausible first)`;
           resliceLog.push(...st.errors.slice(0, 5));
         }
       }

@@ -211,8 +211,16 @@ export function runMatchingFunnel(
     let idleDays: number | undefined;
     // X42.33(n): a gazetteer-resolved open port rides as COORDS — the router's
     // coordinate-snap prices her even though the baked graph never heard the code
+    // X44.4: coordinates ARE an open position. An idle ballast hull swinging at
+    // an anchorage carries no open_port_code and never will — but her fix is
+    // exact, and the router coordinate-snaps (X42.33n). Requiring a CODE here
+    // is what left ASTROL 2, VOLGA and RIMONA with no ballast leg, hence no
+    // free date, hence "no breakeven AND no free date" — the best candidates on
+    // the Orlivka board, dropped for want of a name for where they were sitting.
     const positionRefs: (string | { lat: number; lon: number; code?: string })[] = c.open_port
       ? [c.open_coords ? { ...c.open_coords, code: c.open_port } : c.open_port]
+      : c.open_coords
+      ? [{ ...c.open_coords }]
       : (c.open_ports ?? []);
     if (positionRefs.length === 0) {
       flags.push("no open position — laycan unverifiable, kept");

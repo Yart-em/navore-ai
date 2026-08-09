@@ -1,0 +1,129 @@
+/**
+ * X44.4 — the idle ballast hull's open POSITION and open DATE.
+ * X44.6 — statics pacing: a budgeted, priority-ordered stage that names what
+ *          it never asked, instead of an unbounded one that kills the run.
+ *
+ * Both defects came out of the live Orlivka QA, and both were invisible to a
+ * green suite because both are about scale and about absent fields.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { ensureStatics, emptyStaticsStats } from "../lib/ais/statics";
+import { plausibleDraftCeilingM } from "../lib/engine/matching/cargo-spec";
+
+const laneSrc = readFileSync(new URL("../lib/engine/matching/x40-lane.ts", import.meta.url), "utf8");
+const funnelSrc = readFileSync(new URL("../lib/engine/matching/funnel.ts", import.meta.url), "utf8");
+const runSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8");
+
+/* ───────────────────────────── X44.4 ───────────────────────────── */
+
+test("X44.4: coordinates ARE an open position — the funnel no longer demands a port CODE", () => {
+  // ASTROL 2 / VOLGA / RIMONA: in band, in circle, shallow enough, and dropped
+  // for want of a name for the anchorage they were sitting in.
+  assert.ok(/:\s*c\.open_coords\s*\n?\s*\?\s*\[\{\s*\.\.\.c\.open_coords\s*\}\]/.test(funnelSrc),
+    "a candidate with coords but no open_port still yields a position ref");
+  assert.ok(funnelSrc.includes("X44.4: coordinates ARE an open position"), "the reason is on the code");
+});
+
+test("X44.4: an idle ballast hull takes her CURRENT FIX as the open position", () => {
+  assert.ok(laneSrc.includes("open position taken at her CURRENT FIX"), "the row says where the leg is measured from");
+  assert.ok(/openPort == null && openCoords == null && pos\?\.lat != null && pos\?\.lon != null/.test(laneSrc),
+    "it fires only when she genuinely has no open port and genuinely has a fix");
+});
+
+test("X44.4: the inferred open date is NAMED as an inference and rides the row", () => {
+  assert.ok(laneSrc.includes("open date INFERRED from idle state — not declared"), "the desk sees it is an inference");
+  assert.ok(laneSrc.includes("free_at_inferred: e?.openDateInferred ?? false"), "and it is structured, not only prose");
+  assert.ok(/idleAtRest = \(pos\?\.status === "anchored" \|\| pos\?\.status === "moored"\)/.test(laneSrc),
+    "idle is read from the speed-derived status, not guessed");
+});
+
+test("X44.4: the inference does NOT invent a second default for the same unknown", () => {
+  // The funnel already reads a missing open date as "open now". A different
+  // default here shifted timing for hulls the funnel already dated and flipped
+  // their bridge_or_gone verdict — the X40.9.9 doctrine test caught it.
+  assert.ok(!/idle_open_buffer_d/.test(laneSrc), "no competing buffer constant is applied");
+  assert.ok(laneSrc.includes("read as open NOW"), "the inference agrees with the funnel's standing assumption");
+});
+
+/* ───────────────────────────── X44.6 ───────────────────────────── */
+
+test("X44.6: the statics stage is BUDGETED — unasked hulls are deferred, never stamped", async () => {
+  const calls: number[] = [];
+  const db = staticsDbStub();
+  const stats = await ensureStatics(db, [101, 102, 103, 104], {
+    persist: false,
+    budgetMs: 0, // already expired: nothing may be asked
+    fetchOne: async (imo) => { calls.push(imo); return null; },
+  });
+  assert.equal(calls.length, 0, "an exhausted budget starts no vendor calls");
+  assert.equal(stats.deferred, 4, "every unasked hull is counted");
+  assert.equal(stats.vendor_miss, 0, "deferred is NOT a miss — she was never asked");
+  assert.ok(stats.errors.some((e) => e.includes("re-queue on the next slice")),
+    "the shortfall is loud, so a partial board is never read as a complete one");
+});
+
+test("X44.6: a deferred hull is never marked checked — the marker means the vendor ANSWERED", async () => {
+  // 0094's statics_checked_at is what stops a hull being re-pounded. Stamping
+  // a hull we never asked would cost her every future run.
+  const updates: unknown[] = [];
+  const db = staticsDbStub({ onUpdate: (patch) => updates.push(patch) });
+  await ensureStatics(db, [101], { persist: true, budgetMs: 0, fetchOne: async () => null });
+  assert.equal(updates.length, 0, "no miss-stamp for a hull that was never asked");
+  assert.ok(/!deferredSet\.has\(imo\)/.test(readFileSync(new URL("../lib/ais/statics.ts", import.meta.url), "utf8")),
+    "the miss-stamp explicitly excludes the deferred set");
+});
+
+test("X44.6: a budget that has room still spends normally", async () => {
+  const calls: number[] = [];
+  const db = staticsDbStub();
+  const stats = await ensureStatics(db, [101, 102], {
+    persist: false,
+    budgetMs: 60_000,
+    fetchOne: async (imo) => { calls.push(imo); return { name: `S${imo}`, dwt: 7000, builtYear: 2010, draughtMaxM: 7.2 } as never; },
+  });
+  assert.equal(calls.length, 2, "both hulls asked");
+  assert.equal(stats.deferred, 0);
+  assert.equal(stats.fetched, 2);
+});
+
+test("X44.6: the lane orders the spend nearest-and-plausible first, and bounds it", () => {
+  assert.ok(runSrc.includes("budgetMs: STATICS_BUDGET_MS"), "the stage is bounded at the call site");
+  assert.ok(/const STATICS_BUDGET_MS = [\d_]+;/.test(runSrc), "the budget is a named constant");
+  assert.ok(runSrc.includes("plausibleDraftCeilingM(band.max_dwt)"), "the band's ceiling sets the plausibility test");
+  assert.ok(/\.sort\(\(a, b\) => \(a\.tooDeep === b\.tooDeep \? a\.nm - b\.nm : a\.tooDeep \? 1 : -1\)\)/.test(runSrc),
+    "implausible hulls sort LAST; within a group, nearest first");
+  assert.ok(runSrc.includes("DEFERRED (budget"), "the run reports what it could not reach");
+});
+
+test("X44.6: the plausibility ceiling separates a coaster from a capesize", () => {
+  const coasterCeiling = plausibleDraftCeilingM(7_438); // the Orlivka band's cap
+  assert.ok(coasterCeiling > 7 && coasterCeiling < 12,
+    `a ~7,400 dwt ceiling should sit in single digits, got ${coasterCeiling.toFixed(2)}`);
+  assert.ok(18 > coasterCeiling, "a capesize drawing 18 m is ruled out of a coaster band's priority");
+  // and it never excludes on its own — VOLGA (8,010 dwt on 5.5 m) sorts FIRST,
+  // not last, because shallow-draft river-sea designs are real
+  assert.ok(5.5 < coasterCeiling, "a genuine shallow river-sea hull stays in the plausible group");
+});
+
+test("X44.6: emptyStaticsStats carries the deferred counter", () => {
+  assert.equal(emptyStaticsStats().deferred, 0);
+});
+
+/** A minimal PostgREST-shaped stub: the registry knows nothing, so every hull needs a call. */
+function staticsDbStub(opts: { onUpdate?: (patch: unknown) => void } = {}) {
+  return {
+    from() {
+      const chain: Record<string, unknown> = {};
+      const self = () => chain as never;
+      chain.select = () => self();
+      chain.in = async () => ({ data: [], error: null });
+      chain.update = (patch: unknown) => { opts.onUpdate?.(patch); return self(); };
+      chain.insert = async () => ({ error: null });
+      chain.eq = () => self();
+      chain.is = async () => ({ error: null });
+      return chain as never;
+    },
+  } as never;
+}

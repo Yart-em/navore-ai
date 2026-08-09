@@ -36,6 +36,10 @@ export interface StaticsStats {
   written: number;
   /** the vendor carries nothing for the hull (404 / statics-free envelope) */
   vendor_miss: number;
+  /** X44.6: needed a call, never got one — the stage's time budget ran out
+   *  first. These are NOT misses and are never stamped: they stay unchecked so
+   *  the next slice picks them up. Loud by construction. */
+  deferred: number;
   errors: string[];
   /** the fetched statics by imo — the caller merges them in-memory even on a
    *  dry run (a dry run never WRITES, but its own fleet rows still size) */
@@ -43,7 +47,7 @@ export interface StaticsStats {
 }
 
 export function emptyStaticsStats(): StaticsStats {
-  return { checked: 0, already_static: 0, fetched: 0, written: 0, vendor_miss: 0, errors: [], resolved: new Map() };
+  return { checked: 0, already_static: 0, fetched: 0, written: 0, vendor_miss: 0, deferred: 0, errors: [], resolved: new Map() };
 }
 
 /**
@@ -59,6 +63,15 @@ export async function ensureStatics(
     fetchOne?: (imo: number) => Promise<VesselStatics | null>;
     /** caller's persist gate — a dry run must not mutate the registry */
     persist?: boolean;
+    /** X44.6 — the stage's WALL-CLOCK budget in ms. The Orlivka run proved an
+     *  unbounded statics stage is a run-killer: once the circle read stopped
+     *  truncating, `needed` went from ~500 hulls to thousands, the stage ran
+     *  past the 300 s platform ceiling, and the whole run died writing NOTHING
+     *  — no board at all, which reads to the desk exactly like an empty market.
+     *  A bounded stage that names what it could not reach beats an unbounded
+     *  one that reaches everything and dies. Pass the imos PRIORITY-ORDERED:
+     *  the budget is spent from the front of the list. */
+    budgetMs?: number;
   } = {},
 ): Promise<StaticsStats> {
   const stats = emptyStaticsStats();
@@ -92,7 +105,13 @@ export async function ensureStatics(
   });
 
   const fetched = new Map<number, VesselStatics>();
+  // X44.6 — spend the budget from the FRONT of the caller's ordering, and stop
+  // starting work once it is gone. In-flight calls finish; unstarted hulls are
+  // counted as deferred and left unstamped, so the next slice retries them.
+  const deadline = opts.budgetMs != null ? Date.now() + opts.budgetMs : Infinity;
+  const deferredImos: number[] = [];
   await pool(needed, 8, async (imo) => { // the vendor pool bounds the wire; this bounds the stage
+    if (Date.now() >= deadline) { deferredImos.push(imo); return; }
     try {
       const s = await fetchOne(imo);
       if (s == null) { stats.vendor_miss++; return; }
@@ -103,6 +122,11 @@ export async function ensureStatics(
       stats.errors.push(`statics ${imo}: ${(e as Error).message.slice(0, 120)}`);
     }
   });
+  const deferredSet = new Set(deferredImos);
+  stats.deferred = deferredSet.size;
+  if (stats.deferred) {
+    stats.errors.push(`statics budget exhausted after ${opts.budgetMs} ms — ${stats.deferred} hull(s) never asked; they stay UNCHECKED and re-queue on the next slice (X44.6)`);
+  }
   if (!persist || !fetched.size) return stats;
 
   for (const [imo, s] of fetched) {
@@ -136,7 +160,9 @@ export async function ensureStatics(
   // never re-pounded on the next run (absent hulls leave no row to stamp;
   // the sweep's own stub insert is their row)
   if (persist) {
-    const missedKnown = needed.filter((imo) => known.has(imo) && !fetched.has(imo));
+    // a DEFERRED hull was never asked — stamping her would be a lie that costs
+    // her every future run (0094's marker means "the vendor answered")
+    const missedKnown = needed.filter((imo) => known.has(imo) && !fetched.has(imo) && !deferredSet.has(imo));
     for (const imo of missedKnown) {
       const { error } = await db.from("vessels").update({ statics_checked_at: new Date().toISOString() }).eq("imo", imo).is("statics_checked_at", null);
       if (error) stats.errors.push(`statics miss-stamp ${imo}: ${error.message}`);

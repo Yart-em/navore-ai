@@ -136,6 +136,13 @@ export function deadweightBand(
   // stays open).
   const minDecl = tol > 0 ? order.qty_mt * (1 - tol) : order.qty_mt;
   const floorConstants = order.constants_mt ?? cfg.constants_regional_mt;
+  // Name the SOURCE, not just the figure. X44.1 lets the cargo spec's resolved
+  // class supply constants, and a note that says "regional constants 1300"
+  // beside a floor built from 200 is worse than no note — the desk audits the
+  // sentence, not the arithmetic behind it.
+  const floorConstantsLabel = order.constants_mt != null
+    ? `class constants ${floorConstants} (X44.1 — from the cargo spec's resolved class, not the fleet-wide default)`
+    : `regional constants ${floorConstants}`;
   const a2Floor = minDecl + floorConstants;
   const gearedFloor = order.geared === true ? minDecl * cfg.geared_floor_mult : Infinity;
   const floorEdge = Math.min(a2Floor, gearedFloor);
@@ -150,13 +157,13 @@ export function deadweightBand(
     if (order.open_ceiling === true) {
       notes.push(`OPEN CEILING (X44.1): "up to full cargo capacity" — no upper deadweight cap; a larger ship simply lifts more at owners' option and ranks on economics, never excluded by band`);
     }
-    notes.push(`tolerance regime: floor ${Math.round(min)} = min-declarable ${Math.round(minDecl)} + regional constants ${cfg.constants_regional_mt}${order.geared === true && gearedFloor < a2Floor ? ` (geared edge ${Math.round(gearedFloor)} = min-declarable × ${cfg.geared_floor_mult} won the MIN — X40.5b.3)` : ""} (X42.33-a2: both branches, every leg); cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
+    notes.push(`tolerance regime: floor ${Math.round(min)} = min-declarable ${Math.round(minDecl)} + ${floorConstantsLabel}${order.geared === true && gearedFloor < a2Floor ? ` (geared edge ${Math.round(gearedFloor)} = min-declarable × ${cfg.geared_floor_mult} won the MIN — X40.5b.3)` : ""} (X42.33-a2: both branches, every leg); cap ${max} = max-declarable × ${cfg.moloo_cap_mult} — deadfreight is measured against the most cargo the order can legally put on board`);
   } else {
     min = floorEdge;
     if (order.geared === true && gearedFloor < a2Floor) {
       notes.push(`geared stem — the floor is quantity × ${cfg.geared_floor_mult} (X40.5b.3 wins the MIN over the X42.33-a2 additive floor): the ~0%-deadfreight ship is IN, not excluded by a flat floor`);
     } else {
-      notes.push(`floor ${Math.round(min)} = stem ${order.qty_mt.toLocaleString()} + regional constants ${cfg.constants_regional_mt} (X42.33-a2: the floor asks "can she lift the minimum AT ALL" — regional on every leg; ocean constants ride the intake math, never the floor)`);
+      notes.push(`floor ${Math.round(min)} = stem ${order.qty_mt.toLocaleString()} + ${floorConstantsLabel} (X42.33-a2: the floor asks "can she lift the minimum AT ALL" — regional on every leg; ocean constants ride the intake math, never the floor)`);
     }
     // min/max regime: the ship is paid for exactly the stem — every tonne of
     // spare deadweight is hauled unpaid. Hard cap ~110% of the stem (the

@@ -185,6 +185,10 @@ export interface LaneCandidate {
    *  freeing, timing self-aligned, owner hunting the re-entry cargo */
   re_entrant: boolean;
   free_at: string | null;       // ready at the load port (ISO date)
+  /** X44.4: the free date is INFERRED from her idle state, not declared or
+   *  computed through a discharge. The board must say so — an inferred open is
+   *  a lead to confirm, never a fact to quote a charterer. */
+  free_at_inferred: boolean;
   slack_d: number | null;
   idle_d: number | null;
   open_port: string | null;
@@ -300,7 +304,7 @@ export async function runTonnageLane(
   // 2. enrich each fleet row into a funnel candidate (X40.3/X40.4) —
   //    trim from absolute draught; laden ships timed THROUGH discharge
   const unresolved: { name: string; reason: string }[] = [];
-  const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean }[] = [];
+  const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean; openDateInferred: boolean }[] = [];
   for (const row of fleet) {
     const pos = row.position ?? null;
     // X42.23(b): the dead zone resolves from CONTEXT before it quarantines —
@@ -401,6 +405,10 @@ export async function runTonnageLane(
     let openPort: string | null = null;
     let openCoords: { lat: number; lon: number } | null = null; // X42.33(n): gazetteer coords for the router's snap
     let openDate: string | null = row.open_date ?? null;
+    /** X44.4 — set when the open date is an INFERENCE from idle state rather
+     *  than a declared or computed one. It rides onto the candidate so the
+     *  board can flag it and the behaviour verdict can demote it. */
+    let openDateInferred = false;
     let reEntrant = false;
 
     // X40.1 (rev. 2026-08-04): the marginal strip on a cubic cargo gets the
@@ -620,11 +628,43 @@ export async function runTonnageLane(
       openPort = pos?.at_load_area ? order.load_port : (pos?.open_port_code ?? row.open_port_code ?? null);
     }
 
+    // ── X44.4 — the idle ballast hull's open position and open date ──────────
+    // Two separate absences were being read as one disqualification.
+    //
+    // (a) POSITION. A hull with no open_port_code but a live fix is not
+    //     positionless; she is at those coordinates. Handing the funnel her fix
+    //     lets it price the ballast leg exactly as it would from a named port.
+    // (b) DATE. A ship stopped in ballast with nowhere declared is plausibly
+    //     open NOW, and nothing in the lane said so. The inference is stated on
+    //     the row — never passed off as a declared date — and the behaviour
+    //     verdict may still demote her.
+    if (openPort == null && openCoords == null && pos?.lat != null && pos?.lon != null
+        && (trim === "ballast" || threeWayTrim({ draught_m: pos?.draught_m ?? null, summer_draft_m: row.draft_m ?? null }).trim === "indeterminate")) {
+      openCoords = { lat: pos.lat, lon: pos.lon };
+      flags.push(`open position taken at her CURRENT FIX ${pos.lat.toFixed(2)}/${pos.lon.toFixed(2)} — she carries no open port code, and coordinates route by snap (X44.4); the ballast leg below is measured from there`);
+    }
+    const idleAtRest = (pos?.status === "anchored" || pos?.status === "moored");
+    const nothingDeclared = (pos?.dest_port_code ?? null) == null
+      && ((pos?.destination_text ?? "").trim() === "" || /^for orders\b/i.test((pos?.destination_text ?? "").trim()));
+    if (openDate == null && readiness === "open" && idleAtRest && nothingDeclared && trim !== "laden") {
+      // Open NOW, and said out loud. The funnel already defaults a missing open
+      // date to "now"; the defect X44.4 names was never the value, it was that
+      // the inference was silent and the hull carried no position to price a
+      // leg from. Giving this one fact a SECOND, different default (an
+      // arbitrary buffer) would leave two competing assumptions for the same
+      // unknown — measurably worse: it shifted timing for hulls the funnel
+      // already dated and flipped their bridge_or_gone verdict.
+      openDate = new Date(now.getTime()).toISOString();
+      openDateInferred = true;
+      flags.push(`open date INFERRED from idle state — not declared: ${pos?.status} with no destination broadcast, so read as open NOW (X44.4). A declared open or a reply overrides this; the behaviour verdict may demote her, and the board flags the date as inferred rather than quoting it as fact.`);
+    }
+
     const laneIdx = enriched.length;
     enriched.push({
       row,
       trim,
       readiness,
+      openDateInferred,
       laneFlags: flags,
       reEntrant,
       cand: {
@@ -806,6 +846,7 @@ export async function runTonnageLane(
       pending_ops: PENDING_OPS[readiness],
       re_entrant: e?.reEntrant ?? false,
       free_at: s.eta_date ?? null,
+      free_at_inferred: e?.openDateInferred ?? false,
       slack_d: well?.slack_d ?? null,
       idle_d: well?.idle_d ?? s.idle_days ?? null,
       open_port: s.ballast_from_port ?? (e?.cand.open_port ?? null),
