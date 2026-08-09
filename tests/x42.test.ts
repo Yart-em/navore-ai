@@ -423,3 +423,25 @@ test("ISO-laycan prompt: both extraction prompts carry the same date doctrine, a
   assert.ok(batch.includes("message_date?: string"), "batch item shape carries the anchor, optional for eval fixtures");
   assert.ok(single.includes('"extract-v0.7"'), "behavior change → extractor version bumped (invariant 5)");
 });
+
+test("unknown laycan terms stay VERBATIM on the order row — reprocessable later, never lost", async () => {
+  const db = fakeDb({ cargo_orders: [], laycan_doctrine: [] });
+  const stats = foStats();
+  const ev = cargoEv("ev-1", "2026-08-04T09:00:00Z", {
+    payload: { laycan_from: "first half Oct subject stem", laycan_to: null },
+  });
+  await materializeFreshOrders(db.client as never, "t-1", [ev], senders as never, stats, { now: () => NOW });
+  assert.equal(stats.fresh_orders_written, 1);
+  const row = db.tables.cargo_orders[0];
+  assert.equal(row.laycan_from, null, "no parser or doctrine reads it today — the COLUMN stays null");
+  const terms = row.terms as Record<string, unknown>;
+  assert.equal(terms.laycan_text_from, "first half Oct subject stem", "…but the verbatim rides the row for a future pass");
+  assert.equal(terms.laycan_text_to, null);
+  // and a parsed order carries its verbatim too — provenance for every date
+  const db2 = fakeDb({ cargo_orders: [], laycan_doctrine: [] });
+  await materializeFreshOrders(db2.client as never, "t-1",
+    [cargoEv("ev-2", "2026-08-04T10:00:00Z", { payload: { laycan_from: "05 September" } })], senders as never, foStats(), { now: () => NOW });
+  const row2 = db2.tables.cargo_orders[0];
+  assert.equal(row2.laycan_from, "2026-09-05", "the wedge string parses");
+  assert.equal((row2.terms as Record<string, unknown>).laycan_text_from, "05 September", "and its verbatim source is on the row");
+});

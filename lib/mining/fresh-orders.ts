@@ -340,6 +340,12 @@ export async function materializeFreshOrders(
       stem_note: stemNote, // X42.33(a): the range→stem+tolerance conversion, named
       laycan_inferred: laycanInferred, // X42.33(o): the inference's rule, never silent
       laycan_parse_failed: laycanParseFailed.length ? laycanParseFailed.join(" ") : null, // the belt, named
+      // The VERBATIM laycan text always rides the row (Artem, 2026-08-09): a
+      // term neither parser nor doctrine reads today ("first half Oct subject
+      // stem") stays actionable — a later LLM pass (or a doctrine addition)
+      // reprocesses from HERE, not from a two-join dig through evidence.
+      laycan_text_from: typeof p.laycan_from === "string" && p.laycan_from.trim() ? p.laycan_from.trim() : null,
+      laycan_text_to: typeof p.laycan_to === "string" && p.laycan_to.trim() ? p.laycan_to.trim() : null,
     };
     const row = {
       tenant_id: tenantId,
