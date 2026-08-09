@@ -158,3 +158,28 @@ test("the gazetteer-only ports of the three live orders are exactly the ones bar
   assert.ok(snapped.distance_nm > 900 && snapped.distance_nm < 1400,
     `Orlivka→Latakia should be ~1,116 nm, got ${Math.round(snapped.distance_nm)}`);
 });
+
+/* ───────── the dest-capture cross-index: resolve once, not per row ───────── */
+
+test("dest-capture resolves each DISTINCT destination once, concurrently", () => {
+  // 175 s of a 300 s invocation, measured live: `await resolvePlace(...)` ran
+  // once per position row, in sequence, over up to 2,000 rows — and often a
+  // second round-trip for coordinates after it. Destination texts are port
+  // names and repeat hard across hulls, so the distinct set is a fraction of
+  // the rows. This is the single reason the lane could not finish.
+  assert.ok(/const distinctDests = \[\.\.\.new Set\(rows\.map\(/.test(runSrc),
+    "the distinct destination set is computed before any resolving");
+  assert.ok(/await pool\(distinctDests, \d+, async \(text\) => \{/.test(runSrc),
+    "distinct destinations resolve CONCURRENTLY through the shared pool");
+  assert.ok(!/for \(const p of posRows \?\? \[\]\) \{[\s\S]{0,400}await resolvePlace\(/.test(runSrc),
+    "no per-row await of resolvePlace survives");
+  assert.ok(runSrc.includes("destGeoByText.get(String(p.destination_text))"),
+    "the row walk reads the memo instead of hitting the database again");
+  assert.ok(runSrc.includes("distinct destination(s) — resolved once each"),
+    "the run reports the row-to-distinct ratio, so a regression is visible in the log");
+});
+
+test("dest-capture: one unresolvable destination cannot take the cross-index down", () => {
+  assert.ok(/catch \{\s*\n\s*destGeoByText\.set\(text, null\);/.test(runSrc),
+    "a throwing resolve records a null and the walk continues");
+});

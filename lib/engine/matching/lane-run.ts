@@ -443,14 +443,42 @@ export async function runLaneForOrder(
         } else {
           const center = circleCenter;
           const radius = circleRadius;
-          for (const p of posRows ?? []) {
+          // The rows first, THEN the geography. This loop used to await
+          // resolvePlace (and often portCoordsAny after it) once per position
+          // row, in sequence: up to 2,000 rows × 1-2 DB round-trips, strictly
+          // serial. Measured on the live Orlivka order it was ~175 s of a 300 s
+          // invocation — the single reason the lane could not finish, and it
+          // survived three loops of me suspecting the stages after it.
+          //
+          // Destination texts are PORT NAMES, so they repeat hard across hulls:
+          // the distinct set is a small fraction of the rows. Resolve each
+          // distinct text ONCE, concurrently, then walk the rows against the memo.
+          const rows = (posRows ?? []).filter((p) => {
             const imo = p.imo as number | null;
-            if (imo == null || vendorRows.has(imo) || capturedPos.has(imo)) continue;
-            if (p.lat == null || p.lon == null) continue;
-            const deep = await resolvePlace(db, String(p.destination_text));
-            if (!deep.code) continue;
-            const destGeo = deep.lat != null && deep.lon != null ? { lat: deep.lat, lon: deep.lon } : await portCoordsAny(db, deep.code);
-            if (!destGeo) continue;
+            return imo != null && !vendorRows.has(imo) && p.lat != null && p.lon != null;
+          });
+          const distinctDests = [...new Set(rows.map((p) => String(p.destination_text)))];
+          const destGeoByText = new Map<string, { code: string; lat: number; lon: number } | null>();
+          await pool(distinctDests, 12, async (text) => {
+            try {
+              const deep = await resolvePlace(db, text);
+              if (!deep.code) { destGeoByText.set(text, null); return; }
+              const geo = deep.lat != null && deep.lon != null
+                ? { lat: deep.lat, lon: deep.lon }
+                : await portCoordsAny(db, deep.code);
+              destGeoByText.set(text, geo ? { code: deep.code, lat: geo.lat, lon: geo.lon } : null);
+            } catch {
+              destGeoByText.set(text, null); // one bad destination never takes the cross-index down
+            }
+          });
+          resliceLog.push(`dest-capture: ${rows.length} recent fix(es) carried ${distinctDests.length} distinct destination(s) — resolved once each, concurrently (X42.33d)`);
+          for (const p of rows) {
+            const imo = p.imo as number;
+            if (capturedPos.has(imo)) continue;
+            const resolved = destGeoByText.get(String(p.destination_text));
+            if (!resolved) continue;
+            const deep = { code: resolved.code };
+            const destGeo = { lat: resolved.lat, lon: resolved.lon };
             const nm = greatCircleNm([center.lat, center.lon], [destGeo.lat, destGeo.lon]);
             if (nm > radius) continue;
             capturedPos.set(imo, {
