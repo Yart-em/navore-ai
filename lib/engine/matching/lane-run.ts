@@ -73,6 +73,19 @@ export interface LaneRunArgs {
   persist?: boolean;
   /** absolute origin for the worker-to-worker dispatches this lane fires */
   origin: string;
+  /** THE PHASE DECOMPOSITION (SOW: "the platform kills a route at 300 s
+   *  regardless of our wishes, so an uncapped-time task must continue as a
+   *  background job past the turn boundary... A task is done when the goal is
+   *  served, never when a platform timer fires"). Each phase is a SEPARATE
+   *  invocation with its own 300 s, chained by the cascade doctrine:
+   *    start  — claim the intent, buy the fresh discovery slice, chain enrich
+   *    enrich — statics slices, self-chaining until nothing is deferred
+   *    price  — resolution, funnel, pricing, compose, persist the board
+   *  Omitted = "start". The monolith that ran all of it in one invocation —
+   *  and died at the ceiling writing nothing, twice — is dead. */
+  phase?: "start" | "enrich" | "price";
+  /** chain-depth runaway guard for the self-chaining enrich phase */
+  depth?: number;
 }
 
 /** Status + body, so the HTTP route stays a thin adapter and the in-process
@@ -87,7 +100,30 @@ export async function runLaneForOrder(
   args: LaneRunArgs,
 ): Promise<LaneRunResult> {
   const laneT0 = Date.now();
+  const phase: "start" | "enrich" | "price" = args.phase ?? "start";
+  const depth = args.depth ?? 0;
   const secret = process.env.INGEST_WEBHOOK_SECRET ?? "";
+  /** cascade doctrine (X42.33c): fire the next phase untethered — an awaited
+   *  5 s timeout IS the dispatch confirmation; a real failure is returned to
+   *  the caller, named, so a broken chain never dies silently. */
+  const dispatchPhase = async (next: "enrich" | "price", nextDepth: number): Promise<{ dispatched: boolean; detail: string }> => {
+    const origin = process.env.APP_ORIGIN ?? args.origin;
+    if (!origin) return { dispatched: false, detail: "no origin for the phase dispatch (APP_ORIGIN unset and the caller passed none)" };
+    try {
+      const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify({ tenant_id, cargo_order_id, phase: next, depth: nextDepth, ...(args.freight_idea_usd_mt != null ? { freight_idea_usd_mt: args.freight_idea_usd_mt } : {}), persist: args.persist !== false }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      return { dispatched: true, detail: `http ${res.status}` };
+    } catch (e) {
+      const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+      return timeout
+        ? { dispatched: true, detail: "dispatch confirmed by timeout — the next phase runs untethered" }
+        : { dispatched: false, detail: (e as Error).message.slice(0, 160) };
+    }
+  };
   const tenant_id = args.tenant_id;
   const cargo_order_id = args.cargo_order_id;
   const persist = args.persist ?? true;
@@ -102,24 +138,25 @@ export async function runLaneForOrder(
       if (coErr) throw new Error(`cargo_order read: ${coErr.message}`);
       if (!co) return { status: 404, body: { error: "no such cargo order for this tenant" } };
 
-      // X42.33(f): ONE TRIGGER = ONE RUN. The lane itself claims the intent
-      // row (unique per order per 10-minute bucket — the dispatch pacing
-      // window) BEFORE any work: register-chain and manual triggers converge
-      // here, so the read-then-run race dies at the door. The loser gets the
-      // refusal envelope regardless of entry door.
-      const windowStart = new Date(Math.floor(Date.now() / (10 * 60_000)) * (10 * 60_000)).toISOString();
-      const { error: intentErr } = await db.from("lane_run_intents").insert({
-        tenant_id, cargo_order_id, window_start: windowStart,
-      });
-      if (intentErr) {
-        if (intentErr.code === "23505") {
-          return { status: 409, body: {
-            refused: true,
-            reason: `a run for this order is already claimed in the pacing window starting ${windowStart} — one trigger = one run (X42.33f); the winner's run is the one that stands`,
-            window_start: windowStart,
-          } };
+      // X42.33(f): ONE TRIGGER = ONE RUN — claimed at phase "start" ONLY.
+      // The chained enrich/price invocations ARE the claimed run continuing
+      // (each with its own 300 s per the SOW's background-continuation rule);
+      // making them re-claim would deadlock the chain against its own intent.
+      if (phase === "start") {
+        const windowStart = new Date(Math.floor(Date.now() / (10 * 60_000)) * (10 * 60_000)).toISOString();
+        const { error: intentErr } = await db.from("lane_run_intents").insert({
+          tenant_id, cargo_order_id, window_start: windowStart,
+        });
+        if (intentErr) {
+          if (intentErr.code === "23505") {
+            return { status: 409, body: {
+              refused: true,
+              reason: `a run for this order is already claimed in the pacing window starting ${windowStart} — one trigger = one run (X42.33f); the winner's run is the one that stands`,
+              window_start: windowStart,
+            } };
+          }
+          throw new Error(`run-intent claim: ${intentErr.message}`);
         }
-        throw new Error(`run-intent claim: ${intentErr.message}`);
       }
       const terms = (co.terms ?? {}) as Record<string, unknown>;
       // X42.33(a): the COLUMN is the writer-backed value (0092); the terms
@@ -412,6 +449,7 @@ export async function runLaneForOrder(
         // worker's 200 because this invocation must also resolve and price.
         // circleTiles spirals outward from the load port, so the inline slice
         // is exactly the near zone that decides the laycan.
+        if (phase === "start") {
         try {
           const provider = await defaultProvider();
           const sweepRes = await runCommissionedSweep(db, provider, {
@@ -426,6 +464,16 @@ export async function runLaneForOrder(
           laneStamp(laneT0, `S1 fresh vendor sweep done (${sweepRes.swept.length} tiles, ${sweepRes.discovered} vessels)`);
         } catch (e) {
           resliceLog.push(`S1 fresh discovery FAILED (${(e as Error).message.slice(0, 120)}) — composing from stored positions, and saying so (X44.5a: a degraded open is named, never silent)`);
+        }
+        // phase start ENDS here — discovery bought, the enrich phase gets its
+        // own 300 s. The board is not composed in this invocation at all.
+        const handoff = await dispatchPhase("enrich", 0);
+        return { status: 202, body: {
+          status: "in_progress", phase_completed: "start",
+          next_phase: "enrich", dispatch: handoff,
+          notes: resliceLog,
+          detail: "fresh discovery bought (X44.5a); the enrich phase self-chains statics, then price composes and persists the board to matching_runs — read it there, or let the seat park on waiting (X44.11)",
+        } };
         }
 
         // ── step 2 begins: the circle read now RESOLVES what step 1 wrote ───
@@ -499,7 +547,9 @@ export async function runLaneForOrder(
         resliceLog.push(circleNote);
       }
 
-      // ---- X42.33(d) DESTINATION CAPTURE: the behavioural evaluation existed
+      // ---- X42.33(d) DESTINATION CAPTURE (price phase only — it feeds the
+      // pool, and the enrich phase's job is statics, nothing else)
+      // ---- the behavioural evaluation existed
       // (X40.4 inbound_laden) but DISCOVERY only ever saw in-circle hulls. A
       // swept hull — this order's tiles, another order's, the standing basins' —
       // whose DESTINATION resolves inside this order's reachability circle joins
@@ -508,7 +558,7 @@ export async function runLaneForOrder(
       // doubled.
       let destCaptured = 0;
       const capturedPos = new Map<number, { lat: number; lon: number; draught_m: number | null; destination_text: string; dest_port_code: string; observed_at: string }>();
-      {
+      if (phase === "price") {
         const since = new Date(Date.now() - 72 * 3600_000).toISOString();
         const { data: posRows, error: posErr } = await db
           .from("vessel_positions")
@@ -590,6 +640,9 @@ export async function runLaneForOrder(
       // ceiling) and the answer writes BACK — the 1,197 "unresolved" were
       // starvation, never ambiguity. A dry run fetches but never writes.
       let staticsNote: string | null = null;
+      /** structured, not parsed back out of the note — the note-vs-arithmetic
+       *  divergence bug already happened once today */
+      let staticsDeferred = 0;
       {
         // ANY missing static, not just a missing dwt. X42.34(S2) widened the
         // trigger inside ensureStatics for exactly this reason — and this line
@@ -640,12 +693,29 @@ export async function runLaneForOrder(
               vessel_class: prev?.vessel_class ?? null,
             });
           }
+          staticsDeferred = st.deferred;
           staticsNote = `statics-on-sight: ${need.length} hulls lacked statics → ${st.written} written back to the registry, ${st.vendor_miss} vendor misses, ${st.deferred} DEFERRED (budget ${Math.round(STATICS_BUDGET_MS / 1000)} s — never asked, re-queued next slice), ${st.errors.length} errors (X42.33b / X44.6, nearest-and-plausible first)`;
           resliceLog.push(...st.errors.slice(0, 5));
         }
       }
 
       laneStamp(laneT0, "statics stage done");
+      if (phase === "enrich") {
+        // self-chain until nothing is deferred — every slice its OWN 300 s
+        // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
+        // IS the cursor). Depth-capped against a vendor that never answers.
+        const deferredCount = staticsDeferred;
+        const next: "enrich" | "price" = deferredCount > 0 && depth < 8 ? "enrich" : "price";
+        const handoff = await dispatchPhase(next, next === "enrich" ? depth + 1 : 0);
+        return { status: 202, body: {
+          status: "in_progress", phase_completed: `enrich[${depth}]`,
+          next_phase: next, dispatch: handoff,
+          statics: staticsNote, notes: resliceLog.slice(-5),
+          detail: next === "enrich"
+            ? `${deferredCount} hull(s) still unasked — the next enrich slice buys them on a fresh 300 s`
+            : "statics drained — the price phase composes and persists the board",
+        } };
+      }
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
       // Unsized-after-statics = a vendor miss, named; out-of-band = dropped,
       // named. Only survivors cost a pro position (S4).

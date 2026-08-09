@@ -1862,6 +1862,20 @@ const run_matching: Capability = {
       persist: true,
       origin: process.env.APP_ORIGIN ?? "",
     });
+    if (laneRun.status === 202) {
+      // the lane runs in PHASES now (SOW: a task is done when the goal is
+      // served, never when a platform timer fires) — the board lands in
+      // matching_runs when the price phase completes. The seat parks on the
+      // waiting verdict (X44.11) and re-reads; it never fabricates a board
+      // from a run that has only STARTED.
+      const lb202 = laneRun.body as Record<string, unknown>;
+      return {
+        summary: `the lane is RUNNING in phases — ${String(lb202.phase_completed ?? "start")} done, ${String(lb202.next_phase ?? "?")} dispatched; the board writes to matching_runs on completion (waiting, X44.11)`,
+        payload: laneRun.body,
+        evidence_refs: [String(orderId)],
+        gaps: ["board not yet composed — park on waiting and re-read matching_runs; do NOT treat this as an empty market"],
+      };
+    }
     if (laneRun.status >= 400) {
       return {
         summary: `the lane refused: ${String(laneRun.body.error ?? laneRun.body.reason ?? "unknown")}`,

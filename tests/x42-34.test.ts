@@ -205,3 +205,31 @@ test("X44.5(a): discovery is the VENDOR'S — the run opens with a fresh inline 
     "a degraded open (vendor down) is NAMED, never a silent fall-back to stored data");
   assert.ok(!laneRouteSrc.includes("DB-first"), "the superseded doctrine's words are gone from the lane");
 });
+
+test("the lane runs in PHASES — each a separate invocation with its own 300 s (the SOW's background-continuation rule)", () => {
+  // Artem: "we already put into the SOW that each step is a separate call
+  // with a separate 300-sec limit." The monolith ran discovery, enrichment
+  // and pricing in ONE invocation, died at the ceiling twice, and wrote
+  // nothing — a board that never appears is indistinguishable from an empty
+  // market. Now: start (intent + fresh discovery) → enrich (self-chaining
+  // statics slices) → price (compose + persist), cascade-dispatched.
+  assert.ok(/phase\?: "start" \| "enrich" \| "price";/.test(laneRouteSrc), "the phase contract exists");
+  assert.ok(/if \(phase === "start"\) \{\s*\n\s*const windowStart/.test(laneRouteSrc),
+    "the intent is claimed at START only — chained phases are the same run continuing, not new claims");
+  assert.ok(laneRouteSrc.includes('await dispatchPhase("enrich", 0)'), "start hands off to enrich and returns");
+  assert.ok(/deferredCount > 0 && depth < 8 \? "enrich" : "price"/.test(laneRouteSrc),
+    "enrich SELF-CHAINS until nothing is deferred — every slice its own 300 s");
+  assert.ok(laneRouteSrc.includes("const deferredCount = staticsDeferred;"),
+    "the chain decision reads the STRUCTURED count, never parsed back out of a prose note");
+  assert.ok(/status: 202, body: \{\s*\n\s*status: "in_progress"/.test(laneRouteSrc),
+    "a non-final phase answers 202 in_progress — never a fabricated board, never a silent death");
+  assert.ok(laneRouteSrc.includes('phase: z.enum(["start", "enrich", "price"]).optional()'),
+    "the route accepts the phase");
+});
+
+test("the seat NEVER reads a started run as an empty market", () => {
+  const regSrc = readFileSync(new URL("../lib/copilot/registry.ts", import.meta.url), "utf8");
+  assert.ok(regSrc.includes('if (laneRun.status === 202)'), "the 202 shape is handled");
+  assert.ok(regSrc.includes("do NOT treat this as an empty market"),
+    "the gap tells the seat exactly the mistake not to make");
+});

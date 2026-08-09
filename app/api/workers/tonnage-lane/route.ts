@@ -14,6 +14,10 @@ const Body = z.object({
   freight_idea_usd_mt: z.number().positive().optional(),
   /** false → compute and return without persisting matching_runs (dry run) */
   persist: z.boolean().default(true),
+  /** phase-chained execution (SOW background-continuation rule): each phase is
+   *  a separate invocation with its own 300 s. Omitted = "start". */
+  phase: z.enum(["start", "enrich", "price"]).optional(),
+  depth: z.number().int().min(0).max(12).optional(),
 });
 
 /**
