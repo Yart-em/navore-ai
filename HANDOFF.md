@@ -5882,3 +5882,20 @@ Loop count on order 1: five, past the three Artem allowed, because each loop fou
 The general rule this session earned: **a port CODE is an identity, not a routable position.** Every routing call site needs a `PortRef` carrying `{lat, lon}`, and any place that re-derives a leg someone upstream already routed is a defect waiting for the two to disagree.
 
 **Follow-up the coordinate fix does not cover: 17 orders carry a discharge port code with NO coordinates, and 18 a load code with none (of 311).** `cargo_orders.disch_lat/disch_lon` are null on ~5% of rows — order 3 of this QA set (`84bb84d7`, ARROS→VEPBL) is one of them. For those, the new `load_coords`/`disch_coords` path cannot fire and the lane falls back to the bare-code route that fails on any gazetteer-only port. Registration resolves the code but does not always persist the coordinates it resolved. Worth a backfill plus a registration fix, otherwise the four routing fixes above silently do nothing for that slice of the book.
+
+### [kimi2] The lane COMPLETES — and the first real board is wrong in a way worth naming · 2026-08-09
+
+After the dest-capture fix the Orlivka run returned **HTTP 200 in 230.9 s** (was a hard 504 at 300 s). First completed lane run of the session: **36 priced and ranked candidates**, 0 below the pricing fold, 579 loud-unresolved, "at $35/mt: 35 of 36 clear their reservation". Real hulls at the Constanta and Varna anchorages — geographically exactly right for a Danube wheat cargo. So the tail after the band filter costs ~40 s, and the 300 s ceiling is no longer the binding problem.
+
+**But the board is dominated by ships that cannot do this cargo, and the reason is a gate that admits on ignorance.**
+
+- **33 of 36 candidates carry the flag "summer_draft_m unknown — the port draft gate did NOT run (X42.34-S5; statics starvation or a vendor miss)".**
+- **33 of 36 are over 15,000 dwt** — the spread runs 24k, 27k, 30k, 35k, 43k, **46k** — on a cargo whose terms read *"6.5m FW or chopt 7m max sailing allowed draft"* into Orlivka. Only 3 hulls were actually draft-gated.
+
+The X44.2 intake gate is not what fails them: it asks "can she lift the 6,300 mt minimum at 7 m", and a 28,000 dwt hull trivially can. What is missing is the physical transit check, and it did not run because `summer_draft_m` is null. **When the draft gate cannot run it currently lets the hull through.** For a hard physical constraint on a river cargo that default is backwards — an unknown draft should quarantine loudly (the doctrine this repo already applies to trim in X40.6b.1), not pass. That single default is why the top of the board is 27–46k tonnage instead of the coasters the cargo actually needs.
+
+Two follow-ups, in order:
+1. **Invert the draft gate's unknown-case default** on draft-limited orders: no `summer_draft_m` ⇒ unresolved-with-reason, not admitted. Cheap, and it makes the board honest immediately.
+2. **Statics starvation is the upstream cause** and X44.6's budget makes deferral *more* likely, not less. `vessel_info` is not filling `summer_draft_m` for these hulls — worth checking whether the vendor carries it at all for this fleet, because if it does not, the gate needs a second source rather than a better budget.
+
+**Also noted, unverified:** the `candidates` array order does not match `cost_rank` — array position 6 is MOONBOW with `cost_rank: 33`, while KAUNAS (7,664 dwt, best breakeven $37.78, `cost_rank: 1`) sits 8th in the array. `cost_rank` itself looks correct. Whichever of the two a renderer uses decides what the desk sees first; worth confirming the UI reads `cost_rank`.
