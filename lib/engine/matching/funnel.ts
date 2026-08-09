@@ -132,6 +132,13 @@ export interface MatchOptions {
    *  capability layer; absent in tests — river caps and the requirement cap
    *  still bind without it) */
   portDraft?: (code: string) => number | null;
+  /** Vendor-prefetched ballast distances, consulted ONLY when the grid fails
+   *  (grid-first doctrine). The caller prefetches through its pool BEFORE the
+   *  funnel runs — never a vendor call inside this per-candidate loop; that
+   *  is the 175 s dest-capture mistake with a slower vendor. Keyed by the
+   *  candidate, because an off-raster LOAD port (Rosario, 132 nm from water
+   *  the 0.25° grid believes in) fails every candidate's ballast leg at once. */
+  vendorBallastNm?: (c: TonnageCandidate) => { nm: number; basis: string } | null;
 }
 
 const DAYS = 86400_000;
@@ -317,6 +324,13 @@ export function runMatchingFunnel(
       if (draftCapError && !best) {
         dropped.push({ candidate: c, stage: "laycan", reason: draftCapError });
         continue;
+      }
+      if (!best && opts.vendorBallastNm) {
+        const v = opts.vendorBallastNm(c);
+        if (v != null) {
+          best = { nm: v.nm, port: positionRefs.length ? (typeof positionRefs[0] === "string" ? positionRefs[0] : (positionRefs[0].code ?? "fix")) : "fix" };
+          flags.push(`ballast leg VENDOR-routed: ${v.basis} — the baked grid cannot reach the load port (off-raster water); grid-first, vendor where the grid is blind`);
+        }
       }
       if (!best) {
         flags.push(`position unverifiable in routing graph (all ${routingFailures} member(s) failed) — kept, needs manual check`);

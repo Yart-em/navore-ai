@@ -97,3 +97,19 @@ test("the lane is GRID-FIRST and vendor only where the grid is blind", () => {
     "the vendor fires only when the grid failed");
   assert.ok(runSrc.includes("VENDOR-routed"), "a vendor-routed leg says so on the run");
 });
+
+test("the ballast prefetch: bought BEFORE the funnel through the pool, consulted only on grid failure", () => {
+  const funnelSrc = readFileSync(new URL("../lib/engine/matching/funnel.ts", import.meta.url), "utf8");
+  // the funnel never calls the vendor — it reads a prefetched map, and only
+  // after the grid failed (grid-first doctrine, and the dest-capture lesson:
+  // no network calls inside a per-candidate loop)
+  assert.ok(!/vendorSeaRouteNm|fetch\(/.test(funnelSrc), "the funnel makes NO network calls");
+  assert.ok(/if \(!best && opts\.vendorBallastNm\)/.test(funnelSrc), "the map is consulted only when the grid found nothing");
+  assert.ok(funnelSrc.includes("ballast leg VENDOR-routed"), "a vendor-routed ballast leg says so on the row");
+  // the prefetch is budgeted and pooled, and its trigger is the laden leg's
+  // own proof that the load port is off the raster
+  assert.ok(/ladenNote\?\.includes\("VENDOR-routed"\)/.test(runSrc), "prefetch fires only for an off-raster load port");
+  assert.ok(/await pool\(rows, 8, async \(row\)/.test(runSrc), "bought through the pool, bounded concurrency");
+  assert.ok(/PREFETCH_BUDGET_MS = 60_000/.test(runSrc), "and wall-clock budgeted — deferred hulls stay loud");
+  assert.ok(runSrc.includes("ballast prefetch: load port is off the grid's raster"), "the run reports the coverage");
+});

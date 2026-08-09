@@ -801,7 +801,11 @@ export async function runLaneForOrder(
             .map((c) => `${c}: ${(ctxByPort.get(c)?.war_risk_level as number | null) ?? "—"} @ ${(ctxByPort.get(c)?.as_of as string | null) ?? "no date"}`)
             .join(", ")})`;
 
+      // declared here, FILLED by the ballast prefetch below (same reference —
+      // the lane reads it when the funnel runs, after the fill)
+      const vendorBallastNmByImo = new Map<number, { nm: number; basis: string }>();
       const env: LaneEnv = {
+        vendorBallastNmByImo,
         now: new Date(),
         routeNm,
         // X42.34(S5): the ports' curated maxima for the draft gate (both ends)
@@ -927,6 +931,29 @@ export async function runLaneForOrder(
       };
 
       // ---- the lane
+      // ---- THE BALLAST PREFETCH. When the laden leg needed the vendor, the
+      // load port is off the grid's raster — and then EVERY candidate's
+      // ballast leg fails the same way, which leaves a full board "kept,
+      // needs manual check" and nothing priced (order 3, loop 2). So the
+      // vendor distances are bought HERE, through the pool, before the
+      // funnel runs — never inside its per-candidate loop (the dest-capture
+      // lesson: 175 s of serial network calls, with a slower vendor). The
+      // permanent cache makes every later run of any order near-free.
+      if (ladenNote?.includes("VENDOR-routed") && loadRef != null && typeof loadRef !== "string") {
+        const PREFETCH_BUDGET_MS = 60_000;
+        const t0 = Date.now();
+        const rows = fleet.filter((f) => f.imo != null && f.position?.lat != null && f.position?.lon != null);
+        let deferred = 0;
+        await pool(rows, 8, async (row) => {
+          if (Date.now() - t0 > PREFETCH_BUDGET_MS) { deferred++; return; }
+          try {
+            const vr = await vendorSeaRouteNm(db, { lat: row.position!.lat!, lon: row.position!.lon! }, { lat: loadRef.lat, lon: loadRef.lon });
+            if (vr != null) vendorBallastNmByImo.set(row.imo!, { nm: vr.distance_nm, basis: vr.basis });
+          } catch { /* one failed leg never blocks the board; the grid message names her */ }
+        });
+        resliceLog.push(`ballast prefetch: load port is off the grid's raster — ${vendorBallastNmByImo.size}/${rows.length} leg(s) vendor-routed through the cache${deferred ? `, ${deferred} deferred (60 s budget) — they stay "needs manual check"` : ""}`);
+      }
+
       laneStamp(laneT0, `fleet assembled (${fleet.length} rows) — entering the lane`);
       const lane = await runTonnageLane(order, fleet, env);
       laneStamp(laneT0, `lane returned (${lane.candidates.length} candidates)`);

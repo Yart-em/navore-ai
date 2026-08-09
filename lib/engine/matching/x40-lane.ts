@@ -149,6 +149,9 @@ export interface LaneFleetRow {
 
 /** Everything the lane needs from the world — injected, quotable. */
 export interface LaneEnv {
+  /** Vendor-prefetched ballast distances by IMO — see MatchOptions.vendorBallastNm.
+   *  The lane threads it to the funnel untouched; grid stays first. */
+  vendorBallastNmByImo?: Map<number, { nm: number; basis: string }>;
   now: Date;
   routeNm: (from: string | { lat: number; lon: number }, to: string | { lat: number; lon: number; code?: string }) => number;
   /** discharge-port resolution: free text → UN/LOCODE (matchPortCode, the
@@ -779,7 +782,12 @@ export async function runTonnageLane(
       max_age_y: order.max_age_y ?? undefined,
     },
     enriched.map((e) => e.cand),
-    { now, service_speed_kn: speed },
+    {
+      now, service_speed_kn: speed,
+      ...(env.vendorBallastNmByImo?.size
+        ? { vendorBallastNm: (c: { imo?: number }) => (c.imo != null ? env.vendorBallastNmByImo!.get(c.imo) ?? null : null) }
+        : {}),
+    },
   );
   const byIdx = new Map(enriched.map((e) => [(e.cand as unknown as { lane_idx: number }).lane_idx, e]));
 
