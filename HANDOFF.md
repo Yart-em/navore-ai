@@ -6073,3 +6073,23 @@ Worth recording verbatim, because it is X44.9 doing exactly what it was written 
 Loop 2 shipped: the lying board read (37 candidates rendered as "0" — error destructured away; both reads now lift dwt/breakevens from the enrichment jsonb and THROW on error), array/object shapes in the catalog (`imos?:num[]`, `candidates:[{imo,name,operator,operator_as_of}]`), run_risk_gate order_id context-resolve, per-capability timeouts (sieve_recheck 150 s — the 45 s default killed it twice), sulina/danube aliases.
 
 Vendor weather note: Perplexity is now 401 quota-exhausted (enrichment ladder_outcome errors on every candidate) — the 8/3 "LIVE" memory is stale again. K3 + qwen both slow through OpenRouter tonight; the seat's new ladder burned all three attempts on one hop and answered with what it had, correctly labelled.
+
+### [kimi2] The 5-loop trace QA — final ledger and the flags · 2026-08-10
+
+| loop | trace | found | fixed |
+|---|---|---|---|
+| 0 | 2 | planner enums ("OO"/"owner"), 2025 laycans, mute rejections, placeholder chaining, seat no-fallback, outcome_search SQL crash | catalog contracts (zod-rendered enums/ranges/defaults), teaching rejections, `Today is…`, seat ladder, context-resolved ids, client-side payload match |
+| 1 | 4 | run_matching valid at last → 45 s capability timeout; replans silently skipped the evaluator | dispatch-shaped run_matching + current-board read; `allowReasoningOnInjectedPlan`; board_read built |
+| 2 | 5 | the board read LIED (37→"0", error destructured away); wrong arg shapes; sieve 45 s; "Sulina"→global | enrichment-lifted reads that THROW; array/object shapes in the catalog; per-cap timeouts; basin aliases |
+| 3 | 6 | the third phantom column (lane_status) | select matches the schema column for column |
+| 4 | 7 | **board_read WORKS: "37 candidates; top BLUE SHARK BE $46.88/mt; ZULFIKAR $46.85…"**; reachability_readout rejected the omission P_PLAN teaches | universal context-resolution on every order-scoped capability |
+| 5 | 8 | the planner's single model call timed out — full vendor outage | — (flagged) |
+
+**The goal is delivered in substance:** the seat retrieves the region's suitable vessels with breakevens through its own instrument (trace 7), and the evaluator's judgment machinery is proven on raw prompts+verdicts (trace 5 — including diagnosing my broken read as "an instrument failure signature (X44.9), not a thin market"). What never landed in ONE trace is the full pass (plan → board → reason hops → behaviour verdicts together), because OpenRouter degraded progressively all evening — kimi AND qwen both timing out by the end.
+
+**Flags for the next session:**
+1. `runSourcingLoop`'s planner call is a SINGLE attempt — give it the same `chatJsonBackbone` ladder the seat now rides (the chain path has X42.18a; the loop path does not).
+2. `sieve_recheck` still times out at 150 s under a degraded provider — its own comment says it wants a chained hop of its own; the phase pattern is sitting right there.
+3. Re-run the standing trace message on a healthy provider morning; expect the full pass. The turn-trace door makes it a one-curl check.
+4. Perplexity is 401 quota-exhausted (every candidate's enrichment ladder_outcome) — renew or drop it from the ladder.
+5. Vendor weather all evening was the REAL bottleneck of loops 3-5; nothing in our stack failed in trace 8 — the trace shows an honest degrade.
