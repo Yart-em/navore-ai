@@ -6037,3 +6037,18 @@ Artem's challenge on the phased run's "42 vessels surfaced" exposed the sweep's 
 **Remediation:** `sweep_log` reset on all three QA orders — the chain re-buys their circles under honest accounting (re-bought tiles cost only what they find; credits are per vessel).
 
 **Open follow-up — the 429 driver:** two chain slices stamped 17:53:56 and 17:53:57 = **two chains walking the same order concurrently** (each slice dispatches the next; a lane trigger mid-walk starts a second). Concurrent chains double the call rate into the vendor limit and duplicate purchases. Wants a chain claim per order (the lane_run_intents pattern on ais-sweep). A courtesy 429 retry-once is in; the claim is the real fix.
+
+### [kimi2] The turn-trace audit door + what its FIRST live run caught · 2026-08-09
+
+Artem asked for the raw data of every step of the Latakia job — planner prompt, plan, endpoints, returns, evaluator prompt, verdicts. That content was unobservable (telemetry stores tokens/latency, never content; stage_outcomes hold payloads, not prompts). Built: `POST /api/workers/turn-trace` (secret-gated) runs the REAL `runSourcingLoop` on a real thread with additive capture at three seams (`planRetrieval` returns its prompt; `makeReasonPort`/`produceBehaviorVerdicts` take `onTrace`; `SourcingLoopInput` threads `onPlan` + ports + `plannerTimeoutMs`/`plannerAttempt`).
+
+**The first real trace (thread kind "matching", 260 s) caught four live defects:**
+
+1. **The planner cannot reach the lane — `run_matching` args rejected in BOTH plans.** Raw args show why: `option_direction: "OO"` (plan 1) and `"owner"` (plan 2) against what is presumably an `owners|charterers` enum, and **laycan dates written as 2025** (last year) for an Aug-2026 cargo. This is X44.0's exact nightmare: the capability exists, is registered, and the planner writes near-miss args every time.
+2. **The rejection tells the planner nothing.** The drop note is `args rejected: Invalid input` — zod's generic enum message, no path, no expected values. The replan repeated the same class of mistake because nothing told it what was wrong. The fix: surface `issues[].path` + expected enum values in the drop note.
+3. **`commission_sweep` got a PLACEHOLDER string** — `order_id: "<from cargo_search outcome held in thread>"`: the planner cannot reference data from a prior call's outcome in the same plan. Either the catalog must say "you cannot chain outputs; omit the call and let the seat commission it after reading outcomes", or plans need output-reference syntax.
+4. **The reasoning seat has NO model fallback** — `makeReasonPort` rides `MODEL_INVESTIGATOR` (K3) with no ladder; tonight K3 is degraded platform-wide (every extract worker timing out since 18:20) so the seat timed out and the turn answered "unjudged". The planner has the X42.18a ladder; the seat should too.
+
+What DID work, verbatim in the trace: kimi-k3 planned a sensible tonnage_screening (outcome_search → cargo_search → run_matching → market_density), `cargo_search` found the registered stems, `market_density` returned the Black Sea base rate (10 hulls/14 d), `tonnage_search` returned 25 opens, `insurance_read` answered honestly ("no war-risk context for Syria" — the risk_areas gap X44.11 already names), and the replan routed around the rejection. `outcome_search` also crashed on real SQL: `operator does not exist: jsonb ~~* unknown` — an ilike on jsonb without a cast, never caught because the capability had presumably never run against this shape.
+
+Trace artifacts delivered to Artem (latakia-trace.md + raw JSON); the thread's stage_outcomes are citable rows.
