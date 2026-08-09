@@ -807,7 +807,16 @@ async function processMessage(
           portsVerified.push({ text: claim.text, verdict: "verify_error", reason: (e as Error).message.slice(0, 120) });
         }
       }
-      const payload = { ...fact, ports: undefined, ports_verified: portsVerified.length ? portsVerified : undefined };
+      const payload = {
+        ...fact,
+        ports: undefined,
+        ports_verified: portsVerified.length ? portsVerified : undefined,
+        // Artem 2026-08-09: an ORDER carries its own words. The full message
+        // text rides the cargo_order fact (capped — R2 stays the unbounded
+        // record) so fresh-orders can put it on the order row itself, where
+        // a desk or a later LLM pass reads it without a two-join dig.
+        ...(factType === "cargo_order" ? { source_text: text.slice(0, 8000) } : {}),
+      };
 
       const sig = evidenceSignature(factType, payload as Record<string, unknown>);
       if (priorSigs.has(sig)) continue; // the row already landed — retry-safe

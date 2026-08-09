@@ -445,3 +445,19 @@ test("unknown laycan terms stay VERBATIM on the order row — reprocessable late
   assert.equal(row2.laycan_from, "2026-09-05", "the wedge string parses");
   assert.equal((row2.terms as Record<string, unknown>).laycan_text_from, "05 September", "and its verbatim source is on the row");
 });
+
+test("the order row carries the order's own words + both clocks (heard_at = message date, materialized_at = lane time)", async () => {
+  const db = fakeDb({ cargo_orders: [], laycan_doctrine: [] });
+  const stats = foStats();
+  const ev = cargoEv("ev-1", "2026-08-04T09:00:00Z", {
+    payload: { source_text: "PLS PROPOSE SUITABLE TNG\nwheat 30,000 mt Reni/Alexandria\n10-15 AUG\n2.5 ADCOM" },
+  });
+  await materializeFreshOrders(db.client as never, "t-1", [ev], senders as never, stats, { now: () => NOW });
+  const terms = db.tables.cargo_orders[0].terms as Record<string, unknown>;
+  assert.ok(String(terms.source_text).includes("PLS PROPOSE SUITABLE TNG"), "the full text rides the row");
+  assert.equal(terms.heard_at, "2026-08-04T09:00:00Z", "heard_at = when the MESSAGE arrived (X42.1)");
+  assert.equal(terms.materialized_at, NOW.toISOString(), "materialized_at = when the lane resolved it");
+  // and the extractor attaches the text to cargo_order facts only (static pin)
+  const src = readFileSync(new URL("../lib/pipeline/extract.ts", import.meta.url), "utf8");
+  assert.ok(src.includes('factType === "cargo_order" ? { source_text: text.slice(0, 8000) }'), "capped, cargo_order-only attach at the evidence write");
+});

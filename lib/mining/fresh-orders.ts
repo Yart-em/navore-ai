@@ -346,6 +346,14 @@ export async function materializeFreshOrders(
       // reprocesses from HERE, not from a two-join dig through evidence.
       laycan_text_from: typeof p.laycan_from === "string" && p.laycan_from.trim() ? p.laycan_from.trim() : null,
       laycan_text_to: typeof p.laycan_to === "string" && p.laycan_to.trim() ? p.laycan_to.trim() : null,
+      // Artem 2026-08-09: the order row holds the ORDER'S OWN WORDS — the
+      // full message text (capped at the extractor) rides terms, so the desk
+      // and any later LLM re-read work from the row, not a two-join dig.
+      source_text: typeof p.source_text === "string" && p.source_text.trim() ? p.source_text : null,
+      // …and the two clocks are named apart: heard_at above is the MESSAGE
+      // date (X42.1, the truth date); materialized_at is when THIS lane
+      // resolved it into an order row.
+      materialized_at: now().toISOString(),
     };
     const row = {
       tenant_id: tenantId,
