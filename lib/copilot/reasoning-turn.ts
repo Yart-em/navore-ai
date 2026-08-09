@@ -29,7 +29,7 @@ import {
  * the label is what the audit found to be the only thing "guided" about the
  * old planner.
  */
-export const MATCHING_CAPABILITIES = new Set(["run_matching", "run_cargo_matching"]);
+export const MATCHING_CAPABILITIES = new Set(["run_matching", "run_cargo_matching", "board_read"]);
 
 export function isMatchingTurn(results: { capability: string }[]): boolean {
   return results.some((r) => MATCHING_CAPABILITIES.has(r.capability));

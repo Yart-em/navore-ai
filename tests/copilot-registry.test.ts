@@ -20,12 +20,12 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 21 read + 11 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 22 read + 11 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
     "fixture_search", "nego_reads", "voyage_status", "insurance_read", "thread_search", "inbox_read",
-    "client_profile", "updates_read", "mailbox_xref", "regulatory_reachability", "port_situation", "vessel_ownership", "sieve_recheck", "outcome_search",
+    "client_profile", "updates_read", "mailbox_xref", "regulatory_reachability", "port_situation", "vessel_ownership", "sieve_recheck", "outcome_search", "board_read",
     "run_estimate", "run_matching", "run_cargo_matching", "run_laytime", "route_distance", "signals_impact",
     "propose_outreach", "draft_cp_clause",
     // X43.2.3 — the instruments the reasoning seat needs in order to WANT
@@ -41,7 +41,7 @@ test("the SOW catalog is complete: 21 read + 11 engine + 2 draft, no send/write/
   // the chain gives engine calls their own 240 s hop) — 20+6 became 19+7.
   // X43.2.3: +1 read (reachability_readout) and +4 engine (commission_sweep,
   // ais_repoll, vessel_history_window, run_risk_gate).
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 21);
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 22); // +board_read (2026-08-09): the read door to the persisted board — run_matching answers in phases now
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 11);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally

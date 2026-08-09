@@ -53,6 +53,11 @@ export interface SourcingLoopInput {
    *  (observed: provider timeouts across every extract worker) — an audit run
    *  should not fail on the primary vendor's bad night. */
   plannerAttempt?: number;
+  /** The replan recursion re-enters this loop with input.plan SET, and the
+   *  reasoning gate read !input.plan — so a REPLANNED matching turn silently
+   *  skipped the evaluator (trace 4: run_matching executed in the revision,
+   *  zero reason hops, no warning). The recursion passes this explicitly. */
+  allowReasoningOnInjectedPlan?: boolean;
   /** trace capture (the turn-trace audit door): the planner's exact prompt and
    *  raw plan, per resolution path. Telemetry never stores content; this is
    *  how the desk sees what the planner was asked. */
@@ -633,7 +638,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   // budget is spent. MAX_REPLANS is repealed on THIS path only; every other
   // ask type keeps the thin template and the single revision below (X43.2.2).
   let reasoning: Awaited<ReturnType<typeof runReasoningTurn>> = null;
-  if (!input.plan && isMatchingTurn(results)) {
+  if ((!input.plan || input.allowReasoningOnInjectedPlan === true) && isMatchingTurn(results)) {
     try {
       reasoning = await runReasoningTurn({
         db: input.db, tenantId: input.tenantId, threadId: input.threadId,
@@ -689,7 +694,7 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
         // the revision executes wholesale (input.plan set → the planner is not
         // called again, so the replan budget cannot recurse); identical engine
         // calls land on the reuse lookup, read re-runs are cheap by design
-        const revised = await runSourcingLoop({ ...input, plan: revision.plan, planModelId: revision.modelId, now });
+        const revised = await runSourcingLoop({ ...input, plan: revision.plan, planModelId: revision.modelId, now, allowReasoningOnInjectedPlan: true });
         // merge: the revision's results append (never replace) — the first
         // plan's outcomes stay persisted and citable, and its ids stay eligible
         results.push(...revised.results);

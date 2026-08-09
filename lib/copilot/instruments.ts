@@ -17,6 +17,7 @@ import { orderRiskLegs, runRiskGate } from "@/lib/engine/matching/risk-gates";
 /** X43.2.1 — the priced catalog: what another pass actually costs. */
 export const INSTRUMENT_PRICES: Record<string, string> = {
   commission_sweep: "~1 vendor call per tile; a monitoring circle is tens of tiles, a census hundreds",
+  board_read: "free — a database read of the lane's persisted board",
   reachability_readout: "free — geometry already held",
   ais_repoll: "1 vendor call per hull",
   vessel_history_window: "~1 credit per vessel-day, one-month cap per request (X23.5): a 12-month check is ~12 calls per vessel",
@@ -80,12 +81,22 @@ const commission_sweep: Capability = {
     "buy geography: tile the order's circle. monitoring=working ring, census=whole cone. Use when coverage <100% or a " +
     "laycan window needs MORE SEARCH SPACE rather than another poll. Priced.",
   input: z.object({
-    order_id: z.string().uuid(),
+    /** optional — resolves from the thread's linked cargo_order_id when
+     *  omitted. The first live turn-trace showed the planner writing the
+     *  literal placeholder "<from cargo_search outcome held in thread>":
+     *  a plan CANNOT chain one call's output into another's args, so the
+     *  context supplies the id instead of the model inventing one. */
+    order_id: z.string().uuid().nullish(),
     mode: z.enum(["monitoring", "census"]).default("monitoring"),
   }),
   handler: async (args, ctx): Promise<CapabilityResult> => {
-    const a = args as { order_id: string; mode: "monitoring" | "census" };
-    const o = await orderRow(ctx, a.order_id);
+    const a = args as { order_id?: string | null; mode: "monitoring" | "census" };
+    const orderId = a.order_id ?? ctx.linkedRefs?.cargo_order_id ?? null;
+    if (!orderId) {
+      return { summary: "no order to sweep — no order_id in the args and none on the thread's linked refs", payload: {}, evidence_refs: [], gaps: ["link the thread to a cargo order or pass order_id"] };
+    }
+    a.order_id = orderId;
+    const o = await orderRow(ctx, orderId);
     if (!o) return { summary: "no such cargo order for this desk", payload: {}, evidence_refs: [], gaps: ["the order id does not resolve"] };
     const before = ((o.sweep_log ?? {}) as Record<string, unknown>).coverage_pct;
     const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -372,7 +383,79 @@ const market_density: Capability = {
   },
 };
 
+/* ── board_read ───────────────────────────────────────────────────────── */
+
+/** The read door to the lane's PERSISTED board. run_matching now runs in
+ *  PHASES (start→enrich→price, each its own 300 s) and answers 202 — so
+ *  without this read the seat literally could not see any board: the first
+ *  live turn-trace judged air. The lane writes matching_runs; this reads the
+ *  latest one for the order, candidate_set shaped for candidateRows so the
+ *  behaviour verdicts can judge the REAL rows. */
+const board_read: Capability = {
+  name: "board_read",
+  class: "read",
+  freshnessHours: 1,
+  description:
+    "the CURRENT candidate board for a cargo order — the latest persisted matching run: ranked candidates with " +
+    "breakevens, the band with its notes, the headlines. run_matching STARTS a run (phases, answers in_progress); " +
+    "this is how you SEE the board it produces. order_id resolves from the thread's linked refs when omitted.",
+  input: z.object({
+    order_id: z.string().uuid().nullish(),
+    limit: z.number().int().min(1).max(60).default(40),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { order_id?: string | null; limit: number };
+    const orderId = a.order_id ?? ctx.linkedRefs?.cargo_order_id ?? null;
+    if (!orderId) {
+      return { summary: "no order — no order_id in the args and none on the thread's linked refs", payload: {}, evidence_refs: [], gaps: ["link the thread to a cargo order or pass order_id"] };
+    }
+    const { data: run, error } = await ctx.db
+      .from("matching_runs")
+      .select("id, created_at, stages, requirement")
+      .eq("tenant_id", ctx.tenantId)
+      .eq("cargo_order_id", orderId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(`matching_runs read: ${error.message}`);
+    if (!run) {
+      return {
+        summary: "no board yet — no matching run has completed for this order (run_matching starts one; the price phase persists it)",
+        payload: { order_id: orderId },
+        evidence_refs: [String(orderId)],
+        gaps: ["no persisted board — commission run_matching and re-read once the phases complete"],
+      };
+    }
+    const { data: cands, error: cErr } = await ctx.db
+      .from("matching_candidates")
+      .select("imo, name, dwt, be_freight_usd_mt, eta_date, score, lane_status")
+      .eq("run_id", run.id)
+      .order("score", { ascending: false })
+      .limit(a.limit);
+    if (cErr) throw new Error(`matching_candidates read: ${cErr.message}`);
+    const st = (run.stages ?? {}) as Record<string, unknown>;
+    const band = (st.band ?? {}) as Record<string, unknown>;
+    const headlines = Array.isArray(st.headlines) ? (st.headlines as string[]) : [];
+    const ageMin = Math.round((ctx.now.getTime() - Date.parse(String(run.created_at))) / 60_000);
+    const rows = cands ?? [];
+    return {
+      summary:
+        `board for ${orderId.slice(0, 8)} — run ${String(run.id).slice(0, 8)}, ${ageMin} min old: ${rows.length} candidate(s)` +
+        (rows.length ? `; top: ${rows.slice(0, 5).map((c) => `${c.name ?? `IMO ${c.imo}`}${c.be_freight_usd_mt != null ? ` BE $${c.be_freight_usd_mt}/mt` : ""}`).join("; ")}` : "") +
+        (headlines.length ? ` · ${headlines[0]}` : ""),
+      payload: {
+        run_id: run.id, created_at: run.created_at, age_minutes: ageMin,
+        band: { min_dwt: band.min_dwt ?? null, max_dwt: band.max_dwt ?? null, notes: Array.isArray(band.notes) ? (band.notes as string[]).slice(0, 6) : [] },
+        headlines,
+        candidate_set: rows as unknown as Record<string, unknown>[],
+      } as unknown as Record<string, unknown>,
+      evidence_refs: [String(run.id)],
+      gaps: ageMin > 60 ? [`the board is ${ageMin} min old — a run started now would refresh it (positions decay fast)`] : [],
+    };
+  },
+};
+
 export const X43_INSTRUMENTS: Capability[] = [
-  market_density,
+  market_density, board_read,
   reachability_readout, commission_sweep, ais_repoll, vessel_history_window, run_risk_gate,
 ];

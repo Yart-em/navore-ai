@@ -117,15 +117,16 @@ test("QA3: NO iteration cap — a 3-loop scenario completes 3 reason hops; exhau
   assert.match(spent.exitNote, /price of continuing/, "the cost of another pass is shown, not hidden");
 });
 
-test("QA4: chat run_matching drives the real lane and states circle + coverage; no chat path reaches the bare funnel", () => {
-  assert.ok(registrySrc.includes("runLaneForOrder("), "the handler executes the lane");
+test("QA4: chat run_matching STARTS the real lane (phases) and reads the board; no chat path reaches the bare funnel", () => {
+  // X44 phases rev: in-process execution died at the 45 s capability budget
+  // (the start phase's inline sweep alone is ~50 s, measured in the first
+  // valid-args turn-trace). The capability now dispatches the chain (each
+  // phase its own 300 s) and hands the seat the CURRENT persisted board.
+  assert.ok(!/const laneRun = await runLaneForOrder/.test(registrySrc), "the in-process lane execution is dead");
+  assert.ok(registrySrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "the handler dispatches the phase chain");
+  assert.ok(registrySrc.includes("the CURRENT board"), "and reads the persisted board for the seat to judge NOW");
   assert.ok(!/const funnel = runMatchingFunnel\(\s*\{\s*qty_mt: a\.qty_mt/.test(registrySrc), "the bare-funnel shortcut is retired from run_matching");
-  assert.ok(registrySrc.includes("reachability: { radius_nm"), "the payload carries the circle");
-  assert.ok(registrySrc.includes("coverage_pct"), "and the sweep coverage");
   assert.ok(registrySrc.includes("The old bare-funnel shortcut is retired"), "an ask with no order refuses loudly rather than answering from the weaker instrument");
-  // one flow, one ledger: the lane the chat calls is the one that persists
-  assert.ok(laneSrc.includes('from("matching_runs")') && laneSrc.includes('from("matching_candidates")'),
-    "the shared lane writes both ledger tables, so a chat run is shape-identical to a worker run");
 });
 
 test("QA5: the planner can commission — all five instruments exist, schema-validated", () => {
@@ -298,8 +299,11 @@ test("QA15: the full list reaches the desk — no slice cap on the candidate pay
   assert.ok(!/candidate_set: funnel\.survivors\.slice\(/.test(registrySrc), "no slice cap on candidate_set");
   assert.ok(!/candidate_set: [a-zA-Z.]*\.slice\(0, ?\d+\)/.test(registrySrc), "no slice cap anywhere on the candidate payload");
   assert.ok(registrySrc.includes("THE FULL-LIST CONTRACT"), "the contract is stated where the cap used to be");
-  assert.ok(registrySrc.includes("candidate_set: cands"), "the lane's full ranked list rides the payload");
-  assert.ok(registrySrc.includes("dropped: (lb.dropped"), "and the drop table is complete");
+  assert.ok(registrySrc.includes("candidate_set: cands"), "the run's full ranked list rides the payload");
+  // X44 phases rev: the board is READ from matching_candidates (range 0..999);
+  // filling the transport cap is LOUD, never a silent slice
+  assert.ok(registrySrc.includes(".range(0, 999)"), "every candidate row of the run is read");
+  assert.ok(registrySrc.includes("1,000-row transport cap"), "hitting the cap is said, never silent");
 });
 
 test("QA16: grep-clean — no model call anywhere under lib/engine/**", () => {
@@ -618,4 +622,25 @@ test("turn-trace enablers: the catalog carries contracts, rejections teach, the 
   const plannerSrc = (await import("node:fs")).readFileSync(new URL("../lib/copilot/planner.ts", import.meta.url), "utf8");
   assert.ok(plannerSrc.includes("`Today is ${new Date().toISOString().slice(0, 10)}.\\n\\n` +"),
     "the planner is told the date — the 2025-laycan class dies");
+});
+
+test("trace-4 layer: run_matching dispatches phases + reads the board; the seat survives a replan; board_read exists", async () => {
+  const regSrc = readFileSync(new URL("../lib/copilot/registry.ts", import.meta.url), "utf8");
+  // the capability never runs the lane in-process — the start phase's inline
+  // sweep alone (~50 s) exceeds the 45 s capability budget (trace 4, measured)
+  assert.ok(!/const laneRun = await runLaneForOrder/.test(regSrc),
+    "run_matching does NOT execute the lane in-process");
+  assert.ok(regSrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "it DISPATCHES the phase chain");
+  assert.ok(regSrc.includes("the CURRENT board"), "and hands the seat the persisted board to judge NOW");
+  const runnerSrc = readFileSync(new URL("../lib/copilot/runner.ts", import.meta.url), "utf8");
+  assert.ok(/allowReasoningOnInjectedPlan: true/.test(runnerSrc),
+    "the replan recursion re-enables the evaluator — trace 4 showed it silently skipped");
+  const { getCapability } = await import("../lib/copilot/registry");
+  const br = getCapability("board_read");
+  assert.ok(br, "board_read is registered — the read door to the persisted board");
+  const { MATCHING_CAPABILITIES } = await import("../lib/copilot/reasoning-turn");
+  assert.ok(MATCHING_CAPABILITIES.has("board_read"),
+    "board_read feeds candidateRows — the behaviour verdicts judge the REAL rows");
+  const { matchRange } = await import("../lib/engine/matching/ranges");
+  assert.ok(matchRange("Black Sea"), "the desk's own basin is in its range grammar (trace: searched GLOBAL)");
 });

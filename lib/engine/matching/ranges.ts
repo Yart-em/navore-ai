@@ -66,6 +66,20 @@ export const PORT_RANGES: PortRange[] = [
     aliases: ["wci", "west coast india", "west coast of india", "india west coast"],
     boxes: [{ latMin: 8, latMax: 24, lonMin: 68, lonMax: 74 }],
   },
+  {
+    // The first live turn-trace: tonnage_search("Black Sea") fell through the
+    // grammar and searched GLOBAL — the answer was headed "25 open vessels
+    // (global)" for a Danube coaster ask. The basin this desk works most was
+    // not in its own range grammar.
+    key: "black_sea",
+    aliases: ["black sea", "blacksea", "black-sea", "bsea", "blk sea"],
+    boxes: [{ latMin: 40.9, latMax: 47.4, lonMin: 27.3, lonMax: 41.8 }],
+  },
+  {
+    key: "east_med",
+    aliases: ["east med", "eastern med", "east mediterranean", "eastern mediterranean", "emed"],
+    boxes: [{ latMin: 30.5, latMax: 37.5, lonMin: 22, lonMax: 36.5 }],
+  },
 ];
 
 let rangeByAlias: Map<string, PortRange> | null = null;

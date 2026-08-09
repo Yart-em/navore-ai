@@ -16,7 +16,8 @@
  * The seat never computes a number (X43.6). It reads engine output, judges,
  * and names what else to fetch.
  */
-import { chatJson, MODELS } from "@/lib/openrouter";
+import { MODELS } from "@/lib/openrouter";
+import { chatJsonBackbone } from "@/lib/llm/backbone";
 import {
   brokerFrame, goalLine, normalizeVerdict, SUFFICIENCY_SCHEMA, BEHAVIOR_SCHEMA,
   batchForVerdicts, dropForgedVerdicts,
@@ -114,7 +115,11 @@ export function makeReasonPort(opts: {
       "number; you read their actual output, judge whether the desk's goal is served, and decide what else " +
       "to commission. You never invent a candidate and never alter an engine figure.\n\n" +
       `The instruments you may commission, with their prices:\n${opts.catalogText}`;
-    const r = await chatJson<SufficiencyOutcome>({
+    // X42.18a's ladder, which the seat NEVER had: it rode bare
+    // MODEL_INVESTIGATOR and died unjudged on the night K3 degraded, while
+    // the planner around it retried its way through. kimi, kimi on a fresh
+    // provider roll, then the dead-man's qwen — burned tokens merge (X21.7).
+    const r = await chatJsonBackbone<SufficiencyOutcome>({
       model: MODEL_INVESTIGATOR,
       system,
       user: reasonUserPrompt(input), // rebuilt identically in onTrace — pure function of input
@@ -155,7 +160,7 @@ export async function produceBehaviorVerdicts(args: {
   let batchNo = 0;
   for (const batch of batchForVerdicts(args.rows)) {
     batchNo++;
-    const r = await chatJson<{ verdicts: BehaviorVerdict[] }>({
+    const r = await chatJsonBackbone<{ verdicts: BehaviorVerdict[] }>({
       model: MODEL_INVESTIGATOR,
       system,
       user:

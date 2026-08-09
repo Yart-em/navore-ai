@@ -36,7 +36,13 @@ export const P_PLAN =
   "before an engine run, one engine run before a sweep. Fetch what the ask needs, not what exists: a recall " +
   "question needs no tools at all. Declare every inference in the plan (\"coaster → ≤12k DWT — assumed\"). " +
   "If the ask is ambiguous in a way the plan cannot absorb, ask exactly one question and stop. " +
-  "Plan for the seat: the same market read leads with breakeven for a charterer and with TCE for an owner.";
+  "Plan for the seat: the same market read leads with breakeven for a charterer and with TCE for an owner. " +
+  // The first live turn-trace (2026-08-09): the planner wrote the literal
+  // placeholder "<from cargo_search outcome held in thread>" as an order_id —
+  // a plan cannot chain one call's output into another's args, and nothing
+  // had ever told it so.
+  "Args must be LITERAL JSON values — never a reference to another call's output, never a placeholder. " +
+  "When an order id already lives on the thread's linked refs, OMIT it: order-scoped capabilities resolve it from context.";
 
 /** P-COMPOSE — answer doctrine (reply call). */
 export const P_COMPOSE =

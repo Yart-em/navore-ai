@@ -228,9 +228,12 @@ test("the lane runs in PHASES — each a separate invocation with its own 300 s 
 });
 
 test("the seat NEVER reads a started run as an empty market", () => {
+  // phases rev 2: run_matching returns the CURRENT persisted board alongside
+  // the dispatch — the seat judges real rows; when NO board exists yet the
+  // gap says judge nothing, park, re-read (the original mistake, still named).
   const regSrc = readFileSync(new URL("../lib/copilot/registry.ts", import.meta.url), "utf8");
-  assert.ok(regSrc.includes('if (laneRun.status === 202)'), "the 202 shape is handled");
-  assert.ok(regSrc.includes("do NOT treat this as an empty market"),
+  assert.ok(regSrc.includes("NO board persisted yet"), "a missing board is a named state");
+  assert.ok(regSrc.includes("judge nothing; park on waiting and re-read"),
     "the gap tells the seat exactly the mistake not to make");
 });
 

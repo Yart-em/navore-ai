@@ -58,7 +58,12 @@ test("X42.19(a): run_matching exposes the band inputs and derives through deadwe
   // X43.1: the band no longer reaches a bare-funnel requirement literal — the
   // handler runs the FULL lane, which derives and enforces the band itself off
   // the order row. The derivation is what this pin protects; the consumer moved.
-  assert.ok(registrySrc.includes("runLaneForOrder("), "the chat path executes the real X40 lane, not the bare funnel (X43.1)");
+  // X44 phases: the chat capability no longer EXECUTES the lane in-process
+  // (the start phase's inline sweep exceeds the 45 s capability budget —
+  // measured in the first valid-args turn-trace). It DISPATCHES the phase
+  // chain and reads the persisted board; the band derivation runs inside the
+  // worker lane, same arithmetic, same file the grep above pins.
+  assert.ok(registrySrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "the chat path STARTS the real X40 lane (phases), not the bare funnel");
   assert.ok(!/const funnel = runMatchingFunnel\(\s*\{\s*qty_mt: a\.qty_mt/.test(registrySrc),
     "the bare-funnel shortcut is retired from run_matching");
 });

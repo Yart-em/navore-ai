@@ -1617,11 +1617,18 @@ const outcome_search: Capability = {
       .limit(a.limit * 3);
     if (a.kind) q = q.eq("kind", a.kind);
     if (a.since) q = q.gte("created_at", a.since);
-    if (a.imo) q = q.ilike("payload::text", `%${a.imo}%`);
-    if (a.query) q = q.ilike("payload::text", `%${a.query.replace(/%/g, "")}%`);
+    // NO cast in the PostgREST filter: `payload::text` reaches SQL as a plain
+    // jsonb column and Postgres answers `operator does not exist: jsonb ~~*
+    // unknown` — this capability had crashed on its FIRST live call (the
+    // Latakia turn-trace caught it). Text matching happens client-side over
+    // the bounded page instead; kind/since still filter in SQL.
     const { data, error } = await q;
     qErr("stage_outcomes", error);
-    const rows = (data ?? []).slice(0, a.limit);
+    const needle = (a.query ?? (a.imo != null ? String(a.imo) : null))?.toLowerCase() ?? null;
+    const matched = needle
+      ? (data ?? []).filter((r) => JSON.stringify(r.payload ?? {}).toLowerCase().includes(needle))
+      : (data ?? []);
+    const rows = matched.slice(0, a.limit);
     const gaps: string[] = [];
     if (a.imo) gaps.push("imo matching is text-level over the payload — a 7-digit number appearing in an unrelated field can match; kind/since narrow it, and every hit carries its thread for verification");
     return {
@@ -1652,7 +1659,6 @@ import { ecsa, suez, baltic } from "@/lib/engine/voyage-v2/fixtures";
 import { routeBetween } from "@/lib/engine/routing";
 import { runMatchingFunnel } from "@/lib/engine/matching/funnel";
 import { X43_INSTRUMENTS } from "@/lib/copilot/instruments";
-import { runLaneForOrder } from "@/lib/engine/matching/lane-run";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 /** X43.1: the lane WRITES (matching_runs/matching_candidates, sweep log) and
@@ -1665,6 +1671,7 @@ const adminDbForLane = () => supabaseAdmin();
 /** X43.2.1 — the new instruments' value-of-information metadata. */
 const X43_INSTRUMENT_VOI: Record<string, { cost: "free" | "cheap" | "priced"; produces: string[]; impact: "high" | "medium" | "low" }> = {
   market_density:        { cost: "free",   produces: ["prior_distinct_hulls"],                     impact: "high" },
+  board_read:            { cost: "free",   produces: ["candidate_set", "band", "headlines"],       impact: "high" },
   reachability_readout:  { cost: "free",   produces: ["reach_radius_nm", "bands", "coverage_pct"], impact: "high" },
   commission_sweep:      { cost: "priced", produces: ["coverage_pct", "swept_positions"],          impact: "high" },
   ais_repoll:            { cost: "priced", produces: ["draught_m", "destination_text", "speed_kn"], impact: "medium" },
@@ -1855,68 +1862,77 @@ const run_matching: Capability = {
         ],
       };
     }
-    const laneRun = await runLaneForOrder(adminDbForLane(), {
-      tenant_id: ctx.tenantId,
-      cargo_order_id: orderId,
-      ...(a.freight_idea_usd_mt != null ? { freight_idea_usd_mt: a.freight_idea_usd_mt } : {}),
-      persist: true,
-      origin: process.env.APP_ORIGIN ?? "",
-    });
-    if (laneRun.status === 202) {
-      // the lane runs in PHASES now (SOW: a task is done when the goal is
-      // served, never when a platform timer fires) — the board lands in
-      // matching_runs when the price phase completes. The seat parks on the
-      // waiting verdict (X44.11) and re-reads; it never fabricates a board
-      // from a run that has only STARTED.
-      const lb202 = laneRun.body as Record<string, unknown>;
+    // DISPATCHED, never executed in-process. The start phase's inline fresh
+    // sweep alone takes ~50 s and the capability budget is 45 s — the first
+    // live turn-trace with valid args promptly hit "capability timed out at
+    // 45s". The phase chain runs untethered on its own 300 s per phase; this
+    // capability's job is to START it and hand back the CURRENT board so the
+    // seat judges real rows while the fresh run composes.
+    const origin = process.env.APP_ORIGIN ?? "";
+    let dispatched = false; let dispatchDetail = "";
+    if (origin && process.env.INGEST_WEBHOOK_SECRET) {
+      try {
+        const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ingest-secret": process.env.INGEST_WEBHOOK_SECRET },
+          body: JSON.stringify({ tenant_id: ctx.tenantId, cargo_order_id: orderId, ...(a.freight_idea_usd_mt != null ? { freight_idea_usd_mt: a.freight_idea_usd_mt } : {}) }),
+          signal: AbortSignal.timeout(5_000),
+        });
+        dispatched = res.status < 500; dispatchDetail = `http ${res.status}`;
+      } catch (e) {
+        const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+        dispatched = timeout; dispatchDetail = timeout ? "dispatch confirmed by timeout — the phases run untethered" : (e as Error).message.slice(0, 120);
+      }
+    } else {
+      dispatchDetail = "no APP_ORIGIN/secret — a fresh run could not be started from here";
+    }
+    const laneRun = { status: 202, body: { dispatched, detail: dispatchDetail } as Record<string, unknown> };
+    {
+      // the CURRENT persisted board rides back with the dispatch — the seat
+      // judges real rows now, and the fresh phases refresh them behind it
+      const { data: run } = await adminDbForLane()
+        .from("matching_runs")
+        .select("id, created_at, stages")
+        .eq("tenant_id", ctx.tenantId)
+        .eq("cargo_order_id", orderId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      // THE FULL-LIST CONTRACT (X43.5): the verdicts judge the FULL ranked
+      // list, never a top slice — read every candidate row of the run, and be
+      // LOUD if the transport cap is hit (PostgREST answers at most 1,000).
+      const { data: candRows } = run
+        ? await adminDbForLane().from("matching_candidates")
+            .select("imo, name, dwt, be_freight_usd_mt, eta_date, score, lane_status")
+            .eq("run_id", run.id).order("score", { ascending: false }).range(0, 999)
+        : { data: null };
+      const cands = (candRows ?? []) as Record<string, unknown>[];
+      const st = (run?.stages ?? {}) as Record<string, unknown>;
+      const headlines = Array.isArray(st.headlines) ? (st.headlines as string[]) : [];
+      const ageMin = run ? Math.round((Date.now() - Date.parse(String(run.created_at))) / 60_000) : null;
       return {
-        summary: `the lane is RUNNING in phases — ${String(lb202.phase_completed ?? "start")} done, ${String(lb202.next_phase ?? "?")} dispatched; the board writes to matching_runs on completion (waiting, X44.11)`,
-        payload: laneRun.body,
-        evidence_refs: [String(orderId)],
-        gaps: ["board not yet composed — park on waiting and re-read matching_runs; do NOT treat this as an empty market"],
+        summary:
+          `fresh lane run ${dispatched ? "STARTED (phases: start→enrich→price, untethered)" : `NOT started (${dispatchDetail})`}` +
+          (run
+            ? `; the CURRENT board (run ${String(run.id).slice(0, 8)}, ${ageMin} min old): ${cands.length} candidate(s)` +
+              (cands.length ? ` — top: ${cands.slice(0, 5).map((c) => `${c.name ?? `IMO ${c.imo}`}${c.be_freight_usd_mt != null ? ` BE $${c.be_freight_usd_mt}/mt` : ""}`).join("; ")}` : "") +
+              (headlines.length ? ` · ${headlines[0]}` : "")
+            : "; NO board persisted yet — the price phase writes the first one; re-read via board_read"),
+        payload: {
+          dispatched, dispatch_detail: dispatchDetail,
+          ...(run ? { run_id: run.id, board_age_minutes: ageMin, headlines, candidate_set: cands } : {}),
+        } as unknown as Record<string, unknown>,
+        evidence_refs: run ? [String(run.id)] : [String(orderId)],
+        gaps: [
+          ...(run && ageMin != null && ageMin > 60 ? [`the board is ${ageMin} min old — the fresh phases will refresh it; re-read board_read in a few minutes`] : []),
+          ...(run ? [] : ["no persisted board yet — judge nothing; park on waiting and re-read"]),
+          ...(cands.length === 1000 ? ["candidate read hit the 1,000-row transport cap — the tail is unread and SAID so (never a silent slice)"] : []),
+          ...assumedBand,
+        ],
       };
     }
-    if (laneRun.status >= 400) {
-      return {
-        summary: `the lane refused: ${String(laneRun.body.error ?? laneRun.body.reason ?? "unknown")}`,
-        payload: laneRun.body,
-        evidence_refs: [String(orderId)],
-        gaps: [`the X40 lane returned ${laneRun.status} — no candidate list was produced, and the reason is on the payload rather than swallowed`],
-      };
-    }
-    const lb = laneRun.body as Record<string, unknown>;
-    const cands = (lb.candidates ?? []) as Record<string, unknown>[];
-    const fleet = (lb.fleet ?? {}) as Record<string, unknown>;
-    const stages = (lb.stages ?? {}) as Record<string, unknown>;
-    const circle = (stages.circle ?? {}) as Record<string, unknown>;
-    const laneGaps: string[] = [...assumedBand];
-    for (const n of (lb.notes ?? []) as string[]) laneGaps.push(n);
-    return {
-      summary:
-        `${cands.length} candidate(s) for ${a.qty_mt}mt ${load}${disch ? `→${disch}` : ""} — full X40 lane, run ${String(lb.run_id ?? "unpersisted")}: ` +
-        (cands.slice(0, 5).map((c) => `${String(c.name)}${c.be_freight_usd_mt != null ? ` BE $${c.be_freight_usd_mt}/mt` : " (unpriced)"}`).join("; ") || "none") +
-        `${circle.radius_nm != null ? ` · circle ${circle.radius_nm} nm` : ""}` +
-        `${circle.coverage_pct != null ? `, ${circle.coverage_pct}% swept` : ""}` +
-        `${(lb.dropped as unknown[] | undefined)?.length ? ` — ${(lb.dropped as unknown[]).length} dropped, each with stage + reason` : ""}`,
-      payload: {
-        // X43.5 — the FULL ranked list, never the first ten
-        candidate_set: cands,
-        dropped: (lb.dropped ?? []) as Record<string, unknown>[],
-        unpriced: (lb.unpriced ?? []) as Record<string, unknown>[],
-        unresolved: (lb.unresolved ?? []) as Record<string, unknown>[],
-        stages,
-        headlines: lb.headlines ?? [],
-        band: lb.band ?? null,
-        run_id: lb.run_id ?? null,
-        lane_statuses: lb.lane_statuses ?? null,
-        // X43.7.5 — the answer must be able to state circle + coverage
-        reachability: { radius_nm: circle.radius_nm ?? null, coverage_pct: circle.coverage_pct ?? null },
-        fleet,
-        requirement: { qty_mt: a.qty_mt, load_port: load, disch_port: disch ?? null, laycan: [a.laycan_from, a.laycan_to], commodity: a.commodity ?? null, cargo_order_id: orderId },
-      },
-      evidence_refs: [String(orderId), ...(lb.run_id ? [String(lb.run_id)] : [])],
-      gaps: laneGaps,
-    };
+    // (the in-process lane execution is DEAD — dispatched phases + current-board read above are the whole path now)
+
   },
 };
 
