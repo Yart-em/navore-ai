@@ -5810,3 +5810,15 @@ Two defects caught while building: a mangled longitude expression that would hav
 
 **Genuinely remaining on X43** — one item, and it needs supervision, not code:
 a full LIVE lane run on a real order, end to end, with the loop and verdicts firing against real candidates. Everything is wired and unit-green; what is unproven is the behaviour of the real model on real payloads (verdict quality, how often forgery/authority refusals fire, token spend per pass). That is an observation run, and it costs a sweep plus LLM spend — worth doing with someone watching. The 17-point QA covers the contract; it cannot cover whether K3 writes a good broker sentence.
+
+### [kimi2] X44 written into the SOW — the thirteen-item build from the three-order live QA · 2026-08-09
+
+`../Market-Execution-SOW.md` now carries **X44** (line ~4180, before X34-Acceptance): the full build list distilled from running three real orders end to end, with Artem's edits folded in (fixture backtest CUT; draught/destination refetched every run; risk-check ledger with gap-only re-walks and the 180-day don't-bother threshold).
+
+Headline structure: **X44.0 is the standing rule** — every capability must be planner-reachable (registry + priced catalog + commissionable by the reasoning seat as an additional_call + stage-outcome-persisted + a QA pin proving the seat can reach it). A feature whose only door is a worker URL is not done.
+
+Items: X44.1 cargo-spec reasoning (floor-only FCC band, per-class constants) · .2 draft-limited intake (the order's own "advise her intake" ask as columns) · .3 laycan basis/detour test (Sulina logic, generalized) · .4 open-date inference for idle hulls · .5 static/dynamic doctrine (dynamics never cached; verdicts stamped with their fix) · .6 statics pacing · .7 basin fleets (the book: sweep=presence, book=identity/history) · .8 seat-planned geometry · .9 market-density prior (BUILD FIRST — turns silent truncation into loud implausibility) · .10 heard-opens-first · .11 two-layer risk + vendor history walks + area_willingness_checks ledger (unproven only from a completed walk; gap-only re-walks) · .12 broker-ready board contract · .13 living boards + reply write-back.
+
+Acceptance = the Orlivka order as golden case, 8 criteria, including "every X44 capability commissioned at least once BY THE SEAT in a live loop trace".
+
+Build order: 9 → 1-4 → 5-6 → 11+10 → 8 → 12 → 7 → 13. Nothing built yet under X44 — the section is the contract.
