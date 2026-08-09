@@ -15,6 +15,7 @@
  */
 import { runMatchingFunnel, type TonnageCandidate, type ScoredCandidate } from "./funnel";
 import { CLASS_PRESET } from "./cargo-funnel";
+import { threeWayTrim } from "./behavior-facts";
 import { pool } from "@/lib/concurrency";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
@@ -487,11 +488,37 @@ export async function runTonnageLane(
       // genuinely cannot be resolved, with the ladder's last word named.
       // X42.33(k): the re-poll stamp rides the reason — quarantine is for
       // ambiguity that survives FRESH data
-      unresolved.push({
-        name: row.name,
-        reason: `uncertain trim (${pos?.draught_m != null ? `draught ${pos.draught_m} m` : "draught absent"}${row.dwt != null ? `, dwt ${row.dwt.toLocaleString()}` : ""}) — ${trimVerdict.basis}${repollNote ? `; ${repollNote}` : ""} (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
-      });
-      continue;
+      // X14.2a's MIDDLE RUNG, which this branch was collapsing.
+      //
+      // `unknown` (no draught at all) and `indeterminate` (a draught that
+      // exists and genuinely supports several stories) are different facts,
+      // and quarantining both loses every dead-zone coaster. Live proof
+      // (2026-08-09, 6,300 mt ex Orlivka): CHL APOLLO (7,920 dwt, 6.4 m) and
+      // MEHEMT M (7,919 dwt, 4.7 m) are in band, in the circle, and shallow
+      // enough for the 7 m Danube limit — both vanished as "uncertain trim"
+      // when what the desk needed was to see them WITH the doubt named.
+      //
+      // A reading in the dead zone therefore KEEPS the hull, at her current
+      // position, with both readings on the row. She is never promoted to
+      // "in ballast, available now" — X40.6b.1 stands — she is presented as
+      // indeterminate, which is what she actually is.
+      const threeWay = threeWayTrim({ draught_m: pos?.draught_m ?? null, summer_draft_m: row.draft_m ?? null });
+      if (threeWay.trim === "indeterminate" && pos != null) {
+        readiness = "open";
+        openPort = row.open_port_code ?? null;
+        flags.push(
+          `TRIM INDETERMINATE — ${threeWay.basis}. Could be: ${threeWay.alternatives.join(" / ")}. ` +
+          `Kept at her current position with the doubt named (X14.2a middle rung), never promoted to "ballast, available now"` +
+          (repollNote ? `; ${repollNote}` : ""),
+        );
+        flags.push("may already be fixed — AIS cannot see fixtures; only the mailbox or a reply confirms open");
+      } else {
+        unresolved.push({
+          name: row.name,
+          reason: `uncertain trim (${pos?.draught_m != null ? `draught ${pos.draught_m} m` : "draught absent"}${row.dwt != null ? `, dwt ${row.dwt.toLocaleString()}` : ""}) — ${trimVerdict.basis}${repollNote ? `; ${repollNote}` : ""} (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
+        });
+        continue;
+      }
     } else if (trim === "laden") {
       // X40.4 — a laden ship cannot sail to the load port: her open date is
       // ETA(discharge) + allowance + ballast(discharge → load). The funnel
