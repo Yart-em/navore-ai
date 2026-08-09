@@ -243,7 +243,8 @@ export type ExtractionBatchItem = z.infer<typeof FactBatchItem>;
  *  X42.27(a): ONE pass per message — the model assigns fact_type per fact. */
 export function extractionSystemPrompt(): string {
   return (
-    "Extract structured shipping facts from each message (each has an id; answer EVERY id exactly once), ONE pass per message. " +
+    "Extract structured shipping facts from each message (each has an id and may carry a message_date — its send date, " +
+    "OUR trusted context, not message content; answer EVERY id exactly once), ONE pass per message. " +
     "For EVERY fact assign fact_type yourself: open_tonnage (a vessel seeking employment), cargo_order (a CARGO stem — " +
     "commodity + quantity + route — offered for shipment), quote (a rate/offer level), fixture_report (a concluded fixture). " +
     "A vessel SEEKING cargo ('MV X 56,800 dwt open Santos for employment', a deadweight line about one hull) is " +
@@ -253,9 +254,14 @@ export function extractionSystemPrompt(): string {
     "an indicated/idea rate goes to indicated_rate + indicated_rate_unit, never into value. " +
     "For cargo facts, value is the stem's quantity in mt. " +
     "A cargo offer also carries ROUTE and DATES: load_port and disch_port as the offer's ports or areas, exactly as " +
-    "written (a multi-port range like 'Constantza; Varna; Burgas' stays one string); laycan_from/laycan_to as ISO " +
-    "dates when the year is stated ('8-11 AUG 2026' → 2026-08-08/2026-08-11), or as the bare month/day when it is " +
-    "not (never a guessed year — the deterministic layer completes it against the message date). " +
+    "written (a multi-port range like 'Constantza; Varna; Burgas' stays one string). " +
+    "DATES — laycan_from/laycan_to ALWAYS as full ISO dates (YYYY-MM-DD): '8-11 AUG 2026' → 2026-08-08/2026-08-11; " +
+    "when the year is not written, resolve it from the item's message_date, future-looking — laycans look ahead, so " +
+    "a month already past at the message date means next year ('5-9 JAN' heard in March → next January). eta_date " +
+    "the same way. Vague timing terms are NOT dates: 'SPOT'/'PPT'/'prompt'/'early SEP'/'mid Aug' stay VERBATIM in " +
+    "laycan_from/laycan_to, never converted (the doctrine layer prices them). If message_date is missing and the " +
+    "year cannot be resolved, keep the verbatim text — never a guessed year (the deterministic layer completes and " +
+    "verifies every date downstream). " +
     "Commission lines ('2.5 pct adcom', 'ADC: 3.75', 'COMM: 2.5% TTL', '+1.25% to Interbulk') go to comm_adcom_pct " +
     "(address commission), comm_broker_pct (a named broker's cut), comm_total_pct (the stated total, else the sum). " +
     "A quantity RANGE ('23,000-35,000 MT') goes to value as the LOWER bound and qty_max as the upper — never null " +
@@ -283,14 +289,16 @@ export function extractionSystemPrompt(): string {
 
 /** (c) the batch extraction call — ONE envelope call per group (X42.27a). */
 export async function extractEnvelopeBatch(
-  items: { id: string; text: string }[],
+  /** message_date (YYYY-MM-DD): the ISO-laycan resolution anchor per item —
+   *  optional so pre-X42 callers and eval fixtures keep working. */
+  items: { id: string; text: string; message_date?: string }[],
   opts?: { tenantId?: string },
 ): Promise<{ items: ExtractionBatchItem[]; modelId: string }> {
   const raw = await chatJson<unknown>({
     model: MODELS.extractionBulk,
     fallbackModels: [MODELS.extractionFallback],
     system: extractionSystemPrompt(),
-    user: JSON.stringify(items.map((m) => ({ id: m.id, text: m.text }))),
+    user: JSON.stringify(items.map((m) => ({ id: m.id, ...(m.message_date ? { message_date: m.message_date } : {}), text: m.text }))),
     jsonSchema: EXTRACTION_BATCH_SCHEMA,
     reasoning: { effort: "low" },
     timeoutMs: 90_000,

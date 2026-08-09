@@ -407,3 +407,19 @@ test("wedge: a fresh-orders failure never blocks graphing — the cursor still a
   assert.ok(stats.errors.some((e) => e.includes("invalid input syntax")), "the failure is loud on the run, not fatal to the lane");
   assert.equal(db.tables.cargo_orders.length, 0);
 });
+
+test("ISO-laycan prompt: both extraction prompts carry the same date doctrine, and the date anchor is wired", () => {
+  const single = readFileSync(new URL("../lib/pipeline/extract.ts", import.meta.url), "utf8");
+  const batch = readFileSync(new URL("../lib/pipeline/extract-batch.ts", import.meta.url), "utf8");
+  for (const [name, src] of [["extract.ts", single], ["extract-batch.ts", batch]] as const) {
+    assert.ok(src.includes("ALWAYS as full ISO dates (YYYY-MM-DD)"), `${name}: the ISO rule is stated`);
+    assert.ok(src.includes("stay VERBATIM in"), `${name}: vague terms (SPOT/PPT/early SEP) are never converted`);
+    assert.ok(src.includes("never a guessed year"), `${name}: the no-guess floor survives`);
+  }
+  // the anchor actually reaches the model — not just the instruction
+  assert.ok(single.includes("MESSAGE DATE: ${opts.messageDate.slice(0, 10)}"), "single path prepends the trusted date line");
+  assert.ok(single.includes("messageDate: message.received_at"), "worker passes received_at (X42.1: the truth date)");
+  assert.ok(single.includes("message_date: m.received_at.slice(0, 10)"), "batch caller stamps message_date per item");
+  assert.ok(batch.includes("message_date?: string"), "batch item shape carries the anchor, optional for eval fixtures");
+  assert.ok(single.includes('"extract-v0.7"'), "behavior change → extractor version bumped (invariant 5)");
+});
