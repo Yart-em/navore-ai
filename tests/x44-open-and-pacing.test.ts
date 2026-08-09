@@ -183,3 +183,43 @@ test("dest-capture: one unresolvable destination cannot take the cross-index dow
   assert.ok(/catch \{\s*\n\s*destGeoByText\.set\(text, null\);/.test(runSrc),
     "a throwing resolve records a null and the walk continues");
 });
+
+/* ───── the statics call site must not re-narrow the widened trigger ───── */
+
+test("the lane asks for ANY missing static, not just a missing dwt", () => {
+  // X42.34(S2) widened ensureStatics' trigger from dwt-null to any-missing —
+  // and the call site then filtered on `r.dwt == null` before calling it, so
+  // the widening never reached production. Measured on the first real Orlivka
+  // board: BLUE SHARK (27,362 dwt), ZULFIKAR (28,373), MOONBOW (35,106) all
+  // had dwt, no summer_draft_m, and statics_checked_at NULL — never asked.
+  // That is why 33 of 36 candidates carried "the port draft gate did NOT run".
+  assert.ok(/r\.dwt == null \|\| r\.summer_draft_m == null \|\| r\.built_year == null/.test(runSrc),
+    "the call site's filter matches ensureStatics' own `missing` test");
+  assert.ok(!/return !r \|\| r\.dwt == null;/.test(runSrc),
+    "the dwt-only pre-filter is gone");
+});
+
+test("ensureStatics' own trigger fires on a hull that has dwt but no draft", async () => {
+  const asked: number[] = [];
+  const db = {
+    from() {
+      const chain: Record<string, unknown> = {};
+      const self = () => chain as never;
+      chain.select = () => self();
+      // registry says: sized, but no summer draft, never checked
+      chain.in = async () => ({ data: [{ imo: 555, dwt: 28_000, built_year: 2000, summer_draft_m: null, statics_checked_at: null }], error: null });
+      chain.update = () => self();
+      chain.insert = async () => ({ error: null });
+      chain.eq = () => self();
+      chain.is = async () => ({ error: null });
+      return chain as never;
+    },
+  } as never;
+  const stats = await ensureStatics(db, [555], {
+    persist: false, budgetMs: 60_000,
+    fetchOne: async (imo) => { asked.push(imo); return { name: "X", dwt: 28_000, builtYear: 2000, draughtMaxM: 10.2 } as never; },
+  });
+  assert.deepEqual(asked, [555], "a sized hull missing her draft IS asked");
+  assert.equal(stats.already_static, 0, "she is not written off as already static");
+  assert.equal(stats.resolved.get(555)?.draughtMaxM, 10.2, "and the draft comes back");
+});

@@ -513,7 +513,19 @@ export async function runLaneForOrder(
       // starvation, never ambiguity. A dry run fetches but never writes.
       let staticsNote: string | null = null;
       {
-        const needRaw = imos.filter((i) => { const r = registryByImo.get(i); return !r || r.dwt == null; });
+        // ANY missing static, not just a missing dwt. X42.34(S2) widened the
+        // trigger inside ensureStatics for exactly this reason — and this line
+        // then re-narrowed it at the call site, so the widening never reached
+        // production. A hull that HAS dwt but no summer_draft_m was never
+        // asked, which is why 33 of 36 candidates on the first real Orlivka
+        // board carried "the port draft gate did NOT run": not vendor gaps,
+        // not starvation — they were never queried at all. ensureStatics owns
+        // the precise trigger and the 0094 re-check marker; the caller's job is
+        // only to skip rows that are already complete.
+        const needRaw = imos.filter((i) => {
+          const r = registryByImo.get(i);
+          return !r || r.dwt == null || r.summer_draft_m == null || r.built_year == null;
+        });
         // ---- X44.6 STATICS PACING. Unbounded, this stage is a run-killer:
         // once the circle read stopped truncating, `need` went from ~500 hulls
         // to thousands, the stage ran past the 300 s ceiling, and the run died
