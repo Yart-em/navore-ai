@@ -105,6 +105,12 @@ export async function ensureStatics(
   });
 
   const fetched = new Map<number, VesselStatics>();
+  /** hulls whose call ERRORED (429/timeout/network) — an error is not an
+   *  answer, and stamping it "checked" silenced the hull for 30 days. The 429
+   *  storm did exactly that to 2,107 hulls, which is why the Orlivka board
+   *  came back all handies: the coasters were unsized because a failed call
+   *  had been recorded as the vendor's word. */
+  const erred = new Set<number>();
   // X44.6 — spend the budget from the FRONT of the caller's ordering, and stop
   // starting work once it is gone. In-flight calls finish; unstarted hulls are
   // counted as deferred and left unstamped, so the next slice retries them.
@@ -119,6 +125,7 @@ export async function ensureStatics(
       fetched.set(imo, s);
       stats.resolved.set(imo, s);
     } catch (e) {
+      erred.add(imo);
       stats.errors.push(`statics ${imo}: ${(e as Error).message.slice(0, 120)}`);
     }
   });
@@ -162,7 +169,9 @@ export async function ensureStatics(
   if (persist) {
     // a DEFERRED hull was never asked — stamping her would be a lie that costs
     // her every future run (0094's marker means "the vendor answered")
-    const missedKnown = needed.filter((imo) => known.has(imo) && !fetched.has(imo) && !deferredSet.has(imo));
+    // stamp ONLY a true vendor ANSWER (an empty envelope is an answer; a 429
+    // or timeout is not) — errored hulls stay unstamped and re-queue
+    const missedKnown = needed.filter((imo) => known.has(imo) && !fetched.has(imo) && !deferredSet.has(imo) && !erred.has(imo));
     for (const imo of missedKnown) {
       const { error } = await db.from("vessels").update({ statics_checked_at: new Date().toISOString() }).eq("imo", imo).is("statics_checked_at", null);
       if (error) stats.errors.push(`statics miss-stamp ${imo}: ${error.message}`);

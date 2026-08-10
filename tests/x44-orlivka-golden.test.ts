@@ -238,3 +238,44 @@ test("a class-only order derives its band from the class — never refused for a
   assert.equal(classFor(w!.min_dwt).cls, "panamax_kamsarmax", "floor sits inside the class");
   assert.equal(classFor(w!.max_dwt - 1).cls, "panamax_kamsarmax", "cap sits inside the class");
 });
+
+/* ───────── X44.12a — the cohort split: normal fronts, edge asks ───────── */
+
+test("GOLDEN: the parcel-fit coaster LEADS and the part-loader sits BEHIND the ask (Artem's cohort doctrine)", async () => {
+  // "A handy in the river is an edge case. The system should rely on more
+  // normal cases and ask the user after the normal set if he wants to widen."
+  const fleet: LaneFleetRow[] = [
+    { imo: 8311924, name: "KAUNAS", dwt: 7664, built_year: 1989, confidence: 0.8, draft_m: 6.4,
+      position: { lat: 43.2, lon: 27.9, status: "anchored", draught_m: 4.0, destination_text: "" } },
+    { imo: 9100005, name: "PART LOADER", dwt: 28000, built_year: 2010, confidence: 0.8, draft_m: 10.0,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    fleet,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  const names = r.candidates.map((c) => c.name);
+  const kaunas = r.candidates.find((c) => c.name === "KAUNAS")!;
+  const part = r.candidates.find((c) => c.name === "PART LOADER")!;
+  assert.equal(kaunas.cohort, "normal", "a coaster whose deadweight fits the parcel is the NORMAL case");
+  assert.equal(part.cohort, "edge", "28,000 dwt lifting 6,300 at 7 m is a PART-LOADER — edge");
+  assert.ok(names.indexOf("KAUNAS") < names.indexOf("PART LOADER"),
+    "the normal cohort fronts the board regardless of breakeven order");
+  assert.ok(r.headlines.some((h) => h.includes("COHORT SPLIT") && h.includes('say "widen"')),
+    "the widen-ask is explicit — the desk chooses to work the edge, never has it blended in");
+});
+
+test("GOLDEN: an all-edge board says the NORMAL cohort is empty — an instrument smell, not a market fact", async () => {
+  const fleet: LaneFleetRow[] = [
+    { imo: 9100005, name: "PART LOADER", dwt: 28000, built_year: 2010, confidence: 0.8, draft_m: 10.0,
+      position: { lat: 44.34, lon: 28.68, status: "anchored", draught_m: 5.0, destination_text: "" } },
+  ];
+  const r = await runTonnageLane(
+    order({ laden_nm: ORLIVKA_LADEN_NM, constants_mt: 200, open_ceiling: true }),
+    fleet,
+    { ...env(), portMaxDraftFor: (code) => (code === "UAORL" ? 7 : null) },
+  );
+  assert.ok(r.headlines.some((h) => h.includes("NORMAL cohort is EMPTY") && h.includes("suspect statics/coverage")),
+    "an empty normal cohort names the instrument suspicion — the Orlivka board's exact failure");
+});

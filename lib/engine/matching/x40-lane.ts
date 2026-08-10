@@ -218,6 +218,12 @@ export interface LaneCandidate {
    *  computed through a discharge. The board must say so — an inferred open is
    *  a lead to confirm, never a fact to quote a charterer. */
   free_at_inferred: boolean;
+  /** X44.12a — the COHORT (Artem, 2026-08-10): "normal" = parcel-fit, her
+   *  deadweight within 110% of what she lifts at the load limit (deadfreight
+   *  ≤10%); "edge" = a part-loader. A handysize part-loading into a river is
+   *  an EDGE case: the board leads with the normal cohort and the desk is
+   *  ASKED before the edge cohort is worked — never silently blended. */
+  cohort: "normal" | "edge";
   slack_d: number | null;
   idle_d: number | null;
   open_port: string | null;
@@ -339,7 +345,7 @@ export async function runTonnageLane(
   // 2. enrich each fleet row into a funnel candidate (X40.3/X40.4) —
   //    trim from absolute draught; laden ships timed THROUGH discharge
   const unresolved: { name: string; reason: string }[] = [];
-  const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean; openDateInferred: boolean }[] = [];
+  const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean; openDateInferred: boolean; loadIntakeAtLimit: number | null }[] = [];
   for (const row of fleet) {
     const pos = row.position ?? null;
     // X42.23(b): the dead zone resolves from CONTEXT before it quarantines —
@@ -404,6 +410,11 @@ export async function runTonnageLane(
     // volume-full ≈ 93% of dwt — so a FULL ship sails ABOVE her marks. The
     // sailing draft rides the row so the desk sees why a deep-marked hull
     // still clears a 7 m river.
+    /** X44.12a — what she can LIFT at the load port's allowed draft; the
+     *  cohort split reads it: a hull whose deadweight exceeds 110% of this is
+     *  a PART-LOADER (deadfreight >10%) — Artem's edge case, held behind the
+     *  widen-ask rather than fronting the board. */
+    let loadIntakeAtLimit: number | null = null;
     let draftDropped: { name: string; stage: string; reason: string } | null = null;
     if (env.portMaxDraftFor) {
       const draftLimits = ([["load", order.load_port], ["discharge", order.disch_port]] as const)
@@ -444,6 +455,7 @@ export async function runTonnageLane(
               dwt: row.dwt, summer_draft_m: marks,
               allowed_draft_m: maxD, fresh_water: leg === "load" ? order.load_fresh_water === true : false,
             });
+            if (leg === "load" && ik.intake_mt != null) loadIntakeAtLimit = ik.intake_mt;
             if (ik.intake_mt == null) {
               flags.push(`${code} intake at ${maxD} m unverifiable (${ik.basis}) — priced without the check, named`);
               continue;
@@ -737,6 +749,7 @@ export async function runTonnageLane(
       trim,
       readiness,
       openDateInferred,
+      loadIntakeAtLimit,
       laneFlags: flags,
       reEntrant,
       cand: {
@@ -927,6 +940,13 @@ export async function runTonnageLane(
       re_entrant: e?.reEntrant ?? false,
       free_at: s.eta_date ?? null,
       free_at_inferred: e?.openDateInferred ?? false,
+      cohort: (() => {
+        const cap = e?.loadIntakeAtLimit ?? null;
+        if (cap != null && s.dwt != null) return s.dwt <= cap * 1.1 ? "normal" : "edge";
+        // no draft limit at the load: the deadfreight rule against the stem
+        const maxDecl = order.qty_mt * (1 + (order.tolerance ?? 0));
+        return s.dwt != null && s.dwt <= maxDecl * 1.1 ? "normal" : "edge";
+      })(),
       slack_d: well?.slack_d ?? null,
       idle_d: well?.idle_d ?? s.idle_days ?? null,
       open_port: s.ballast_from_port ?? (e?.cand.open_port ?? null),
@@ -1189,8 +1209,28 @@ export async function runTonnageLane(
     unpriced.push(...belowFold);
     const econUnresolved = unresolved.length - unresolvedBefore;
     if (belowFold.length || econUnresolved) {
-      headlines.push(`pricing partition (X42.33h): ${priced.length} priced and ranked · ${belowFold.length} below the pricing fold (no breakeven — a freight idea prices them) · ${econUnresolved} unresolved (no breakeven AND no free date) — unpriced never outranks priced`);
     }
+    headlines.push(`pricing partition (X42.33h): ${priced.length} priced and ranked · ${belowFold.length} below the pricing fold (no breakeven — a freight idea prices them) · ${econUnresolved} unresolved (no breakeven AND no free date) — unpriced never outranks priced`);
+    }    // ── X44.12a THE COHORT SPLIT (Artem, 2026-08-10) ──────────────────────
+    // "Almost all vessels are handys… a handy in the river is an edge case.
+    // The system should rely on more normal cases and ask the user after the
+    // normal set if he wants to widen." The board LEADS with the parcel-fit
+    // cohort; part-loaders stay ranked but sit BEHIND them, and the widen-ask
+    // is explicit. Stable within cohort: the cost_rank ordering survives.
+    {
+      const normal = candidates.filter((c2) => c2.cohort === "normal").length;
+      const edge = candidates.length - normal;
+      if (edge > 0) {
+        headlines.push(
+          `COHORT SPLIT (X44.12a): ${normal} parcel-fit vessel(s) lead the board (deadfreight ≤10% at the load limit) · ` +
+          `${edge} PART-LOADER(S) held behind the ask — bigger tonnage lifting the minimum at owners' option is an EDGE case; ` +
+          `say "widen" to work them. They stay ranked and priced below the normal cohort, never blended.`,
+        );
+      }
+      if (normal === 0 && candidates.length > 0) {
+        headlines.push(`the NORMAL cohort is EMPTY — every candidate is a part-loader. That is itself a finding: on this basin it usually means the parcel-fit fleet is unsized or unswept (suspect statics/coverage before believing it) — and the edge cohort is presented only because nothing normal exists.`);
+      }
+
   }
 
   // 5a. the ranking (X40.5a: rank first, derive groups only for a human
@@ -1233,6 +1273,11 @@ export async function runTonnageLane(
   } else {
     candidates.sort((a, b) => (a.cost_rank ?? 1e9) - (b.cost_rank ?? 1e9));
   }
+  // X44.12a — the OUTERMOST order is the cohort: parcel-fit fronts the board,
+  // part-loaders (the edge cases) follow. Stable, so every ranking above
+  // survives WITHIN each cohort. This must run after the final sorts, or the
+  // fixability comparator quietly re-blends the cohorts (it did).
+  candidates.sort((a, b) => (a.cohort === b.cohort ? 0 : a.cohort === "normal" ? -1 : 1));
 
   // 6. the surfaces (X40.7) and the headlines
   const risk = env.riskZone(order.load_port, order.disch_port);

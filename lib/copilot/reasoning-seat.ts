@@ -78,7 +78,11 @@ export function reasonUserPrompt(input: ReasonInput): string {
   }
   lines.push(
     "Judge whether the GOAL is served. Sufficiency is THREE-DIMENSIONAL and each test is separate:",
-    "  COUNT        — do we hold enough workable candidates for this desk to act on?",
+    "  COUNT        — do we hold enough workable candidates IN THE NORMAL COHORT (parcel-fit: deadweight",
+    "                 within ~110% of her intake at the load limit)? Part-loaders are the EDGE cohort:",
+    "                 they count toward sufficiency ONLY after the desk agrees to widen — propose the",
+    "                 widening as an explicit question, never blend the cohorts silently. An empty normal",
+    "                 cohort on a coaster basin is an INSTRUMENT smell (unsized fleet), not a market fact.",
     "  COVERAGE     — is every laycan window served? An unserved window is a GEOGRAPHIC-EXPANSION trigger",
     "                 (new circles within the cone, proposed with their price) — never 're-poll later'.",
     "  PLAUSIBILITY — is this board BELIEVABLE for this market? Call `market_density` for the basin's base",
