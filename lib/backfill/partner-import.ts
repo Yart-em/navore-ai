@@ -236,8 +236,12 @@ export async function importPartnerBatch(
       const now = new Date().toISOString();
       const { error } = await db.from("vessel_contacts").insert({
         tenant_id: tenantId, imo: l.imo, vessel_name: l.vessel_name ?? null, company_id: companyId,
-        relation: l.relation ?? "mentioned", access_kind: l.access_kind ?? "registry_only",
-        evidence_source: IMPORT_SOURCE, source_tier: l.source_tier ?? "registry",
+        // CHECK vocabularies (canary catch #3): relation/access/evidence_source
+        // are constrained enums — the import's provenance rides source_tier
+        // ('registry') and the audit log, never an out-of-vocabulary value
+        relation: ["owns", "operates", "commercial_operator", "brokers", "seeks_cargo_for", "mentioned"].includes(l.relation ?? "") ? l.relation : "mentioned",
+        access_kind: l.access_kind === "direct_owner" || l.access_kind === "via_broker" ? l.access_kind : "registry_only",
+        evidence_source: "web_resolution", source_tier: l.source_tier ?? "registry",
         sign: l.sign ?? 1, first_seen_at: now, last_seen_at: now, as_of: now, n_observations: 1,
         // vessel_key is GENERATED (the bulk-load trap, canary catch 2026-08-10) — never inserted
       });

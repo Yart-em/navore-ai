@@ -118,5 +118,6 @@ test("contacts dedup by email and attach by domain; links land as registry-tier 
   assert.equal(stats.links_no_company, 1, "unknown domain — counted, never guessed");
   const link = db.tables.vessel_contacts[0];
   assert.equal(link.access_kind, "registry_only");
+  assert.equal(link.evidence_source, "web_resolution", "in-vocabulary — the CHECK constraint class stays dead");
   assert.equal(link.company_id, "book-2");
 });
