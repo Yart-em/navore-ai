@@ -488,3 +488,9 @@ test("the doubled-/api/v1 class is dead: every Unipile caller rides unipileBase,
     assert.ok(!/\/api\/v1\/\$\{/.test(src), `${name}: no hand-joined /api/v1 path (the 953-cycle 404 class)`);
   }
 });
+
+test("the folders endpoint is /folders — the invented email_folders name stays dead", () => {
+  const src = readFileSync(new URL("../lib/email/sync.ts", import.meta.url), "utf8");
+  assert.ok(src.includes('api("folders"'), "probe-verified endpoint name");
+  assert.ok(!src.includes('api("email_folders"'), "the 404 name never returns");
+});

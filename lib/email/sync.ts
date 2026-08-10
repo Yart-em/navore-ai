@@ -153,7 +153,9 @@ export async function runEmailSync(
     folders = cache.folders;
   } else {
     try {
-      folders = foldersOf(await api("email_folders", { account_id: accountId }));
+      // probe-verified 2026-08-10: the endpoint is /folders — "email_folders"
+      // never existed (invented in the X42.29 build, 404 on every cycle)
+      folders = foldersOf(await api("folders", { account_id: accountId }));
       state._folders_cache = { at: now.toISOString(), folders };
     } catch (e) {
       stats.errors.push(`folder list: ${(e as Error).message.slice(0, 160)} — the flat listing still sweeps`);
