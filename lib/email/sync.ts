@@ -18,6 +18,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { unipileBase } from "@/lib/unipile-connect";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { ingestEvent } from "@/lib/ingest/store";
 import { normalizeUnipileEvent } from "@/lib/unipile";
@@ -58,9 +59,14 @@ export type SyncApi = (path: string, params: Record<string, string>) => Promise<
 export function unipileApi(): SyncApi {
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) throw new Error("UNIPILE_API_KEY not configured");
-  const dsn = process.env.UNIPILE_DSN ?? "api.unipile.com";
+  // The 953-cycle lesson (2026-08-10): UNIPILE_DSN already INCLUDES /api/v1
+  // (the unipileBase convention, documented in unipile-connect.ts) — this
+  // module's own join appended a second /api/v1 and 404'd EVERY call, so the
+  // delta-sync never landed one message while heartbeating ok=true. One
+  // canonical base builder; no local URL joins, ever again.
+  const base = unipileBase();
   return async (path, params) => {
-    const url = new URL(`https://${dsn.replace(/^https?:\/\//, "")}/api/v1/${path.replace(/^\//, "")}`);
+    const url = new URL(`${base}/${path.replace(/^\//, "")}`);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     const res = await fetch(url, { headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
     if (!res.ok) throw new Error(`Unipile ${path} ${res.status}: ${(await res.text()).slice(0, 200)}`);

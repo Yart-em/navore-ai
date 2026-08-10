@@ -131,7 +131,10 @@ test("X42.28(c): the decimal-dwt alias crash is dead at the door", () => {
 
 test("X42.28(e): the repair worker reads the API object, never the raw", () => {
   const repairSrc = readFileSync(new URL("../app/api/workers/email-repair/route.ts", import.meta.url), "utf8");
-  assert.ok(repairSrc.includes("/api/v1/emails/"), "GET /emails/{id}");
+  // 2026-08-10: the literal "/api/v1/emails/" this pin used to grep was the
+  // doubled-path bug itself (UNIPILE_DSN already carries /api/v1). The intent
+  // — GET /emails/{id} from the API — now rides the canonical base.
+  assert.ok(repairSrc.includes("${base}/emails/"), "GET /emails/{id} via unipileBase");
   assert.ok(repairSrc.includes('.is("sender", null)'), "the null cohort only");
   assert.ok(repairSrc.includes("patch.folder = folder"), "folder stamped too");
 });

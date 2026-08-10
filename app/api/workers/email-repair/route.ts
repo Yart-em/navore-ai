@@ -74,7 +74,10 @@ export async function POST(req: NextRequest) {
     }
 
     const apiKey = process.env.UNIPILE_API_KEY;
-    const dsn = (process.env.UNIPILE_DSN ?? "api.unipile.com").replace(/^https?:\/\//, "");
+    // same doubled-/api/v1 class as the email-sync 953-cycle bug (2026-08-10):
+    // UNIPILE_DSN includes /api/v1 — use the canonical base, never a local join
+    const { unipileBase } = await import("@/lib/unipile-connect");
+    const base = unipileBase();
     const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
 
     const result = await withHeartbeat("email-repair", async (): Promise<RepairStats> => {
@@ -148,7 +151,7 @@ export async function POST(req: NextRequest) {
           const emailId = (mailObj.id ?? raw.email_id ?? mailObj.email_id) as string | undefined;
           if (!emailId) { stats.vendor_miss++; stats.errors.push(`${messageId}: no email id in the raw either`); continue; }
           if (!apiKey) { stats.errors.push("UNIPILE_API_KEY not configured — vendor path off"); break; }
-          const res = await fetch(`https://${dsn}/api/v1/emails/${encodeURIComponent(emailId)}`, {
+          const res = await fetch(`${base}/emails/${encodeURIComponent(emailId)}`, {
             headers: { "x-api-key": apiKey, accept: "application/json" },
             signal: AbortSignal.timeout(30_000),
           });

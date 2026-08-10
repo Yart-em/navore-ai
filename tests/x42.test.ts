@@ -479,3 +479,12 @@ test("X29+website: domain from the company's OWN sending addresses; both model p
   assert.ok((src.match(/UNTRUSTED/g) ?? []).length >= 2, "both web blocks are marked untrusted");
   assert.ok(src.includes("web_domain: webDomain"), "the derivation records which site evidence rode the verdict");
 });
+
+test("the doubled-/api/v1 class is dead: every Unipile caller rides unipileBase, no local joins", () => {
+  const syncSrc = readFileSync(new URL("../lib/email/sync.ts", import.meta.url), "utf8");
+  const repairSrc = readFileSync(new URL("../app/api/workers/email-repair/route.ts", import.meta.url), "utf8");
+  for (const [name, src] of [["email/sync.ts", syncSrc], ["email-repair/route.ts", repairSrc]] as const) {
+    assert.ok(src.includes("unipileBase"), `${name}: uses the canonical base`);
+    assert.ok(!/\/api\/v1\/\$\{/.test(src), `${name}: no hand-joined /api/v1 path (the 953-cycle 404 class)`);
+  }
+});
