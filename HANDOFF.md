@@ -6093,3 +6093,5 @@ Vendor weather note: Perplexity is now 401 quota-exhausted (enrichment ladder_ou
 3. Re-run the standing trace message on a healthy provider morning; expect the full pass. The turn-trace door makes it a one-curl check.
 4. Perplexity is 401 quota-exhausted (every candidate's enrichment ladder_outcome) — renew or drop it from the ladder.
 5. Vendor weather all evening was the REAL bottleneck of loops 3-5; nothing in our stack failed in trace 8 — the trace shows an honest degrade.
+
+**Confirmed empirically (2026-08-10 05:37): the session brief's dispatch rule is LAW for the phased lane too.** A curl with `-m 60` cut the connection at 60.009 s while the start phase was ~5 s from answering — the invocation died with the client: intent claimed, NO worker_runs row, no enrich dispatch. "A Vercel worker dies when its HTTP caller disconnects" — so any manual phase trigger must hold the line past the phase's own runtime (use `-m 320`). The phase chain's internal dispatches are safe (the 5 s cascade is a deliberate fire-and-forget the platform honors); it is the EXTERNAL trigger that must not hang up early.
