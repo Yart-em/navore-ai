@@ -507,7 +507,7 @@ export async function runLaneForOrder(
         // a fact about the sea. Round numbers at known caps are a tell.
         // PAGED — the SIXTH row-cap instance, one level deeper than the last:
         // Supabase's server-side max_rows (default 1,000) clamps EVERY
-        // response, .range() included, so ".range(0, 19_999)" still received
+        // response, .range() included, so "one big range" still received
         // exactly 1,000 rows and the board was built from 918 of 11,028 fresh
         // hulls — which is precisely where the coasters went. Range OFFSETS
         // work; page in 1,000-row windows until a short page. The function's
