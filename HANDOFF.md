@@ -6095,3 +6095,24 @@ Vendor weather note: Perplexity is now 401 quota-exhausted (enrichment ladder_ou
 5. Vendor weather all evening was the REAL bottleneck of loops 3-5; nothing in our stack failed in trace 8 — the trace shows an honest degrade.
 
 **CORRECTION (2026-08-10): the 05:37 death was NOT the client disconnect — it was a dense-tile hang.** The stage stamps show both morning runs stuck INSIDE the inline sweep (+9 s → 300 s platform kill). Cause: the sweep-log reset restarted the tile cursor at the circle's CENTER — the Danube mouth and coastal anchorages, hundreds of vessels per tile with per-vessel stub+position writes — and the slice had a tile CAP but no TIME budget. Same disease as statics, same cure, shipped: `sweepAnchors` takes `budgetMs` (inline slice 90 s, worker slices 240 s); unstarted anchors go to `deferred_anchors` — not swept, not cursored, the chain re-buys. The overnight chain almost certainly 504'd on the same dense tiles, which is why coverage never advanced. (The hold-the-line rule for external triggers stands regardless — `-m 320` on any manual phase call.)
+
+---
+
+## [kimi2] 2026-08-10 — X44.13: the coaster board landed (run a8c05531, 573 candidates); chains self-heal now
+
+**The board:** Orlivka→Latakia run `a8c05531` (13:35 UTC): 192 normal-cohort (143 coasters ≤12k dwt) + 381 edge part-loaders, all priced. First board composed from the full 19,046-hull, 100%-coverage circle. Landed at t=796s.
+
+**What every session must know:**
+- The 5s-abort phase dispatch is a COIN FLIP (client disconnect can kill the spawned invocation). Handoffs are now recorded on `lane_run_intents` BEFORE firing; the new `chain-watch` worker (*/5 cron) resurrects stalled lane hops (16-min stall, cap 4) and quiet sweep circles. Price marks the intent `done`.
+- The `watch` cron is HOURLY (17 * * * *) — never bolt time-critical work onto it.
+- `tonnage-lane` runs at `maxDuration = 800` (Fluid). Manual triggers: hold the line with `curl -m 850`.
+- Price NEVER buys statics (X44.13b) — sizing is enrich's job; vendor-pool waiters still don't honor budget deadlines (standing flag).
+- Compose folds (X44.13c): nearest-2,000 positioned band survivors enter pro-poll/dwell/funnel; cuts are counted in run notes. `pool.ts` deep-resolve is concurrent now (was ~500 serial resolvePlace awaits).
+
+**Flags for the next loop:**
+- NO vessel-TYPE gate: cruise ships (MSC LIRICA) and offshore hulls (NORMAND SENTINEL) rank in the normal cohort. Datalastic statics carry type; the funnel ignores it. Highest-value next fix.
+- 573 candidates all `enrichment-queued` on lanes — the operator ladder got the top 25 by board value; contact coverage is the bottleneck after type.
+- `recordHandoff("done")` targets the LATEST intent — a concurrent old-intent price can stamp a live chain done (rare; each completed hop re-records, but the window exists).
+- 12,558 hulls in-circle still unsized (named in run notes) — the enrich chain sizes nearest-first; deeper coverage buys more cohort.
+
+Session: kimi2
