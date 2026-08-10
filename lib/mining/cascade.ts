@@ -171,8 +171,10 @@ const DOMAIN_KILL = new Set([
   "netflix.com", "spotify.com", "apple.com", "icloud.com",
 ]);
 
-/** Free-mail providers: never dropped, never even ranked down (X28.1). */
-const FREE_MAIL = new Set([
+/** Free-mail providers: never dropped, never even ranked down (X28.1).
+ *  Exported for the X29 website lane: a free-mail domain is never a company
+ *  website. */
+export const FREE_MAIL = new Set([
   "hotmail.com", "hotmail.co.uk", "outlook.com", "gmail.com", "yahoo.com",
   "yahoo.co.uk", "aol.com", "icloud.com", "mail.com", "gmx.com", "yandex.com",
   "ukr.net", "i.ua", "meta.ua", "mail.ru", "rambler.ru", "abv.bg", "windowslive.com",

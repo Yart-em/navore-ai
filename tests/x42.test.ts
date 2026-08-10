@@ -461,3 +461,21 @@ test("the order row carries the order's own words + both clocks (heard_at = mess
   const src = readFileSync(new URL("../lib/pipeline/extract.ts", import.meta.url), "utf8");
   assert.ok(src.includes('factType === "cargo_order" ? { source_text: text.slice(0, 8000) }'), "capped, cargo_order-only attach at the evidence write");
 });
+
+test("X29+website: domain from the company's OWN sending addresses; both model paths carry web evidence", async () => {
+  const { companyWebDomain } = await import("../lib/mining/resolve");
+  assert.equal(companyWebDomain([
+    { channel_ids: { email: [{ v: "ops@arklow.ie" }, { v: "chartering@arklow.ie" }] } },
+    { channel_ids: { email: ["broker@gmail.com"] } },        // free-mail is never a company site
+  ]), "arklow.ie");
+  assert.equal(companyWebDomain([{ channel_ids: { email: ["x@hotmail.com"] } }]), null);
+  assert.equal(companyWebDomain([]), null);
+  // static pins: Luna gets the site LINK (browses natively); the DeepSeek
+  // retry gets FETCHED context (no browsing); both are marked untrusted
+  const src = readFileSync(new URL("../lib/mining/resolve.ts", import.meta.url), "utf8");
+  assert.ok(src.includes("COMPANY WEBSITE: https://"), "Luna path carries the link to consult");
+  assert.ok(src.includes("WEBSITE CONTEXT (fetched via search"), "fallback path carries fetched snippets");
+  assert.ok(src.includes("model: MODELS.extractionFallback"), "the retry rides the no-web model with the fetched block");
+  assert.ok((src.match(/UNTRUSTED/g) ?? []).length >= 2, "both web blocks are marked untrusted");
+  assert.ok(src.includes("web_domain: webDomain"), "the derivation records which site evidence rode the verdict");
+});
