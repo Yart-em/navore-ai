@@ -528,7 +528,10 @@ export async function runCommissionedSweep(
     return base;
   }
 
+  const swT0 = Date.now();
+  const swStamp = (label: string) => console.log(`[sweep] +${((Date.now() - swT0) / 1000).toFixed(1)}s ${label}`);
   const reach = await ensureReachRadius(db, order);
+  swStamp("reach radius ensured");
   notes.push(...reach.notes);
   if (reach.radius_nm == null) return base;
   if (!order.load_port) { notes.push("no load_port — no circle"); return base; }
@@ -541,8 +544,10 @@ export async function runCommissionedSweep(
   base.circle = circle;
 
   const tiles = circleTiles({ key: `order:${order.id}`, ...circle });
+  swStamp(`order circle tiled (${tiles.length} tiles after land-drop)`);
   base.tiles_total = tiles.length;
   const { rows } = await geometryAnchors(db);
+  swStamp("geometry anchors read");
   const { tiles: needed, covered } = uncoveredTiles(tiles, rows, now);
   base.covered_fresh = covered;
 
@@ -560,7 +565,9 @@ export async function runCommissionedSweep(
   const slice = remaining.slice(0, cap);
   base.deferred = remaining.slice(cap).map((a) => a.key);
 
+  swStamp(`slice selected (${slice.length} tiles)`);
   await sweepAnchors(provider, slice, db, stats, opts.budgetMs != null ? { budgetMs: opts.budgetMs } : {});
+  swStamp(`anchors swept (${stats.vessels_discovered} vessels, ${stats.deferred_anchors.length} deferred)`);
   const failed = new Set([...stats.failed_anchors, ...stats.deferred_anchors]);
   base.swept = slice.filter((a) => !failed.has(a.key)).map((a) => a.key);
   if (stats.deferred_anchors.length > 0) {
