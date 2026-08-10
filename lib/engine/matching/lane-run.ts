@@ -37,6 +37,9 @@ import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
  *  room. A run that finishes and names 400 unasked hulls is worth more than one
  *  that asks all of them and dies writing nothing. */
 const STATICS_BUDGET_MS = 90_000;
+/** X44.13(c): how many positioned band survivors enter the expensive tail
+ *  (pro-poll, dwell walk, the funnel) — nearest-first, remainder counted */
+const PRICE_COMPOSE_FOLD = 2_000;
 
 /** Stage timing. A run that dies at the platform ceiling writes NOTHING —
  *  no matching_run, no worker_runs — so the only way to learn WHERE it died is
@@ -813,7 +816,25 @@ export async function runLaneForOrder(
       let fixes: Awaited<ReturnType<typeof provider.latestPositions>>["fixes"] = [];
       let positionErrors: string[] = [];
       let positionNote: string | null = null;
-      const positionImos = [...vendorRows.keys()];
+      // X44.13(c): the pro-poll rides the SAME fold — polling ten thousand
+      // hulls under vendor-pool contention (the sweep chain shares the AIMD
+      // slots) is minutes on the wire for positions the fold cuts anyway.
+      // The swept fix ranks; the fold polls; every unpolled hull keeps her
+      // swept position and is counted by the fold note below.
+      let positionImos = [...vendorRows.keys()];
+      if (positionImos.length > PRICE_COMPOSE_FOLD) {
+        positionImos = positionImos
+          .map((imo) => {
+            const sp = sweptPos.get(imo);
+            const nm = sp?.lat != null && sp?.lon != null
+              ? greatCircleNm([circleCenter.lat, circleCenter.lon], [sp.lat, sp.lon])
+              : Number.POSITIVE_INFINITY;
+            return { imo, nm };
+          })
+          .sort((a, b) => a.nm - b.nm)
+          .slice(0, PRICE_COMPOSE_FOLD)
+          .map((x) => x.imo);
+      }
       try {
         const batch = await provider.latestPositions(positionImos, { pro: true });
         fixes = batch.fixes;
@@ -928,7 +949,6 @@ export async function runLaneForOrder(
       // composes.
       let composeFoldNote: string | null = null;
       {
-        const PRICE_COMPOSE_FOLD = 2_000;
         const positioned = fleet.filter((f) => f.position != null);
         if (positioned.length > PRICE_COMPOSE_FOLD) {
           const keep = new Set(
