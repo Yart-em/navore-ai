@@ -98,7 +98,11 @@ test("mmsi-only vessel: position skipped with a named entry, stub lands in vesse
   assert.ok(stats.skipped_mmsi_only >= 1);
   assert.equal(stats.positions_upserted, 0);
   assert.ok(stats.stubs_inserted >= 1);
-  const ins = writes.find((w) => w.table === "vessel_mmsi_stubs" && w.op === "insert")!.row as Record<string, unknown>;
+  // BULK rev: mmsi stubs land as a chunked upsert too — the Marmara ring's
+  // small-craft swarm made the per-vessel lookup-then-insert the last
+  // unbounded write path (290 s with every other guard green)
+  const insW = writes.find((w) => w.table === "vessel_mmsi_stubs" && (w.op === "upsert" || w.op === "insert"))!.row as Record<string, unknown>[] | Record<string, unknown>;
+  const ins = Array.isArray(insW) ? insW[0] : insW;
   assert.equal(ins.mmsi, 271000001);
   assert.equal(ins.identity_confidence, "ais_discovered");
   assert.equal(ins.name, "mmsi 271000001");

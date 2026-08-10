@@ -293,6 +293,7 @@ export async function sweepAnchors(
       return;
     }
     const anchorImoVessels: DiscoveredVessel[] = [];
+    const anchorMmsiVessels: DiscoveredVessel[] = [];
     if (batch.errors.length > 0 && batch.vessels.length === 0) {
       // the call reached the vendor and bought NOTHING with an error attached
       // (429, 400, malformed envelope) — that is a failure, not an empty sea
@@ -320,14 +321,35 @@ export async function sweepAnchors(
       // "discovered" = kept by the boundary, NOT necessarily registered —
       // a failed stub upsert is named in errors, never double-counted
       stats.vessels_discovered++;
+      if (v.imo == null && v.mmsi == null) {
+        stats.errors.push(`${v.name ?? "unknown"}: no IMO and no MMSI — cannot register an identity-less vessel`);
+        continue;
+      }
       if (v.imo == null) {
-        // MMSI-only stays on the per-vessel path (X13.2 stubs table) — a
-        // handful per anchor, and the lookup-then-patch doctrine matters there
-        await upsertDiscoveredStub(db, v, stats);
+        // BULKED TOO (2026-08-10): "a handful per anchor" was the inland
+        // ring talking. The Marmara ring is a SWARM of MMSI-only small craft,
+        // and per-vessel lookup-then-insert became the last unbounded write
+        // path — six anchors of it ate 290 s with every other guard green.
+        anchorMmsiVessels.push(v);
         stats.skipped_mmsi_only++;
       } else {
         sweptImos.push(v.imo);
         anchorImoVessels.push(v);
+      }
+    }
+    // MMSI stubs, bulk: one insert with ignoreDuplicates — an existing stub
+    // keeps its values (the null-confidence patch was a nicety; the identity
+    // ledger owns upgrades). Deadline-guarded like everything else.
+    if (anchorMmsiVessels.length > 0 && Date.now() < deadline + 30_000) {
+      const nowIso2 = new Date().toISOString();
+      const mmsiRows = anchorMmsiVessels.map((v) => ({
+        mmsi: v.mmsi!, name: v.name ?? `mmsi ${v.mmsi}`,
+        identity_confidence: "ais_discovered", updated_at: nowIso2,
+      }));
+      for (let ci = 0; ci < mmsiRows.length; ci += 400) {
+        const { error } = await db.from("vessel_mmsi_stubs")
+          .upsert(mmsiRows.slice(ci, ci + 400), { onConflict: "mmsi", ignoreDuplicates: true });
+        if (error) stats.errors.push(`mmsi stub bulk (${anchor.key}): ${error.message}`);
       }
     }
     // ── BULK WRITES, per anchor. The per-vessel path was two round-trips per
