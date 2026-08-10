@@ -347,9 +347,11 @@ export async function sweepAnchors(
         identity_confidence: "ais_discovered", updated_at: nowIso2,
       }));
       for (let ci = 0; ci < mmsiRows.length; ci += 400) {
-        const { error } = await db.from("vessel_mmsi_stubs")
-          .upsert(mmsiRows.slice(ci, ci + 400), { onConflict: "mmsi", ignoreDuplicates: true });
+        const { data: ins, error } = await db.from("vessel_mmsi_stubs")
+          .upsert(mmsiRows.slice(ci, ci + 400), { onConflict: "mmsi", ignoreDuplicates: true })
+          .select("mmsi");
         if (error) stats.errors.push(`mmsi stub bulk (${anchor.key}): ${error.message}`);
+        else stats.stubs_inserted += (ins ?? []).length;
       }
     }
     // ── BULK WRITES, per anchor. The per-vessel path was two round-trips per

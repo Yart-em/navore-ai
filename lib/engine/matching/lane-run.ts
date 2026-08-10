@@ -109,6 +109,12 @@ export async function runLaneForOrder(
   const dispatchPhase = async (next: "enrich" | "price", nextDepth: number): Promise<{ dispatched: boolean; detail: string }> => {
     const origin = process.env.APP_ORIGIN ?? args.origin;
     if (!origin) return { dispatched: false, detail: "no origin for the phase dispatch (APP_ORIGIN unset and the caller passed none)" };
+    // X44.13: record the handoff BEFORE firing it. The abort below is a coin
+    // flip — a client disconnect can kill the spawned invocation before it
+    // starts (Orlivka lost its 4th hop this way, 2026-08-10 07:17, and sat
+    // dead for four hours with 202s in the log). The watch cron re-fires any
+    // recorded handoff that has no successor.
+    await recordHandoff(next, nextDepth);
     try {
       const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
         method: "POST",
@@ -127,6 +133,25 @@ export async function runLaneForOrder(
   const tenant_id = args.tenant_id;
   const cargo_order_id = args.cargo_order_id;
   const persist = args.persist ?? true;
+  /** X44.13: stamp the chain's durable state on the order's latest intent.
+   *  A failure here never blocks the phase — it only blinds the watchdog to
+   *  this one hop, and the stamp write says so in its own error. */
+  const recordHandoff = async (next: "enrich" | "price" | "done", nextDepth: number): Promise<void> => {
+    try {
+      const { data: intent } = await db
+        .from("lane_run_intents")
+        .select("id")
+        .eq("tenant_id", tenant_id)
+        .eq("cargo_order_id", cargo_order_id)
+        .order("window_start", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!intent?.id) return;
+      await db.from("lane_run_intents")
+        .update({ next_phase: next, next_depth: nextDepth, last_phase_at: new Date().toISOString() })
+        .eq("id", intent.id);
+    } catch { /* stamp only — the dispatch itself still fires */ }
+  };
   return await withHeartbeat("tonnage-lane", async (): Promise<LaneRunResult> => {
       // ---- the order
       const { data: co, error: coErr } = await db
@@ -1152,6 +1177,10 @@ export async function runLaneForOrder(
           if (candErr) throw new Error(`candidates insert: ${candErr.message}`);
         }
       }
+
+      // X44.13: the chain reached its terminal — tell the watchdog to stand
+      // down (a chain marked done is never resurrected).
+      await recordHandoff("done", 0);
 
       // X42.20(e): zero-lane candidates enqueue to the operator ladder
       // AUTOMATICALLY, tagged with the run id — the named trigger is the

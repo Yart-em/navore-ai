@@ -316,3 +316,57 @@ test("enrichProfile preserves inquiryRegions (the strip regression)", () => {
   const enriched = enrichProfile(raw, new Map());
   assert.deepEqual(enriched.inquiryRegions.sort(), ["ECSA", "Med"]);
 });
+
+// ---------- X44.13 chain resurrection ----------
+
+import {
+  laneChainsDue, sweepResurrectionDue,
+  CHAIN_STALL_MS, CHAIN_LOOKBACK_MS, CHAIN_MAX_RESURRECTIONS, SWEEP_ENTRY_CEILING,
+  type ChainIntentRow,
+} from "../lib/watcher/run";
+
+const NOW = new Date("2026-08-10T12:00:00Z");
+const agoIso = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+const intent = (over: Partial<ChainIntentRow>): ChainIntentRow => ({
+  id: "i1", tenant_id: "t", cargo_order_id: "o",
+  next_phase: "enrich", next_depth: 3,
+  last_phase_at: agoIso(CHAIN_STALL_MS + 60_000), resurrections: 0, ...over,
+});
+
+test("lane resurrection: a stalled handoff is due; a live phase is NOT", () => {
+  // the Orlivka death: handoff recorded, successor never ran, minutes pass
+  assert.equal(laneChainsDue([intent({})], NOW).length, 1);
+  // a phase can hold 300 s and dispatch lag has measured ~2 min — inside the
+  // stall window the chain is presumed ALIVE, resurrection would fork it
+  assert.equal(laneChainsDue([intent({ last_phase_at: agoIso(CHAIN_STALL_MS - 30_000) })], NOW).length, 0);
+  assert.ok(CHAIN_STALL_MS >= 5 * 60_000 + 2 * 60_000, "stall threshold must exceed max phase duration + observed dispatch lag");
+});
+
+test("lane resurrection: done chains, capped chains, and ancient chains never re-fire", () => {
+  assert.equal(laneChainsDue([intent({ next_phase: "done" })], NOW).length, 0, "terminal chains stand down");
+  assert.equal(laneChainsDue([intent({ next_phase: null })], NOW).length, 0, "pre-X44.13 intents have no recorded handoff");
+  assert.equal(laneChainsDue([intent({ resurrections: CHAIN_MAX_RESURRECTIONS })], NOW).length, 0, "a broken phase is not re-bought forever");
+  assert.equal(laneChainsDue([intent({ last_phase_at: agoIso(CHAIN_LOOKBACK_MS + 60_000) })], NOW).length, 0, "yesterday's corpse stays buried");
+  assert.equal(laneChainsDue([intent({ last_phase_at: null })], NOW).length, 0);
+});
+
+test("lane resurrection: at most 3 chains per tick, oldest handled by caller order", () => {
+  const many = Array.from({ length: 6 }, (_, i) => intent({ id: `i${i}`, cargo_order_id: `o${i}` }));
+  assert.equal(laneChainsDue(many, NOW).length, 3);
+});
+
+test("sweep resurrection: quiet chain with tiles remaining is due; complete circle is not", () => {
+  const stalled = [{ at: agoIso(CHAIN_STALL_MS + 60_000), remaining: 1381 }];
+  assert.equal(sweepResurrectionDue(stalled, NOW).due, true);
+  assert.equal(sweepResurrectionDue([{ at: agoIso(CHAIN_STALL_MS + 60_000), remaining: 0 }], NOW).due, false, "circle complete");
+  assert.equal(sweepResurrectionDue([{ at: agoIso(60_000), remaining: 1381 }], NOW).due, false, "chain alive");
+  assert.equal(sweepResurrectionDue([], NOW).due, false);
+  assert.equal(sweepResurrectionDue(null, NOW).due, false);
+});
+
+test("sweep resurrection: the entry ceiling stops a circle that slices forever", () => {
+  const churning = Array.from({ length: SWEEP_ENTRY_CEILING }, (_, i) => ({ at: agoIso((i + 12) * 60_000), remaining: 500 }));
+  const verdict = sweepResurrectionDue(churning, NOW);
+  assert.equal(verdict.due, false);
+  assert.match(verdict.reason, /ceiling/);
+});

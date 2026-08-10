@@ -455,6 +455,152 @@ function subjectKey(e: WatchEvent): string | null {
   return parts.length >= 2 ? parts.slice(0, -1).join(":") : null;
 }
 
+// ── X44.13: chain resurrection ──────────────────────────────────────────────
+// The tonnage-lane phase chain and the ais-sweep tile chain both hop via
+// fire-and-forget fetches with a 5 s abort, and on this platform the abort is
+// a COIN FLIP: the client disconnect can kill the spawned invocation before
+// it starts. Proved live 2026-08-10 — the Orlivka enrich chain lost its 4th
+// hop at 07:17 (202 in the log, no error anywhere) and sat dead four hours.
+// Every lane handoff is now recorded on the order's lane_run_intent BEFORE it
+// fires (lane-run.ts recordHandoff); this pass re-fires any recorded handoff
+// that has no successor, and re-buys a sweep circle whose chain went quiet
+// with tiles remaining. A lost coin flip costs minutes, not hours.
+
+export interface ChainIntentRow {
+  id: string;
+  tenant_id: string;
+  cargo_order_id: string;
+  next_phase: string | null;
+  next_depth: number | null;
+  last_phase_at: string | null;
+  resurrections: number | null;
+}
+
+/** A phase holds ≤300 s and dispatch-to-start lag has measured up to ~2 min —
+ *  10 min guarantees a LIVE phase is never resurrected into a duplicate chain. */
+export const CHAIN_STALL_MS = 10 * 60_000;
+export const CHAIN_LOOKBACK_MS = 6 * 3600_000;
+export const CHAIN_MAX_RESURRECTIONS = 4;
+
+export function laneChainsDue(rows: ChainIntentRow[], now: Date): ChainIntentRow[] {
+  return rows
+    .filter((r) => {
+      if (!r.next_phase || r.next_phase === "done") return false;
+      if ((r.resurrections ?? 0) >= CHAIN_MAX_RESURRECTIONS) return false;
+      if (!r.last_phase_at) return false;
+      const age = now.getTime() - new Date(r.last_phase_at).getTime();
+      return age >= CHAIN_STALL_MS && age <= CHAIN_LOOKBACK_MS;
+    })
+    .slice(0, 3);
+}
+
+export interface SweepLogEntry { at?: string; remaining?: number }
+/** Bounded spend: past this many slices in 12 h the circle stops re-buying
+ *  until someone looks — a chain that slices forever without finishing is a
+ *  defect to surface, not a bill to keep paying. */
+export const SWEEP_ENTRY_CEILING = 40;
+
+export function sweepResurrectionDue(log: unknown, now: Date): { due: boolean; reason: string } {
+  if (!Array.isArray(log) || log.length === 0) return { due: false, reason: "no sweep log" };
+  const entries = log.filter((e): e is SweepLogEntry => !!e && typeof e === "object");
+  const last = entries[entries.length - 1];
+  const at = typeof last?.at === "string" ? new Date(last.at).getTime() : NaN;
+  const remaining = typeof last?.remaining === "number" ? last.remaining : 0;
+  if (!(remaining > 0)) return { due: false, reason: "circle complete" };
+  if (!Number.isFinite(at)) return { due: false, reason: "last entry undated" };
+  const age = now.getTime() - at;
+  if (age < CHAIN_STALL_MS) return { due: false, reason: "chain alive" };
+  if (age > CHAIN_LOOKBACK_MS) return { due: false, reason: "beyond the resurrection window" };
+  const recent = entries.filter((e) => typeof e.at === "string" && now.getTime() - new Date(e.at).getTime() < 12 * 3600_000).length;
+  if (recent >= SWEEP_ENTRY_CEILING) return { due: false, reason: `entry ceiling (${recent} slices in 12h)` };
+  return { due: true, reason: `${remaining} tile(s) remain, last slice ${Math.round(age / 60_000)} min ago` };
+}
+
+type WatchDb = ReturnType<typeof supabaseAdmin>;
+
+async function resurrectStalledChains(db: WatchDb, now: Date, stats: WatchStats, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const origin = process.env.APP_ORIGIN;
+  const secret = process.env.INGEST_WEBHOOK_SECRET;
+  if (!origin || !secret) {
+    stats.warnings.push("chain resurrection skipped: APP_ORIGIN or INGEST_WEBHOOK_SECRET unset");
+    return;
+  }
+  const fire = async (path: string, body: object): Promise<string> => {
+    try {
+      const res = await fetchImpl(`${origin}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5_000),
+      });
+      return `http ${res.status}`;
+    } catch (e) {
+      return /abort|timeout/i.test((e as Error).name + " " + (e as Error).message)
+        ? "fired (timeout-confirmed — the cron retries in a minute if it was lost again)"
+        : `failed: ${(e as Error).message.slice(0, 120)}`;
+    }
+  };
+
+  // lane phase chains
+  try {
+    const cutoffNew = new Date(now.getTime() - CHAIN_STALL_MS).toISOString();
+    const cutoffOld = new Date(now.getTime() - CHAIN_LOOKBACK_MS).toISOString();
+    const { data, error } = await db
+      .from("lane_run_intents")
+      .select("id, tenant_id, cargo_order_id, next_phase, next_depth, last_phase_at, resurrections")
+      .not("next_phase", "is", null)
+      .neq("next_phase", "done")
+      .lt("last_phase_at", cutoffNew)
+      .gt("last_phase_at", cutoffOld)
+      .lt("resurrections", CHAIN_MAX_RESURRECTIONS)
+      .order("last_phase_at", { ascending: true })
+      .limit(10);
+    if (error) throw new Error(error.message);
+    for (const r of laneChainsDue((data ?? []) as ChainIntentRow[], now)) {
+      const detail = await fire("/api/workers/tonnage-lane", {
+        tenant_id: r.tenant_id, cargo_order_id: r.cargo_order_id,
+        phase: r.next_phase, depth: r.next_depth ?? 0, persist: true,
+      });
+      // stamp BOTH counters — the bumped last_phase_at spaces retries; the
+      // count caps them, so a broken phase cannot be re-bought forever
+      const { error: upErr } = await db
+        .from("lane_run_intents")
+        .update({ resurrections: (r.resurrections ?? 0) + 1, last_phase_at: now.toISOString() })
+        .eq("id", r.id);
+      stats.warnings.push(
+        `lane chain resurrected: order ${r.cargo_order_id} → ${r.next_phase}[${r.next_depth ?? 0}] attempt ${(r.resurrections ?? 0) + 1} (${detail})${upErr ? ` — stamp failed: ${upErr.message}` : ""}`,
+      );
+    }
+  } catch (e) {
+    stats.errors.push(`lane resurrection: ${(e as Error).message}`);
+  }
+
+  // sweep tile chains — bounded to orders that recently claimed a lane run
+  // (they are the ones paying for a circle)
+  try {
+    const sinceIso = new Date(now.getTime() - CHAIN_LOOKBACK_MS).toISOString();
+    const { data: intents, error } = await db
+      .from("lane_run_intents")
+      .select("cargo_order_id")
+      .gt("created_at", sinceIso)
+      .limit(50);
+    if (error) throw new Error(error.message);
+    const orderIds = [...new Set((intents ?? []).map((r) => r.cargo_order_id as string))].slice(0, 10);
+    let fired = 0;
+    for (const orderId of orderIds) {
+      if (fired >= 2) break;
+      const { data: co } = await db.from("cargo_orders").select("id, sweep_log").eq("id", orderId).maybeSingle();
+      const verdict = sweepResurrectionDue(co?.sweep_log, now);
+      if (!verdict.due) continue;
+      const detail = await fire("/api/workers/ais-sweep", { order_id: orderId, kind: "chain", depth: 0 });
+      fired += 1;
+      stats.warnings.push(`sweep chain resurrected: order ${orderId} — ${verdict.reason} (${detail})`);
+    }
+  } catch (e) {
+    stats.errors.push(`sweep resurrection: ${(e as Error).message}`);
+  }
+}
+
 export async function runWatchBatch(now = new Date()): Promise<WatchStats> {
   const db = supabaseAdmin();
   const stats: WatchStats = {
@@ -465,6 +611,7 @@ export async function runWatchBatch(now = new Date()): Promise<WatchStats> {
 
   await detectAndPersist(db, now, stats);
   await deliver(db, now, stats);
+  await resurrectStalledChains(db, now, stats); // X44.13 — dead chains cost minutes, not hours
 
   await appendAuditLog(db, "worker:watch", { stats });
   return stats;
