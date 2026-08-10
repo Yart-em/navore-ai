@@ -69,6 +69,19 @@ export interface PartnerImportStats {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+/** The 0079 CHECK allows exactly active|probably_dormant|dead|unknown — the
+ *  import's richer vocabulary maps INTO it (canary catch, 2026-08-10); the
+ *  verbatim status still rides the derivation's artifact_note. */
+export function mapOperationalStatus(raw: string | null | undefined): string | null {
+  switch ((raw ?? "").trim().toLowerCase()) {
+    case "active": return "active";
+    case "dormant": case "probably_dormant": return "probably_dormant";
+    case "dead": case "defunct": case "acquired_renamed": return "dead";
+    case "unknown": return "unknown";
+    default: return null;
+  }
+}
+
 async function companyByDomain(db: SupabaseClient, tenantId: string, domainRoot: string): Promise<string | null> {
   const { data } = await db.from("companies").select("id").eq("tenant_id", tenantId).eq("domain_root", domainRoot).limit(1).maybeSingle();
   return (data?.id as string) ?? null;
@@ -102,7 +115,8 @@ export async function importPartnerBatch(
       if (co.domain) fill.domain = co.domain;
       if (domainRoot) fill.domain_root = domainRoot;
       if (co.lane) fill.lane = co.lane;
-      if (co.operational_status) fill.operational_status = co.operational_status;
+      const opStatus = mapOperationalStatus(co.operational_status);
+      if (opStatus) fill.operational_status = opStatus;
       if (co.parent_group) fill.parent_group = co.parent_group;
 
       let companyId: string;
@@ -225,7 +239,7 @@ export async function importPartnerBatch(
         relation: l.relation ?? "mentioned", access_kind: l.access_kind ?? "registry_only",
         evidence_source: IMPORT_SOURCE, source_tier: l.source_tier ?? "registry",
         sign: l.sign ?? 1, first_seen_at: now, last_seen_at: now, as_of: now, n_observations: 1,
-        vessel_key: String(l.imo),
+        // vessel_key is GENERATED (the bulk-load trap, canary catch 2026-08-10) — never inserted
       });
       if (error) { stats.errors.push(`link ${l.imo}→${l.company_domain}: ${error.message}`); continue; }
       stats.links_created++;
