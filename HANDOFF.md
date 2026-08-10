@@ -6116,3 +6116,18 @@ Vendor weather note: Perplexity is now 401 quota-exhausted (enrichment ladder_ou
 - 12,558 hulls in-circle still unsized (named in run notes) — the enrich chain sizes nearest-first; deeper coverage buys more cohort.
 
 Session: kimi2
+
+---
+
+## [kimi2] 2026-08-10 late — X44.11 LIVE-VERIFIED on Novo/Bizerte (run 5ff31091); the thin-board defects are named
+
+**Verified live:** RUNVS→TNBIZ 25k wheat (order 0057e4bf, SPOT laycan inferred Aug 10–20). The russia gate fired GEOMETRICALLY (country prefix — no token needed): every priced row carries "unproven in russia (no observed track) — kept and flagged, ranked on economics" (correct branch: a load-port call area has no around-route). X44.2 caught HANNAH's corrupt 5.3 m marks; waypoint look-through worked ("gigib"). Warm basin timing: start 55 s, price 127 s, coverage 95.5%. Watchdog carried the chain through 2 lost flips (4/10 dispatches lost tonight — the real-queue item is hardened).
+
+**Defects for the next loop (in order):**
+1. **Open-position starvation:** 20,000-hull circle → band 273 → only 10 reached the gates, 2 priced, 613 loud-unresolved (no free date). X40.6b resolution (free_at from laden dest+ETA, moored-context resolve) is the bottleneck — same family as the behavioral fold rebuild.
+2. **Band ceiling kills the edge cohort:** 26,833–29,516 band DROPPED 10,852 incl. 32–40k part-loaders that should rank as EDGE behind the widen-ask (X44.12a applies to moloo-capped stems too, not only open-ceiling clauses).
+3. **Type-first (Artem's directive):** 8,875 vendor-miss unsized + tugs/small craft ate the S3 and the statics spend. Datalastic type tags → sweep/statics write path → S3 filter (gen cargo + dry bulk) → planner catalog.
+4. Registration fixes landed this session: SPOT circle bug (x42-17 pin) + claim release on failed starts (X44.13e).
+5. run_risk_gate now consults area_willingness_checks + walks the vendor gap-only (walkAreaPresence) — untested live with spend; the lane gate does NOT yet read the ledger (capability only).
+
+Session: kimi2
