@@ -171,6 +171,12 @@ export async function runLaneForOrder(
       // The chained enrich/price invocations ARE the claimed run continuing
       // (each with its own 300 s per the SOW's background-continuation rule);
       // making them re-claim would deadlock the chain against its own intent.
+      /** X44.13(e): a start that FAILS VALIDATION after claiming must RELEASE
+       *  the claim — the live case (Novo/Bizerte, no reachability circle) held
+       *  the window for 10 minutes with next_phase null: re-triggers refused,
+       *  and the watchdog blind because no handoff was ever recorded. A run
+       *  that never started never consumed the window. */
+      let releaseClaim: (() => Promise<void>) | null = null;
       if (phase === "start") {
         const windowStart = new Date(Math.floor(Date.now() / (10 * 60_000)) * (10 * 60_000)).toISOString();
         const { error: intentErr } = await db.from("lane_run_intents").insert({
@@ -186,6 +192,12 @@ export async function runLaneForOrder(
           }
           throw new Error(`run-intent claim: ${intentErr.message}`);
         }
+        releaseClaim = async () => {
+          try {
+            await db.from("lane_run_intents").delete()
+              .eq("tenant_id", tenant_id).eq("cargo_order_id", cargo_order_id).eq("window_start", windowStart);
+          } catch { /* a leaked claim self-expires with the window — the release is best-effort */ }
+        };
       }
       const terms = (co.terms ?? {}) as Record<string, unknown>;
       // X42.33(a): the COLUMN is the writer-backed value (0092); the terms
@@ -288,6 +300,7 @@ export async function runLaneForOrder(
         freight_idea_usd_mt: args.freight_idea_usd_mt ?? (terms.freight_idea_usd_mt as number | null) ?? null,
       };
       if (!(order.qty_mt > 0)) {
+        if (releaseClaim) await releaseClaim(); // X44.13(e): a run that never started never consumed the window
         return { status: 400, body: {
           error: "the order carries no stem quantity and no dwt_min band floor — the lane needs one of them to price against (re-register with qty_mt or dwt_min/dwt_max)",
         } };
@@ -458,6 +471,7 @@ export async function runLaneForOrder(
       // (identity, statics, history, the fixes the inline sweep just wrote) —
       // never again the discovery source.
       if (!process.env.DATALASTIC_API_KEY) {
+        if (releaseClaim) await releaseClaim(); // X44.13(e)
         return { status: 500, body: { error: "DATALASTIC_API_KEY not configured — the market-wide sweep cannot run" } };
       }
       const resliceLog: string[] = [];
@@ -465,6 +479,7 @@ export async function runLaneForOrder(
       const sweptPos = new Map<number, { lat: number; lon: number; draught_m: number | null; destination_text: string | null; observed_at: string }>();
       let circleNote: string | null = null;
       if (co.load_lat == null || co.load_lon == null || co.reach_radius_nm == null) {
+        if (releaseClaim) await releaseClaim(); // X44.13(e): the live leak — 10 minutes of blocked re-triggers on a run that never ran
         return { status: 400, body: {
           error: "the order has no reachability circle (load_lat/load_lon/reach_radius_nm) — X42.34 is radius-first: the circle IS the control flow. Re-register the order (registration computes it) or run the ais-sweep order mode first",
         } };
