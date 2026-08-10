@@ -295,7 +295,11 @@ export class DatalasticProvider implements AisProvider {
    * draught — DiscoveredVessel.dwt is null by design here; sizing is the
    * registry's job downstream, never invented from type text.
    */
-  async areaSweep(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> }): Promise<DiscoveryBatch> {
+  async areaSweep(anchor: SweepAnchor, opts?: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string>;
+    /** epoch-ms deadline — the page loop STOPS past it and returns the partial
+     *  batch with a note. A dense anchor (Bosphorus: 10 pages × 500) must not
+     *  drag a started sweep past the slice budget. */
+    deadlineMs?: number }): Promise<DiscoveryBatch> {
     const apiKey = process.env.DATALASTIC_API_KEY;
     if (!apiKey) throw new AisNotConfigured(this.source);
     const radius = Math.min(anchor.radiusNm, 50); // the documented hard cap
@@ -313,6 +317,10 @@ export class DatalasticProvider implements AisProvider {
     const MAX_PAGES = 10; // bounded by the same credit doctrine — a dense anchor is at most 5000 vessels
     do {
       page++;
+      if (opts?.deadlineMs != null && Date.now() >= opts.deadlineMs) {
+        errors.push(`${anchor.key}: page walk stopped at page ${page - 1} — the slice deadline passed (partial batch returned, the tile stays un-cursored)`);
+        break;
+      }
       const url =
         `https://api.datalastic.com/api/v0/vessel_inradius?api-key=${apiKey}` +
         `&lat=${anchor.lat}&lon=${anchor.lon}&radius=${radius}` + vendorQs +

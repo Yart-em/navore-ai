@@ -277,7 +277,7 @@ export async function sweepAnchors(
     if (Date.now() >= deadline) { stats.deferred_anchors.push(anchor.key); return; }
     let batch;
     try {
-      batch = await provider.areaSweep!(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams: opts.vendorParams });
+      batch = await provider.areaSweep!(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams: opts.vendorParams, ...(deadline !== Infinity ? { deadlineMs: deadline } : {}) });
     } catch (e) {
       if (e instanceof AisNotConfigured) { stats.errors.push(e.message); return; }
       stats.errors.push(`anchor ${anchor.key}: ${(e as Error).message}`);
@@ -285,6 +285,13 @@ export async function sweepAnchors(
       return;
     }
     stats.errors.push(...batch.errors);
+    if (Date.now() >= deadline + 30_000) {
+      // the fetch itself outlived the budget by the grace — writing thousands
+      // of rows now would drag the slice further past the platform ceiling;
+      // the tile defers whole and the chain re-buys it
+      stats.deferred_anchors.push(anchor.key);
+      return;
+    }
     const anchorImoVessels: DiscoveredVessel[] = [];
     if (batch.errors.length > 0 && batch.vessels.length === 0) {
       // the call reached the vendor and bought NOTHING with an error attached
