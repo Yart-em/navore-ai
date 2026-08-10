@@ -794,6 +794,25 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
       return sumCounts(parts);
     },
   },
+  "chain-watch": {
+    kind: "claim",
+    note:
+      "Recorded lane handoffs past the 10-min stall window with no successor (lane_run_intents: next_phase set and " +
+      "not done, resurrections under the cap). Resurrection consumes a row by bumping last_phase_at, so depth here " +
+      "means dispatches are being lost faster than the 5-min cron re-buys them — or chain-watch itself went silent, " +
+      "which is the X44.13 four-hour failure this worker exists to stop.",
+    counter: (db) =>
+      count(() =>
+        db
+          .from("lane_run_intents")
+          .select("id", { count: "exact", head: true })
+          .not("next_phase", "is", null)
+          .neq("next_phase", "done")
+          .lt("last_phase_at", new Date(Date.now() - 10 * 60_000).toISOString())
+          .gt("last_phase_at", new Date(Date.now() - 6 * 3600_000).toISOString())
+          .lt("resurrections", 4),
+      ),
+  },
   "voyage-progress": {
     kind: "working_set",
     note:

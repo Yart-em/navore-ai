@@ -518,7 +518,7 @@ export function sweepResurrectionDue(log: unknown, now: Date): { due: boolean; r
 
 type WatchDb = ReturnType<typeof supabaseAdmin>;
 
-async function resurrectStalledChains(db: WatchDb, now: Date, stats: WatchStats, fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function resurrectStalledChains(db: WatchDb, now: Date, stats: WatchStats, fetchImpl: typeof fetch = fetch): Promise<void> {
   const origin = process.env.APP_ORIGIN;
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!origin || !secret) {
@@ -599,6 +599,25 @@ async function resurrectStalledChains(db: WatchDb, now: Date, stats: WatchStats,
   } catch (e) {
     stats.errors.push(`sweep resurrection: ${(e as Error).message}`);
   }
+}
+
+/** X44.13's own trigger: the watch batch rides an HOURLY cron (17 * * * *),
+ *  which would make a lost dispatch cost up to an hour — chain-watch runs
+ *  every 5 minutes and does ONLY resurrection, so the real latency is
+ *  stall (10 min) + cadence (≤5 min). */
+export async function runChainWatch(now = new Date()): Promise<WatchStats> {
+  const db = supabaseAdmin();
+  const stats: WatchStats = {
+    events_detected: 0, desks_scored: 0, sent: 0,
+    suppressed: { below_threshold: 0, muted: 0, cooldown: 0, daily_cap: 0, quiet_hours: 0, duplicate: 0 },
+    warnings: [], errors: [],
+  };
+  await resurrectStalledChains(db, now, stats);
+  // audit only when something happened — a quiet 5-min tick is not a record
+  if (stats.warnings.length || stats.errors.length) {
+    await appendAuditLog(db, "worker:chain-watch", { stats: { warnings: stats.warnings, errors: stats.errors } });
+  }
+  return stats;
 }
 
 export async function runWatchBatch(now = new Date()): Promise<WatchStats> {
