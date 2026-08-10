@@ -5,7 +5,12 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { runLaneForOrder } from "@/lib/engine/matching/lane-run";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+// X44.13(d): 800 s (Fluid compute's ceiling) — the 300 s assumption killed
+// five price attempts in a row at basin scale (19k-hull circle) even after
+// the vendor skip and both compose folds; each fix moved the wall to the
+// next stage. The folds STAY as spend bounds; the ceiling stops being the
+// thing that decides whether a board exists.
+export const maxDuration = 800;
 
 const Body = z.object({
   tenant_id: z.string().uuid(),

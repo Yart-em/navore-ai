@@ -476,9 +476,10 @@ export interface ChainIntentRow {
   resurrections: number | null;
 }
 
-/** A phase holds ≤300 s and dispatch-to-start lag has measured up to ~2 min —
- *  10 min guarantees a LIVE phase is never resurrected into a duplicate chain. */
-export const CHAIN_STALL_MS = 10 * 60_000;
+/** A phase holds ≤800 s (X44.13d — tonnage-lane rides Fluid's ceiling) and
+ *  dispatch-to-start lag has measured up to ~2 min — 16 min guarantees a
+ *  LIVE phase is never resurrected into a duplicate chain. */
+export const CHAIN_STALL_MS = 16 * 60_000;
 export const CHAIN_LOOKBACK_MS = 6 * 3600_000;
 export const CHAIN_MAX_RESURRECTIONS = 4;
 

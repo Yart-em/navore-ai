@@ -339,7 +339,7 @@ test("lane resurrection: a stalled handoff is due; a live phase is NOT", () => {
   // a phase can hold 300 s and dispatch lag has measured ~2 min — inside the
   // stall window the chain is presumed ALIVE, resurrection would fork it
   assert.equal(laneChainsDue([intent({ last_phase_at: agoIso(CHAIN_STALL_MS - 30_000) })], NOW).length, 0);
-  assert.ok(CHAIN_STALL_MS >= 5 * 60_000 + 2 * 60_000, "stall threshold must exceed max phase duration + observed dispatch lag");
+  assert.ok(CHAIN_STALL_MS >= 800_000 + 2 * 60_000, "stall threshold must exceed the 800 s phase ceiling (X44.13d) + observed dispatch lag");
 });
 
 test("lane resurrection: done chains, capped chains, and ancient chains never re-fire", () => {
