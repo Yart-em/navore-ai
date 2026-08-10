@@ -354,6 +354,14 @@ export function runMatchingFunnel(
       // it is idle time. Priced at the class TC in the ranking, never dropped.
       if (laycanFrom != null && eta < laycanFrom) {
         idleDays = Math.round(((laycanFrom - eta) / DAYS) * 10) / 10;
+        if (idleDays > 60) {
+          // X2.3 priced early arrival as idle WITHOUT a sanity bound, so an
+          // own-book row with a 2001 open date reached the board priced on
+          // ~9,000 idle days at $18,517/mt. Sixty days early is not idle —
+          // it is a stale record, and it quarantines with the date named.
+          dropped.push({ candidate: c, stage: "laycan", reason: `open date ${c.open_date} puts her ${Math.round(idleDays)} d before laycan_from — that is a STALE RECORD, not idle time (X2.3 bound); refresh her open or strike the row` });
+          continue;
+        }
         flags.push(`arrives ${idleDays} d before laycan_from — idle priced, not dropped (X2.3)`);
       }
     } catch (e) {

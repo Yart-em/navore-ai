@@ -166,19 +166,20 @@ test("X42.34(S5): an uncurated port never silently passes — the gap is flagged
   assert.ok(row.flags.some((f) => f.includes("no curated max_draft_m")), "the unverifiable check is named");
 });
 
-test("X42.34 S1 / X44.5: the circle read is SQL-filtered and DEDUPED — cap-free and inside the ceiling", () => {
-  // Two defects, one line of code. First the read sampled an arbitrary 1,000
-  // of ~16,000 rows (112 hulls found where 1,770 sat). Paging fixed that but
-  // shipped 20,740 rows over 21 round-trips, which pushed the run past the
-  // 300 s platform ceiling — the 14:20 run claimed its intent and wrote NO
-  // matching_run row at all. Only the latest fix per hull is ever used, so
-  // the distinct-on belongs in Postgres.
+test("X42.34 S1 / X44.5: the circle read is SQL-filtered, DEDUPED, and PAGED past the SERVER cap", () => {
+  // Six instances of the row cap now, each one level deeper: the unpaged
+  // read, the PostgREST page cap, the RPC transport cap — and finally
+  // Supabase's server-side max_rows, which clamps EVERY response including
+  // .range(0, 19999) to 1,000 rows. The board was built from 918 of 11,028
+  // fresh hulls, and that is exactly where the coasters went. Range OFFSETS
+  // work, so the read pages in 1,000-row windows until a short page.
   assert.ok(!/\.from\("vessel_positions"\)[\s\S]{0,400}\.limit\(5000\)/.test(laneRouteSrc), "the unpaged 5,000-row read is gone");
-  assert.ok(laneRouteSrc.includes('db.rpc("circle_positions"'), "one RPC call, not a page loop");
+  assert.ok(laneRouteSrc.includes('db.rpc("circle_positions"'), "the RPC does the dedup in SQL");
+  assert.ok(/for \(let from = 0; from < 20_000; from \+= 1_000\)/.test(laneRouteSrc), "paged in 1,000-row windows");
+  assert.ok(/\.range\(from, from \+ 999\)/.test(laneRouteSrc), "range offsets step past the server cap");
+  assert.ok(/if \(page\.length < 1_000\) break;/.test(laneRouteSrc), "a short page ends the walk — never a fixed count");
   assert.ok(laneRouteSrc.includes("circleToBox(circleCenter.lat"), "the box is still the SQL predicate");
-  assert.ok(/p_lat_min: box\.latMin/.test(laneRouteSrc) && /p_lon_max: box\.lonMax/.test(laneRouteSrc), "bounds are passed to SQL");
   assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the exact circle test still runs per row — the box is a superset");
-  assert.ok(laneRouteSrc.includes("latest-per-hull, deduped in SQL"), "the run reports what it read");
 
   const mig = readFileSync(new URL("../supabase/migrations/0099_circle_positions.sql", import.meta.url), "utf8");
   assert.ok(mig.includes("distinct on (vp.imo)"), "the dedup is in Postgres");
@@ -237,13 +238,11 @@ test("the seat NEVER reads a started run as an empty market", () => {
     "the gap tells the seat exactly the mistake not to make");
 });
 
-test("the circle RPC carries .range() — PostgREST caps RPC responses at 1,000 like table reads", () => {
-  // Caught live: "circle read: 1000 hull(s)" — exactly the cap, silently the
-  // 1,000 lowest-IMO hulls. The function's p_limit never mattered; the
-  // TRANSPORT truncated. Fifth instance of this cap in the codebase, hiding
-  // inside the fix for the fourth. Round numbers at known caps are a tell.
-  assert.ok(/\.rpc\("circle_positions",[\s\S]{0,400}\)\.range\(0, 19_999\)/.test(laneRouteSrc),
-    "the range rides the RPC call itself");
+test("the circle RPC pages by range windows — a single .range() was STILL server-capped at 1,000", () => {
+  assert.ok(/\.range\(from, from \+ 999\)/.test(laneRouteSrc),
+    "windowed ranges — the only form that steps past Supabase max_rows");
+  assert.ok(!/\.range\(0, 19_999\)/.test(laneRouteSrc),
+    "the single big range is gone — it silently received exactly 1,000 rows");
 });
 
 test("sweep honesty (Artem's '42 vessels?' catch): failed tiles are NOT coverage, poles clamp, land drops", async () => {

@@ -505,15 +505,28 @@ export async function runLaneForOrder(
         // own p_limit 20000 never mattered, the transport truncated at 1,000
         // and the run logged "circle read: 1000 hull(s)" as though that were
         // a fact about the sea. Round numbers at known caps are a tell.
-        const { data: posData, error: posErr } = await db.rpc("circle_positions", {
-          p_since: new Date(Date.now() - 96 * 3600_000).toISOString(),
-          p_lat_min: box.latMin, p_lat_max: box.latMax,
-          p_lon_min: box.lonMin, p_lon_max: box.lonMax,
-          p_limit: 20000,
-        }).range(0, 19_999);
-        if (posErr) throw new Error(`circle read: ${posErr.message}`);
-        const posRows = (posData ?? []) as Record<string, unknown>[];
-        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the ${Math.round(circleRadius)} nm box over 96 h (latest-per-hull, deduped in SQL)`);
+        // PAGED — the SIXTH row-cap instance, one level deeper than the last:
+        // Supabase's server-side max_rows (default 1,000) clamps EVERY
+        // response, .range() included, so ".range(0, 19_999)" still received
+        // exactly 1,000 rows and the board was built from 918 of 11,028 fresh
+        // hulls — which is precisely where the coasters went. Range OFFSETS
+        // work; page in 1,000-row windows until a short page. The function's
+        // ORDER BY imo makes the pagination deterministic.
+        const posRows: Record<string, unknown>[] = [];
+        const P_SINCE = new Date(Date.now() - 96 * 3600_000).toISOString();
+        for (let from = 0; from < 20_000; from += 1_000) {
+          const { data: pageData, error: posErr } = await db.rpc("circle_positions", {
+            p_since: P_SINCE,
+            p_lat_min: box.latMin, p_lat_max: box.latMax,
+            p_lon_min: box.lonMin, p_lon_max: box.lonMax,
+            p_limit: 20000,
+          }).range(from, from + 999);
+          if (posErr) throw new Error(`circle read (page ${from / 1000}): ${posErr.message}`);
+          const page = (pageData ?? []) as Record<string, unknown>[];
+          posRows.push(...page);
+          if (page.length < 1_000) break;
+        }
+        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the box over 96 h (latest-per-hull in SQL, paged past the server row cap)`);
         for (const p of posRows) {
           const imo = p.imo as number | null;
           if (imo == null || p.lat == null || p.lon == null) continue;
@@ -1123,6 +1136,7 @@ export async function runLaneForOrder(
               flags: c.flags,
               enrichment: {
                 lane: "x40",
+                cohort: c.cohort, // X44.12a — the board split survives persistence
                 dwt: c.dwt, built_year: c.built_year, trim: c.trim,
                 readiness: c.readiness, pending_ops: c.pending_ops,
                 free_at: c.free_at, slack_d: c.slack_d, idle_d: c.idle_d,
