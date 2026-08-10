@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
       if (error) throw new Error(`order read: ${error.message}`);
       if (!order) return NextResponse.json({ error: `order ${parsed.data.order_id} not found` }, { status: 404 });
       const provider = await defaultProvider();
-      const result = await withHeartbeat("ais-sweep", () => runCommissionedSweep(db, provider, order, { kind: parsed.data.kind ?? "register" }), (r) => ({
+      const result = await withHeartbeat("ais-sweep", () => runCommissionedSweep(db, provider, order, { kind: parsed.data.kind ?? "register", budgetMs: 240_000 }), (r) => ({
         claimed: r.swept.length, processed: r.discovered, errors: [...r.stats.errors, ...r.notes].slice(0, 10),
       }));
       const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;

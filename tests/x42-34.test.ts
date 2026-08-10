@@ -265,3 +265,16 @@ test("sweep honesty (Artem's '42 vessels?' catch): failed tiles are NOT coverage
   assert.equal(tileTouchesWater(44.17, 28.65), true, "the Constanta anchorage is");
   assert.equal(tileTouchesWater(45.3, 28.48), true, "Orlivka (carved Danube) is");
 });
+
+test("sweep slices are TIME-budgeted — a tile cap is not a time cap (the dense-tile 504s)", async () => {
+  const sweepSrc = readFileSync(new URL("../lib/ais/sweep.ts", import.meta.url), "utf8");
+  assert.ok(sweepSrc.includes("deferred_anchors"), "unstarted anchors are deferred, structurally");
+  assert.ok(/if \(Date\.now\(\) >= deadline\) \{ stats\.deferred_anchors\.push\(anchor\.key\); return; \}/.test(sweepSrc),
+    "past the deadline no new anchor starts");
+  assert.ok(/const failed = new Set\(\[\.\.\.stats\.failed_anchors, \.\.\.stats\.deferred_anchors\]\)/.test(sweepSrc),
+    "deferred tiles are NOT coverage — the chain re-buys them");
+  const runSrc2 = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8");
+  assert.ok(runSrc2.includes("budgetMs: 90_000 });"), "the lane's inline slice holds 90 s");
+  const workerSrc = readFileSync(new URL("../app/api/workers/ais-sweep/route.ts", import.meta.url), "utf8");
+  assert.ok(workerSrc.includes("budgetMs: 240_000"), "the worker's slices hold 240 s of their own 300");
+});

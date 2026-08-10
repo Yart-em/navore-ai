@@ -219,6 +219,9 @@ export interface SweepStats {
    *  every tile was marked swept, and the cursor never went back. A failed
    *  tile stays out of sweep_log so the chain re-buys it. */
   failed_anchors: string[];
+  /** anchors never STARTED — the slice's time budget ran out first; they stay
+   *  un-cursored and the chain re-buys them (a deferral is not a failure) */
+  deferred_anchors: string[];
   errors: string[];
   budget_cap: number;
   /** doctrine rows driving this run (0 = the table drives nothing — named) */
@@ -233,7 +236,7 @@ export function emptySweepStats(): SweepStats {
   return {
     basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,
     stubs_inserted: 0, stubs_updated: 0, positions_upserted: 0, skipped_mmsi_only: 0,
-    filtered_out_type: 0, vendor_filters: [], failed_anchors: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
+    filtered_out_type: 0, vendor_filters: [], failed_anchors: [], deferred_anchors: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
   };
 }
 
@@ -251,7 +254,15 @@ export async function sweepAnchors(
   anchors: SweepAnchor[],
   db: ReturnType<typeof supabaseAdmin>,
   stats: SweepStats,
-  opts: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string> } = {},
+  opts: { smallTonnageOnly?: boolean; vendorParams?: Record<string, string>;
+    /** wall-clock budget for the whole anchor set. A tile CAP is not a TIME
+     *  cap: after the cursor reset the first 120 tiles were the Danube mouth
+     *  and the coastal anchorages — hundreds of vessels each, per-vessel
+     *  stub+position writes — and the "~50 s" inline slice ran 290 s and
+     *  died at the platform ceiling (both 2026-08-10 morning runs). Anchors
+     *  not STARTED before the deadline go to deferred_anchors: not swept,
+     *  not cursored, the chain re-buys them. */
+    budgetMs?: number } = {},
 ): Promise<void> {
   const sweptImos: number[] = [];
   /** X42.33(c) widened: pooled tiles OVERLAP at circle edges, and the dedupe
@@ -259,9 +270,11 @@ export async function sweepAnchors(
    *  tonnage this desk works) was counted once per overlapping tile. Every
    *  identity dedupes: imo when present, else mmsi. */
   const seenIdentity = new Set<string>();
+  const deadline = opts.budgetMs != null ? Date.now() + opts.budgetMs : Infinity;
   await pool(anchors, 6, async (anchor) => {
     // a provider-level failure poisons every anchor alike — say it once
     if (stats.errors.some((e) => e.includes("is not configured"))) return;
+    if (Date.now() >= deadline) { stats.deferred_anchors.push(anchor.key); return; }
     let batch;
     try {
       batch = await provider.areaSweep!(anchor, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams: opts.vendorParams });
@@ -460,7 +473,9 @@ export async function runCommissionedSweep(
      *  a smaller cap than the worker's, because the lane's 300 s must also fit
      *  resolution, enrichment and pricing. The cursor and the chain make the
      *  split safe: whatever the inline slice does not buy, the next slice does. */
-    maxTiles?: number },
+    maxTiles?: number;
+    /** wall-clock budget for the slice's vendor work — see sweepAnchors */
+    budgetMs?: number },
 ): Promise<CommissionedResult> {
   const now = opts.now ?? new Date();
   const stats = emptySweepStats();
@@ -508,9 +523,12 @@ export async function runCommissionedSweep(
   const slice = remaining.slice(0, cap);
   base.deferred = remaining.slice(cap).map((a) => a.key);
 
-  await sweepAnchors(provider, slice, db, stats, {});
-  const failed = new Set(stats.failed_anchors);
+  await sweepAnchors(provider, slice, db, stats, opts.budgetMs != null ? { budgetMs: opts.budgetMs } : {});
+  const failed = new Set([...stats.failed_anchors, ...stats.deferred_anchors]);
   base.swept = slice.filter((a) => !failed.has(a.key)).map((a) => a.key);
+  if (stats.deferred_anchors.length > 0) {
+    notes.push(`${stats.deferred_anchors.length} tile(s) DEFERRED — the slice's ${Math.round((opts.budgetMs ?? 0) / 1000)} s budget ran out before they started (dense tiles carry hundreds of vessels each); not coverage, the chain re-buys them`);
+  }
   if (failed.size > 0) {
     notes.push(`${failed.size} tile(s) FAILED at the vendor (429/400/network) — NOT counted as coverage; they stay un-cursored and the chain re-buys them (a failed call is not an empty sea)`);
   }

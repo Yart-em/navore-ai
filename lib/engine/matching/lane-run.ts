@@ -457,7 +457,7 @@ export async function runLaneForOrder(
             laycan_from: co.laycan_from as string, laycan_to: co.laycan_to as string,
             terms: co.terms, sweep_log: co.sweep_log, reach_radius_nm: co.reach_radius_nm as number,
             reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null, status: "active",
-          } as never, { kind: "lane-inline", maxTiles: LANE_INLINE_TILES });
+          } as never, { kind: "lane-inline", maxTiles: LANE_INLINE_TILES, budgetMs: 90_000 });
           resliceLog.push(`S1 fresh discovery (X44.5a): ${sweepRes.swept.length} tile(s) bought THIS RUN (${sweepRes.discovered} vessel(s) surfaced), coverage now ${sweepRes.coverage_pct}%${sweepRes.remaining > 0 ? ` — ${sweepRes.remaining} tile(s) remain for the chain` : " — the circle is fully tiled"}; the vendor discovers, the database resolves`);
           if (sweepRes.stats.errors.length) resliceLog.push(...sweepRes.stats.errors.slice(0, 3).map((e) => `S1 sweep: ${e}`));
           co.sweep_log = [...(Array.isArray(co.sweep_log) ? (co.sweep_log as unknown[]) : []), { coverage_pct: sweepRes.coverage_pct, tiles: sweepRes.swept }];
