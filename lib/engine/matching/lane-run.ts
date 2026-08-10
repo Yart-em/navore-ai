@@ -725,7 +725,17 @@ export async function runLaneForOrder(
           })
           .sort((a, b) => (a.tooDeep === b.tooDeep ? a.nm - b.nm : a.tooDeep ? 1 : -1))
           .map((x) => x.imo);
-        if (need.length) {
+        // X44.13(b): PRICE NEVER TOUCHES THE VENDOR. Sizing is the enrich
+        // phase's whole job; price composes from the registry as-is. The
+        // 12:05 resurrection died at the 300 s kill INSIDE this stage — its 8
+        // in-flight statics calls hung on vendor-pool waiters (which do not
+        // honor the budget deadline — standing flag) while the resurrected
+        // sweep chain held the same pool's slots. A price that buys statics
+        // is a price that can hang; a price that composes always lands, and
+        // the hulls still unsized are named, never silently absent.
+        if (need.length && phase === "price") {
+          staticsNote = `price composes with the registry as-is: ${need.length} hull(s) still unsized after the enrich chain (they fall to the unresolved list, named) — the vendor belongs to enrich (X44.13b)`;
+        } else if (need.length) {
           const st = await ensureStatics(db, need, { persist, budgetMs: STATICS_BUDGET_MS });
           for (const [imo, s] of st.resolved) {
             const prev = registryByImo.get(imo);
