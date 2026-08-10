@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { runAisDiscoverySweep, anchorsForRun, circleTiles, SWEEP_MAX_AREAS_PER_RUN, type SweepGeometryRow } from "../lib/ais/sweep";
 import { FixtureProvider, type DiscoveredVessel } from "../lib/ais/provider";
@@ -34,12 +35,16 @@ test("a discovered IMO vessel: stub inserted flagged, position upserted", async 
   assert.ok(stats.stubs_inserted >= 1);
   assert.ok(stats.positions_upserted >= 1);
   assert.equal(stats.errors.length, 0);
-  const vesselInsert = writes.find((w) => w.table === "vessels" && w.op === "insert")!.row as Record<string, unknown>;
-  assert.equal(vesselInsert.identity_confidence, "ais_discovered");
-  assert.equal(vesselInsert.identity_kind, "imo");
-  assert.equal(vesselInsert.vessel_class, null, "class is never guessed from AIS type text");
-  const posUpsert = writes.find((w) => w.table === "vessel_positions" && w.op === "upsert")!.row as Record<string, unknown>;
-  assert.equal(posUpsert.draught_m, 5.2);
+  // BULK rev (2026-08-10): stubs land as one chunked upsert per anchor — the
+  // per-vessel path was two round-trips per ship and a dense anchor became
+  // 10+ minutes of serial writes (three consecutive 300 s starts died there)
+  const stubWrite = writes.find((w) => w.table === "vessels" && w.op === "upsert")!.row as Record<string, unknown>[];
+  assert.ok(Array.isArray(stubWrite) && stubWrite.length >= 1, "stubs write as a batch");
+  assert.equal(stubWrite[0].identity_confidence, "ais_discovered");
+  assert.equal(stubWrite[0].identity_kind, "imo");
+  assert.ok(!("vessel_class" in stubWrite[0]), "class is never guessed from AIS type text — the key is ABSENT");
+  const posWrite = writes.find((w) => w.table === "vessel_positions" && w.op === "upsert")!.row as Record<string, unknown>[];
+  assert.equal((Array.isArray(posWrite) ? posWrite[0] : posWrite).draught_m, 5.2);
 });
 
 test("an inradius row without draught writes NO draught_m key — a null would erase a pro-captured draught on conflict", async () => {
@@ -47,9 +52,10 @@ test("an inradius row without draught writes NO draught_m key — a null would e
   const provider = new FixtureProvider([], [dv({ draughtM: null, destinationText: null })]);
   const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
   assert.equal(stats.errors.length, 0);
-  const posUpsert = writes.find((w) => w.table === "vessel_positions" && w.op === "upsert")!.row as Record<string, unknown>;
-  assert.ok(!("draught_m" in posUpsert), "absent key keeps the stored value; null erases it");
-  assert.ok(!("destination_text" in posUpsert));
+  const posW = writes.find((w) => w.table === "vessel_positions" && w.op === "upsert")!.row as Record<string, unknown>[] | Record<string, unknown>;
+  const posRow0 = Array.isArray(posW) ? posW[0] : posW;
+  assert.ok(!("draught_m" in posRow0), "absent key keeps the stored value; null erases it — the bulk path buckets rows BY SHAPE to preserve this");
+  assert.ok(!("destination_text" in posRow0));
 });
 
 test("an existing vessel is updated, never duplicated, and stronger confidence is never downgraded", async () => {
@@ -57,12 +63,16 @@ test("an existing vessel is updated, never duplicated, and stronger confidence i
     vessels: [{ imo: 9439566, mmsi: 271000001, name: "MV KNOWN", identity_confidence: "inbox_corroborated" }],
   }));
   const provider = new FixtureProvider([], [dv({})]);
-  const stats = await runAisDiscoverySweep(provider, { now: NOW, db });
-  assert.equal(stats.stubs_inserted, 0);
-  assert.ok(stats.stubs_updated >= 1);
-  const upd = writes.find((w) => w.table === "vessels" && w.op === "update")!.row as Record<string, unknown>;
-  assert.ok(!("identity_confidence" in upd) || upd.identity_confidence !== "ais_discovered",
-    "inbox_corroborated must never be downgraded to ais_discovered");
+  await runAisDiscoverySweep(provider, { now: NOW, db });
+  // BULK rev: "never downgrade" is now STRUCTURAL — ignoreDuplicates means an
+  // existing row is never touched at all; there is no update op to downgrade
+  // with. (The fake echoes upserted rows back, so the inserted/updated split
+  // is a production-only count — the pin moved to the mechanism.)
+  assert.ok(!writes.some((w) => w.table === "vessels" && w.op === "update"),
+    "no vessels UPDATE exists on the discovery path — an existing row keeps every value");
+  const sweepSrc = readFileSync(new URL("../lib/ais/sweep.ts", import.meta.url), "utf8");
+  assert.ok(/upsert\(stubRows\.slice\(ci, ci \+ CHUNK\), \{ onConflict: "imo", ignoreDuplicates: true \}\)/.test(sweepSrc),
+    "ignoreDuplicates IS the never-downgrade mechanism");
 });
 
 test("budget guard: at most SWEEP_MAX_AREAS_PER_RUN anchors per run, every skip named, rotation cycles all tiles", () => {
@@ -114,8 +124,8 @@ test("write order: the stub lands BEFORE the position (vessel_positions.imo refe
   const { db, writes } = fakeSupabase(sweepTables());
   const provider = new FixtureProvider([], [dv({})]);
   await runAisDiscoverySweep(provider, { now: NOW, db });
-  const vesselsInsert = writes.findIndex((w) => w.table === "vessels" && w.op === "insert");
+  const vesselsWrite = writes.findIndex((w) => w.table === "vessels" && (w.op === "upsert" || w.op === "insert"));
   const posUpsert = writes.findIndex((w) => w.table === "vessel_positions");
-  assert.ok(vesselsInsert >= 0 && posUpsert >= 0);
-  assert.ok(vesselsInsert < posUpsert, "stub before position, or the FK rejects the first discovery");
+  assert.ok(vesselsWrite >= 0 && posUpsert >= 0);
+  assert.ok(vesselsWrite < posUpsert, "stub batch before position batch, or the FK rejects the first discovery");
 });

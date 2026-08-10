@@ -285,6 +285,7 @@ export async function sweepAnchors(
       return;
     }
     stats.errors.push(...batch.errors);
+    const anchorImoVessels: DiscoveredVessel[] = [];
     if (batch.errors.length > 0 && batch.vessels.length === 0) {
       // the call reached the vendor and bought NOTHING with an error attached
       // (429, 400, malformed envelope) — that is a failure, not an empty sea
@@ -312,36 +313,62 @@ export async function sweepAnchors(
       // "discovered" = kept by the boundary, NOT necessarily registered —
       // a failed stub upsert is named in errors, never double-counted
       stats.vessels_discovered++;
-      // stub FIRST, position second: vessel_positions.imo references
-      // vessels(imo), so a first-discovery position before its stub is a
-      // foreign-key violation by construction (round-1 MEDIUM). Exactly ONCE
-      // per vessel — a duplicated call double-counts every stat (round-2).
-      await upsertDiscoveredStub(db, v, stats);
       if (v.imo == null) {
-        // positions are imo-keyed today — the stub still lands (X13.2 MMSI
-        // lane); a synthetic key is FORBIDDEN (invented keys are worse)
+        // MMSI-only stays on the per-vessel path (X13.2 stubs table) — a
+        // handful per anchor, and the lookup-then-patch doctrine matters there
+        await upsertDiscoveredStub(db, v, stats);
         stats.skipped_mmsi_only++;
       } else {
         sweptImos.push(v.imo);
-        // last-writer-wins per payload column on the single-row table: a null
-        // destination or kinematic must NOT erase a captured one — only the
-        // fields the sweep actually knows are written (round-2 LOW)
+        anchorImoVessels.push(v);
+      }
+    }
+    // ── BULK WRITES, per anchor. The per-vessel path was two round-trips per
+    // ship; a dense Danube-mouth anchor returns THOUSANDS of ships and one
+    // anchor became 10+ minutes of serial writes — the 05:37/05:40/05:52
+    // starts all died there (stamps: +9 s "band derived", then the 300 s
+    // kill). Stub FIRST, positions second (the FK order), chunked at 400.
+    if (anchorImoVessels.length > 0) {
+      const CHUNK = 400;
+      const nowIso = new Date().toISOString();
+      const stubRows = anchorImoVessels.map((v) => ({
+        imo: v.imo!, name: v.name ?? `imo ${v.imo}`, dwt: v.dwt,
+        identity_kind: "imo", identity_confidence: "ais_discovered", updated_at: nowIso,
+      }));
+      for (let ci = 0; ci < stubRows.length; ci += CHUNK) {
+        // ignoreDuplicates: an existing row keeps every value it has — the
+        // "never downgrade" doctrine holds; the null-fill nicety moves to the
+        // statics stage, which owns particulars anyway
+        const { data: ins, error } = await db.from("vessels")
+          .upsert(stubRows.slice(ci, ci + CHUNK), { onConflict: "imo", ignoreDuplicates: true })
+          .select("imo");
+        if (error) stats.errors.push(`stub bulk upsert (${anchor.key}): ${error.message}`);
+        else {
+          stats.stubs_inserted += (ins ?? []).length;
+          stats.stubs_updated += stubRows.slice(ci, ci + CHUNK).length - (ins ?? []).length;
+        }
+      }
+      // positions: grouped by FIELD SHAPE, because a bulk row set is uniform —
+      // a vessel without a draught must OMIT the key, not null it (a null
+      // would erase a pro-captured draught; round-2 LOW made this rule)
+      const buckets = new Map<string, Record<string, unknown>[]>();
+      for (const v of anchorImoVessels) {
         const posRow: Record<string, unknown> = {
-          imo: v.imo,
-          // 0074: both shapes (the 0001 columns and the code's)
-          ts: v.observedAt,
-          geo: `(${v.lon},${v.lat})`,
-          lat: v.lat, lon: v.lon,
-          observed_at: v.observedAt,
+          imo: v.imo, ts: v.observedAt, geo: `(${v.lon},${v.lat})`,
+          lat: v.lat, lon: v.lon, observed_at: v.observedAt,
           source: `ais_discovered:${provider.source}`,
         };
-        // inradius carries no draught — the key stays ABSENT (not null) so the
-        // upsert never erases a pro-captured draught on the tracked fleet
         if (v.draughtM != null) posRow.draught_m = v.draughtM;
         if (v.destinationText != null) posRow.destination_text = v.destinationText;
-        const { error } = await db.from("vessel_positions").upsert(posRow, { onConflict: "imo,ts" });
-        if (error) stats.errors.push(`position upsert ${v.imo}: ${error.message}`);
-        else stats.positions_upserted++;
+        const shape = `${v.draughtM != null ? "d" : ""}${v.destinationText != null ? "t" : ""}`;
+        (buckets.get(shape) ?? buckets.set(shape, []).get(shape)!).push(posRow);
+      }
+      for (const rows of buckets.values()) {
+        for (let ci = 0; ci < rows.length; ci += CHUNK) {
+          const { error } = await db.from("vessel_positions").upsert(rows.slice(ci, ci + CHUNK), { onConflict: "imo,ts" });
+          if (error) stats.errors.push(`position bulk upsert (${anchor.key}): ${error.message}`);
+          else stats.positions_upserted += rows.slice(ci, ci + CHUNK).length;
+        }
       }
     }
   });
@@ -350,8 +377,11 @@ export async function sweepAnchors(
   // hull the registry can't. Skipped (named) when the provider has no
   // vessel_info surface; vendor misses count, never throw the sweep.
   if (sweptImos.length) {
-    if (provider.vesselInfo) {
-      const st = await ensureStatics(db, sweptImos, { fetchOne: (imo) => provider.vesselInfo!(imo) });
+    const staticsBudget = deadline === Infinity ? undefined : Math.max(0, deadline - Date.now());
+    if (staticsBudget !== undefined && staticsBudget < 5_000) {
+      stats.errors.push(`statics-on-sight SKIPPED — the slice's budget is spent (${sweptImos.length} hull(s) stay unsized this slice; the enrich phase owns them)`);
+    } else if (provider.vesselInfo) {
+      const st = await ensureStatics(db, sweptImos, { fetchOne: (imo) => provider.vesselInfo!(imo), ...(staticsBudget !== undefined ? { budgetMs: staticsBudget } : {}) });
       stats.statics_fetched = st.fetched;
       stats.statics_written = st.written;
       stats.errors.push(...st.errors.slice(0, 10));
