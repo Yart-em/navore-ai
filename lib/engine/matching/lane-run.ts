@@ -883,6 +883,11 @@ export async function runLaneForOrder(
                 dest_port_code: capturedPos.get(imo)?.dest_port_code ?? null,
                 eta_utc: fix.etaUtc ?? null,
                 at_load_area: (() => {
+                  // X44.13(c): bbox short-circuit — nearestPort walks the
+                  // whole gazetteer per call; at basin scale (19k hulls) that
+                  // alone is minutes of CPU for a flag that is false for
+                  // every hull not already sitting at the load port
+                  if (greatCircleNm([circleCenter.lat, circleCenter.lon], [fix.lat, fix.lon]) > 40) return false;
                   const np = nearestPort(fix.lat, fix.lon);
                   return np != null && np.code === order.load_port && np.nm <= 25;
                 })(),
@@ -910,6 +915,35 @@ export async function runLaneForOrder(
           heard: (c.pool_source ?? "own") === "own", // market/ais_inferred rows are NOT heard (bounty #7)
           confidence: c.confidence,
         });
+      }
+
+      // X44.13(c): THE COMPOSE FOLD. At basin scale the band survives ~10k
+      // positioned hulls, and the per-hull evidence tail below (dwell walk at
+      // two queries per hull, the behaviour facts, the funnel itself) was
+      // priced for hundreds — the 12:30 price died at the 300 s kill right
+      // here. Nearest-first is the same proxy the statics budget uses
+      // (proximity is the cheapest stand-in for a workable ballast leg), and
+      // the cut is COUNTED in the run's notes, never silent (no-silent-caps
+      // doctrine). Heard/own rows are never cut — the desk's own book always
+      // composes.
+      let composeFoldNote: string | null = null;
+      {
+        const PRICE_COMPOSE_FOLD = 2_000;
+        const positioned = fleet.filter((f) => f.position != null);
+        if (positioned.length > PRICE_COMPOSE_FOLD) {
+          const keep = new Set(
+            positioned
+              .map((f) => ({ f, nm: greatCircleNm([circleCenter.lat, circleCenter.lon], [Number(f.position!.lat), Number(f.position!.lon)]) }))
+              .sort((a, b) => a.nm - b.nm)
+              .slice(0, PRICE_COMPOSE_FOLD)
+              .map((x) => x.f),
+          );
+          const kept = fleet.filter((f) => f.position == null || keep.has(f));
+          const dropped = positioned.length - PRICE_COMPOSE_FOLD;
+          fleet.length = 0;
+          fleet.push(...kept);
+          composeFoldNote = `compose fold (X44.13c): ${positioned.length} positioned band survivors — the nearest ${PRICE_COMPOSE_FOLD} entered the evidence tail, ${dropped} beyond the fold this run (counted, not silent; they re-rank on the next run)`;
+        }
       }
 
       // X40.5d — the static-position check needs dwell days on EVERY
@@ -1126,7 +1160,7 @@ export async function runLaneForOrder(
       laneStamp(laneT0, `fleet assembled (${fleet.length} rows) — entering the lane`);
       const lane = await runTonnageLane(order, fleet, env);
       laneStamp(laneT0, `lane returned (${lane.candidates.length} candidates)`);
-      const notes = [positionNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+      const notes = [positionNote, composeFoldNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
       // owner-fleet pivot (X37.4 order), or enrichment-queued. Part of the
