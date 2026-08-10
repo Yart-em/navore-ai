@@ -490,7 +490,11 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       let sweep: { dispatched: boolean; detail: string } | null = null;
       try {
         const reach = await ensureReachRadius(db, {
-          id: created.id, laycan_to: q.laycan_to ?? null, load_port: load.code,
+          // X42.33(o)×X42.20(a): the circle reads the ROW's laycan — stated
+          // OR inferred. Passing only the desk-stated value skipped the
+          // circle on every SPOT order ("the circle needs both" while both
+          // sat on the row) — caught live on the Novo/Bizerte registration.
+          id: created.id, laycan_to: q.laycan_to ?? inferredLaycan?.to ?? null, load_port: load.code,
           terms: { vessel_class: q.vessel_class ?? null },
         });
         radius = reach.radius_nm;

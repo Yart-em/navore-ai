@@ -180,3 +180,14 @@ test("X42.17(h): extractThreadNow claims each unprocessed message and names a pr
   assert.ok(stats.errors.some((e) => e.startsWith("m-1: ") && e.includes("Malformed raw_ref")), "a processing failure is named per message id, never silent");
   assert.ok((tables.extraction_runs ?? []).some((r) => (r as { message_id?: string }).message_id === "m-1"), "the claim row exists — a retry sees it");
 });
+
+test("X42.33(o)×X42.20(a): the circle reads the ROW's laycan — a SPOT order's inferred window reaches ensureReachRadius", () => {
+  // Live catch (Novo/Bizerte, 2026-08-10): the reach call passed only the
+  // DESK-STATED laycan_to, so every SPOT order (laycan inferred, X42.33o)
+  // registered with a laycan on the row and NO circle — "the circle needs
+  // both" while both sat there. The lane then 400s at start. The reach call
+  // must see stated OR inferred.
+  const reg = routeSrc.slice(routeSrc.indexOf('case "register_order"'), routeSrc.indexOf('case "match_opens"'));
+  assert.ok(reg.includes("laycan_to: q.laycan_to ?? inferredLaycan?.to ?? null"),
+    "ensureReachRadius must receive the stated-or-inferred laycan, never the stated one alone");
+});
