@@ -9,6 +9,7 @@ import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
+import { pool as concurrent } from "@/lib/concurrency";
 
 /**
  * The market-wide matching pool (X2): own open tonnage ∪ released market
@@ -224,17 +225,26 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   // refuses, once per distinct text
   const deepNotes: string[] = [];
   const deepPositions = new Map<string, { code: string; lat: number | null; lon: number | null }>();
-  for (const r of marketRows ?? []) {
-    const t = typeof r.open_port === "string" ? r.open_port.trim() : "";
-    if (!t || deepPositions.has(t.toLowerCase())) continue;
-    if (resolvePositionText(t, matchPortCode)) continue; // the artifact knows it
-    try {
-      const deep = await resolvePlace(db, t);
-      if (deep.code) deepPositions.set(t.toLowerCase(), { code: deep.code, lat: deep.lat, lon: deep.lon });
-      else if (deep.note) deepNotes.push(deep.note);
-    } catch (e) {
-      deepNotes.push(`deep position resolve "${t}": ${(e as Error).message.slice(0, 100)}`);
-    }
+  // X44.13(c): CONCURRENT over the distinct set — this loop awaited each
+  // resolvePlace serially, and ~500 unresolvable market texts at a few
+  // hundred ms each is ~2.5 minutes inside the price phase's 300 s (the
+  // 12:59 price died with 155 s unaccounted exactly here). Same cure as the
+  // dest-capture fix: distinct texts, bounded concurrency, memoized result.
+  {
+    const deepTexts = [...new Set(
+      (marketRows ?? [])
+        .map((r) => (typeof r.open_port === "string" ? r.open_port.trim() : ""))
+        .filter((t) => t && !resolvePositionText(t, matchPortCode)), // the artifact knows the rest
+    )];
+    await concurrent(deepTexts, 8, async (t) => {
+      try {
+        const deep = await resolvePlace(db, t);
+        if (deep.code) deepPositions.set(t.toLowerCase(), { code: deep.code, lat: deep.lat, lon: deep.lon });
+        else if (deep.note) deepNotes.push(deep.note);
+      } catch (e) {
+        deepNotes.push(`deep position resolve "${t}": ${(e as Error).message.slice(0, 100)}`);
+      }
+    });
   }
 
   for (const r of marketRows ?? []) {

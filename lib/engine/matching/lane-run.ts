@@ -874,6 +874,7 @@ export async function runLaneForOrder(
       // vendor snapshot); market-released and AIS-inferred pool rows FILL
       // gaps the sweep did not cover, they never displace a live fix.
       const { pool: tonnagePool } = await buildTonnagePool(db, tenant_id);
+      laneStamp(laneT0, `tonnage pool built (${tonnagePool.length} rows)`);
       const ownPool = tonnagePool.filter((c) => (c.pool_source ?? "own") === "own");
       const inferredPool = tonnagePool.filter((c) => (c.pool_source ?? "own") !== "own");
       const ownImos = new Set(ownPool.map((c) => c.imo).filter((x): x is number => x != null));
