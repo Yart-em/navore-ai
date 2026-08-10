@@ -29,18 +29,99 @@ export function portMatches(area: RiskArea, port: string): boolean {
   return area.order_ports.some((p) => textMentionsPort(port, p));
 }
 
-/** which risk areas an ORDER touches: a port call in an area's ports/codes,
- *  or an itinerary crossing a transit corridor (zone flags from the routing
- *  engine — red_sea, gulf_of_aden, bab_el_mandeb ⇒ the GoA leg). */
-export function orderRiskLegs(order: { load_port?: string; disch_port?: string; corridor_crossings?: string[] }): RiskArea[] {
-  const ports = [order.load_port, order.disch_port].filter((x): x is string => !!x);
+/** X44.11 layer 1 — which risk areas an ORDER touches, matched GEOMETRICALLY:
+ *  the UN/LOCODE country prefix against area.countries, the order's
+ *  coordinates against the area's boxes, routed corridor flags against
+ *  transit corridors — and only then the port-name tokens, demoted to a hint.
+ *  (The token-only version produced the live miss the SOW cites: Orlivka
+ *  absent from the lists → a UA-load/Syria-discharge voyage triggered NO
+ *  gate on either end.) */
+export interface OrderRiskInput {
+  load_port?: string;
+  disch_port?: string;
+  load_lat?: number | null;
+  load_lon?: number | null;
+  disch_lat?: number | null;
+  disch_lon?: number | null;
+  corridor_crossings?: string[];
+}
+
+/** The UN/LOCODE country prefix — "SYLTK" → "SY". Only a code-shaped string
+ *  answers (5 alphanumerics, letters first); free text never does. */
+function locodeCountry(port: string | undefined): string | null {
+  if (!port) return null;
+  const p = port.trim().toUpperCase();
+  return /^[A-Z]{2}[A-Z0-9]{3}$/.test(p) ? p.slice(0, 2) : null;
+}
+
+function coordsInArea(area: RiskArea, lat: number | null | undefined, lon: number | null | undefined): boolean {
+  if (lat == null || lon == null) return false;
+  if (area.bbox && inBbox(lat, lon, area.bbox)) return true;
+  return Object.values(area.port_boxes ?? {}).some((b) => inBbox(lat, lon, b));
+}
+
+export function orderRiskLegs(order: OrderRiskInput, areas: RiskArea[] = Object.values(RISK_AREAS)): RiskArea[] {
+  const ends: { port?: string; lat?: number | null; lon?: number | null }[] = [
+    { port: order.load_port, lat: order.load_lat, lon: order.load_lon },
+    { port: order.disch_port, lat: order.disch_lat, lon: order.disch_lon },
+  ];
   const crossings = (order.corridor_crossings ?? []).map((x) => x.toLowerCase());
-  return Object.values(RISK_AREAS).filter((area) => {
+  return areas.filter((area) => {
     if (area.type === "transit" && crossings.some((c) => c.includes("red_sea") || c.includes("gulf_of_aden") || c.includes("bab_el_mandeb") || c.includes("goa"))) {
       return true;
     }
-    return ports.some((p) => portMatches(area, p));
+    for (const end of ends) {
+      if (!end.port && end.lat == null) continue;
+      // geometric first: country prefix, then coordinates in the area's boxes
+      const cc = locodeCountry(end.port);
+      if (cc && (area.countries ?? []).includes(cc)) return true;
+      if (coordsInArea(area, end.lat, end.lon)) return true;
+      // tokens LAST — a hint for free-text ports the geometry can't see
+      if (end.port && portMatches(area, end.port)) return true;
+    }
+    return false;
   });
+}
+
+/** X44.11 — the risk_areas TABLE is the authority; the const is the fallback.
+ *  Proposed rows (seat nominations) load too — the gate labels their output.
+ *  Any read failure degrades LOUDLY to the const, never to zero areas. */
+export async function loadRiskAreas(
+  db: { from: (t: string) => { select: (c: string) => { eq: (k: string, v: unknown) => PromiseLike<{ data: unknown; error: { message: string } | null }> } } },
+): Promise<{ areas: RiskArea[]; note: string | null }> {
+  try {
+    const { data, error } = await db
+      .from("risk_areas")
+      .select("key, kind, area_type, gate_mode, countries, codes, excludes, sanctions, boxes, corridor_bbox, port_tokens, status")
+      .eq("active", true);
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as Record<string, unknown>[];
+    if (rows.length === 0) return { areas: Object.values(RISK_AREAS), note: "risk_areas table is EMPTY — matching on the code fallback (stale doctrine risk; re-seed the table)" };
+    const areas = rows.map((r): RiskArea => {
+      const boxes = (r.boxes ?? {}) as Record<string, [number, number, number, number]>;
+      const kinds: ("war" | "piracy" | "sanctions")[] = [];
+      if (r.kind === "war" || r.kind === "piracy" || r.kind === "sanctions") kinds.push(r.kind);
+      if (r.sanctions === true && !kinds.includes("sanctions")) kinds.push("sanctions");
+      return {
+        key: String(r.key),
+        type: r.area_type === "transit" ? "transit" : "call",
+        order_ports: (r.port_tokens as string[] | null) ?? [],
+        order_codes: (r.codes as string[] | null) ?? [],
+        order_excludes: (r.excludes as string[] | null) ?? [],
+        countries: (r.countries as string[] | null) ?? [],
+        kinds,
+        gate_mode: (r.gate_mode as RiskArea["gate_mode"]) ?? "gate",
+        status: (r.status as RiskArea["status"]) ?? "confirmed",
+        ...(Object.keys(boxes).length ? { port_boxes: boxes } : {}),
+        ...(Array.isArray(r.corridor_bbox) && (r.corridor_bbox as number[]).length === 4
+          ? { bbox: r.corridor_bbox as [number, number, number, number] }
+          : {}),
+      };
+    });
+    return { areas, note: null };
+  } catch (e) {
+    return { areas: Object.values(RISK_AREAS), note: `risk_areas read FAILED (${(e as Error).message.slice(0, 100)}) — matching on the code fallback, never zero gates` };
+  }
 }
 
 /** X40.5d — a port on the blocked list, by code, name, or coordinates. */

@@ -229,3 +229,96 @@ export async function runHistoryBackfill(
   }
   return stats;
 }
+
+/* ── X44.11: the area-willingness vendor walk ─────────────────────────── */
+
+export interface AreaWalkResult {
+  /** newest fix INSIDE the area (port-stay speed for call areas, any
+   *  position for corridors) — null after a full clean walk */
+  hitAt: string | null;
+  hitEvidence: { lat: number; lon: number; speedKn: number | null; at: string; box: string } | null;
+  /** the interval actually walked (never claimed beyond what was fetched) */
+  walkedFrom: string;
+  walkedTo: string;
+  billedDays: number;
+  truncatedNote: string | null;
+}
+
+/**
+ * Month-by-month BACKWARD walk with early exit (X44.11): a hull that called
+ * the area recently costs 1–2 chunks; only a genuine never-there burns the
+ * window. Call areas hit on port-stay speed (<1.5 kn) inside a port box;
+ * transit corridors hit on ANY position inside the bbox.
+ */
+export async function walkAreaPresence(
+  imo: number,
+  area: {
+    type: "call" | "transit";
+    port_boxes?: Record<string, [number, number, number, number]>;
+    bbox?: [number, number, number, number];
+  },
+  months: number,
+  opts: { now?: Date; deadlineMs?: number } = {},
+): Promise<AreaWalkResult> {
+  const apiKey = process.env.DATALASTIC_API_KEY;
+  if (!apiKey) throw new AisNotConfigured("datalastic");
+  const now = opts.now ?? new Date();
+  const deadline = opts.deadlineMs ?? Number.POSITIVE_INFINITY;
+  const ymd = (d: Date) => d.toISOString().slice(0, 10);
+  const boxes: [string, [number, number, number, number]][] = area.type === "transit"
+    ? (area.bbox ? [["corridor", area.bbox]] : [])
+    : Object.entries(area.port_boxes ?? {});
+  const inB = (lat: number, lon: number, [a, b, c, d]: [number, number, number, number]) =>
+    lat >= a && lat <= b && lon >= c && lon <= d;
+
+  let billedDays = 0;
+  let truncatedNote: string | null = null;
+  let walkedFrom = ymd(now);
+  const walkedTo = ymd(now);
+  let end = now.getTime();
+  for (let m = 0; m < months; m++) {
+    if (Date.now() >= deadline) {
+      truncatedNote = `walk stopped by the time budget after ${m} month(s) — coverage is ${walkedFrom}..${walkedTo}, never claimed beyond it`;
+      break;
+    }
+    const from = new Date(end - 30 * 86_400_000);
+    const to = new Date(end);
+    const res = await vendorFetch(
+      `https://api.datalastic.com/api/v0/vessel_history?api-key=${apiKey}&imo=${imo}&from=${ymd(from)}&to=${ymd(to)}`,
+      { signal: AbortSignal.timeout(30_000) },
+    );
+    if (res.status === 404) {
+      if (m > 0) truncatedNote = `vendor coverage stops before ${ymd(to)} (404) — the walk covers ${walkedFrom}..${walkedTo}, less than the ${months}-month ask`;
+      break;
+    }
+    if (!res.ok) throw new Error(`datalastic vessel_history ${res.status}: ${(await res.text()).slice(0, 120)}`);
+    billedDays += 30;
+    walkedFrom = ymd(from);
+    const payload = (await res.json()) as { data?: { positions?: Record<string, unknown>[] }; meta?: { success?: boolean } };
+    if (payload.meta?.success === false || !Array.isArray(payload.data?.positions)) {
+      throw new Error(`datalastic vessel_history: malformed envelope (meta.success=${payload.meta?.success ?? "absent"})`);
+    }
+    // newest-first within the chunk so the EARLIEST exit returns the NEWEST hit
+    const rows = payload.data.positions
+      .map((d) => ({
+        lat: Number(d.lat), lon: Number(d.lon),
+        speedKn: Number.isFinite(Number(d.speed)) ? Number(d.speed) : null,
+        at: typeof d.last_position_UTC === "string" ? d.last_position_UTC : null,
+      }))
+      .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon) && r.at != null)
+      .sort((a, b) => (b.at as string).localeCompare(a.at as string));
+    for (const r of rows) {
+      for (const [name, box] of boxes) {
+        if (!inB(r.lat, r.lon, box)) continue;
+        if (area.type === "call" && r.speedKn != null && r.speedKn >= 1.5) continue; // passing, not calling
+        return {
+          hitAt: r.at as string,
+          hitEvidence: { lat: r.lat, lon: r.lon, speedKn: r.speedKn, at: r.at as string, box: name },
+          walkedFrom, walkedTo, billedDays, truncatedNote,
+        };
+      }
+    }
+    end = from.getTime() - 86_400_000;
+  }
+  return { hitAt: null, hitEvidence: null, walkedFrom, walkedTo, billedDays, truncatedNote };
+}

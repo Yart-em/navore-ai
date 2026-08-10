@@ -20,7 +20,7 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 22 read + 11 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 22 read + 12 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
@@ -35,6 +35,8 @@ test("the SOW catalog is complete: 22 read + 11 engine + 2 draft, no send/write/
     "reachability_readout", "commission_sweep", "ais_repoll", "vessel_history_window", "run_risk_gate",
     // X44.9 — the market's own base rate, so a truncated board is loud
     "market_density",
+    // X44.11 layer 2 — the seat NOMINATES risk areas; the desk confirms once
+    "propose_risk_area",
   ].sort();
   assert.deepEqual(names, expected);
   // X42.19(c): sieve_recheck moved read → engine (it drives model batches;
@@ -42,7 +44,8 @@ test("the SOW catalog is complete: 22 read + 11 engine + 2 draft, no send/write/
   // X43.2.3: +1 read (reachability_readout) and +4 engine (commission_sweep,
   // ais_repoll, vessel_history_window, run_risk_gate).
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 22); // +board_read (2026-08-09): the read door to the persisted board — run_matching answers in phases now
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 11);
+  // X44.11: +1 engine (propose_risk_area — the seat nominates risk areas)
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 12);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally
   assert.ok(!names.some((n) => /\bsend\b|\bwrite\b|\bdelete\b|\bconfig\b/.test(n)), names.join(","));

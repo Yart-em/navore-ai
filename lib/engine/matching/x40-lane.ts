@@ -24,7 +24,7 @@ import {
   type DeadweightBand, type DayRates, type Readiness, type TrimClass,
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
 } from "./x40";
-import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config , classStowageRatio } from "./x40-config";
+import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config, type RiskArea, classStowageRatio } from "./x40-config";
 import type { PlaceResolution } from "./resolve-place";
 import { orderRiskLegs, runRiskGate, dwellQuarantine, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
 
@@ -149,6 +149,9 @@ export interface LaneFleetRow {
 
 /** Everything the lane needs from the world — injected, quotable. */
 export interface LaneEnv {
+  /** X44.11: the risk areas from the risk_areas TABLE (loadRiskAreas) —
+   *  omitted, the const fallback matches (stale doctrine, never zero gates) */
+  riskAreas?: RiskArea[];
   /** Vendor-prefetched ballast distances by IMO — see MatchOptions.vendorBallastNm.
    *  The lane threads it to the funnel untouched; grid stays first. */
   vendorBallastNmByImo?: Map<number, { nm: number; basis: string }>;
@@ -968,7 +971,29 @@ export async function runTonnageLane(
   const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
   const headlines: string[] = [];
   const corridorCrossings = order.disch_port && env.zoneFlagsFor ? env.zoneFlagsFor(order.load_port, order.disch_port) : [];
-  const riskLegs = orderRiskLegs({ load_port: order.load_port, disch_port: order.disch_port, corridor_crossings: corridorCrossings });
+  // X44.11 layer 1: GEOMETRIC recognition — country prefix + coordinates +
+  // corridors; tokens are a hint. Areas come from the risk_areas TABLE via
+  // env (the const is the loud fallback inside loadRiskAreas).
+  const riskLegsAll = orderRiskLegs({
+    load_port: order.load_port, disch_port: order.disch_port,
+    load_lat: order.load_coords?.lat, load_lon: order.load_coords?.lon,
+    disch_lat: order.disch_coords?.lat, disch_lon: order.disch_coords?.lon,
+    corridor_crossings: corridorCrossings,
+  }, env.riskAreas);
+  // X44.11 gate_mode split: only war/piracy GATE areas qualify behaviorally.
+  // flag_premium areas (ua-danube) price the corridor and say so per row;
+  // sanctions-kind areas mark the subs-stage screen — never gated, never
+  // inherited (the kind split is hard doctrine).
+  const riskLegs = riskLegsAll.filter((a) =>
+    (a.gate_mode ?? "gate") === "gate" && (a.kinds ?? ["war"]).some((k) => k === "war" || k === "piracy"));
+  const flagPremiumAreas = riskLegsAll.filter((a) => a.gate_mode === "flag_premium");
+  const sanctionsAreas = riskLegsAll.filter((a) => (a.kinds ?? []).includes("sanctions"));
+  for (const a of flagPremiumAreas) {
+    headlines.push(`RISK AREA ${a.key.toUpperCase()} (flag_premium${a.status === "proposed" ? ", PROPOSED — desk review pending" : ""}): a traded corridor — the war-risk premium rides the environment pricing and this headline, the gate never kills (X44.11)`);
+  }
+  for (const a of sanctionsAreas) {
+    headlines.push(`SANCTIONS AREA ${a.key.toUpperCase()}${a.status === "proposed" ? " (PROPOSED — desk review pending)" : ""}: per-hull, per-entity screen at the SUBS stage — a clean result is one of the subjects; never inherited, never pre-outreach mass-screened (X44.11)`);
+  }
 
   // 4b. X40.6b.2 — gate 2 (economics): the repositioning cost from open
   //    position to load port must clear reposition_cap × gross freight.

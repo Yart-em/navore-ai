@@ -1680,6 +1680,7 @@ const X43_INSTRUMENT_VOI: Record<string, { cost: "free" | "cheap" | "priced"; pr
   ais_repoll:            { cost: "priced", produces: ["draught_m", "destination_text", "speed_kn"], impact: "medium" },
   vessel_history_window: { cost: "priced", produces: ["track", "port_calls"],                      impact: "medium" },
   run_risk_gate:         { cost: "priced", produces: ["risk_partition", "inherited_via"],          impact: "high" },
+  propose_risk_area:     { cost: "free",   produces: ["proposed_risk_area"],                       impact: "medium" }, // X44.11 layer 2
 };
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { deadweightBand } from "@/lib/engine/matching/x40";

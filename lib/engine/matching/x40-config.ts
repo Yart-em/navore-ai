@@ -139,12 +139,34 @@ export interface RiskArea {
   bbox?: [number, number, number, number];
   /** call-area port boxes for the track scan (name → bbox), coarse on purpose */
   port_boxes?: Record<string, [number, number, number, number]>;
+  /** X44.11 layer 1 — GEOMETRIC matching, tokens demoted to a hint:
+   *  ISO2 countries matched against the UN/LOCODE prefix of an order port
+   *  ("SYLTK" → SY → syria fires with no token list to maintain) */
+  countries?: string[];
+  /** willingness vs compliance (X44.11 kind split): war/piracy inherit
+   *  through the current controller; sanctions NEVER inherit and screen at
+   *  the subs stage */
+  kinds?: ("war" | "piracy" | "sanctions")[];
+  /** gate = behavioral qualification; flag_premium = traded corridor, the
+   *  premium named on the row, never a kill (ua-danube); flag_sanctions =
+   *  subs-stage screen note only */
+  gate_mode?: "gate" | "flag_premium" | "flag_sanctions";
+  /** proposed rows (seat nominations) gate with their output LABELLED */
+  status?: "confirmed" | "proposed";
 }
 
+// The const is the FALLBACK ONLY (X44.11): the risk_areas TABLE is the
+// authority — loadRiskAreas(db) reads it, the seat proposes into it, the desk
+// confirms rows once and every future order matches from layer 1. Keep this
+// mirror in sync with the seed migration so a DB outage degrades to yesterday's
+// doctrine, never to zero gates.
 export const RISK_AREAS: Record<string, RiskArea> = {
   russia: {
     key: "russia",
     type: "call",
+    countries: ["RU"],
+    kinds: ["war"],
+    gate_mode: "gate",
     order_ports: ["tuapse", "novorossiysk", "novorossiisk", "st petersburg", "ust-luga", "vysotsk", "vladivostok", "taman", "kavkaz"],
     order_codes: ["RUTUA", "RUNVS", "RULED", "RUULU"],
     port_boxes: {
@@ -158,6 +180,8 @@ export const RISK_AREAS: Record<string, RiskArea> = {
   goa: {
     key: "goa",
     type: "transit",
+    kinds: ["piracy"],
+    gate_mode: "gate",
     // GoA fires via the itinerary crossing (red_sea / gulf_of_aden / bab_el_mandeb
     // zone flags) AND via a call INSIDE the corridor: Saleef and Hodeidah sit
     // within it — a Yemen order needs both legs proven (X40.5c)
@@ -168,19 +192,29 @@ export const RISK_AREAS: Record<string, RiskArea> = {
   ukraine: {
     key: "ukraine",
     type: "call",
-    order_ports: ["odessa", "chornomorsk", "yuzhny", "pivdennyi", "reni", "izmail", "ust-dunaisk"],
-    order_codes: ["UAODS", "UAILK", "UAIZM", "UAREN", "UAYUZ"],
+    countries: ["UA"],
+    kinds: ["war"],
+    // X44.11 data ruling: ua-danube is a TRADED corridor — the war-risk
+    // premium is named on the row, the gate never kills (the desk's whole
+    // book loads there)
+    gate_mode: "flag_premium",
+    order_ports: ["odessa", "odesa", "chornomorsk", "yuzhny", "pivdennyi", "reni", "izmail", "ust-dunaisk", "orlivka"],
+    order_codes: ["UAODS", "UAILK", "UAIZM", "UAREN", "UAYUZ", "UAORL"],
     port_boxes: {
       odessa: [46.3, 46.7, 30.6, 30.9],
       chornomorsk: [46.2, 46.5, 30.6, 30.8],
       yuzhny: [46.4, 46.8, 30.9, 31.2],
       reni: [45.3, 45.5, 28.2, 28.5],
       izmail: [45.2, 45.5, 28.7, 29.0],
+      orlivka: [45.2, 45.5, 29.5, 29.8],
     },
   },
   yemen: {
     key: "yemen",
     type: "call",
+    countries: ["YE"],
+    kinds: ["war", "piracy"],
+    gate_mode: "gate",
     order_ports: ["saleef", "hodeidah", "aden", "mukalla"],
     order_codes: ["YESLF", "YEHOD", "YEADE"],
     port_boxes: {
@@ -192,6 +226,9 @@ export const RISK_AREAS: Record<string, RiskArea> = {
   libya: {
     key: "libya",
     type: "call",
+    countries: ["LY"],
+    kinds: ["war"],
+    gate_mode: "gate",
     order_ports: ["tripoli", "benghazi", "misurata", "tobruk"],
     order_codes: ["LYTIP", "LYBEN", "LYMRA"],
     order_excludes: ["lebanon"], // the Lebanon Tripoli is a different port — killed explicitly, the bare name still fires
@@ -200,6 +237,31 @@ export const RISK_AREAS: Record<string, RiskArea> = {
       benghazi: [32.0, 32.3, 20.0, 20.3],
       misurata: [32.2, 32.5, 15.0, 15.4],
     },
+  },
+  // X44.11 data-now rulings: the two rows the SOW names explicitly
+  syria: {
+    key: "syria",
+    type: "call",
+    countries: ["SY"],
+    kinds: ["war", "sanctions"],
+    gate_mode: "gate", // discharge legs GATE behaviorally; the sanctions half screens at subs
+    order_ports: ["latakia", "lattakia", "tartus", "tartous", "banias"],
+    order_codes: ["SYLTK", "SYTTS"],
+    port_boxes: {
+      latakia: [35.4, 35.6, 35.7, 35.9],
+      tartus: [34.8, 35.0, 35.8, 36.0],
+    },
+  },
+  venezuela: {
+    key: "venezuela",
+    type: "call",
+    countries: ["VE"],
+    kinds: ["sanctions"],
+    // sanctions are COMPLIANCE: per-hull, per-entity, screened at the subs
+    // stage, never behavioral, never inherited (X44.11 kind split)
+    gate_mode: "flag_sanctions",
+    order_ports: ["puerto cabello", "la guaira", "maracaibo", "jose terminal", "puerto la cruz"],
+    order_codes: ["VEPBL", "VELAG", "VEMAR", "VEPLC"],
   },
 };
 

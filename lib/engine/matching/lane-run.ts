@@ -65,6 +65,7 @@ import { type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured, defaultProvider } from "@/lib/ais/provider";
 import { nearestPort } from "@/lib/ais/port-calls";
 import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
+import { loadRiskAreas } from "@/lib/engine/matching/risk-gates";
 import { pool } from "@/lib/concurrency";
 
 export interface LaneRunArgs {
@@ -1028,7 +1029,13 @@ export async function runLaneForOrder(
       // declared here, FILLED by the ballast prefetch below (same reference —
       // the lane reads it when the funnel runs, after the fill)
       const vendorBallastNmByImo = new Map<number, { nm: number; basis: string }>();
+      // X44.11: the risk areas come from the TABLE (the seat proposes into
+      // it; the desk confirms once) — a failed read degrades loudly to the
+      // code fallback inside loadRiskAreas, never to zero gates.
+      const riskAreasLoaded = await loadRiskAreas(db as never);
+      if (riskAreasLoaded.note) resliceLog.push(riskAreasLoaded.note);
       const env: LaneEnv = {
+        riskAreas: riskAreasLoaded.areas,
         vendorBallastNmByImo,
         now: new Date(),
         routeNm,

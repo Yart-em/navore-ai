@@ -12,7 +12,8 @@
  */
 import { z } from "zod";
 import type { Capability, CapabilityContext, CapabilityResult } from "@/lib/copilot/registry";
-import { orderRiskLegs, runRiskGate } from "@/lib/engine/matching/risk-gates";
+import { orderRiskLegs, runRiskGate, loadRiskAreas } from "@/lib/engine/matching/risk-gates";
+import { walkAreaPresence } from "@/lib/ais/history";
 
 /** X43.2.1 — the priced catalog: what another pass actually costs. */
 export const INSTRUMENT_PRICES: Record<string, string> = {
@@ -21,13 +22,14 @@ export const INSTRUMENT_PRICES: Record<string, string> = {
   reachability_readout: "free — geometry already held",
   ais_repoll: "1 vendor call per hull",
   vessel_history_window: "~1 credit per vessel-day, one-month cap per request (X23.5): a 12-month check is ~12 calls per vessel",
-  run_risk_gate: "the history window's price across the shortlist — the most expensive instrument in the flow (X43.4b.2)",
+  run_risk_gate: "the history window's price across the shortlist — the most expensive instrument in the flow (X43.4b.2); the X44.11 ledger caps it (covered months are never re-bought)",
+  propose_risk_area: "free — a proposed risk_areas row for desk review; the gate may run against it labelled",
 };
 
 async function orderRow(ctx: CapabilityContext, orderId: string) {
   const { data, error } = await ctx.db
     .from("cargo_orders")
-    .select("id, load_port, disch_port, laycan_from, laycan_to, terms, load_lat, load_lon, reach_radius_nm, sweep_log")
+    .select("id, load_port, disch_port, laycan_from, laycan_to, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, sweep_log")
     .eq("id", orderId).eq("tenant_id", ctx.tenantId).maybeSingle();
   if (error) throw new Error(`order read: ${error.message}`);
   return data as Record<string, unknown> | null;
@@ -287,11 +289,16 @@ const run_risk_gate: Capability = {
     if (!riskOrderId) return { summary: "no order — none in the args and none on the thread's linked refs", payload: {}, evidence_refs: [], gaps: ["pass order_id or link the thread"] };
     a.order_id = riskOrderId;
     const o = await orderRow(ctx, riskOrderId);
+    // X44.11 layer 1: table-backed areas, GEOMETRIC matching (country prefix
+    // + coordinates); the const fallback inside loadRiskAreas is loud
+    const { areas: riskAreaRows, note: areaLoadNote } = await loadRiskAreas(ctx.db as never);
     const legs = o
       ? orderRiskLegs({
           load_port: String(o.load_port ?? ""),
           disch_port: String(o.disch_port ?? ""),
-        })
+          load_lat: o.load_lat as number | null, load_lon: o.load_lon as number | null,
+          disch_lat: o.disch_lat as number | null, disch_lon: o.disch_lon as number | null,
+        }, riskAreaRows)
       : [];
     const leg = legs.filter((l) => l.key === a.area);
     if (leg.length === 0) {
@@ -301,13 +308,70 @@ const run_risk_gate: Capability = {
         evidence_refs: [], gaps: [`"${a.area}" is not one of this order's risk legs (${legs.map((l) => l.key).join(", ") || "none"}) — firing it would spend the most expensive instrument on a question the order never asked`],
       };
     }
-    // The deterministic gate stays authoritative (X40.5c). Track evidence is
-    // whatever the turn already holds; a hull with none is unproven, never a
-    // silent pass.
+    const gateArea = leg[0];
+    // ── X44.11: THE CHECK LEDGER, consulted before any vendor spend ──
+    // hit inside the window → proven; walked coverage spanning the window
+    // with no hit → unproven from a COMPLETED walk; anything else → walk
+    // THE GAP ONLY via the vendor, month-by-month, early exit.
+    const windowStart = new Date(ctx.now.getTime() - a.window_months * 30 * 86_400_000);
+    const imos = a.candidates.map((c) => c.imo);
+    const ledger = new Map<number, { newest_hit_at: string | null; walked_from: string | null; hit_evidence: unknown; credits_spent: number }>();
+    {
+      const { data } = await ctx.db.from("area_willingness_checks")
+        .select("imo, newest_hit_at, walked_from, hit_evidence, credits_spent")
+        .eq("area_key", a.area).in("imo", imos);
+      for (const row of (data ?? []) as Record<string, unknown>[]) {
+        ledger.set(row.imo as number, {
+          newest_hit_at: (row.newest_hit_at as string | null) ?? null,
+          walked_from: (row.walked_from as string | null) ?? null,
+          hit_evidence: row.hit_evidence,
+          credits_spent: (row.credits_spent as number) ?? 0,
+        });
+      }
+    }
+    // ledger hits become track evidence the deterministic gate consumes —
+    // the gate stays authoritative (X40.5c), the ledger only feeds it
+    const trackFromLedger = (imo: number) => {
+      const row = ledger.get(imo);
+      if (!row?.newest_hit_at || Date.parse(row.newest_hit_at) < windowStart.getTime()) return null;
+      return { portCalls: [{ area: a.area, at: row.newest_hit_at }], corridorPresence: [{ corridor: a.area, at: row.newest_hit_at }], currentLeg: null };
+    };
+    // the vendor walk for hulls with NO ledger answer — gap only, budget-bounded
+    const WALK_DEADLINE = Date.now() + 110_000;
+    const WALK_CAP = 20;
+    const walkNotes: string[] = [];
+    let walkCredits = 0;
+    let walked = 0;
+    for (const c of a.candidates) {
+      if (walked >= WALK_CAP || Date.now() >= WALK_DEADLINE) {
+        if (walked >= WALK_CAP) walkNotes.push(`vendor walk capped at ${WALK_CAP} hulls this call — the rest keep their ledger/local answer (re-fire for more)`);
+        break;
+      }
+      const row = ledger.get(c.imo);
+      const hasWindowHit = row?.newest_hit_at != null && Date.parse(row.newest_hit_at) >= windowStart.getTime();
+      const coverageSpans = row?.walked_from != null && Date.parse(row.walked_from) <= windowStart.getTime();
+      if (hasWindowHit || coverageSpans) continue; // the ledger already answers — zero calls
+      walked++;
+      try {
+        const walk = await walkAreaPresence(c.imo, gateArea, a.window_months, { now: ctx.now, deadlineMs: WALK_DEADLINE });
+        walkCredits += walk.billedDays;
+        if (walk.truncatedNote) walkNotes.push(`${c.name}: ${walk.truncatedNote}`);
+        ledger.set(c.imo, { newest_hit_at: walk.hitAt, walked_from: walk.walkedFrom, hit_evidence: walk.hitEvidence, credits_spent: (row?.credits_spent ?? 0) + walk.billedDays });
+        await ctx.db.from("area_willingness_checks").upsert({
+          imo: c.imo, area_key: a.area,
+          walked_from: walk.walkedFrom, walked_to: walk.walkedTo,
+          ...(walk.hitAt ? { newest_hit_at: walk.hitAt, hit_evidence: walk.hitEvidence } : {}),
+          credits_spent: (row?.credits_spent ?? 0) + walk.billedDays,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "imo,area_key" });
+      } catch (e) {
+        walkNotes.push(`${c.name}: vendor walk failed (${(e as Error).message.slice(0, 80)}) — she stays on her local evidence, never silently unproven`);
+      }
+    }
     const r = runRiskGate(leg, a.candidates.map((c) => ({
       imo: c.imo, name: c.name,
       operator: c.operator ?? null, operator_as_of: c.operator_as_of ?? null,
-      track: null,
+      track: trackFromLedger(c.imo),
     })), ctx.now);
     const partition = { proven: [] as string[], inherited: [] as string[], inheritance_unverified: [] as string[], unproven: [] as string[] };
     for (const c of a.candidates) {
@@ -322,17 +386,72 @@ const run_risk_gate: Capability = {
       summary:
         `${a.area} gate over ${a.candidates.length} shortlisted hull(s), ${a.window_months}-month window: ` +
         `${partition.proven.length} proven, ${partition.inherited.length} inherited, ` +
-        `${partition.inheritance_unverified.length} inheritance-unverified, ${partition.unproven.length} unproven`,
+        `${partition.inheritance_unverified.length} inheritance-unverified, ${partition.unproven.length} unproven` +
+        ` · ${walked} vendor walk(s), ${walkCredits} credit-day(s), ledger consulted first (X44.11)`,
       payload: {
         order_id: a.order_id, area: a.area, window_months: a.window_months, applicable: true,
         partition,
         verdicts: a.candidates.map((c) => ({ imo: c.imo, name: c.name, ...(r.verdicts.get(c.imo) ?? { status: "unproven" }) })),
+        ledger_hits: imos.filter((i) => { const row = ledger.get(i); return row?.newest_hit_at != null && Date.parse(row.newest_hit_at) >= windowStart.getTime(); }).length,
+        vendor_walks: walked, walk_credit_days: walkCredits,
+        notes: [...(areaLoadNote ? [areaLoadNote] : []), ...walkNotes],
         price: INSTRUMENT_PRICES.run_risk_gate,
       },
       evidence_refs: a.candidates.map((c) => String(c.imo)),
       gaps: partition.unproven.length
-        ? [`${partition.unproven.length} hull(s) are unproven for ${a.area} — REMOVED from the outreach list for this order but visible in the drops with the gate named; they return if the desk widens the window or waives the gate (X43.4b.5)`]
+        ? [`${partition.unproven.length} hull(s) are unproven for ${a.area} — a verdict from WALKED coverage where the walk completed, never from an empty local log (X44.11); they stay visible in the drops with the gate named and return if the desk widens the window or waives the gate (X43.4b.5)`]
         : [],
+    };
+  },
+};
+
+/* ── X44.11 layer 2: propose_risk_area — the seat NOMINATES, never promotes ── */
+
+const propose_risk_area: Capability = {
+  name: "propose_risk_area",
+  class: "engine",
+  freshnessHours: 24,
+  description:
+    "nominate a risk area the table does not know (X44.11 layer 2): writes a PROPOSED risk_areas row, review-queued — " +
+    "the gate may run against it with output labelled. Every finding evidence-cited or 'model-knowledge only, desk confirms'.",
+  input: z.object({
+    key: z.string().min(2).max(40).regex(/^[a-z0-9_-]+$/),
+    kind: z.enum(["war", "piracy", "sanctions"]),
+    gate_mode: z.enum(["gate", "flag_premium", "flag_sanctions"]).default("gate"),
+    display: z.string().min(3).max(120),
+    countries: z.array(z.string().length(2)).max(8).default([]),
+    port_tokens: z.array(z.string().min(2).max(40)).max(20).default([]),
+    /** [latMin, latMax, lonMin, lonMax] — a corridor or a single coarse call box */
+    bbox: z.array(z.number()).length(4).nullish(),
+    evidence: z.string().min(10).max(500),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { key: string; kind: "war" | "piracy" | "sanctions"; gate_mode: "gate" | "flag_premium" | "flag_sanctions"; display: string; countries: string[]; port_tokens: string[]; bbox?: number[] | null; evidence: string };
+    const { data: existing } = await ctx.db.from("risk_areas").select("key, status").eq("key", a.key).maybeSingle();
+    if (existing) {
+      return {
+        summary: `risk area "${a.key}" already exists (status ${String((existing as Record<string, unknown>).status)}) — nothing written; recognition happens ONCE`,
+        payload: { key: a.key, written: false, existing_status: (existing as Record<string, unknown>).status },
+        evidence_refs: [], gaps: [],
+      };
+    }
+    const isTransit = a.bbox != null && a.port_tokens.length === 0;
+    const { error } = await ctx.db.from("risk_areas").insert({
+      key: a.key, kind: a.kind, display: a.display,
+      boxes: {}, port_tokens: a.port_tokens, corridors: [], window_months: 12,
+      provenance: `PROPOSED by the seat (X44.11 layer 2): ${a.evidence.slice(0, 400)}`,
+      active: true, area_type: isTransit ? "transit" : "call",
+      gate_mode: a.gate_mode, countries: a.countries.map((c) => c.toUpperCase()),
+      codes: [], excludes: [], sanctions: a.kind === "sanctions",
+      ...(a.bbox ? { corridor_bbox: a.bbox } : {}),
+      status: "proposed",
+    });
+    if (error) throw new Error(`propose_risk_area: ${error.message}`);
+    return {
+      summary: `PROPOSED risk area "${a.key}" (${a.kind}, ${a.gate_mode}) written for desk review — the gate may run against it labelled (X44.11); the confirmed row serves every future order from layer 1`,
+      payload: { key: a.key, written: true, status: "proposed", price: INSTRUMENT_PRICES.propose_risk_area },
+      evidence_refs: [a.key],
+      gaps: ["a PROPOSED area gates with its output labelled — desk confirmation removes the label"],
     };
   },
 };
@@ -480,4 +599,5 @@ const board_read: Capability = {
 export const X43_INSTRUMENTS: Capability[] = [
   market_density, board_read,
   reachability_readout, commission_sweep, ais_repoll, vessel_history_window, run_risk_gate,
+  propose_risk_area, // X44.11 layer 2 — planner-reachable per the X44.0 standing rule
 ];
