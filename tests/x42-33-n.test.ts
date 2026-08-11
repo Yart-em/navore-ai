@@ -170,17 +170,23 @@ test("X42.33(n) live-QA: 'Novo' prefix-resolves Novorossiysk — unique shorthan
   assert.ok(amb.note!.includes("prefixes 2"), "two Santa Cruz ports — never a guess");
 });
 
-test("X42.33(n) live-QA: a multi-match shorthand breaks toward the trading set, named", async () => {
-  // the production shape: five Novo-prefixed gazetteer rows, only Novorossiysk in the artifact
-  const db = fakeDb({ ports: [
-    { unlocode: "BRNAO", name: "Navegantes?", country: "BR", geo: null },
-    { unlocode: "RUNVS2", name: "Novocherkassk", country: "RU", geo: null },
+test("X42.33(n) live-QA: a multi-match shorthand resolves ONLY via the curated alias — computed tiebreaks are dead", async () => {
+  // the production shape: five Novo-prefixed gazetteer rows
+  const novoRows = [
+    { unlocode: "BRNAO", name: "Navegantes do Norte", country: "BR", geo: null },
     { unlocode: "RUNVO", name: "Novorossiysk", country: "RU", geo: "(37.77,44.72)" },
     { unlocode: "RUNDK", name: "Novodvinsk", country: "RU", geo: null },
     { unlocode: "RUNMK", name: "Novomoskovsk", country: "RU", geo: null },
-  ] });
+  ];
+  // no alias row → ambiguous, named, and the note points at port_aliases
+  const bare = fakeDb({ ports: novoRows.map((r) => ({ ...r })), port_aliases: [] });
+  const amb = await resolvePlace(bare.client as never, "Novo");
+  assert.equal(amb.code, null);
+  assert.ok(amb.note!.includes("port_aliases"), "the refusal names the curation table — no trading-set tiebreak anymore");
+  // the curated alias resolves, outranking every computed match
+  const db = fakeDb({ ports: novoRows.map((r) => ({ ...r })), port_aliases: [{ alias: "novo", unlocode: "RUNVO", note: "desk shorthand" }] });
   const novo = await resolvePlace(db.client as never, "Novo");
-  assert.equal(novo.code, "RUNVS", "Novorossiysk's ARTIFACT code — the trading set broke the tie");
-  assert.ok(novo.note!.includes("trading set"), "the tiebreak is named");
-  assert.equal(novo.routable, true);
+  assert.equal(novo.code, "RUNVO");
+  assert.ok(novo.note!.includes("alias table"), "curated, named");
+  assert.ok(novo.routable, "coords ride for the vendor route");
 });

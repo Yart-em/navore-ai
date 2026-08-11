@@ -59,6 +59,28 @@ export async function resolvePlace(
     return { code: byName, lat: null, lon: null, via: byName === asCode ? "artifact_code" : "artifact_name", routable: true, note: null };
   }
 
+  // 2b. the desk's CURATED ALIASES (port_aliases, 0105) — broker shorthand
+  // is vocabulary, and a curated row outranks every computed match. This
+  // REPLACES the old artifact trading-set tiebreak (killed 2026-08-11:
+  // routing is vendor-by-coordinates; no baked machinery arbitrates names).
+  {
+    const normAlias = raw.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/^port of /, "");
+    const { data: alias, error: aErr } = await db
+      .from("port_aliases").select("unlocode, note").eq("alias", normAlias).maybeSingle();
+    if (aErr) throw new Error(`resolvePlace alias read: ${aErr.message}`);
+    if (alias) {
+      const code = String((alias as { unlocode: string }).unlocode);
+      const { data: prow } = await db.from("ports").select("name, geo").eq("unlocode", code).maybeSingle();
+      const coords = parseGeo((prow as { geo?: string } | null)?.geo ?? null);
+      return {
+        code, lat: coords?.lat ?? null, lon: coords?.lon ?? null,
+        via: "gazetteer_code",
+        routable: coords != null || isRoutingPortCode(code),
+        note: `"${raw}" → ${code}${(prow as { name?: string } | null)?.name ? ` (${(prow as { name?: string }).name})` : ""} via the desk's alias table (curated shorthand, port_aliases)${(alias as { note?: string }).note ? ` — ${(alias as { note?: string }).note}` : ""}`,
+      };
+    }
+  }
+
   // 3. gazetteer CODE exact
   const { data: byCode, error: cErr } = await db
     .from("ports").select("unlocode, name, geo").eq("unlocode", asCode).limit(2);
@@ -165,25 +187,11 @@ export async function resolvePlace(
       };
     }
     if (uniq.size > 1) {
-      // the desk's TRADING SET breaks the tie: exactly one prefix candidate
-      // whose NAME is an artifact port resolves there ("Novo" prefixes five
-      // gazetteer rows; only Novorossiysk is in the 178-port trading
-      // universe). Zero or several artifact matches stay ambiguous, named.
-      const artifactHits: { name: string | null; code: string }[] = [];
-      for (const row of uniq.values()) {
-        const code = matchPortCode(row.name ?? "");
-        if (code) artifactHits.push({ name: row.name, code });
-      }
-      if (artifactHits.length === 1) {
-        const hit = artifactHits[0];
-        return {
-          code: hit.code, lat: null, lon: null,
-          via: "artifact_name",
-          routable: true,
-          note: `"${raw}" prefixes ${uniq.size} gazetteer ports — ${hit.name} is the one in the trading set; resolved ${hit.code}, the shorthand tiebreak named (never a silent guess)`,
-        };
-      }
-      return NONE(`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand, never a guess`);
+      // no computed tiebreak — the artifact trading-set arbitration is dead
+      // (2026-08-11: routing is vendor-by-coordinates). A shorthand the desk
+      // means often enough belongs in port_aliases, curated; computed
+      // guesses refuse, named.
+      return NONE(`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand; curate it in port_aliases, never a computed guess`);
     }
   }
   return NONE(`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`);
