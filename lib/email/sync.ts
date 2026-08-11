@@ -121,7 +121,11 @@ export async function runEmailSync(
   } = {},
 ): Promise<SyncStats> {
   const db = opts.db ?? supabaseAdmin();
-  const api = opts.api ?? unipileApi();
+  // X-migration (Artem, 2026-08-11): v2 is env-gated PER ACCOUNT — the v2
+  // adapter serves real per-folder listing (the rule-filed-mail fix); v1
+  // remains the default until each account's day-one verification passes.
+  const { v2Enabled, unipileApiV2 } = await import("@/lib/email/unipile-v2");
+  const api = opts.api ?? (v2Enabled(accountId) ? unipileApiV2() : unipileApi());
   const now = opts.now ?? new Date();
   const deadline = opts.deadlineMs != null ? Date.now() + opts.deadlineMs : Infinity;
 

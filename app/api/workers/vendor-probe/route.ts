@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
   const isRestart = RESTART.test(path);
   const isV2 = body.params?.__v2 === "1";
   if (!(isV2 ? ALLOWED_V2 : ALLOWED).test(path) && !isRestart) return NextResponse.json({ error: `path not allowlisted: ${path}` }, { status: 400 });
-  const apiKey = process.env.UNIPILE_API_KEY;
+  const apiKey = (isV2 ? process.env.UNIPILE_V2_API_KEY : undefined) ?? process.env.UNIPILE_API_KEY;
   if (!apiKey) return NextResponse.json({ error: "UNIPILE_API_KEY not configured" }, { status: 500 });
   // v2 may live on the central host, not the per-customer DSN — allow an
   // explicit unipile.com host override, nothing else (probe, never proxy)
