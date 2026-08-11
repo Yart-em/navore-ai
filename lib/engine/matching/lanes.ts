@@ -17,6 +17,7 @@
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { pool } from "@/lib/concurrency";
 
 export type LaneStatus = "direct" | "owner-fleet" | "company-known" | "enrichment-queued";
 
@@ -157,15 +158,18 @@ export async function laneForCandidate(
 }
 
 /** All candidates' lanes, one pass. Keyed by array index — the caller maps
- *  them back onto its own candidate objects. */
+ *  them back onto its own candidate objects.
+ *  X46 QA loop 3: POOLED — the serial per-candidate loop (2-4 round trips
+ *  each: contacts, sendability, ownership, fleet) cost minutes at
+ *  Novo-circle scale and helped push the price phase past the 800 s ceiling. */
 export async function attachLanes(
   db: SupabaseClient,
   tenantId: string,
   candidates: { imo?: number | null; name: string }[],
 ): Promise<LaneInfo[]> {
-  const out: LaneInfo[] = [];
-  for (const c of candidates) {
-    out.push(await laneForCandidate(db, tenantId, c));
-  }
+  const out: LaneInfo[] = new Array(candidates.length);
+  await pool(candidates, 8, async (c, i) => {
+    out[i] = await laneForCandidate(db, tenantId, c);
+  });
   return out;
 }

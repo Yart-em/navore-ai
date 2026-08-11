@@ -197,7 +197,10 @@ function etaTime(d: Record<string, unknown>): string | null {
  */
 export class DatalasticProvider implements AisProvider {
   readonly source = "datalastic";
-  private static CHUNK = 10; // bounded concurrency — their rate limit, our credits
+  // the pool (vendorFetch) gates the REAL concurrency; the chunk is just the
+  // per-round fan-out — 10 starved it into serial rounds at 2k-hull scale
+  // (X46 QA loop 3: the 800 s ceiling death)
+  private static CHUNK = 32;
 
   /**
    * X42.33(b): GET /vessel_info — the statics vessel_inradius refuses. Through
