@@ -12,6 +12,9 @@ export const maxDuration = 60;
  * truncated: an inspection port, never a proxy. Body: {path, params?}.
  */
 const ALLOWED = /^(accounts|folders|email_folders|emails)(\/|$|\?)?/;
+// the ONE state-changing call allowed: source resync — non-destructive, the
+// dashboard's "resync" button (folder model gone stale, 2026-08-11)
+const RESTART = /^accounts\/[A-Za-z0-9_-]+\/restart$/;
 
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -21,12 +24,13 @@ export async function POST(req: NextRequest) {
   }
   const body = (await req.json().catch(() => ({}))) as { path?: string; params?: Record<string, string> };
   const path = (body.path ?? "").replace(/^\//, "");
-  if (!ALLOWED.test(path)) return NextResponse.json({ error: `path not allowlisted: ${path}` }, { status: 400 });
+  const isRestart = RESTART.test(path);
+  if (!ALLOWED.test(path) && !isRestart) return NextResponse.json({ error: `path not allowlisted: ${path}` }, { status: 400 });
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) return NextResponse.json({ error: "UNIPILE_API_KEY not configured" }, { status: 500 });
   const url = new URL(`${unipileBase()}/${path}`);
   for (const [k, v] of Object.entries(body.params ?? {})) url.searchParams.set(k, String(v));
-  const res = await fetch(url, { headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
+  const res = await fetch(url, { method: isRestart ? "POST" : "GET", headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
   const text = await res.text();
   // compact folder projection — folder lists overflow any body cap
   if (body.params?.__project === "folders") {
