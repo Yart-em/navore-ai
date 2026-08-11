@@ -6155,3 +6155,16 @@ Session: kimi
 **Reconciliation decisions for the record:** (1) the tree held uncommitted X46.1(d)+X44.7 work at handoff — Artem committed it himself mid-session (0220469); my four items build on it. (2) A migration-number race with the concurrent session (their port_aliases took 0105, then 0106) resolved by their renumber to 0107_port_aliases; mine are 0105_commercial_control and 0106_market_fixture_merges. (3) The copilot-registry catalog pin moved 12→13 engine for sweep_basin and the X21 VOI contract gained its entry — the SOW names the instrument, so the tripwires now name it too. (4) supabase/apply-pending.sql is gitignored (local artifact) — regenerated through 0107; the default invocation of tools/build-apply-file.sh works again once the numbers are unique. Suite 2187 pass / 0 fail, tsc clean, build green at every commit.
 
 Session: kimi
+
+## 2026-08-11 · [kimi] X46 batches A-D + the Novo/Bizerte REAL QA — board 2aaf46a2 landed, 3 loops, all bugs fixed
+
+**Batches (X46.1/2 priority order):** (A 42d2555) type-first discovery — client boundary on EVERY sweep + tags persisted on vessels (0102) + S3/statics gate on them; vendor-pool waiters honor caller aborts; circle-read 20k→named 100k with loud truncation; coverage is a clamped union. (B ed5ee1b) the draught-absent behavioral ladder + free_at cause taxonomy (no free-date starvation rebuilt); cohort split extended to capped stems (part_loader_max_dwt = max-decl × 1.6, EDGE behind the widen-ask). (C 0220469) dispatch rides after() (platform-held; ack on the intent 0103; never-confirmed hops refire at 2 min); X44.7 basin_fleets (0104) accrues from both position write paths + basin_fleet_read capability. (D, 5 commits through 44e5b18) X45.1a commercial-control plane; X14.1c sweep_basin; X1.3 cross-tenant resolver (0106 merged_into tombstones); X42.35(c)(d) steady-state chains (extract→graph→resolve→anonymize fire on work; the lane's price fires the ais verifier for its candidates).
+
+**The QA (wheat 25k ±10% MOLOO, SF 47, Novo→Bizerte, SPOT), 3 loops as capped:**
+1. "Novo" resolved nowhere → curated port_aliases (0107, desk-editable doctrine; the artifact trading-set tiebreak KILLED per Artem — routing is vendor-by-coordinates).
+2. The price phase DIED on the unapplied port_aliases table throwing out of resolvePlace → degrade-with-name (5d2c0d4). A doctrine table must never kill a run.
+3. FUNCTION_INVOCATION_TIMEOUT at the 800s Fluid ceiling → attachLanes pooled (was serial × ~570 candidates), provider CHUNK 10→32 (64e347e).
+**Result:** run 2aaf46a2 — band 24,150–32,763 (volume floor named: SF 47 / class 1.24), 325 priced+ranked (top: MSC ANDRIANA III be $12.47 free 08-13, inside the 08-11→08-21 inferred window), 836 unresolved WITH the cause taxonomy, coverage 100% (19,893 in-radius), freight idea $50/mt market-implied with basis, TNBIZ routed by coordinate-snap. Every doctrine label verified on the live rows.
+
+**Residuals (named, not bugs of the ranking):** ~9,971 hulls still unsized (enrich chain continues; price composes as-is per X44.13b); pro-poll 429s under sweep contention (AIMD backed off — next runs fill); the unsized tail and contact coverage remain the board's thin edges.
+**→ Artem: apply-pending.sql now runs through 0107 (port_aliases).** Session: kimi
