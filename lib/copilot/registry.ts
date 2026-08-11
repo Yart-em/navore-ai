@@ -1648,10 +1648,41 @@ const outcome_search: Capability = {
   },
 };
 
+/** X44.7 — the book of the usual suspects: who TRADES a basin, as a
+ *  first-class read. Membership accrues from the position write paths. */
+const basin_fleet_read: Capability = {
+  name: "basin_fleet_read",
+  class: "read",
+  freshnessHours: 24 * 7,
+  description:
+    "who trades this basin — the persistent book (X44.7): every hull observed inside the watched circle, with first/last " +
+    "seen, sighting count, and registry particulars joined. Membership IS willingness evidence ('does she trade the " +
+    "Danube' = in the book with sightings). Newcomers get one-time statics on first appearance; per-run vendor spend " +
+    "collapses to newcomers + the judged set's fresh polls.",
+  input: z.object({
+    basin: z.string().min(1),
+    vessel_class: z.string().nullish(),
+    limit: z.number().int().positive().max(500).nullish(),
+  }),
+  handler: async (args, ctx) => {
+    const a = basin_fleet_read.input.parse(args) as { basin: string; vessel_class?: string | null; limit?: number | null };
+    const { basinFleetRead } = await import("@/lib/ais/basin-fleets");
+    const { members, total } = await basinFleetRead(ctx.db, a.basin, { vesselClass: a.vessel_class ?? undefined, limit: a.limit ?? 200 });
+    return {
+      summary: total
+        ? `${total} hull(s) in the ${a.basin} book — most-seen: ${members.slice(0, 5).map((m) => `${m.name ?? m.imo} (${m.sightings}×)`).join(", ")}`
+        : `the ${a.basin} book is empty — no hulls observed inside that circle yet (the sweep builds it)`,
+      payload: { found: total > 0, basin: a.basin, members: members.slice(0, 100) } as unknown as Record<string, unknown>,
+      evidence_refs: [],
+      gaps: total === 0 ? ["an empty book means no sightings recorded — check the sweep is covering this circle"] : [],
+    };
+  },
+};
+
 export const READ_CAPABILITIES_PART2: Capability[] = [
   market_read, timing_verdict, fixture_search, nego_reads, voyage_status, insurance_read,
   thread_search, inbox_read, client_profile, updates_read, mailbox_xref, regulatory_reachability, port_situation,
-  vessel_ownership, sieve_recheck, outcome_search,
+  vessel_ownership, sieve_recheck, outcome_search, basin_fleet_read,
 ];
 
 /* ─────────────────────────── ENGINE class ─────────────────────────── */
@@ -2363,6 +2394,7 @@ const draft_cp_clause: Capability = {
 const VOI: Record<string, CapabilityVoi> = {
   tonnage_search: { cost: "free", produces: ["open_vessels", "open_port", "open_date", "ring", "mailbox_known", "operator"], impact: "high" },
   outcome_search: { cost: "free", produces: ["prior_outcomes", "prior_work"], impact: "high" },
+  basin_fleet_read: { cost: "free", produces: ["basin_members", "sightings", "statics_state"], impact: "high" },
   cargo_search: { cost: "free", produces: ["stems", "commodity", "load_port", "disch_port", "laycan"], impact: "high" },
   port_call_history: { cost: "free", produces: ["port_calls", "last_call_at", "trade_history"], impact: "medium" },
   vessel_lookup: { cost: "free", produces: ["registry", "sanctions_status", "position_checks"], impact: "medium" },

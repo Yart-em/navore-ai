@@ -321,7 +321,7 @@ test("enrichProfile preserves inquiryRegions (the strip regression)", () => {
 
 import {
   laneChainsDue, sweepResurrectionDue,
-  CHAIN_STALL_MS, CHAIN_LOOKBACK_MS, CHAIN_MAX_RESURRECTIONS, SWEEP_ENTRY_CEILING,
+  CHAIN_STALL_MS, CHAIN_LOOKBACK_MS, CHAIN_MAX_RESURRECTIONS, CHAIN_NEVER_FIRED_MS, SWEEP_ENTRY_CEILING,
   type ChainIntentRow,
 } from "../lib/watcher/run";
 
@@ -336,9 +336,12 @@ const intent = (over: Partial<ChainIntentRow>): ChainIntentRow => ({
 test("lane resurrection: a stalled handoff is due; a live phase is NOT", () => {
   // the Orlivka death: handoff recorded, successor never ran, minutes pass
   assert.equal(laneChainsDue([intent({})], NOW).length, 1);
-  // a phase can hold 300 s and dispatch lag has measured ~2 min — inside the
-  // stall window the chain is presumed ALIVE, resurrection would fork it
-  assert.equal(laneChainsDue([intent({ last_phase_at: agoIso(CHAIN_STALL_MS - 30_000) })], NOW).length, 0);
+  // X46.1(d): the unconfirmed hop IS the never-fired one — it refires at 2
+  // min. A CONFIRMED hop inside the stall window is presumed alive (the
+  // phase can hold 800 s + dispatch lag) — resurrection would fork it
+  assert.equal(laneChainsDue([intent({ last_phase_at: agoIso(CHAIN_NEVER_FIRED_MS - 30_000) })], NOW).length, 0, "even unconfirmed hops wait out the 2-min fast window");
+  const confirmedLive = intent({ last_phase_at: agoIso(CHAIN_STALL_MS - 30_000), dispatch_confirmed_at: agoIso(CHAIN_STALL_MS - 30_000) });
+  assert.equal(laneChainsDue([confirmedLive], NOW).length, 0, "a confirmed hop mid-phase is presumed ALIVE");
   assert.ok(CHAIN_STALL_MS >= 800_000 + 2 * 60_000, "stall threshold must exceed the 800 s phase ceiling (X44.13d) + observed dispatch lag");
 });
 

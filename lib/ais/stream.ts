@@ -17,6 +17,7 @@
  *    watched sweep geometry (volume sanity), never the whole planet.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { basinForPoint, recordBasinPresence } from "@/lib/ais/basin-fleets";
 
 export const AISSTREAM_URL = "wss://stream.aisstream.io/v0/stream";
 /** One window's length — the route's maxDuration minus the flush margin. */
@@ -265,7 +266,21 @@ export async function runAisStreamWindow(
     if (posRows.length) {
       const { error } = await db.from("vessel_positions").upsert(posRows, { onConflict: "imo,ts" });
       if (error) stats.errors.push(`positions upsert: ${error.message.slice(0, 120)}`);
-      else stats.positions_written += posRows.length;
+      else {
+        stats.positions_written += posRows.length;
+        // X44.7: presence accrues to the book on the rolling feed too
+        const obs: { imo: number; basin: string; at: string }[] = [];
+        for (const r of posRows) {
+          try {
+            const basin = await basinForPoint(db, r.lat as number, r.lon as number);
+            if (basin) obs.push({ imo: r.imo as number, basin, at: r.observed_at as string });
+          } catch { /* a basin miss never kills a flush */ }
+        }
+        if (obs.length) {
+          const book = await recordBasinPresence(db, obs);
+          stats.errors.push(...book.errors.slice(0, 3));
+        }
+      }
     }
     for (const { imo, patch } of staticPatches) {
       const { error } = await db.from("vessel_positions").update(patch).eq("imo", imo);

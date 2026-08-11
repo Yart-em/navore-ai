@@ -110,7 +110,13 @@ export async function runLaneForOrder(
   const secret = process.env.INGEST_WEBHOOK_SECRET ?? "";
   /** cascade doctrine (X42.33c): fire the next phase untethered — an awaited
    *  5 s timeout IS the dispatch confirmation; a real failure is returned to
-   *  the caller, named, so a broken chain never dies silently. */
+   *  the caller, named, so a broken chain never dies silently.
+   *  X46.1(d): the fire rides Next's after() when a request scope exists —
+   *  the PLATFORM holds the invocation until the downstream ack lands, even
+   *  if the client disconnected (the 4/10 coin flip). The ack stamps
+   *  dispatch_confirmed_at on the intent; the watchdog refires a
+   *  never-confirmed hop at 2 min and reserves the 16-min stall for a
+   *  successor that started and died. */
   const dispatchPhase = async (next: "enrich" | "price", nextDepth: number): Promise<{ dispatched: boolean; detail: string }> => {
     const origin = process.env.APP_ORIGIN ?? args.origin;
     if (!origin) return { dispatched: false, detail: "no origin for the phase dispatch (APP_ORIGIN unset and the caller passed none)" };
@@ -120,19 +126,53 @@ export async function runLaneForOrder(
     // dead for four hours with 202s in the log). The watch cron re-fires any
     // recorded handoff that has no successor.
     await recordHandoff(next, nextDepth);
+    const fireAndConfirm = async (): Promise<{ dispatched: boolean; detail: string }> => {
+      let outcome: { dispatched: boolean; detail: string };
+      try {
+        const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ingest-secret": secret },
+          body: JSON.stringify({ tenant_id, cargo_order_id, phase: next, depth: nextDepth, ...(args.freight_idea_usd_mt != null ? { freight_idea_usd_mt: args.freight_idea_usd_mt } : {}), persist: args.persist !== false }),
+          signal: AbortSignal.timeout(5_000),
+        });
+        outcome = { dispatched: true, detail: `http ${res.status}` };
+      } catch (e) {
+        const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+        outcome = timeout
+          ? { dispatched: true, detail: "dispatch confirmed by timeout — the next phase runs untethered" }
+          : { dispatched: false, detail: (e as Error).message.slice(0, 160) };
+      }
+      // X46.1(d): the ack is ON THE RECORD — a next_phase with no
+      // confirmation past 2 min is a never-fired hop and the watchdog
+      // refires it fast; the 16-min stall becomes the rare fallback
+      if (outcome.dispatched) {
+        try {
+          const { data: intent } = await db
+            .from("lane_run_intents")
+            .select("id")
+            .eq("tenant_id", tenant_id)
+            .eq("cargo_order_id", cargo_order_id)
+            .order("window_start", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (intent?.id) {
+            await db.from("lane_run_intents")
+              .update({ dispatch_confirmed_at: new Date().toISOString() })
+              .eq("id", intent.id);
+          }
+        } catch { /* the stamp is a nicety — the watchdog's slow path still sees the hop */ }
+      }
+      return outcome;
+    };
+    // platform-held when a request scope exists; direct in tests/tools
     try {
-      const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-ingest-secret": secret },
-        body: JSON.stringify({ tenant_id, cargo_order_id, phase: next, depth: nextDepth, ...(args.freight_idea_usd_mt != null ? { freight_idea_usd_mt: args.freight_idea_usd_mt } : {}), persist: args.persist !== false }),
-        signal: AbortSignal.timeout(5_000),
-      });
-      return { dispatched: true, detail: `http ${res.status}` };
-    } catch (e) {
-      const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
-      return timeout
-        ? { dispatched: true, detail: "dispatch confirmed by timeout — the next phase runs untethered" }
-        : { dispatched: false, detail: (e as Error).message.slice(0, 160) };
+      const { after } = await import("next/server");
+      let held: { dispatched: boolean; detail: string } | null = null;
+      after(async () => { held = await fireAndConfirm(); });
+      void held; // the outcome lands on the intent row; the response reports the hold, not the flip
+      return { dispatched: true, detail: "dispatch platform-held via after() — a client disconnect cannot kill it (X46.1d); the ack stamps the intent" };
+    } catch {
+      return fireAndConfirm(); // no request scope (tests, tools) — the direct fire
     }
   };
   const tenant_id = args.tenant_id;
@@ -153,7 +193,7 @@ export async function runLaneForOrder(
         .maybeSingle();
       if (!intent?.id) return;
       await db.from("lane_run_intents")
-        .update({ next_phase: next, next_depth: nextDepth, last_phase_at: new Date().toISOString() })
+        .update({ next_phase: next, next_depth: nextDepth, last_phase_at: new Date().toISOString(), dispatch_confirmed_at: null })
         .eq("id", intent.id);
     } catch { /* stamp only — the dispatch itself still fires */ }
   };

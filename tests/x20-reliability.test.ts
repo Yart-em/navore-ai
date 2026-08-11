@@ -68,7 +68,13 @@ test("X20.2: the catalog is compressed — bounded doctrine lines with arg names
   // 7,400: raised from 7,200 on 2026-08-10 — the ~90 extra chars are
   // propose_risk_area's line (X44.11 layer 2). The seat cannot nominate an
   // area it cannot name (X14.1c: instrument granularity is plan granularity).
-  assert.ok(t.length < 7400, `${t.length} chars — the planner's largest token block must stay small`);
+  // 7,400: raised from 7,200 on 2026-08-10 — the ~90 extra chars are
+  // propose_risk_area's line (X44.11 layer 2). The seat cannot nominate an
+  // area it cannot name (X14.1c: instrument granularity is plan granularity).
+  // 8,200: raised from 7,400 on 2026-08-11 — basin_fleet_read's doctrine line
+  // (X44.7: the seat cannot ask "who trades this basin" about an instrument
+  // it cannot name).
+  assert.ok(t.length < 8200, `${t.length} chars — the planner's largest token block must stay small`);
   assert.ok(t.includes("option_direction?:owners|charterers"), "enum contracts ride the catalog — the exact miss the trace caught");
   assert.ok(/window_days:num 7\.\.365=30/.test(t), "ranges and defaults ride too");
   assert.ok(lines.length >= 25, "every capability still listed");

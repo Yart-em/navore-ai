@@ -5,6 +5,7 @@ import { tileTouchesWater } from "@/lib/engine/routing";
 import { keepsForDryCargo, verifiedSweepParams, VERIFIED_VENDOR_PARAMS } from "@/lib/ais/vendor-filters";
 import { RESWEEP_OFFSETS_D } from "@/lib/engine/matching/x40-config";
 import { ensureStatics } from "@/lib/ais/statics";
+import { basinForPoint, recordBasinPresence } from "@/lib/ais/basin-fleets";
 import { pool } from "@/lib/concurrency";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
 
@@ -230,6 +231,9 @@ export interface SweepStats {
    *  size, fetched via vessel_info and written back (pay once, know forever) */
   statics_fetched?: number;
   statics_written?: number;
+  /** X44.7: hulls seen in a basin for the FIRST time this run (the
+   *  sweep-vs-book diff — the one-time statics queue's intake) */
+  basin_newcomers?: number;
 }
 
 export function emptySweepStats(): SweepStats {
@@ -265,6 +269,8 @@ export async function sweepAnchors(
     budgetMs?: number } = {},
 ): Promise<void> {
   const sweptImos: number[] = [];
+  /** X44.7: imo → the discovered row (the book's basin pass reads positions from it) */
+  const imoToVessel = new Map<number, DiscoveredVessel>();
   /** X42.33(c) widened: pooled tiles OVERLAP at circle edges, and the dedupe
    *  was IMO-only — an IMO-less hull (MMSI-only coasters, exactly the small
    *  tonnage this desk works) was counted once per overlapping tile. Every
@@ -339,6 +345,7 @@ export async function sweepAnchors(
         stats.skipped_mmsi_only++;
       } else {
         sweptImos.push(v.imo);
+        imoToVessel.set(v.imo, v);
         anchorImoVessels.push(v);
       }
     }
@@ -411,6 +418,27 @@ export async function sweepAnchors(
       }
     }
   });
+
+  // X44.7: THE BOOK — every swept hull's presence accrues to her basin's
+  // persistent fleet (nearest watched circle); newcomers are the
+  // sweep-vs-book diff, counted, and the S2 statics stage below sizes them
+  // on first appearance anyway
+  const basinObs: { imo: number; basin: string; at: string }[] = [];
+  for (const imo of sweptImos) {
+    const v = imoToVessel.get(imo);
+    if (!v) continue;
+    try {
+      const basin = await basinForPoint(db, v.lat, v.lon);
+      if (basin) basinObs.push({ imo, basin, at: v.observedAt });
+    } catch (e) {
+      stats.errors.push(`basin lookup ${imo}: ${(e as Error).message.slice(0, 100)}`);
+    }
+  }
+  if (basinObs.length) {
+    const book = await recordBasinPresence(db, basinObs);
+    stats.basin_newcomers = book.newcomers.length;
+    stats.errors.push(...book.errors.slice(0, 5));
+  }
 
   // X42.33(b): statics-on-sight — after the anchors, size every discovered
   // hull the registry can't. Skipped (named) when the provider has no

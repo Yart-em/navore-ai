@@ -473,6 +473,7 @@ export interface ChainIntentRow {
   next_phase: string | null;
   next_depth: number | null;
   last_phase_at: string | null;
+  dispatch_confirmed_at?: string | null;
   resurrections: number | null;
 }
 
@@ -482,6 +483,10 @@ export interface ChainIntentRow {
 export const CHAIN_STALL_MS = 16 * 60_000;
 export const CHAIN_LOOKBACK_MS = 6 * 3600_000;
 export const CHAIN_MAX_RESURRECTIONS = 4;
+/** X46.1(d): a hop whose dispatch was never CONFIRMED (the ack stamp) past
+ *  this age was never fired at all — refire fast. The 16-min stall is for a
+ *  successor that started and died. */
+export const CHAIN_NEVER_FIRED_MS = 2 * 60_000;
 
 export function laneChainsDue(rows: ChainIntentRow[], now: Date): ChainIntentRow[] {
   return rows
@@ -490,7 +495,11 @@ export function laneChainsDue(rows: ChainIntentRow[], now: Date): ChainIntentRow
       if ((r.resurrections ?? 0) >= CHAIN_MAX_RESURRECTIONS) return false;
       if (!r.last_phase_at) return false;
       const age = now.getTime() - new Date(r.last_phase_at).getTime();
-      return age >= CHAIN_STALL_MS && age <= CHAIN_LOOKBACK_MS;
+      if (age > CHAIN_LOOKBACK_MS) return false;
+      // X46.1(d): never-confirmed hops refire fast; confirmed hops wait the stall
+      const neverFired = r.dispatch_confirmed_at == null;
+      const threshold = neverFired ? CHAIN_NEVER_FIRED_MS : CHAIN_STALL_MS;
+      return age >= threshold;
     })
     .slice(0, 3);
 }
@@ -544,11 +553,13 @@ export async function resurrectStalledChains(db: WatchDb, now: Date, stats: Watc
 
   // lane phase chains
   try {
-    const cutoffNew = new Date(now.getTime() - CHAIN_STALL_MS).toISOString();
+    // X46.1(d): the read window opens at the FAST threshold — never-confirmed
+    // hops surface at 2 min; the due-filter holds confirmed hops to the stall
+    const cutoffNew = new Date(now.getTime() - CHAIN_NEVER_FIRED_MS).toISOString();
     const cutoffOld = new Date(now.getTime() - CHAIN_LOOKBACK_MS).toISOString();
     const { data, error } = await db
       .from("lane_run_intents")
-      .select("id, tenant_id, cargo_order_id, next_phase, next_depth, last_phase_at, resurrections")
+      .select("id, tenant_id, cargo_order_id, next_phase, next_depth, last_phase_at, dispatch_confirmed_at, resurrections")
       .not("next_phase", "is", null)
       .neq("next_phase", "done")
       .lt("last_phase_at", cutoffNew)
