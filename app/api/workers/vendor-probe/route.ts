@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { unipileBase } from "@/lib/unipile-connect";
+import { unipileBase, unipileOrigin } from "@/lib/unipile-connect";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -12,6 +12,8 @@ export const maxDuration = 60;
  * truncated: an inspection port, never a proxy. Body: {path, params?}.
  */
 const ALLOWED = /^(accounts|folders|email_folders|emails)(\/|$|\?)?/;
+// v2 shapes: {account_id}/emails · {account_id}/folders[/{folder_id}[/emails]]
+const ALLOWED_V2 = /^[A-Za-z0-9_-]{16,26}\/(emails|folders)([A-Za-z0-9_\/-]*)$/;
 // the ONE state-changing call allowed: source resync — non-destructive, the
 // dashboard's "resync" button (folder model gone stale, 2026-08-11)
 const RESTART = /^accounts\/[A-Za-z0-9_-]+\/restart$/;
@@ -25,11 +27,12 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as { path?: string; params?: Record<string, string> };
   const path = (body.path ?? "").replace(/^\//, "");
   const isRestart = RESTART.test(path);
-  if (!ALLOWED.test(path) && !isRestart) return NextResponse.json({ error: `path not allowlisted: ${path}` }, { status: 400 });
+  const isV2 = body.params?.__v2 === "1";
+  if (!(isV2 ? ALLOWED_V2 : ALLOWED).test(path) && !isRestart) return NextResponse.json({ error: `path not allowlisted: ${path}` }, { status: 400 });
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) return NextResponse.json({ error: "UNIPILE_API_KEY not configured" }, { status: 500 });
-  const url = new URL(`${unipileBase()}/${path}`);
-  for (const [k, v] of Object.entries(body.params ?? {})) url.searchParams.set(k, String(v));
+  const url = new URL(`${isV2 ? `${unipileOrigin()}/api/v2` : unipileBase()}/${path}`);
+  for (const [k, v] of Object.entries(body.params ?? {})) { if (k !== "__v2" && k !== "__project") url.searchParams.set(k, String(v)); }
   const res = await fetch(url, { method: isRestart ? "POST" : "GET", headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
   const text = await res.text();
   // compact folder projection — folder lists overflow any body cap
