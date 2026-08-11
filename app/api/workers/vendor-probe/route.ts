@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
   if (!(isV2 ? ALLOWED_V2 : ALLOWED).test(path) && !isRestart) return NextResponse.json({ error: `path not allowlisted: ${path}` }, { status: 400 });
   const apiKey = process.env.UNIPILE_API_KEY;
   if (!apiKey) return NextResponse.json({ error: "UNIPILE_API_KEY not configured" }, { status: 500 });
-  const url = new URL(`${isV2 ? `${unipileOrigin()}/api/v2` : unipileBase()}/${path}`);
+  const url = new URL(`${isV2 ? `${unipileOrigin()}${body.params?.__v2base ?? "/v2"}` : unipileBase()}/${path}`);
   for (const [k, v] of Object.entries(body.params ?? {})) { if (k !== "__v2" && k !== "__project") url.searchParams.set(k, String(v)); }
   const res = await fetch(url, { method: isRestart ? "POST" : "GET", headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
   const text = await res.text();
