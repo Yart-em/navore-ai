@@ -27,6 +27,6 @@ export async function POST(req: NextRequest) {
   const url = new URL(`${unipileBase()}/${path}`);
   for (const [k, v] of Object.entries(body.params ?? {})) url.searchParams.set(k, String(v));
   const res = await fetch(url, { headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
-  const text = (await res.text()).slice(0, 1500);
+  const text = (await res.text()).slice(0, 14000);
   return NextResponse.json({ status: res.status, body: text });
 }
