@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { runResolveBatch, type ResolveStats } from "@/lib/pipeline/resolve";
+import { fireWorker } from "@/lib/ops/dispatch";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -23,7 +24,13 @@ export async function POST(req: NextRequest) {
   }
   try {
     const stats = await withHeartbeat("resolve", () => runResolveBatch(), resolveMap);
-    return NextResponse.json({ status: "ok", ...stats });
+    // X42.35(c): a run that RESOLVED rows fires the anonymizer itself — the
+    // hourly cron stays as the safety net, the steady state is chained. A
+    // zero-work run fires nothing.
+    const anonymizeChain = stats.resolved_imo + stats.facets_upserted > 0
+      ? await fireWorker(process.env.APP_ORIGIN ?? req.nextUrl.origin, secret, "/api/workers/anonymize", {})
+      : null;
+    return NextResponse.json({ status: "ok", ...stats, ...(anonymizeChain ? { anonymize: anonymizeChain } : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -37,7 +44,12 @@ export async function GET(req: NextRequest) {
   }
   try {
     const stats = await withHeartbeat("resolve", () => runResolveBatch(), resolveMap);
-    return NextResponse.json({ status: "ok", ...stats });
+    // X42.35(c): the cron run chains too — resolved rows fire the anonymizer now
+    const ingestSecret = process.env.INGEST_WEBHOOK_SECRET;
+    const anonymizeChain = stats.resolved_imo + stats.facets_upserted > 0 && ingestSecret
+      ? await fireWorker(process.env.APP_ORIGIN ?? req.nextUrl.origin, ingestSecret, "/api/workers/anonymize", {})
+      : null;
+    return NextResponse.json({ status: "ok", ...stats, ...(anonymizeChain ? { anonymize: anonymizeChain } : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

@@ -30,6 +30,7 @@ import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { buildCargoSpec, classByName, classFor, classDwtWindow } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
 import { commercialControlKeysForImo } from "@/lib/discovery/commercial-control";
+import { fireWorker } from "@/lib/ops/dispatch";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
 
@@ -1301,6 +1302,7 @@ export async function runLaneForOrder(
 
       // ---- persist (matching_runs/candidates — the X2 tables, X40 detail in enrichment)
       let runId: string | null = null;
+      let aisVerify: { dispatched: boolean; detail: string } | null = null;
       if (persist) {
         const { data: run, error: runErr } = await db
           .from("matching_runs")
@@ -1350,6 +1352,23 @@ export async function runLaneForOrder(
             })),
           );
           if (candErr) throw new Error(`candidates insert: ${candErr.message}`);
+
+          // X42.35(d): the verifier polls EXACTLY the fleet this run is
+          // pricing — fired the moment the candidates persist, never waiting
+          // for the 9/29/49 clock's claim-derived subjects (that cron stays
+          // as the safety net). A candidate-less run fires nothing.
+          const priceImos = [...new Set(lane.candidates.map((c) => c.imo).filter((i): i is number => i != null && i > 0))].slice(0, 200);
+          if (priceImos.length) {
+            const origin = process.env.APP_ORIGIN ?? args.origin;
+            if (!origin) {
+              aisVerify = { dispatched: false, detail: "no origin for the ais dispatch (APP_ORIGIN unset and the caller passed none)" };
+            } else {
+              aisVerify = await fireWorker(origin, secret, "/api/workers/ais", { imos: priceImos });
+            }
+            if (!aisVerify.dispatched) {
+              notes.push(`ais verify dispatch failed (${aisVerify.detail}) — the 9/29/49 cron still polls the claim-derived set; the priced fleet's fresh fixes wait for it`);
+            }
+          }
         }
       }
 
@@ -1455,6 +1474,7 @@ export async function runLaneForOrder(
         },
         enrichment_dispatch: enrichmentDispatch,
         people_search_dispatch: peopleSearchDispatch,
+        ais_verify: aisVerify, // X42.35(d): the priced fleet's verifier poll
       });
 
       return { status: 200, body: {
@@ -1477,6 +1497,9 @@ export async function runLaneForOrder(
           enrichment_queued: enrichmentQueued,
         },
         enrichment: enrichmentDispatch,
+        // X42.35(d): the verifier fire for exactly the priced fleet — reported
+        // separately so a run never looks like it verified what it skipped
+        ais_verify: aisVerify,
         // X42.33(r): the company-known lane's own trigger, reported separately
         // — a run must never look like it enriched what it skipped
         people_search: peopleSearchDispatch,

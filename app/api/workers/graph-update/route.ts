@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { runGraphUpdateAll, type GraphStats } from "@/lib/mining/graph";
 import { runAccessPublishAll, type AccessPublishStats } from "@/lib/access/publish";
+import { fireWorker } from "@/lib/ops/dispatch";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -62,7 +63,14 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as { tenants?: number };
   try {
     const { runs, access } = await withHeartbeat("graph-update", () => runAll(body.tenants ?? 10), (r) => graphMap(r.runs));
-    return NextResponse.json({ status: "ok", ...summarize(runs, access) });
+    const summary = summarize(runs, access);
+    // X42.35(c): a run that WROTE links fires the resolver itself — the */15
+    // cron stays as the safety net, the steady state is chained. A zero-write
+    // run fires nothing.
+    const resolveChain = summary.links_written + summary.links_refreshed > 0
+      ? await fireWorker(process.env.APP_ORIGIN ?? req.nextUrl.origin, secret, "/api/workers/resolve", {})
+      : null;
+    return NextResponse.json({ status: "ok", ...summary, ...(resolveChain ? { resolve: resolveChain } : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -77,7 +85,13 @@ export async function GET(req: NextRequest) {
   }
   try {
     const { runs, access } = await withHeartbeat("graph-update", () => runAll(10), (r) => graphMap(r.runs));
-    return NextResponse.json({ status: "ok", ...summarize(runs, access) });
+    const summary = summarize(runs, access);
+    // X42.35(c): the cron run chains too — written links fire the resolver now
+    const ingestSecret = process.env.INGEST_WEBHOOK_SECRET;
+    const resolveChain = summary.links_written + summary.links_refreshed > 0 && ingestSecret
+      ? await fireWorker(process.env.APP_ORIGIN ?? req.nextUrl.origin, ingestSecret, "/api/workers/resolve", {})
+      : null;
+    return NextResponse.json({ status: "ok", ...summary, ...(resolveChain ? { resolve: resolveChain } : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

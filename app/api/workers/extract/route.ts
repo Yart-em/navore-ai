@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
 import { runExtractionBatch, type BatchStats } from "@/lib/pipeline/extract";
+import { fireWorker } from "@/lib/ops/dispatch";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -134,7 +135,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ status: "liveness_restart", depth, lr: lr + 1, chained });
     }
     const chained = stats.queue_empty === true ? null : await fireNext("queue not empty");
-    return NextResponse.json({ status: "ok", slices, depth, ...stats, ...(chained ? chained : {}) });
+    // X42.35(c): a run that CLAIMED work fires the graph writer itself — the
+    // */15 cron stays as the safety net, the steady state is chained. A
+    // zero-claim run fires nothing.
+    const graphUpdate = stats.claimed > 0
+      ? await fireWorker(origin, secret, "/api/workers/graph-update", {})
+      : null;
+    return NextResponse.json({ status: "ok", slices, depth, ...stats, ...(chained ? chained : {}), ...(graphUpdate ? { graph_update: graphUpdate } : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }
@@ -168,7 +175,12 @@ export async function GET(req: NextRequest) {
     // evidence). 100 → a 200-row page, with 45 s to prove itself alive — the
     // guard still kills a genuinely dead cold start, never a working one.
     const stats = await withHeartbeat("extract", () => runExtractionBatch(100, { loop: true, deadlineMs: 240_000, livenessMs: 45_000 }), extractMap);
-    return NextResponse.json({ status: "ok", ...stats });
+    // X42.35(c): the cron run chains too — claimed work fires the graph writer now
+    const ingestSecret = process.env.INGEST_WEBHOOK_SECRET;
+    const graphUpdate = stats.claimed > 0 && ingestSecret
+      ? await fireWorker(process.env.APP_ORIGIN ?? req.nextUrl.origin, ingestSecret, "/api/workers/graph-update", {})
+      : null;
+    return NextResponse.json({ status: "ok", ...stats, ...(graphUpdate ? { graph_update: graphUpdate } : {}) });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

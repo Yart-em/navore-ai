@@ -61,12 +61,39 @@ export interface AisStats {
   ballast_contradictions: number;
   errors: string[];
   not_configured: boolean;
+  /** X42.35(d): explicit = the caller named the fleet (a pricing run's
+   *  candidates); claim-derived = the standing union (voyages, survivors,
+   *  open-tonnage claimants) */
+  subjects: "explicit" | "claim-derived";
 }
 
-export async function runAisBatch(provider?: AisProvider, limitImos = 200): Promise<AisStats> {
+/** X42.35(d): which fleet a batch polls. An explicit set (a pricing run's
+ *  candidate imos) is polled EXACTLY — the claim-derived union does not widen
+ *  it. Deduped, positive ints only, capped at limit. Pure, so the mode split
+ *  is pinnable without the vendor. */
+export function subjectsForRun(
+  explicit: number[] | undefined,
+  derived: number[],
+  limit: number,
+): { tracked: number[]; mode: "explicit" | "claim-derived" } {
+  if (explicit != null && explicit.length > 0) {
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const i of explicit) {
+      if (!Number.isInteger(i) || i <= 0 || seen.has(i)) continue;
+      seen.add(i);
+      out.push(i);
+    }
+    return { tracked: out.slice(0, limit), mode: "explicit" };
+  }
+  return { tracked: derived.slice(0, limit), mode: "claim-derived" };
+}
+
+export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts: { imos?: number[] } = {}): Promise<AisStats> {
   provider = provider ?? (await defaultProvider());
   const db = supabaseAdmin();
-  const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, port_calls: 0, ballast_assessments: 0, ballast_contradictions: 0, errors: [], not_configured: false };
+  const explicitMode = opts.imos != null && opts.imos.length > 0;
+  const stats: AisStats = { imos_tracked: 0, fixes: 0, checks: 0, consistent: 0, stale: 0, contradicts: 0, port_calls: 0, ballast_assessments: 0, ballast_contradictions: 0, errors: [], not_configured: false, subjects: explicitMode ? "explicit" : "claim-derived" };
 
   // vessels of interest: recent open-tonnage evidence
   const { data: ev } = await db
@@ -95,35 +122,41 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200): Prom
       latestClaim.set(imo, { port, at: r.observed_at as string });
     }
   }
-  const imos: number[] = [];
-  // X5.2 watched-fleet PRIORITY: active voyages first (contractual ETAs),
-  // then funnel survivors, then open-tonnage claimants — the cap slices the
-  // tail, never the voyages (bug-bounty MEDIUM).
-  const { data: activeVoyages } = await db
-    .from("voyages")
-    .select("vessel_imo")
-    .neq("status", "complete")
-    .not("vessel_imo", "is", null)
-    .limit(500);
-  for (const v of activeVoyages ?? []) {
-    const imo = v.vessel_imo as number;
-    if (!imos.includes(imo)) imos.push(imo); // one vessel, two active voyages = one poll, not two (credits are metered)
+  const derived: number[] = [];
+  // X42.35(d): an explicit fleet (a pricing run's candidates) is polled
+  // EXACTLY — the voyages/survivors/claims union does not widen it. The claim
+  // scan above still ran, so explicit hulls with open-tonnage claims keep
+  // their verdicts.
+  if (!explicitMode) {
+    // X5.2 watched-fleet PRIORITY: active voyages first (contractual ETAs),
+    // then funnel survivors, then open-tonnage claimants — the cap slices the
+    // tail, never the voyages (bug-bounty MEDIUM).
+    const { data: activeVoyages } = await db
+      .from("voyages")
+      .select("vessel_imo")
+      .neq("status", "complete")
+      .not("vessel_imo", "is", null)
+      .limit(500);
+    for (const v of activeVoyages ?? []) {
+      const imo = v.vessel_imo as number;
+      if (!derived.includes(imo)) derived.push(imo); // one vessel, two active voyages = one poll, not two (credits are metered)
+    }
+    const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+    const { data: survivors } = await db
+      .from("matching_candidates")
+      .select("imo")
+      .not("imo", "is", null)
+      .gte("created_at", weekAgo)
+      .limit(500);
+    for (const s of survivors ?? []) {
+      const imo = s.imo as number;
+      if (!derived.includes(imo)) derived.push(imo);
+    }
+    for (const imo of latestClaim.keys()) {
+      if (!derived.includes(imo)) derived.push(imo);
+    }
   }
-  const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
-  const { data: survivors } = await db
-    .from("matching_candidates")
-    .select("imo")
-    .not("imo", "is", null)
-    .gte("created_at", weekAgo)
-    .limit(500);
-  for (const s of survivors ?? []) {
-    const imo = s.imo as number;
-    if (!imos.includes(imo)) imos.push(imo);
-  }
-  for (const imo of latestClaim.keys()) {
-    if (!imos.includes(imo)) imos.push(imo);
-  }
-  const tracked = imos.slice(0, limitImos);
+  const { tracked } = subjectsForRun(opts.imos, derived, limitImos);
   stats.imos_tracked = tracked.length;
   if (!tracked.length) return stats;
 

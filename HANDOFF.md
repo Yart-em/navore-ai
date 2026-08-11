@@ -6131,3 +6131,11 @@ Session: kimi2
 5. run_risk_gate now consults area_willingness_checks + walks the vendor gap-only (walkAreaPresence) — untested live with spend; the lane gate does NOT yet read the ledger (capability only).
 
 Session: kimi2
+
+---
+
+## 2026-08-11 · [kimi] X42.35(d) audit note — the four untouched crons vs the 5-min email-sync deltas
+
+Audit of the crons X42.35 deliberately did NOT chain, and whether the */5 email-sync deltas already cover their output: **mine-mailbox** (9 * * * *) is the X34.1 HISTORICAL miner — it walks mailbox history behind the mining cursors and marks old messages for the extract cascade; email-sync only pulls NEW arrivals, so the deltas cover its future input but never the backlog — the hourly mine stays load-bearing until the cursors reach the present (it is self-limiting by construction). **news-refresh** (41 */12 * * *) is the X17 situation layer — whitelisted EXTERNAL sources (UKMTO, Paris MoU) → typed dated risk notes + the banned-ships list; not email at all, so the deltas cover none of it. **watch** (17 * * * *) is the F10 watcher — deterministic detection over new DB rows past its cursors (risk events, port-context changes, cell moves) into watch_events, then throttled delivery into proactive_updates; its INPUTS arrive via the delta→extract chain indirectly, but detection/delivery is its own cadence, not ingestion — deltas do not replace it. **detect-fixtures** (11 * * * *) is the LLM pass converting extraction's fixture_report candidates into fixtures rows; email-sync covers its raw input (new mail → extract → candidates) but the candidate→fixture conversion is the cron's own work — the deltas feed it, they don't subsume it. Net: none of the four is redundant with the */5 email-sync; two (news-refresh, watch) are not mail-driven at all, and two (mine-mailbox, detect-fixtures) work the backlog/candidate side the deltas never touch.
+
+Session: kimi
