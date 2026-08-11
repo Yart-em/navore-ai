@@ -203,3 +203,20 @@ test("X42.33(n): a MISSING alias table degrades, never kills the run (the 13:17 
   assert.equal(miss.code, null, "no alias → ambiguity still refuses");
   assert.ok(miss.note!.includes("port_aliases unreadable"), "the degraded ladder is NAMED, never silent");
 });
+
+test("the re-ask doctrine: ambiguous resolutions carry CANDIDATES the planner can offer", async () => {
+  const db = fakeDb({ ports: PORTS.map((p) => ({ ...p })), port_aliases: [] });
+  const amb = await resolvePlace(db.client as never, "sant");
+  assert.equal(amb.code, null);
+  assert.ok(Array.isArray(amb.candidates) && amb.candidates.length === 2, "the two Santa Cruz ports ride the refusal");
+  assert.ok(amb.candidates!.some((c) => c.code === "ESVLC" || c.name === "Valencia") === false, "only the actual matches");
+  assert.ok(amb.candidates!.every((c) => c.code && c.name), "code + name per candidate");
+});
+
+test("the re-ask doctrine: the planner prompt owns the rule and register_order returns needs_clarification", () => {
+  const prompts = readFileSync(new URL("../lib/copilot/prompts/index.ts", import.meta.url), "utf8");
+  assert.ok(prompts.includes("needs_clarification"), "P-PLAN names the clarification contract");
+  assert.ok(/never register or match on an unresolved place/.test(prompts), "the never-proceed rule is written");
+  const dispatch = readFileSync(new URL("../lib/mcp/dispatch.ts", import.meta.url), "utf8");
+  assert.ok(dispatch.includes("needs_clarification"), "register_order returns the structured clarification");
+});

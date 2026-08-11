@@ -389,7 +389,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       // BOTH the routing artifact (matchPortCode) and the ports table (the
       // FK). An unresolved text stays null + named, never a guessed code.
       const resolvePort = async (text: string | undefined) => {
-        if (!text) return { code: null as string | null, note: null as string | null };
+        if (!text) return { code: null as string | null, note: null as string | null, candidates: undefined as { code: string; name: string | null }[] | undefined };
         // X42.33(n) applied AT REGISTRATION, which is where it was missing.
         // This resolved ports with `matchPortCode` alone — the routing
         // artifact's 178-name index — while the shared gazetteer-first
@@ -400,11 +400,11 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         // and left the order unworkable. Found running three real orders
         // end to end (2026-08-09).
         const r = await resolvePlace(db, text);
-        if (!r.code) return { code: null, note: r.note ?? `"${text}" did not resolve to a routable port — carried as free text, never a guess` };
+        if (!r.code) return { code: null, note: r.note ?? `"${text}" did not resolve to a routable port — carried as free text, never a guess`, candidates: r.candidates };
         // the FK still binds: a code the ports table does not hold stays text
         const { data: portRow } = await db.from("ports").select("unlocode").eq("unlocode", r.code).maybeSingle();
-        if (!portRow) return { code: null, note: `"${text}" → ${r.code} via ${r.via} but ABSENT from the ports table — carried as free text, the FK stays clean` };
-        return { code: r.code, note: r.via && r.via !== "artifact_code" ? `"${text}" → ${r.code} via ${r.via}` : null };
+        if (!portRow) return { code: null, note: `"${text}" → ${r.code} via ${r.via} but ABSENT from the ports table — carried as free text, the FK stays clean`, candidates: undefined };
+        return { code: r.code, note: r.via && r.via !== "artifact_code" ? `"${text}" → ${r.code} via ${r.via}` : null, candidates: undefined };
       };
       const load = await resolvePort(q.load_text);
       const disch = await resolvePort(q.disch_text);
@@ -506,7 +506,18 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       } catch (e) {
         notes.push(`reach/sweep commissioning failed (${(e as Error).message.slice(0, 120)}) — the order is registered regardless; named, never silent`);
       }
-      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, sweep_commissioned: sweep?.dispatched ?? false, notes }, status: 200 };
+      // Artem's re-ask doctrine (2026-08-11): ports come in thousands of
+      // variations — when one doesn't resolve, the response says so
+      // STRUCTURALLY with the candidates, so the seat re-asks the desk
+      // ("did you mean Novorossiysk?") instead of proceeding on a null.
+      const needsClarification = [
+        ...(load.code == null && q.load_text ? [{ field: "load_port", text: q.load_text, candidates: load.candidates ?? [] }] : []),
+        ...(disch.code == null && q.disch_text ? [{ field: "disch_port", text: q.disch_text, candidates: disch.candidates ?? [] }] : []),
+      ];
+      if (needsClarification.length) {
+        notes.push("port(s) unresolved — the desk should be re-asked with the candidate list (needs_clarification); the order registered with free text, never a guess");
+      }
+      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, sweep_commissioned: sweep?.dispatched ?? false, notes, ...(needsClarification.length ? { needs_clarification: needsClarification } : {}) }, status: 200 };
     }
     case "match_opens": {
       const t = needTenant();

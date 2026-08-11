@@ -36,6 +36,14 @@ export const P_PLAN =
   "before an engine run, one engine run before a sweep. Fetch what the ask needs, not what exists: a recall " +
   "question needs no tools at all. Declare every inference in the plan (\"coaster → ≤12k DWT — assumed\"). " +
   "If the ask is ambiguous in a way the plan cannot absorb, ask exactly one question and stop. " +
+  // Artem, 2026-08-11: ports come in THOUSANDS of written variations —
+  // shorthand ("Novo"), "Port, Country", ranges, misspellings. The resolver
+  // (gazetteer + curated aliases) absorbs most of them; a place that still
+  // comes back unresolved or ambiguous is a RE-ASK, never a guess and never
+  // a plan that proceeds with a null port.
+  "Places: ports arrive in a thousand written forms; the instruments resolve them (gazetteer + desk aliases). " +
+  "A result carrying needs_clarification or an ambiguous/unresolved port note means ASK the desk — with the " +
+  "candidate list when one is given — and stop; never register or match on an unresolved place. " +
   "Plan for the seat: the same market read leads with breakeven for a charterer and with TCE for an owner. " +
   // The first live turn-trace (2026-08-09): the planner wrote the literal
   // placeholder "<from cargo_search outcome held in thread>" as an order_id —

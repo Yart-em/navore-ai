@@ -33,9 +33,14 @@ export interface PlaceResolution {
    *  router's coordinate-snap accepts */
   routable: boolean;
   note: string | null;
+  /** Artem's re-ask doctrine (2026-08-11): an ambiguous answer carries the
+   *  CANDIDATES — the planner re-asks the desk WITH the list, never guesses
+   *  and never silently proceeds on a null. */
+  candidates?: { code: string; name: string | null }[];
 }
 
-const NONE = (note: string): PlaceResolution => ({ code: null, lat: null, lon: null, via: null, routable: false, note });
+const NONE = (note: string, candidates?: { code: string; name: string | null }[]): PlaceResolution =>
+  ({ code: null, lat: null, lon: null, via: null, routable: false, note, ...(candidates?.length ? { candidates } : {}) });
 
 /** The whitespace-tolerant code candidate: "BD CGP" → "BDCGP". */
 export function codeCandidate(text: string): string {
@@ -122,7 +127,10 @@ export async function resolvePlace(
     };
   }
   if (exact.length > 1) {
-    return NONE(`"${raw}" matches ${exact.length} gazetteer names (${exact.map((r) => (r as { unlocode: string }).unlocode).join(", ")}) — ambiguous, never an order-dependent guess`);
+    return NONE(
+      `"${raw}" matches ${exact.length} gazetteer names (${exact.map((r) => (r as { unlocode: string }).unlocode).join(", ")}) — ambiguous, never an order-dependent guess`,
+      exact.map((r) => ({ code: (r as { unlocode: string }).unlocode, name: (r as { name?: string | null }).name ?? null })),
+    );
   }
 
   // 5. "PORT, COUNTRY" — how brokers actually write a port.
@@ -164,7 +172,10 @@ export async function resolvePlace(
         };
       }
       if (hits.length > 1) {
-        return NONE(`"${raw}" matches ${hits.length} gazetteer names for "${head.trim()}"${iso ? ` even within ${iso}` : ""} — ambiguous, never an order-dependent guess`);
+        return NONE(
+          `"${raw}" matches ${hits.length} gazetteer names for "${head.trim()}"${iso ? ` even within ${iso}` : ""} — ambiguous, never an order-dependent guess`,
+          hits.slice(0, 8).map((r) => ({ code: (r as { unlocode: string }).unlocode, name: (r as { name?: string | null }).name ?? null })),
+        );
       }
     }
   }
@@ -196,7 +207,10 @@ export async function resolvePlace(
       // (2026-08-11: routing is vendor-by-coordinates). A shorthand the desk
       // means often enough belongs in port_aliases, curated; computed
       // guesses refuse, named.
-      return NONE([`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand; curate it in port_aliases, never a computed guess`, aliasNote].filter(Boolean).join(" · "));
+      return NONE(
+        [`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand; curate it in port_aliases, never a computed guess`, aliasNote].filter(Boolean).join(" · "),
+        [...uniq.values()].slice(0, 8).map((r) => ({ code: r.unlocode, name: r.name ?? null })),
+      );
     }
   }
   return NONE([`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`, aliasNote].filter(Boolean).join(" · "));
