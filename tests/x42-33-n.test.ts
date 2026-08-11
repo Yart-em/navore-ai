@@ -26,7 +26,11 @@ function fakeDb(tables: Record<string, Row[]>) {
       const filtered = () => {
         const out = rows.filter((r) => filters.every(([m, col, v]) => {
           if (m === "eq") return String(r[col]) === String(v);
-          if (m === "ilike") return String(r[col] ?? "").toLowerCase() === String(v ?? "").toLowerCase();
+          if (m === "ilike") {
+            const pattern = String(v ?? "");
+            const re = new RegExp("^" + pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*") + "$", "i");
+            return typeof r[col] === "string" && re.test(r[col] as string);
+          }
           if (m === "in") return Array.isArray(v) ? v.map(String).includes(String(r[col])) : true;
           return true;
         }));
@@ -148,4 +152,20 @@ test("X43 QA: register_order resolves through the GAZETTEER, not the 178-name ar
   assert.ok(reg.includes("await resolvePlace(db, text)"), "registration uses the shared gazetteer-first resolver");
   assert.ok(!/const code = matchPortCode\(text\);/.test(reg), "the artifact-only lookup is gone from registration");
   assert.ok(reg.includes('select("unlocode")'), "the ports FK still binds — a code the table lacks stays text");
+});
+
+test("X42.33(n) live-QA: 'Novo' prefix-resolves Novorossiysk — unique shorthand only, ambiguity named", async () => {
+  const db = fakeDb({ ports: [
+    { unlocode: "RUNVO", name: "Novorossiysk", country: "RU", geo: "(37.77,44.72)" },
+    { unlocode: "ESVLC", name: "Valencia", country: "ES", geo: "(-0.3245,39.4499)" },
+  ] });
+  const novo = await resolvePlace(db.client as never, "Novo");
+  assert.equal(novo.code, "RUNVO", "the desk's shorthand for the Black Sea grain port resolves");
+  assert.ok(novo.note!.includes("broker-shorthand prefix"), "the expansion is named");
+  assert.ok(novo.routable);
+  // a shared ≥4-char prefix refuses, named
+  const db2 = fakeDb({ ports: PORTS.map((p) => ({ ...p })) });
+  const amb = await resolvePlace(db2.client as never, "sant");
+  assert.equal(amb.code, null);
+  assert.ok(amb.note!.includes("prefixes 2"), "two Santa Cruz ports — never a guess");
 });

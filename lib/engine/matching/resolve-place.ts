@@ -141,6 +141,33 @@ export async function resolvePlace(
       }
     }
   }
+  // 6. broker-shorthand PREFIX — "Novo" for Novorossiysk is a vocabulary,
+  // not a guess: a ≥4-char token that is a prefix of EXACTLY ONE gazetteer
+  // name resolves, with the expansion named. More than one is ambiguity
+  // (named); zero is a genuine unknown.
+  if (normName.length >= 4) {
+    const { data: pref, error: pErr } = await db
+      .from("ports").select("unlocode, name, geo").ilike("name", `${normName}%`).limit(10);
+    if (pErr) throw new Error(`resolvePlace gazetteer prefix read: ${pErr.message}`);
+    const uniq = new Map<string, { unlocode: string; name: string | null; geo: string | null }>();
+    for (const r of pref ?? []) {
+      const nm = String((r as { name?: string }).name ?? "").trim().toLowerCase();
+      if (nm.startsWith(normName)) uniq.set((r as { unlocode: string }).unlocode, r as never);
+    }
+    if (uniq.size === 1) {
+      const row = [...uniq.values()][0];
+      const coords = parseGeo(row.geo);
+      return {
+        code: row.unlocode, lat: coords?.lat ?? null, lon: coords?.lon ?? null,
+        via: "gazetteer_name",
+        routable: coords != null,
+        note: `"${raw}" → ${row.unlocode} (${row.name}) by broker-shorthand prefix — the expansion is named, routable by coordinate-snap (X42.33n)`,
+      };
+    }
+    if (uniq.size > 1) {
+      return NONE(`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand, never a guess`);
+    }
+  }
   return NONE(`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`);
 }
 
