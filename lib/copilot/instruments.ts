@@ -18,6 +18,7 @@ import { walkAreaPresence } from "@/lib/ais/history";
 /** X43.2.1 — the priced catalog: what another pass actually costs. */
 export const INSTRUMENT_PRICES: Record<string, string> = {
   commission_sweep: "~1 vendor call per tile; a monitoring circle is tens of tiles, a census hundreds",
+  sweep_basin: "~1 vendor call per point; monitoring = 1 point per circle, census = every tile of every circle (a circle's points ≈ the vessel records returned, capped 500/call — a dense basin census is hundreds of calls)",
   board_read: "free — a database read of the lane's persisted board",
   reachability_readout: "free — geometry already held",
   ais_repoll: "1 vendor call per hull",
@@ -137,6 +138,81 @@ const commission_sweep: Capability = {
       gaps: dispatched
         ? ["the sweep self-chains — coverage rises over the following minutes; re-read the reachability readout before judging the pool complete"]
         : [`the sweep was not commissioned (${detail}) — treat the circle as under-swept`],
+    };
+  },
+};
+
+/* ── sweep_basin (X14.1c) ─────────────────────────────────────────────── */
+
+const sweep_basin: Capability = {
+  name: "sweep_basin",
+  class: "engine",
+  freshnessHours: 1,
+  description:
+    "buy geography BY BASIN NAME — the doctrine circles (sweep_geometry), not an order's circle: 'danube', 'east med', " +
+    "a chokepoint. monitoring = the cheap rotation (ONE point per circle per call, the day-rotation walking the tiles); " +
+    "census = the complete hex cover of every resolved circle. COST MATH: ~1 vendor call per point; a circle's points = " +
+    "its tile count; per-circle points ≈ the vessel records returned, capped 500/call — a dense circle truncates at the " +
+    "cap, so a hot-basin census is hundreds of calls. For an ORDER's own circle use commission_sweep instead.",
+  input: z.object({
+    basin: z.string().min(1),
+    mode: z.enum(["monitoring", "census"]).default("monitoring"),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { basin: string; mode: "monitoring" | "census" };
+    // Resolve FIRST, on the read plane — a bogus basin is a named refusal and
+    // NOTHING is commissioned (never a silent empty sweep, X14.1c).
+    const { basinCircles, circleTiles } = await import("@/lib/ais/sweep");
+    const { rows, matched, known } = await basinCircles(ctx.db, a.basin);
+    if (!rows.length) {
+      return {
+        summary:
+          `NO basin "${a.basin}" — nothing commissioned. ` +
+          (known.length ? `Known circles: ${known.slice(0, 10).join("; ")}${known.length > 10 ? ` (+${known.length - 10} more)` : ""}` : "sweep_geometry has NO enabled rows — the sweep's only source is empty"),
+        payload: { resolved: false, basin: a.basin, mode: a.mode, known },
+        evidence_refs: [],
+        gaps: [`"${a.basin}" resolves to no doctrine circle — the refusal is named and NO sweep was commissioned; an unknown basin is not an empty basin`],
+      };
+    }
+    const circles = rows.map((r) => ({ key: r.key, label: r.label, radius_nm: r.radius_nm, points: circleTiles(r).length }));
+    const censusPoints = circles.reduce((s, c) => s + c.points, 0);
+    const estimate = a.mode === "census" ? censusPoints : circles.length;
+    const secret = process.env.INGEST_WEBHOOK_SECRET;
+    const origin = process.env.APP_ORIGIN;
+    if (!secret || !origin) {
+      return {
+        summary: `basin sweep NOT commissioned — ${!secret ? "INGEST_WEBHOOK_SECRET" : "APP_ORIGIN"} not configured`,
+        payload: { resolved: true, matched, basin: a.basin, mode: a.mode, circles, dispatched: false },
+        evidence_refs: circles.map((c) => c.key),
+        gaps: ["the basin resolved but the sweep could not be commissioned from here — the circles stay at their current freshness"],
+      };
+    }
+    let dispatched = false; let detail = "";
+    try {
+      const res = await fetch(`${origin}/api/workers/ais-sweep`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ingest-secret": secret },
+        body: JSON.stringify({ basin: a.basin, mode: a.mode }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      dispatched = true; detail = `http ${res.status}`;
+    } catch (e) {
+      const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+      dispatched = timeout; detail = timeout ? "dispatch confirmed by timeout — the basin sweep runs untethered" : (e as Error).message.slice(0, 160);
+    }
+    return {
+      summary:
+        `${a.mode} basin sweep ${dispatched ? "commissioned" : "FAILED"}: "${a.basin}" → ${rows.length} circle(s) ` +
+        `(${circles.map((c) => `${c.key} ${c.points}pt`).join(", ")}) — ~${estimate} vendor call(s) this mode; ${detail}`,
+      payload: {
+        resolved: true, matched, basin: a.basin, mode: a.mode, circles,
+        points_estimate: estimate, census_points: censusPoints,
+        dispatched, detail, price: INSTRUMENT_PRICES.sweep_basin,
+      },
+      evidence_refs: circles.map((c) => c.key),
+      gaps: dispatched
+        ? [`the sweep stamps the doctrine rows fresh as it runs — re-read basin_fleet_read for who the basin is holding before judging the book thin`]
+        : [`the sweep was not commissioned (${detail}) — treat the basin's book as stale`],
     };
   },
 };
@@ -598,6 +674,6 @@ const board_read: Capability = {
 
 export const X43_INSTRUMENTS: Capability[] = [
   market_density, board_read,
-  reachability_readout, commission_sweep, ais_repoll, vessel_history_window, run_risk_gate,
+  reachability_readout, commission_sweep, sweep_basin, ais_repoll, vessel_history_window, run_risk_gate,
   propose_risk_area, // X44.11 layer 2 — planner-reachable per the X44.0 standing rule
 ];

@@ -20,7 +20,7 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 22 read + 12 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 23 read + 13 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
@@ -35,6 +35,9 @@ test("the SOW catalog is complete: 22 read + 12 engine + 2 draft, no send/write/
     // cannot name a call, it cannot ask for it, which is why the circle
     // machinery and the risk gate were unreachable from chat.
     "reachability_readout", "commission_sweep", "ais_repoll", "vessel_history_window", "run_risk_gate",
+    // X14.1c — the BASIN named directly: an order's circle is not the only
+    // geography worth buying
+    "sweep_basin",
     // X44.9 — the market's own base rate, so a truncated board is loud
     "market_density",
     // X44.11 layer 2 — the seat NOMINATES risk areas; the desk confirms once
@@ -47,7 +50,8 @@ test("the SOW catalog is complete: 22 read + 12 engine + 2 draft, no send/write/
   // ais_repoll, vessel_history_window, run_risk_gate).
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 23); // +board_read (2026-08-09) · +basin_fleet_read (2026-08-11, X44.7: the book of the usual suspects)
   // X44.11: +1 engine (propose_risk_area — the seat nominates risk areas)
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 12);
+  // X14.1c: +1 engine (sweep_basin — the basin named, per-circle cost math in the catalog)
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 13);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally
   assert.ok(!names.some((n) => /\bsend\b|\bwrite\b|\bdelete\b|\bconfig\b/.test(n)), names.join(","));

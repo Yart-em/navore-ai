@@ -704,3 +704,137 @@ export async function dueResweeps(
   }
   return out.slice(0, limit);
 }
+
+/* ───────────── X14.1c: the basin sweep — a NAME to the doctrine circles ───────────── */
+
+/**
+ * X14.1c — resolve a basin NAME to its sweep_geometry rows: the exact key
+ * first ("danube_river"), then a case-insensitive contains over label AND key
+ * (the ilike semantics, evaluated client-side so the filter is pinnable
+ * against any store). Enabled rows only. `known` rides along so the caller's
+ * refusal can NAME what exists — an empty answer is never a silent empty
+ * sweep.
+ */
+export async function basinCircles(
+  db: ReturnType<typeof supabaseAdmin>,
+  basin: string,
+): Promise<{ rows: SweepGeometryRow[]; matched: "key" | "label" | null; known: string[] }> {
+  const { data, error } = await db
+    .from("sweep_geometry")
+    .select("kind, key, label, lat, lon, radius_nm, priority, last_swept_at")
+    .eq("enabled", true)
+    .order("priority", { ascending: true })
+    .limit(500);
+  if (error) throw new Error(`sweep_geometry fetch: ${error.message}`);
+  const all = (data ?? []) as SweepGeometryRow[];
+  const known = [...new Set(all.map((r) => `${r.label} (${r.key})`))];
+  const q = basin.trim().toLowerCase();
+  if (!q) return { rows: [], matched: null, known };
+  const exact = all.filter((r) => r.key.toLowerCase() === q);
+  if (exact.length) return { rows: exact, matched: "key", known };
+  const byLabel = all.filter((r) => r.label.toLowerCase().includes(q) || r.key.toLowerCase().includes(q));
+  return { rows: byLabel, matched: byLabel.length ? "label" : null, known };
+}
+
+export interface BasinSweepCircle {
+  key: string;
+  label: string;
+  radius_nm: number;
+  /** the cost math (X14.1c): points = the vendor inradius calls a COMPLETE
+   *  hex cover of this circle takes; each returns ≈ the vessel records
+   *  inside, capped 500/call — a dense circle truncates at the cap and the
+   *  run notes say so, never "assumed empty" */
+  points_total: number;
+  /** points this call actually bought (1 per circle on monitoring) */
+  points_this_call: number;
+}
+
+export interface BasinSweepResult {
+  basin: string;
+  resolved: boolean;
+  matched: "key" | "label" | null;
+  mode: "monitoring" | "census";
+  /** the named refusal when the basin resolves to nothing — the sweep is
+   *  NOT commissioned and this says why (never a silent empty run) */
+  refusal: string | null;
+  circles: BasinSweepCircle[];
+  swept: string[];
+  deferred: string[];
+  discovered: number;
+  stats: SweepStats;
+  notes: string[];
+}
+
+/**
+ * The basin variant of the commissioned sweep (X14.1c): runCommissionedSweep
+ * is order-scoped (an order's reachability circle, its sweep_log cursor);
+ * this sweeps the DOCTRINE rows directly — the circles a basin name resolves
+ * to — through the same sweepAnchors engine, and fresh-stamps the rows so the
+ * order-commissioned path's uncoveredTiles never re-buys what a basin sweep
+ * just covered.
+ *
+ * monitoring = the cheap rotation: ONE point per circle, the day-rotation
+ * walking each circle's tile set across calls (the standing sweep's own
+ * doctrine). census = the complete hex cover of every resolved circle.
+ */
+export async function runBasinSweep(
+  db: ReturnType<typeof supabaseAdmin>,
+  provider: AisProvider,
+  basin: string,
+  mode: "monitoring" | "census",
+  opts: { now?: Date; budgetMs?: number } = {},
+): Promise<BasinSweepResult> {
+  const now = opts.now ?? new Date();
+  const stats = emptySweepStats();
+  const notes: string[] = [];
+  const base: BasinSweepResult = {
+    basin, resolved: false, matched: null, mode, refusal: null,
+    circles: [], swept: [], deferred: [], discovered: 0, stats, notes,
+  };
+  if (!provider.areaSweep) {
+    base.refusal = `provider ${provider.source} has no area endpoint — basin sweeps are off, the per-IMO verifier path is unaffected (named, never faked)`;
+    stats.errors.push(base.refusal);
+    return base;
+  }
+  const { rows, matched, known } = await basinCircles(db, basin);
+  if (!rows.length) {
+    base.refusal = known.length
+      ? `no basin "${basin.trim()}" in the sweep doctrine — known circles: ${known.slice(0, 12).join(", ")}${known.length > 12 ? ` (+${known.length - 12} more)` : ""}`
+      : `no basin "${basin.trim()}" — sweep_geometry has NO enabled rows at all; the doctrine table is the sweep's only source (X42.20f), seed or enable rows first`;
+    notes.push(base.refusal);
+    return base;
+  }
+  base.resolved = true;
+  base.matched = matched;
+  if (matched === "label") notes.push(`"${basin.trim()}" resolved by label match to ${rows.map((r) => r.key).join(", ")} — a name is a lookup, the doctrine keys are the identity`);
+
+  const anchors: SweepAnchor[] = [];
+  for (const row of rows) {
+    const tiles = circleTiles(row);
+    const points = mode === "census" ? tiles : anchorsForRun(tiles, 1, now).sweep;
+    base.circles.push({ key: row.key, label: row.label, radius_nm: row.radius_nm, points_total: tiles.length, points_this_call: points.length });
+    anchors.push(...points);
+  }
+  if (!anchors.length) {
+    notes.push(`the resolved circle(s) tiled to ZERO water points (land-only geometry) — nothing bought; review the geometry rows, never a guessed sweep`);
+    return base;
+  }
+
+  await sweepAnchors(provider, anchors, db, stats, opts.budgetMs != null ? { budgetMs: opts.budgetMs } : {});
+  const failed = new Set([...stats.failed_anchors, ...stats.deferred_anchors]);
+  base.swept = anchors.filter((a) => !failed.has(a.key)).map((a) => a.key);
+  base.deferred = anchors.filter((a) => failed.has(a.key)).map((a) => a.key);
+  base.discovered = stats.vessels_discovered;
+  if (base.deferred.length) {
+    notes.push(`${base.deferred.length} point(s) failed at the vendor or deferred past the budget — NOT coverage (a failed call is not an empty sea); re-fire the basin sweep to buy them`);
+  }
+
+  // the fresh stamp: swept doctrine rows are FRESH — the order-commissioned
+  // sweep (X42.20b) never re-buys fresh coverage
+  const sweptRowKeys = [...new Set(base.swept.map((k) => k.split("#")[0]))];
+  if (sweptRowKeys.length) {
+    const { error } = await db.from("sweep_geometry").update({ last_swept_at: now.toISOString() }).in("key", sweptRowKeys);
+    if (error) stats.errors.push(`last_swept_at stamp: ${error.message}`);
+  }
+  return base;
+}

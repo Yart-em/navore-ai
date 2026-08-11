@@ -1708,6 +1708,7 @@ const X43_INSTRUMENT_VOI: Record<string, { cost: "free" | "cheap" | "priced"; pr
   board_read:            { cost: "free",   produces: ["candidate_set", "band", "headlines"],       impact: "high" },
   reachability_readout:  { cost: "free",   produces: ["reach_radius_nm", "bands", "coverage_pct"], impact: "high" },
   commission_sweep:      { cost: "priced", produces: ["coverage_pct", "swept_positions"],          impact: "high" },
+  sweep_basin:           { cost: "priced", produces: ["basin_circles", "swept_positions"],         impact: "high" }, // X14.1c
   ais_repoll:            { cost: "priced", produces: ["draught_m", "destination_text", "speed_kn"], impact: "medium" },
   vessel_history_window: { cost: "priced", produces: ["track", "port_calls"],                      impact: "medium" },
   run_risk_gate:         { cost: "priced", produces: ["risk_partition", "inherited_via"],          impact: "high" },

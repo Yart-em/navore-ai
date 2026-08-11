@@ -3,7 +3,7 @@ import { z } from "zod";
 import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { defaultProvider } from "@/lib/ais/provider";
-import { runAisDiscoverySweep, runCommissionedSweep, dueResweeps, type SweepStats } from "@/lib/ais/sweep";
+import { runAisDiscoverySweep, runCommissionedSweep, runBasinSweep, dueResweeps, type SweepStats } from "@/lib/ais/sweep";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -29,11 +29,38 @@ export async function POST(req: NextRequest) {
   if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  const Body = z.object({ order_id: z.string().uuid().optional(), kind: z.string().max(20).optional(), depth: z.number().int().min(0).max(80).optional() });
+  const Body = z.object({
+    order_id: z.string().uuid().optional(),
+    kind: z.string().max(20).optional(),
+    depth: z.number().int().min(0).max(80).optional(),
+    // X14.1c: the BASIN variant — a doctrine-circle sweep by name, no order
+    basin: z.string().min(1).max(80).optional(),
+    mode: z.enum(["monitoring", "census"]).optional(),
+  });
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: "invalid body" }, { status: 400 });
 
   try {
+    if (parsed.data.basin) {
+      // X14.1c: sweep the doctrine rows the basin name resolves to. The named
+      // refusal rides the response — a bogus basin never silently sweeps nothing
+      // (200 with status "refused", the not_configured idiom: loud in the body).
+      const db = supabaseAdmin();
+      const provider = await defaultProvider();
+      const mode = parsed.data.mode ?? "monitoring";
+      const result = await withHeartbeat("ais-sweep", () => runBasinSweep(db, provider, parsed.data.basin!, mode, { budgetMs: 240_000 }), (r) => ({
+        claimed: r.swept.length + r.deferred.length, processed: r.discovered, errors: [...r.stats.errors, ...r.notes].slice(0, 10),
+      }));
+      return NextResponse.json({
+        status: result.refusal ? "refused" : "ok",
+        worker_mode: "basin",
+        basin: result.basin, sweep_mode: result.mode, resolved: result.resolved, matched: result.matched,
+        refusal: result.refusal, circles: result.circles,
+        swept: result.swept, deferred: result.deferred, discovered: result.discovered,
+        notes: result.notes, errors: result.stats.errors,
+      });
+    }
+
     if (parsed.data.order_id) {
       // X42.20(b): the order pays for its own eyes, bounded
       const db = supabaseAdmin();
