@@ -207,6 +207,14 @@ export interface GateCandidate {
    *  1) — inheritance keys on it ahead of the normalized name */
   operator_imo?: number | null;
   operator_as_of?: string | null; // the controller record's freshness (continuity)
+  /** X45.1a — the COMMERCIAL-control plane: the inheritance keys of the
+   *  hull's CURRENT commercial controllers (TC operators, time-charterers)
+   *  alongside the registry controller. co:imo when the controlling company
+   *  carries an IMO, co:domain on the verified domain otherwise — never the
+   *  comms name. The caller resolves ONLY links inside their validity window,
+   *  so a key's presence here IS the continuity proof for this plane (an
+   *  expired TC link inherits nothing; it stays in history). */
+  commercial_control?: { key: string; display: string }[];
   track?: TrackEvidence | null;
   blocked_presence?: string | null; // set when her current/last position IS a blocked port — evidence of NOTHING (X40.5d.3)
 }
@@ -250,6 +258,21 @@ export function runRiskGate(
     const n = normalizeCompanyName(c.operator);
     return n ? `co:name:${n}` : null;
   };
+  /** X45.1a: EVERY inheritance key a candidate carries, registry plane first,
+   *  then the commercial-control fleet (TC tonnage she is controlled by).
+   *  The commercial keys arrive window-checked by the caller, so their
+   *  presence IS that plane's continuity proof — a TC link past its validity
+   *  window produced no key and inherits nothing. */
+  const inheritanceKeys = (c: GateCandidate): { key: string; display: string; plane: "registry" | "commercial_control" }[] => {
+    const out: { key: string; display: string; plane: "registry" | "commercial_control" }[] = [];
+    const primary = operatorKey(c);
+    if (primary) out.push({ key: primary, display: c.operator ?? primary, plane: "registry" });
+    for (const cc of c.commercial_control ?? []) {
+      if (!cc.key || out.some((k) => k.key === cc.key)) continue;
+      out.push({ key: cc.key, display: cc.display || cc.key, plane: "commercial_control" });
+    }
+    return out;
+  };
   // pass 1 — per-hull proofs
   for (const c of candidates) {
     const legVerdicts: RiskGateVerdict[] = [];
@@ -288,25 +311,33 @@ export function runRiskGate(
       note: allProven ? "behaviourally proven on every leg" : `${legVerdicts.filter((v) => v.status !== "proven").length}/${legVerdicts.length} leg(s) unproven`,
     });
     if (allProven) {
-      const key = operatorKey(c);
-      if (key) {
-        const cur = provenOps.get(key) ?? { vessel: c.name, legs: [], display: c.operator! };
+      // a proven hull seeds EVERY plane she is keyed on — her registry
+      // controller AND her current commercial controllers (X45.1a)
+      for (const k of inheritanceKeys(c)) {
+        const cur = provenOps.get(k.key) ?? { vessel: c.name, legs: [], display: k.display };
         cur.legs.push(...legVerdicts.map((v) => v.leg));
-        provenOps.set(key, cur);
+        provenOps.set(k.key, cur);
       }
     }
   }
 
   // pass 2 — inheritance: a fleet-mate of a proven operator INHERITS the
-  // qualification, with the three boundaries load-bearing
+  // qualification, with the three boundaries load-bearing. X45.1a: the
+  // fleet-mate relation spans BOTH planes — the registry fleet (owned/managed)
+  // and the commercial-control fleet (TC tonnage), the first proven key wins.
   for (const c of candidates) {
     const v = verdicts.get(c.imo)!;
     if (v.status === "proven") continue;
-    const key = operatorKey(c);
-    if (!key || !provenOps.has(key)) continue;
+    const match = inheritanceKeys(c).find((k) => provenOps.has(k.key));
+    if (!match) continue;
     if (c.blocked_presence) continue; // presence in a blocked port seeds nothing (X40.5d.3)
-    const proof = provenOps.get(key)!;
+    const proof = provenOps.get(match.key)!;
     const legs: RiskGateVerdict[] = v.legs.map((l) => {
+      if (match.plane === "commercial_control") {
+        // the caller window-checked the link: its presence IS the continuity
+        // proof, so the registry plane's as_of staleness rule does not apply
+        return { leg: l.leg, status: "inherited" as const, basis: `the decision sits with the controller, not the hull — inherits via ${proof.display} across the COMMERCIAL-CONTROL fleet (sister ${proof.vessel} proven ${proof.legs.join("+")}); the TC link is inside its validity window, which is this plane's continuity proof (X45.1a); per-hull sanctions screening is NEVER inherited (boundary 2)`, inherited_via: `${proof.display} / sister: ${proof.vessel}` };
+      }
       const controllerFresh = c.operator_as_of != null && now.getTime() - Date.parse(c.operator_as_of) < cfg.continuity_days * 86_400_000;
       if (!controllerFresh) {
         return { leg: l.leg, status: "inherited_unverified" as const, basis: `controller record ${c.operator_as_of ? `stale (${c.operator_as_of.slice(0, 10)})` : "absent"} — a sale or manager change breaks inheritance (X40.5c boundary 1)`, inherited_via: `${proof.display} / sister: ${proof.vessel}` };

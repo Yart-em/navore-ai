@@ -182,8 +182,11 @@ export interface LaneEnv {
   trackFor?: (imo: number) => Promise<TrackEvidence | null>;
   /** the CURRENT controller record for inheritance continuity — absent or
    *  stale downgrades to inheritance_unverified (boundary 1). company_imo is
-   *  the X16.2a rung-1 key when the record carries it. */
-  operatorFor?: (imo: number) => Promise<{ name: string; company_imo?: number | null; as_of: string | null } | null>;
+   *  the X16.2a rung-1 key when the record carries it. X45.1a: the answer
+   *  ALSO carries the hull's current commercial-control keys (co:imo /
+   *  co:domain from in-window TC links) — the second fleet the gate
+   *  inherits across. */
+  operatorFor?: (imo: number) => Promise<{ name: string | null; company_imo?: number | null; as_of: string | null; commercial_control?: { key: string; display: string }[] } | null>;
   /** the itinerary's corridor crossings (routing zone flags, e.g. red_sea) —
    *  decides the transit legs of the behavioural gate */
   zoneFlagsFor?: (from: string, to: string) => string[];
@@ -1197,6 +1200,8 @@ export async function runTonnageLane(
           operator: operator?.name ?? null,
           operator_imo: operator?.company_imo ?? null,
           operator_as_of: operator?.as_of ?? null,
+          // X45.1a: the commercial-control fleet's keys ride into the gate
+          commercial_control: operator?.commercial_control ?? undefined,
           track,
           blocked_presence: blocked,
           laneIdx,

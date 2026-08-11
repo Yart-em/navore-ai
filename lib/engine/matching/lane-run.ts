@@ -29,6 +29,7 @@ const LANE_INLINE_TILES = 120;
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { buildCargoSpec, classByName, classFor, classDwtWindow } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
+import { commercialControlKeysForImo } from "@/lib/discovery/commercial-control";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
 
@@ -1236,7 +1237,13 @@ export async function runLaneForOrder(
             .maybeSingle();
           const name = (rec?.commercial_manager as string | null) ?? (rec?.operator as string | null) ?? null;
           const companyImo = (rec?.commercial_manager_imo as number | null) ?? (rec?.operator_imo as number | null) ?? null;
-          return name ? { name, company_imo: companyImo, as_of: (rec?.fetched_at as string | null) ?? null } : null;
+          // X45.1a: the SECOND plane — the hull's CURRENT commercial controllers
+          // (TC links inside their validity window) key their own inheritance
+          // fleet, co:imo when the company has an IMO else co:domain. An
+          // expired link yields no key: out of "controls now", still in history.
+          const commercial = await commercialControlKeysForImo(db, tenant_id, imo);
+          if (!name && commercial.length === 0) return null;
+          return { name, company_imo: companyImo, as_of: (rec?.fetched_at as string | null) ?? null, commercial_control: commercial };
         },
         zoneFlagsFor: (from, to) => {
           try {
