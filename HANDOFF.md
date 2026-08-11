@@ -6168,3 +6168,9 @@ Session: kimi
 
 **Residuals (named, not bugs of the ranking):** ~9,971 hulls still unsized (enrich chain continues; price composes as-is per X44.13b); pro-poll 429s under sweep contention (AIMD backed off — next runs fill); the unsized tail and contact coverage remain the board's thin edges.
 **→ Artem: apply-pending.sql now runs through 0107 (port_aliases).** Session: kimi
+
+---
+
+### [eval] Unipile v2 adapter ready — email folder fix rides an env paste · 2026-08-11
+
+v1 CANNOT serve rule-filed Outlook folder mail (folder_id silently ignored — probe-verified via `/api/workers/vendor-probe`; the desk's counterparty-folder circulars have been dark since ~Aug 7). Artem approved the v2 migration. `lib/email/unipile-v2.ts` translates the sync's v1-style calls to v2 shapes behind the SyncApi seam; cutover is per-account: set `UNIPILE_V2_API_KEY` (+ optional `UNIPILE_V2_BASE`, default https://api.unipile.com/v2) and list accounts in `UNIPILE_V2_ACCOUNTS` (or `*`). Account ids survive the dashboard migration. CAUTION on cutover: v2 `id` == v1 `provider_id` → known-id dedup won't match v1 rows; date HWMs bound flat/spam re-ingest; enable ONE account, verify a single folder's sweep for duplicates (my day-one check), then widen. Do not flip `*` blind.
