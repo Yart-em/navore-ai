@@ -81,6 +81,7 @@ export async function negoLeadFeeds(): Promise<(FeedResult & { lead?: NegoLead }
       .eq("rate_unit", "usd_per_mt")
       .eq("aggregable", true)
       .eq("disputed", false)
+      .is("merged_into", null) // X1.3: tombstoned duplicates never aggregate
       .not("rate_value", "is", null)
       .not("fixed_on", "is", null)
       .or("subs_status.is.null,subs_status.neq.failed")

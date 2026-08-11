@@ -314,9 +314,12 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     assertNoContributorFields(rowPayload); // throws before the DB ever sees a leak
 
     // literal select strings (supabase types parse them); fixtures needs the claims + subs
+    // X1.3: a TOMBSTONED row (merged_into set) is invisible here — a contribution
+    // keyed like an absorbed row inserts fresh and the next cross-tenant pass
+    // folds it into the canonical again (convergent, self-healing).
     const existing = (
       table === "market_fixtures"
-        ? (await db.from(table).select("id, rate_claims, subs_status, is_released").eq("identity_key", key).maybeSingle())
+        ? (await db.from(table).select("id, rate_claims, subs_status, is_released").eq("identity_key", key).is("merged_into", null).maybeSingle())
         : (await db.from(table).select("id, is_released").eq("identity_key", key).maybeSingle())
     ) as { data: { id: string; rate_claims?: RateClaim[]; subs_status?: string | null; is_released?: boolean } | null; error: { message: string } | null };
     if (existing.error) {
@@ -624,7 +627,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     for (const f of subsRows ?? []) {
       const mapped = fixtureToMarketRow(f);
       if (!mapped) continue;
-      const { data: mrow } = await db.from("market_fixtures").select("id, subs_status").eq("identity_key", mapped.key).maybeSingle();
+      const { data: mrow } = await db.from("market_fixtures").select("id, subs_status").eq("identity_key", mapped.key).is("merged_into", null).maybeSingle();
       if (mrow) {
         const next = nextSubsStatus(mrow.subs_status, f.subs_status ?? null);
         if (next !== mrow.subs_status) {
@@ -769,6 +772,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
               .from(table)
               .select("id, load_port, disch_port, vessel_class")
               .eq("is_released", false)
+              .is("merged_into", null) // X1.3: a tombstoned row never flips
               .lte("release_at", now.toISOString())
               .limit(EVIDENCE_BATCH)
           ).data
@@ -932,6 +936,7 @@ export async function runReleaseWorker(): Promise<ReleaseStats> {
     .from("market_fixtures")
     .select("id, load_port, disch_port, laycan_from")
     .eq("is_released", true)
+    .is("merged_into", null) // X1.3: a tombstoned duplicate never reveals an account
     .not("load_port", "is", null)
     .order("released_at", { ascending: false })
     .limit(200);

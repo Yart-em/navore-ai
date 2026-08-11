@@ -792,7 +792,7 @@ const timing_verdict: Capability = {
     const nowIso = ctx.now.toISOString();
     const [negosR, donesR, cargoesR, tonnageR, risksR, predsR] = await Promise.all([
       ctx.db.from("market_negos").select("load_port, disch_port, levels").eq("is_released", true).limit(500),
-      ctx.db.from("market_fixtures").select("load_port, disch_port, rate_value, fixed_on, released_at").eq("is_released", true).eq("rate_unit", "usd_per_mt").eq("aggregable", true).eq("disputed", false).not("rate_value", "is", null).not("fixed_on", "is", null).or("subs_status.is.null,subs_status.neq.failed").order("fixed_on", { ascending: false, nullsFirst: false }).limit(500),
+      ctx.db.from("market_fixtures").select("load_port, disch_port, rate_value, fixed_on, released_at").eq("is_released", true).eq("rate_unit", "usd_per_mt").eq("aggregable", true).eq("disputed", false).is("merged_into", null).not("rate_value", "is", null).not("fixed_on", "is", null).or("subs_status.is.null,subs_status.neq.failed").order("fixed_on", { ascending: false, nullsFirst: false }).limit(500),
       ctx.db.from("market_cargoes").select("load_port, disch_port").eq("is_released", true).limit(5000),
       ctx.db.from("market_tonnage").select("open_port, vessel_class").eq("is_released", true).limit(5000),
       ctx.db.from("route_risk_events").select("severity, event_type, route_id, effective_at").lte("effective_at", nowIso).or(`expires_at.is.null,expires_at.gt.${nowIso}`).limit(200),
@@ -901,6 +901,7 @@ const fixture_search: Capability = {
     let mq = ctx.db.from("market_fixtures")
       .select("imo, vessel_name, dwt, rate_value, rate_unit, rate_basis, load_port, disch_port, laycan_from, laycan_to, fixed_on, released_at, corroboration_n")
       .eq("is_released", true)
+      .is("merged_into", null) // X1.3: a tombstoned duplicate never displays as a live fixture
       .gte("released_at", since)
       .order("released_at", { ascending: false })
       .limit(100);

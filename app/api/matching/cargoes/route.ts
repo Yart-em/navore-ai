@@ -350,6 +350,7 @@ export async function POST(req: NextRequest) {
           .eq("load_port", s.load_port)
           .eq("disch_port", s.disch_port)
           .eq("is_released", true)
+          .is("merged_into", null) // X1.3: tombstoned duplicates never anchor a "last done"
           .not("rate_value", "is", null)
           .order("released_at", { ascending: false })
           .limit(1)
