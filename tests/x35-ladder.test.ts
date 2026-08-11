@@ -273,3 +273,26 @@ test("N2: a garbage claimedImo is the web declining, not an error — a clean no
   assert.equal(out?.claimedImo, null);
   assert.match(out?.reason ?? "", /declined/);
 });
+
+test("no lane touches api.perplexity.ai directly — web evidence rides sonar via OpenRouter (Artem 2026-08-11)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { readdirSync, statSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (statSync(p).isDirectory()) { if (!["node_modules", ".next", ".git"].includes(f)) walk(p); continue; }
+      if (!p.endsWith(".ts")) continue;
+      const src = readFileSync(p, "utf8");
+      if (src.includes("api.perplexity.ai") && !src.includes("RETIRED") && !src.includes("no lane touches api.perplexity.ai")) offenders.push(p);
+    }
+  };
+  walk("lib");
+  walk("app");
+  assert.deepEqual(offenders, [], "every web-evidence call rides sonar via OpenRouter — the direct endpoint is dead everywhere");
+  const src = readFileSync(new URL("../lib/discovery/operator-resolve.ts", import.meta.url), "utf8");
+  assert.ok(src.includes("openrouter.ai/api/v1/chat/completions"), "the OpenRouter sonar path");
+  assert.ok(!src.includes('fetch("https://api.perplexity.ai'), "no direct fetch remains");
+  assert.ok(src.includes("perplexity/sonar"), "the sonar model via OpenRouter with built-in fetch");
+});

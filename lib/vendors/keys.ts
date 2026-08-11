@@ -11,7 +11,7 @@
  * is not guessed).
  */
 
-export type KeyScopeStatus = "verified" | "pending" | "unverified" | "deferred";
+export type KeyScopeStatus = "verified" | "pending" | "unverified" | "deferred" | "superseded";
 
 export interface KeyDataset {
   name: string;
@@ -96,8 +96,8 @@ export const KEY_REGISTRY: VendorKey[] = [
   },
   {
     env: "PERPLEXITY_API_KEY",
-    vendor: "Perplexity — Search API (operator resolution, X24.3)",
-    datasets: [{ name: "POST /search", status: "verified", note: "docs-verified 2026-07-30: $5/1,000 requests flat, no token charge, 50 qps; Bearer auth" }],
+    vendor: "Perplexity — RETIRED 2026-08-11 (Artem): no lane touches api.perplexity.ai; web evidence rides sonar via OpenRouter (OPENROUTER_API_KEY)",
+    datasets: [{ name: "POST /search", status: "superseded", note: "replaced by sonar-via-OpenRouter with citations; the direct endpoint and its key are no longer used anywhere" }],
   },
   {
     env: "BETTERCONTACT_API_KEY",

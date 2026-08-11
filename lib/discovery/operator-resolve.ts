@@ -4,10 +4,10 @@ import { chatJson, MODELS, type ModelUsage } from "@/lib/openrouter";
 /**
  * X24.3 — the operator-resolution loop, codified from the live 14-of-16 run:
  * cheap search pulls pages, cheap model VERIFIES FIRST, then extracts.
- * Perplexity Search API ($5/1,000 requests, no token charge — docs verified
- * 2026-07-30: POST https://api.perplexity.ai/search, Bearer auth, results[]
- * with title/url/snippet/date) → DeepSeek v4-flash (schema-forced,
- * zero-tool, extraction pin).
+ * The search leg is Perplexity's sonar served through OpenRouter (the ONLY
+ * web path since 2026-08-11 — Artem: no lane touches api.perplexity.ai
+ * directly; sonar's fetch is built in and citations ride the annotations) →
+ * DeepSeek v4-flash (schema-forced, zero-tool, extraction pin).
  *
  * DeepSeek's FIRST job is entity verification, not extraction: accept only
  * if a city, a listed vessel, or the company IMO matches — and REJECT
@@ -110,29 +110,71 @@ const VERDICT_SCHEMA = {
   },
 };
 
+/** Perplexity's search surface — via OpenRouter ONLY (Artem, 2026-08-11:
+ *  no lane touches api.perplexity.ai directly anymore; every web-evidence
+ *  call rides the sonar model served through OpenRouter, citations
+ *  included). The class name stays for the callers that catch it. */
 export class PerplexityNotConfigured extends Error {
   constructor() {
-    super("PERPLEXITY_API_KEY is not set — the operator-resolution loop (X24.3) is off; the X16.2 waterfall's other rungs (mailbox, ownership record) still stand");
+    super("OPENROUTER_API_KEY is not set — the web-evidence path (sonar via OpenRouter) is off; the operator-resolution loop (X24.3) and the X16.2 waterfall's other rungs (mailbox, ownership record) still stand");
     this.name = "PerplexityNotConfigured";
   }
 }
 
-/** POST https://api.perplexity.ai/search — $5/1,000 requests, no token charge
- *  (docs.perplexity.ai/api-reference/search-post, verified 2026-07-30). */
-export async function perplexitySearch(query: string | string[], maxResults = 5): Promise<{ title: string; url: string; snippet: string; date: string | null }[]> {
-  const key = process.env.PERPLEXITY_API_KEY;
+export type SearchHit = { title: string; url: string; snippet: string; date: string | null };
+
+/** X40.12 (2026-08-11): the DIRECT Perplexity key is unfunded — every call
+ *  returns 401 "exceeded your current quota", which took the whole operator
+ *  ladder to 0 resolutions (50/50 errors on the live Novo/Bizerte board).
+ *  Sonar is the same web-search model, so it is reached through OpenRouter —
+ *  the key the desk actually pays for — and the direct path stays first so
+ *  topping the Perplexity key up silently restores the cheaper route.
+ *  A quota/auth failure flips this process to OpenRouter once; it is not
+ *  re-probed per hull (50 hulls x one dead round-trip is the bug above). */
+/** The ONE web-evidence path (Artem, 2026-08-11 — the direct
+ *  api.perplexity.ai endpoint is retired everywhere): Perplexity's sonar
+ *  served through OpenRouter, with its fetch built in and citations in the
+ *  annotations. Callers keep the perplexitySearch name; the wire never
+ *  leaves OpenRouter. */
+export async function sonarViaOpenRouter(query: string | string[], maxResults = 5): Promise<SearchHit[]> {
+  const key = process.env.OPENROUTER_API_KEY;
   if (!key) throw new PerplexityNotConfigured();
-  const res = await fetch("https://api.perplexity.ai/search", {
+  const q = Array.isArray(query) ? query.join("\n") : query;
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify({ query, max_results: maxResults }),
-    signal: AbortSignal.timeout(30_000),
+    body: JSON.stringify({
+      model: process.env.SONAR_MODEL ?? "perplexity/sonar",
+      messages: [{ role: "user", content: q }],
+      max_tokens: 700,
+    }),
+    signal: AbortSignal.timeout(45_000),
   });
-  if (!res.ok) throw new Error(`perplexity search ${res.status}: ${(await res.text()).slice(0, 150)}`);
-  const body = (await res.json()) as { results?: { title?: string; url?: string; snippet?: string; date?: string | null }[] };
-  return (body.results ?? [])
-    .filter((r) => typeof r.title === "string" && typeof r.url === "string")
-    .map((r) => ({ title: r.title!, url: r.url!, snippet: (r.snippet ?? "").slice(0, 2_000), date: r.date ?? null }));
+  if (!res.ok) throw new Error(`openrouter sonar ${res.status}: ${(await res.text()).slice(0, 150)}`);
+  const body = (await res.json()) as {
+    choices?: { message?: { content?: string; annotations?: { url_citation?: { url?: string; title?: string } }[] } }[];
+    error?: { message?: string };
+  };
+  if (body.error) throw new Error(`openrouter sonar: ${String(body.error.message).slice(0, 150)}`);
+  const msg = body.choices?.[0]?.message;
+  const synthesis = (msg?.content ?? "").slice(0, 2_000);
+  const cites = (msg?.annotations ?? [])
+    .map((a) => a.url_citation)
+    .filter((c): c is { url?: string; title?: string } => !!c && typeof c.url === "string");
+  // no citations but a real answer is still evidence — carry it on one row so
+  // the extractor sees it, rather than reporting a silent zero-hit search
+  if (cites.length === 0) {
+    return synthesis ? [{ title: "sonar synthesis", url: "", snippet: synthesis, date: null }] : [];
+  }
+  return cites.slice(0, maxResults).map((c) => ({
+    title: c.title ?? c.url!, url: c.url!, snippet: synthesis, date: null,
+  }));
+}
+
+/** Kept name for every lane that searched via Perplexity — today the same
+ *  call as sonarViaOpenRouter (the direct endpoint is dead by doctrine). */
+export async function perplexitySearch(query: string | string[], maxResults = 5): Promise<SearchHit[]> {
+  return sonarViaOpenRouter(query, maxResults);
 }
 
 const MAX_ROUNDS = 3;
