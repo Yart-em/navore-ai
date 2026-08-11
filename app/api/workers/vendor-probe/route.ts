@@ -27,6 +27,13 @@ export async function POST(req: NextRequest) {
   const url = new URL(`${unipileBase()}/${path}`);
   for (const [k, v] of Object.entries(body.params ?? {})) url.searchParams.set(k, String(v));
   const res = await fetch(url, { headers: { "x-api-key": apiKey, accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
-  const text = (await res.text()).slice(0, 14000);
-  return NextResponse.json({ status: res.status, body: text });
+  const text = await res.text();
+  // compact folder projection — folder lists overflow any body cap
+  if (body.params?.__project === "folders") {
+    try {
+      const items = (JSON.parse(text).items ?? []) as { name?: string; role?: string; nb_mails?: number }[];
+      return NextResponse.json({ status: res.status, folders: items.map((f) => [f.name, f.role, f.nb_mails]) });
+    } catch { /* fall through to raw */ }
+  }
+  return NextResponse.json({ status: res.status, body: text.slice(0, 14000) });
 }
