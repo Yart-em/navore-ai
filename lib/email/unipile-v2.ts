@@ -28,11 +28,22 @@ import type { SyncApi } from "@/lib/email/sync";
 
 export const UNIPILE_V2_DEFAULT_BASE = "https://api.unipile.com/v2";
 
+/** UNIPILE_V2_ACCOUNTS is a MAPPING, "v1id=acc_v2id,..." — channel_accounts
+ *  keeps its v1 ids (webhooks, R2 keys, rollback all stay coherent); the
+ *  adapter translates at the wire. Live-verified 2026-08-11: v2 account ids
+ *  are acc_-prefixed and the v1 id 400s on the path pattern. */
+export function v2AccountMap(): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const pair of (process.env.UNIPILE_V2_ACCOUNTS ?? "").split(",")) {
+    const [v1, v2] = pair.split("=").map((x) => x.trim());
+    if (v1 && v2 && /^acc_/.test(v2)) map.set(v1, v2);
+  }
+  return map;
+}
+
 export function v2Enabled(accountId: string): boolean {
   if (!process.env.UNIPILE_V2_API_KEY) return false;
-  const list = (process.env.UNIPILE_V2_ACCOUNTS ?? "").trim();
-  if (list === "*") return true;
-  return list.split(",").map((s) => s.trim()).filter(Boolean).includes(accountId);
+  return v2AccountMap().has(accountId);
 }
 
 /** v1-style (path, params) → v2 URL. Exported for tests. */
@@ -56,16 +67,32 @@ export function v2Url(base: string, path: string, params: Record<string, string>
   return url.toString();
 }
 
+/** v2 envelopes are {data:[...]} (live-verified) — the seam speaks v1's
+ *  {items:[...]}; roles arrive UPPERCASE (sync's role regex is /i). */
+export function v2Normalize(payload: Record<string, unknown>): Record<string, unknown> {
+  if (Array.isArray(payload.data) && payload.items == null) {
+    const items = (payload.data as Record<string, unknown>[]).map((it) =>
+      it.object === "EmailFolder" ? { ...it, role: typeof it.role === "string" ? it.role.toLowerCase() : null } : it);
+    return { ...payload, items };
+  }
+  return payload;
+}
+
 export function unipileApiV2(): SyncApi {
   const apiKey = process.env.UNIPILE_V2_API_KEY;
   if (!apiKey) throw new Error("UNIPILE_V2_API_KEY not configured");
   const base = process.env.UNIPILE_V2_BASE ?? UNIPILE_V2_DEFAULT_BASE;
+  const map = v2AccountMap();
   return async (path, params) => {
-    const res = await fetch(v2Url(base, path, params), {
+    const v1Account = params.account_id;
+    const v2Account = v1Account ? map.get(v1Account) : undefined;
+    if (v1Account && !v2Account) throw new Error(`v2: no acc_ mapping for ${v1Account} in UNIPILE_V2_ACCOUNTS`);
+    const translated = v2Account ? { ...params, account_id: v2Account } : params;
+    const res = await fetch(v2Url(base, path, translated), {
       headers: { "x-api-key": apiKey, accept: "application/json" },
       signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) throw new Error(`Unipile v2 ${path} ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    return (await res.json()) as Record<string, unknown>;
+    return v2Normalize((await res.json()) as Record<string, unknown>);
   };
 }
