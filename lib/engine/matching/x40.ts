@@ -27,6 +27,12 @@ export interface DeadweightBand {
   branch: "fixed_stem" | "tolerance";
   option_direction: OptionDirection;
   widened_down: boolean;
+  /** X46.1(c) — the part-loader admission ceiling, set only on a CAPPED stem
+   *  (null on an open ceiling, where nothing needs admitting past the cap, and
+   *  on the desk's explicit band, which wins verbatim). An over-band hull up to
+   *  this dwt can still take the stem as a PART cargo: she is kept and ranks in
+   *  the EDGE cohort behind the widen-ask (X44.12a), never dropped by the cap. */
+  part_loader_max_dwt: number | null;
   notes: string[];
 }
 
@@ -213,6 +219,24 @@ export function deadweightBand(
     }
   }
 
+  // X46.1(c) — the cohort doctrine on CAPPED stems. The cap (max-declarable ×
+  // 1.11, or stem × 1.10) is the NORMAL cohort's boundary, not the fleet's:
+  // an over-band hull up to max-declarable × 1.6 can still take the stem as a
+  // PART cargo (the live Novo run dropped 10,852 hulls on the 26,833–29,516
+  // band, the 32–40k part-loaders among them). They are admitted as the EDGE
+  // cohort behind the widen-ask (X44.12a) — ranked, priced, never fronting the
+  // board — and only a hull beyond the part-loader ceiling is dropped by size.
+  let partLoaderMax: number | null = null;
+  if (order.open_ceiling !== true) {
+    const capQtyBase = tol > 0 ? order.qty_mt * (1 + tol) : order.qty_mt;
+    partLoaderMax = Math.max(max, Math.round(capQtyBase * cfg.part_loader_cap_mult));
+    notes.push(
+      `part-loader ceiling ${partLoaderMax.toLocaleString()} dwt = ${tol > 0 ? "max-declarable" : "stem"} ${Math.round(capQtyBase).toLocaleString()} × ${cfg.part_loader_cap_mult} (X46.1c): ` +
+      `an over-band hull up to this can still take the stem as a PART cargo — she ranks in the EDGE cohort behind the widen-ask, never dropped by the cap; ` +
+      `beyond the ceiling she cannot plausibly part-load the stem and the size drop stands`,
+    );
+  }
+
   return {
     min_dwt: Math.round(min),
     max_dwt: max,
@@ -221,6 +245,7 @@ export function deadweightBand(
     branch: tol > 0 ? "tolerance" : "fixed_stem",
     option_direction: order.option_direction ?? null,
     widened_down: widened,
+    part_loader_max_dwt: partLoaderMax,
     notes,
   };
 }

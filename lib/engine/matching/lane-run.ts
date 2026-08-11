@@ -437,6 +437,9 @@ export async function runLaneForOrder(
         ? {
             min_dwt: explicitBand.min_dwt, max_dwt: explicitBand.max_dwt, constants_mt: 0,
             regime: "deadweight" as const, branch: "fixed_stem" as const, option_direction: optionDirection, widened_down: false,
+            // X46.1(c): the desk's explicit band wins VERBATIM (X42.21a) — no
+            // part-loader admission past a range the desk set by hand
+            part_loader_max_dwt: null,
             notes: [classWindow
               ? `band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt from the order's CLASS "${classWindow.cls}" (X42.21a ext.: a class name IS a deadweight requirement; the pricing stem falls to the band floor, named, never invented)`
               : `explicit order band ${explicitBand.min_dwt.toLocaleString()}–${explicitBand.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a), never re-derived from a stem`],
@@ -821,16 +824,25 @@ export async function runLaneForOrder(
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
       // Unsized-after-statics = a vendor miss, named; out-of-band = dropped,
       // named. Only survivors cost a pro position (S4).
+      // X46.1(c): on a CAPPED stem the band's cap is the NORMAL cohort's
+      // boundary, not the fleet's — an over-band hull up to the part-loader
+      // ceiling can still take the stem as a part cargo, so she is KEPT and
+      // ranks as the EDGE cohort behind the widen-ask (X44.12a). The live Novo
+      // run dropped 10,852 hulls here, the 32–40k part-loaders among them.
       const bandDropped: string[] = [];
       const unsizedHulls: string[] = [];
+      const edgeKept: string[] = [];
+      const edgeCeiling = band.part_loader_max_dwt ?? band.max_dwt;
       for (const imo of [...vendorRows.keys()]) {
         const reg = registryByImo.get(imo);
         const dwt = reg?.dwt ?? null;
         const label = `${reg?.name ?? `IMO ${imo}`} (${dwt ?? "no dwt"})`;
         if (dwt == null) { unsizedHulls.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
-        if (dwt < band.min_dwt || dwt > band.max_dwt) { bandDropped.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
+        if (dwt < band.min_dwt || dwt > edgeCeiling) { bandDropped.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
+        if (dwt > band.max_dwt) edgeKept.push(label); // over the cohort cap, inside the part-loader ceiling — kept, counted, named
       }
-      if (bandDropped.length) resliceLog.push(`band ${band.min_dwt.toLocaleString()}–${band.max_dwt.toLocaleString()}: ${bandDropped.length} out-of-band dropped (S3) — ${bandDropped.slice(0, 5).join(", ")}${bandDropped.length > 5 ? " …" : ""}`);
+      if (edgeKept.length) resliceLog.push(`band ${band.min_dwt.toLocaleString()}–${band.max_dwt.toLocaleString()}: ${edgeKept.length} over-band part-loader(s) KEPT as the EDGE cohort behind the widen-ask (X46.1c — the cohort split applies to capped stems too; admission ceiling ${edgeCeiling.toLocaleString()} dwt) — ${edgeKept.slice(0, 5).join(", ")}${edgeKept.length > 5 ? " …" : ""}`);
+      if (bandDropped.length) resliceLog.push(`band ${band.min_dwt.toLocaleString()}–${band.max_dwt.toLocaleString()}: ${bandDropped.length} out-of-band dropped (S3)${edgeCeiling !== band.max_dwt ? ` (beyond the ${edgeCeiling.toLocaleString()} dwt part-loader ceiling, X46.1c)` : ""} — ${bandDropped.slice(0, 5).join(", ")}${bandDropped.length > 5 ? " …" : ""}`);
       if (unsizedHulls.length) resliceLog.push(`${unsizedHulls.length} hull(s) unsized even after vessel_info — vendor misses, named (S3): ${unsizedHulls.slice(0, 5).join(", ")}${unsizedHulls.length > 5 ? " …" : ""}`);
 
       // ---- bounty #1: matching_candidates.imo is FK'd to vessels(imo) — a
@@ -1251,7 +1263,7 @@ export async function runLaneForOrder(
             requirement: { ...order, lane: "x40" },
             stages: {
               ...lane.stages,
-              band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, notes: band.notes },
+              band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, part_loader_max_dwt: band.part_loader_max_dwt, notes: band.notes },
               headlines: lane.headlines,
               unresolved: lane.unresolved,
               unpriced: lane.unpriced.map((c) => ({ name: c.name, imo: c.imo ?? null, dwt: c.dwt ?? null, free_at: c.free_at, note: "below the pricing fold — no breakeven (X42.33h)" })),

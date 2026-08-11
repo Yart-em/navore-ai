@@ -24,6 +24,12 @@ export const OCEAN_VOYAGE_NM = 3000;
  *  the range, so the cap anchors to the TOP: ≤ ~111% of max-declarable. */
 export const FIXED_CAP_MULT = 1.10;
 export const MOLOO_CAP_MULT = 1.11;
+/** X46.1(c) — the PART-LOADER admission ceiling on a capped stem: an over-band
+ *  hull up to max-declarable × this can still take the stem as a PART cargo,
+ *  so she is KEPT as the EDGE cohort behind the widen-ask (X44.12a), never
+ *  dropped by the cap. The same 1.6 boundary the cargo spec's impliedClasses
+ *  calls "absurdly large for a capped stem" — one doctrine, two call sites. */
+export const PART_LOADER_CAP_MULT = 1.6;
 /** Grain-space per dwt for a typical handy (cft) — the effective-intake
  *  cubic edge. Light cargoes cube out at ~93% of dwt against sf 46–48 cft.
  *  X42.33(m)(ii): superseded at the band by the per-class ratios below —
@@ -388,7 +394,7 @@ export const GRAB_HINT_COMMODITIES = ["clinker", "cement", "scrap"] as const;
 export interface X40Config {
   constants_regional_mt: number; constants_ocean_mt: number; ocean_voyage_nm: number;
   upper_cap_mult: number; sf_deadweight_max_m3mt: number;
-  fixed_cap_mult: number; moloo_cap_mult: number; grain_cubic_cft_per_dwt: number; cubic_risk_band: number;
+  fixed_cap_mult: number; moloo_cap_mult: number; part_loader_cap_mult: number; grain_cubic_cft_per_dwt: number; cubic_risk_band: number;
   vendor_page_cap: number; min_dwt_window_mt: number;
   discharge_allowance_d: number; k_slack_per_op_d: number;
   tau_market_d: number; prompt_laycan_d: number; forward_laycan_d: number;
@@ -410,6 +416,7 @@ export function x40Config(over: Partial<X40Config> = {}): X40Config {
     upper_cap_mult: FIXED_CAP_MULT, // legacy alias — the fixed-quantity cap (superseded semantics: MOLOO anchors to the TOP)
     fixed_cap_mult: FIXED_CAP_MULT,
     moloo_cap_mult: MOLOO_CAP_MULT,
+    part_loader_cap_mult: PART_LOADER_CAP_MULT,
     grain_cubic_cft_per_dwt: GRAIN_CUBIC_CFT_PER_DWT,
     cubic_risk_band: CUBIC_RISK_BAND,
     sf_deadweight_max_m3mt: SF_DEADWEIGHT_MAX_M3MT,

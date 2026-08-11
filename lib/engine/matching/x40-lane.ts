@@ -270,8 +270,12 @@ export interface LaneResult {
    *  a free date but no breakeven; they never interleave with the priced. */
   unpriced: LaneCandidate[];
   /** LOUD, never a silent drop (X40.4): unresolved discharge ports and
-   *  laden ships with no timing basis land here */
-  unresolved: { name: string; reason: string }[];
+   *  laden ships with no timing basis land here.
+   *  X46.1(b): `cause` classifies WHY no free_at was computable (no position /
+   *  no destination and not idle / discharge port unresolved / …) so the run
+   *  notes can count the pile by cause; undefined on non-timing holds
+   *  (dwell, blocked port, the parcel-physics refusal). */
+  unresolved: { name: string; reason: string; cause?: string }[];
   /** the funnel's own dropped contract, preserved */
   dropped: { name: string; stage: string; reason: string }[];
   headlines: string[];
@@ -324,6 +328,9 @@ export async function runTonnageLane(
     ? {
         min_dwt: order.dwt_band.min_dwt, max_dwt: order.dwt_band.max_dwt, constants_mt: 0,
         regime: "deadweight", branch: "fixed_stem", option_direction: order.option_direction ?? null, widened_down: false,
+        // X46.1(c): the desk's explicit band wins VERBATIM (X42.21a) — no
+        // part-loader admission past a range the desk set by hand
+        part_loader_max_dwt: null,
         notes: [`explicit order band ${order.dwt_band.min_dwt.toLocaleString()}–${order.dwt_band.max_dwt.toLocaleString()} dwt — the desk's range used verbatim (X42.21a)`],
       }
     : deadweightBand(
@@ -347,7 +354,7 @@ export async function runTonnageLane(
 
   // 2. enrich each fleet row into a funnel candidate (X40.3/X40.4) —
   //    trim from absolute draught; laden ships timed THROUGH discharge
-  const unresolved: { name: string; reason: string }[] = [];
+  const unresolved: { name: string; reason: string; cause?: string }[] = [];
   const enriched: { row: LaneFleetRow; cand: TonnageCandidate; trim: TrimClass; readiness: Readiness; laneFlags: string[]; reEntrant: boolean; openDateInferred: boolean; loadIntakeAtLimit: number | null }[] = [];
   for (const row of fleet) {
     const pos = row.position ?? null;
@@ -551,6 +558,7 @@ export async function runTonnageLane(
         // A laden ship is never a re-entrant — she is CARRYING, not coming home
         unresolved.push({
           name: row.name,
+          cause: "discharge_port_unresolved",
           reason: `laden with waypoint destination "${destTextRaw}" — her discharge lies beyond the transit and is not declared (X40.5b.2 chain: quarantine, never the forbidden default)`,
         });
         continue;
@@ -577,6 +585,7 @@ export async function runTonnageLane(
         if (waypointPort == null) {
           unresolved.push({
             name: row.name,
+            cause: "discharge_port_unresolved",
             reason: `waypoint destination "${destTextRaw}" is not a routable port in the artifact and her re-entrancy is unconfirmed — no open position to compute a ballast leg, free date or breakeven from (X40.5b.2: quarantine, never a blank-scored candidate)`,
           });
           continue;
@@ -591,6 +600,7 @@ export async function runTonnageLane(
       // now, current position) is dead — QUARANTINE, loud
       unresolved.push({
         name: row.name,
+        cause: "no_position",
         reason: "no AIS fix and nothing heard — no context to resolve her open position (X40.6b.1: quarantine, never the ballast-available-now default)",
       });
       continue;
@@ -632,9 +642,122 @@ export async function runTonnageLane(
           (repollNote ? `; ${repollNote}` : ""),
         );
         flags.push("may already be fixed — AIS cannot see fixtures; only the mailbox or a reply confirms open");
+      } else if (pos != null && pos.draught_m == null) {
+        // ── X46.1(b) — NO draught reading at all: the BEHAVIOURAL context
+        // still times her. The live Novo run (2026-08-10) quarantined 613
+        // hulls right here — a position, often a destination, and no draught
+        // field on the fix — and the board starved at "no free date". A
+        // draught that EXISTS and stays ambiguous keeps the quarantine below;
+        // an ABSENT draught is not ambiguity, it is a missing field, and the
+        // open-position rebuild reads what the hull is DOING instead:
+        //
+        //   moored/anchored + destination → alongside working cargo: read as
+        //     DISCHARGING NOW, free = now + the discharge allowance, open at
+        //     her current fix (she frees where she sits — the fix is the one
+        //     certain geography; the destination names the call, never moves
+        //     her).
+        //   moored/anchored + nothing declared → idle at rest: the X44.4
+        //     open-now inference (below) dates her, flagged as an inference.
+        //   otherwise + destination → an employed passage (X42.23b rung 3's
+        //     claim, draught-independent): timed THROUGH the discharge —
+        //     destination + vendor ETA, or position-derived at service speed;
+        //     exactly the X40.4 mechanics of the laden branch below.
+        //   otherwise → genuinely untimeable: quarantine, the cause named.
+        const idleAtRestHere = pos.status === "anchored" || pos.status === "moored";
+        const destTextHere = (pos.dest_port_code ?? pos.destination_text ?? "").trim();
+        const hasDestHere = pos.dest_port_code != null
+          || (destTextHere !== "" && !/^for orders\b/i.test(destTextHere));
+        if (idleAtRestHere && hasDestHere) {
+          readiness = pos.at_load_area ? "discharging_at_load_port" : "discharge_elsewhere_then_ballast";
+          openPort = pos.at_load_area ? order.load_port : null;
+          if (!pos.at_load_area && pos.lat != null && pos.lon != null) openCoords = { lat: pos.lat, lon: pos.lon };
+          openDate = new Date(now.getTime() + cfg.discharge_allowance_d * DAYS).toISOString();
+          flags.push(
+            `moored-context resolution (X46.1b): ${pos.status} with destination "${destTextHere}" and NO draught reading — ` +
+            `read as DISCHARGING NOW: free in ≈${cfg.discharge_allowance_d} d (allowance)${pos.at_load_area ? " at the load port" : " at her current fix; the ballast leg is measured from there"}. ` +
+            `A draught field or a reply overrides the read; the quarantine is for a reading that EXISTS and stays ambiguous` +
+            (repollNote ? `; ${repollNote}` : ""),
+          );
+        } else if (idleAtRestHere) {
+          // idle at rest, nothing declared — the X44.4 inference below dates
+          // her open NOW, named as an inference; the fix is her open position
+          readiness = "open";
+          if (pos.lat != null && pos.lon != null) openCoords = { lat: pos.lat, lon: pos.lon };
+          flags.push(
+            `idle at rest (${pos.status}) with NO draught reading and nothing declared — the X44.4 open-now inference dates her below, ` +
+            `named as an inference; a missing draught field is not trim ambiguity (X46.1b)` +
+            (repollNote ? `; ${repollNote}` : ""),
+          );
+        } else if (hasDestHere) {
+          // an employed passage — time her THROUGH the discharge. Same
+          // mechanics as the X40.4 laden branch: resolve the destination
+          // (artifact first, the gazetteer deep-resolve second), vendor ETA
+          // first, position-derived at service speed next, loud unresolved last.
+          let dest = pos.dest_port_code ?? env.resolvePort(destTextHere);
+          let destCoords: { lat: number; lon: number } | null = null;
+          let destDeepNote: string | null = null;
+          if (!dest && env.resolvePlaceAsync) {
+            const deep = await env.resolvePlaceAsync(destTextHere);
+            if (deep.code) {
+              dest = deep.code;
+              if (deep.lat != null && deep.lon != null) destCoords = { lat: deep.lat, lon: deep.lon };
+              if (deep.note) flags.push(deep.note);
+            } else {
+              destDeepNote = deep.note;
+            }
+          }
+          if (!dest) {
+            unresolved.push({
+              name: row.name,
+              cause: "discharge_port_unresolved",
+              reason: `unresolved_discharge_port: destination "${destTextHere}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""} — no draught reading, so the employed-passage timing cannot even start; kept OUT of the ranking loudly, never dropped silently`,
+            });
+            continue;
+          }
+          let etaDischMs: number | null = pos.eta_utc ? Date.parse(pos.eta_utc) : null;
+          if (etaDischMs == null || !Number.isFinite(etaDischMs)) {
+            if (pos.lat != null && pos.lon != null) {
+              try {
+                const destRef = destCoords ? { lat: destCoords.lat, lon: destCoords.lon, code: dest } : dest;
+                const nmToDisch = env.routeNm({ lat: pos.lat, lon: pos.lon }, destRef);
+                etaDischMs = now.getTime() + (nmToDisch / (speed * 24)) * DAYS;
+                flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
+              } catch {
+                etaDischMs = null;
+              }
+            }
+          }
+          if (etaDischMs == null) {
+            unresolved.push({
+              name: row.name,
+              cause: "discharge_timing_unverifiable",
+              reason: `employed passage for ${dest} (no draught reading) but no vendor ETA and the fix is unroutable to the discharge port — timing unverifiable, loud`,
+            });
+            continue;
+          }
+          readiness = dest === order.load_port ? "inbound_laden" : "discharge_elsewhere_then_ballast";
+          openPort = dest;
+          openCoords = destCoords;
+          openDate = new Date(etaDischMs + cfg.discharge_allowance_d * DAYS).toISOString();
+          flags.push(
+            `NO draught reading — ${pos.status ?? "status unreported"} with destination "${destTextHere}" read as an EMPLOYED PASSAGE (X46.1b): ` +
+            `timed through discharge at ${dest} (ETA + ${cfg.discharge_allowance_d} d allowance; the X40.4 mechanics). ` +
+            `Trim stays UNKNOWN on the row — the doubt is named, never the ballast-available-now default (X40.6b.1 stands)` +
+            (repollNote ? `; ${repollNote}` : ""),
+          );
+        } else {
+          unresolved.push({
+            name: row.name,
+            cause: "no_destination_not_idle",
+            reason: `no free date computable: NO draught reading, ${pos.status ?? "no status reported"}, and no destination broadcast — not an employed passage to time through, not idle-at-rest to read as open (X46.1b: the reason names WHY; X40.6b.1's quarantine stands)` +
+              (repollNote ? ` ${repollNote}` : ""),
+          });
+          continue;
+        }
       } else {
         unresolved.push({
           name: row.name,
+          cause: "trim_unresolvable",
           reason: `uncertain trim (${pos?.draught_m != null ? `draught ${pos.draught_m} m` : "draught absent"}${row.dwt != null ? `, dwt ${row.dwt.toLocaleString()}` : ""}) — ${trimVerdict.basis}${repollNote ? `; ${repollNote}` : ""} (X40.6b.1: quarantine, never "in ballast, available now" by default)`,
         });
         continue;
@@ -673,6 +796,7 @@ export async function runTonnageLane(
           // laden ships to a sparse gazetteer, more than the whole final list
           unresolved.push({
             name: row.name,
+            cause: "discharge_port_unresolved",
             reason: `unresolved_discharge_port: destination "${destText ?? "unknown"}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""} — the ship is kept OUT of the ranking loudly, never dropped silently`,
           });
           continue;
@@ -698,6 +822,7 @@ export async function runTonnageLane(
         if (etaDischMs == null) {
           unresolved.push({
             name: row.name,
+            cause: "discharge_timing_unverifiable",
             reason: `laden for ${dest} but no vendor ETA and ${timingNote ?? "no position fix"} — timing unverifiable, loud`,
           });
           continue;
@@ -793,7 +918,10 @@ export async function runTonnageLane(
       laycan_to: order.laycan_to,
       stowage_factor: order.stowage_factor ?? undefined,
       min_dwt: band.min_dwt,
-      max_dwt: band.max_dwt,
+      // X46.1(c): the funnel's size gate reads the PART-LOADER ceiling on a
+      // capped stem — over-band part-loaders survive spec and rank as the EDGE
+      // cohort (the lane's cohort split below assigns them), never dropped
+      max_dwt: band.part_loader_max_dwt ?? band.max_dwt,
       needs_geared: order.needs_geared,
       max_age_y: order.max_age_y ?? undefined,
     },
@@ -1225,6 +1353,7 @@ export async function runTonnageLane(
       } else {
         unresolved.push({
           name: c.name,
+          cause: "no_breakeven_no_date",
           reason: "no breakeven AND no free date — nothing to price or time her by; unresolved, never a blank-scored candidate (X42.33h)",
         });
       }
@@ -1249,13 +1378,45 @@ export async function runTonnageLane(
         headlines.push(
           `COHORT SPLIT (X44.12a): ${normal} parcel-fit vessel(s) lead the board (deadfreight ≤10% at the load limit) · ` +
           `${edge} PART-LOADER(S) held behind the ask — bigger tonnage lifting the minimum at owners' option is an EDGE case; ` +
-          `say "widen" to work them. They stay ranked and priced below the normal cohort, never blended.`,
+          `say "widen" to work them. They stay ranked and priced below the normal cohort, never blended.` +
+          (band.part_loader_max_dwt != null
+            ? ` On this CAPPED stem they fix the full parcel only if the charterer widens or takes a part cargo — that ask is the gate, and the cap no longer drops them (X46.1c: the split applies to moloo-capped stems, not only open ceilings; admission ceiling ${band.part_loader_max_dwt.toLocaleString()} dwt).`
+            : ""),
         );
       }
       if (normal === 0 && candidates.length > 0) {
         headlines.push(`the NORMAL cohort is EMPTY — every candidate is a part-loader. That is itself a finding: on this basin it usually means the parcel-fit fleet is unsized or unswept (suspect statics/coverage before believing it) — and the edge cohort is presented only because nothing normal exists.`);
       }
 
+  }
+
+  // X46.1(b) — the free_at coverage tally rides the run notes: how many hulls
+  // leave with a computed free date, and the unresolved pile COUNTED BY CAUSE,
+  // so a starving run reads as starvation (a solvable data gap), never as a
+  // thin market.
+  {
+    const timed = [...candidates, ...unpriced].filter((c) => c.free_at != null).length;
+    const CAUSE_LABELS: Record<string, string> = {
+      no_position: "no position (no AIS fix, nothing heard)",
+      no_destination_not_idle: "no destination and not idle — untimeable",
+      trim_unresolvable: "trim unresolvable on a reading that EXISTS",
+      discharge_port_unresolved: "discharge port unresolved",
+      discharge_timing_unverifiable: "discharge timing unverifiable",
+      no_breakeven_no_date: "no breakeven AND no free date",
+    };
+    const tally = new Map<string, number>();
+    let otherUnresolved = 0;
+    for (const u of unresolved) {
+      if (u.cause) tally.set(u.cause, (tally.get(u.cause) ?? 0) + 1);
+      else otherUnresolved++;
+    }
+    const parts = [...tally.entries()].map(([k, n]) => `${n} ${CAUSE_LABELS[k] ?? k}`);
+    if (otherUnresolved > 0) parts.push(`${otherUnresolved} held on other grounds (dwell / blocked port / parcel physics — named per row)`);
+    headlines.push(
+      `free_at coverage (X46.1b): ${timed} hull(s) leave with a computed free date · ${unresolved.length} loud-unresolved` +
+      (parts.length ? ` — ${parts.join(" · ")}` : "") +
+      `; every unresolved reason names WHY no free_at was computable`,
+    );
   }
 
   // 5a. the ranking (X40.5a: rank first, derive groups only for a human
