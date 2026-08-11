@@ -169,3 +169,18 @@ test("X42.33(n) live-QA: 'Novo' prefix-resolves Novorossiysk — unique shorthan
   assert.equal(amb.code, null);
   assert.ok(amb.note!.includes("prefixes 2"), "two Santa Cruz ports — never a guess");
 });
+
+test("X42.33(n) live-QA: a multi-match shorthand breaks toward the trading set, named", async () => {
+  // the production shape: five Novo-prefixed gazetteer rows, only Novorossiysk in the artifact
+  const db = fakeDb({ ports: [
+    { unlocode: "BRNAO", name: "Navegantes?", country: "BR", geo: null },
+    { unlocode: "RUNVS2", name: "Novocherkassk", country: "RU", geo: null },
+    { unlocode: "RUNVO", name: "Novorossiysk", country: "RU", geo: "(37.77,44.72)" },
+    { unlocode: "RUNDK", name: "Novodvinsk", country: "RU", geo: null },
+    { unlocode: "RUNMK", name: "Novomoskovsk", country: "RU", geo: null },
+  ] });
+  const novo = await resolvePlace(db.client as never, "Novo");
+  assert.equal(novo.code, "RUNVS", "Novorossiysk's ARTIFACT code — the trading set broke the tie");
+  assert.ok(novo.note!.includes("trading set"), "the tiebreak is named");
+  assert.equal(novo.routable, true);
+});

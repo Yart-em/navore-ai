@@ -165,6 +165,24 @@ export async function resolvePlace(
       };
     }
     if (uniq.size > 1) {
+      // the desk's TRADING SET breaks the tie: exactly one prefix candidate
+      // whose NAME is an artifact port resolves there ("Novo" prefixes five
+      // gazetteer rows; only Novorossiysk is in the 178-port trading
+      // universe). Zero or several artifact matches stay ambiguous, named.
+      const artifactHits: { name: string | null; code: string }[] = [];
+      for (const row of uniq.values()) {
+        const code = matchPortCode(row.name ?? "");
+        if (code) artifactHits.push({ name: row.name, code });
+      }
+      if (artifactHits.length === 1) {
+        const hit = artifactHits[0];
+        return {
+          code: hit.code, lat: null, lon: null,
+          via: "artifact_name",
+          routable: true,
+          note: `"${raw}" prefixes ${uniq.size} gazetteer ports — ${hit.name} is the one in the trading set; resolved ${hit.code}, the shorthand tiebreak named (never a silent guess)`,
+        };
+      }
       return NONE(`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand, never a guess`);
     }
   }
