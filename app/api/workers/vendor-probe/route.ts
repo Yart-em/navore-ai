@@ -31,8 +31,8 @@ export async function POST(req: NextRequest) {
   // compact folder projection — folder lists overflow any body cap
   if (body.params?.__project === "folders") {
     try {
-      const items = (JSON.parse(text).items ?? []) as { name?: string; role?: string; nb_mails?: number }[];
-      return NextResponse.json({ status: res.status, folders: items.map((f) => [f.name, f.role, f.nb_mails]) });
+      const parsed = JSON.parse(text) as { items?: { name?: string; role?: string; nb_mails?: number }[]; cursor?: unknown; next?: unknown };
+      return NextResponse.json({ status: res.status, cursor: parsed.cursor ?? parsed.next ?? null, folders: (parsed.items ?? []).map((f) => [f.name, f.role, f.nb_mails]) });
     } catch { /* fall through to raw */ }
   }
   return NextResponse.json({ status: res.status, body: text.slice(0, 14000) });
