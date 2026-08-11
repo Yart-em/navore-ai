@@ -190,3 +190,16 @@ test("X42.33(n) live-QA: a multi-match shorthand resolves ONLY via the curated a
   assert.ok(novo.note!.includes("alias table"), "curated, named");
   assert.ok(novo.routable, "coords ride for the vendor route");
 });
+
+test("X42.33(n): a MISSING alias table degrades, never kills the run (the 13:17 price-death lesson)", async () => {
+  const db = {
+    from: (t: string) => t === "port_aliases"
+      ? { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: null, error: { message: "Could not find the table 'public.port_aliases' in the schema cache" } }) }) }) }
+      : fakeDb({ ports: PORTS.map((p) => ({ ...p })) }).client.from(t),
+  };
+  const r = await resolvePlace(db as never, "ESVLC");
+  assert.equal(r.code, "ESVLC", "the computed ladder still answers");
+  const miss = await resolvePlace(db as never, "Novo");
+  assert.equal(miss.code, null, "no alias → ambiguity still refuses");
+  assert.ok(miss.note!.includes("port_aliases unreadable"), "the degraded ladder is NAMED, never silent");
+});

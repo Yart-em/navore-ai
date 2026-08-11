@@ -59,16 +59,21 @@ export async function resolvePlace(
     return { code: byName, lat: null, lon: null, via: byName === asCode ? "artifact_code" : "artifact_name", routable: true, note: null };
   }
 
-  // 2b. the desk's CURATED ALIASES (port_aliases, 0105) — broker shorthand
+  // 2b. the desk's CURATED ALIASES (port_aliases, 0107) — broker shorthand
   // is vocabulary, and a curated row outranks every computed match. This
   // REPLACES the old artifact trading-set tiebreak (killed 2026-08-11:
   // routing is vendor-by-coordinates; no baked machinery arbitrates names).
+  // The read DEGRADES when the table is missing (a pending migration must
+  // never kill a lane run — the computed matchings below still refuse
+  // ambiguity loudly): one named note, then the normal ladder.
+  let aliasNote: string | null = null;
   {
     const normAlias = raw.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/^port of /, "");
     const { data: alias, error: aErr } = await db
       .from("port_aliases").select("unlocode, note").eq("alias", normAlias).maybeSingle();
-    if (aErr) throw new Error(`resolvePlace alias read: ${aErr.message}`);
-    if (alias) {
+    if (aErr) {
+      aliasNote = `port_aliases unreadable (${aErr.message.slice(0, 80)}) — the alias ladder is OFF, computed matching only; apply the pending migration (0107)`;
+    } else if (alias) {
       const code = String((alias as { unlocode: string }).unlocode);
       const { data: prow } = await db.from("ports").select("name, geo").eq("unlocode", code).maybeSingle();
       const coords = parseGeo((prow as { geo?: string } | null)?.geo ?? null);
@@ -191,10 +196,10 @@ export async function resolvePlace(
       // (2026-08-11: routing is vendor-by-coordinates). A shorthand the desk
       // means often enough belongs in port_aliases, curated; computed
       // guesses refuse, named.
-      return NONE(`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand; curate it in port_aliases, never a computed guess`);
+      return NONE([`"${raw}" prefixes ${uniq.size} gazetteer ports (${[...uniq.keys()].slice(0, 5).join(", ")}) — ambiguous shorthand; curate it in port_aliases, never a computed guess`, aliasNote].filter(Boolean).join(" · "));
     }
   }
-  return NONE(`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`);
+  return NONE([`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`, aliasNote].filter(Boolean).join(" · "));
 }
 
 /** ports.geo is the PostGIS point string "(lon,lat)". */
