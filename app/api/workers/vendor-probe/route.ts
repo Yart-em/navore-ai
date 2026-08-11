@@ -13,7 +13,7 @@ export const maxDuration = 60;
  */
 const ALLOWED = /^(accounts|folders|email_folders|emails)(\/|$|\?)?/;
 // v2 shapes: {account_id}/emails · {account_id}/folders[/{folder_id}[/emails]]
-const ALLOWED_V2 = /^[A-Za-z0-9_-]{16,26}\/(emails|folders)([A-Za-z0-9_\/-]*)$/;
+const ALLOWED_V2 = /^(accounts$|[A-Za-z0-9_-]{16,30}\/(emails|folders)([A-Za-z0-9_\/-]*)$)/;
 // the ONE state-changing call allowed: source resync — non-destructive, the
 // dashboard's "resync" button (folder model gone stale, 2026-08-11)
 const RESTART = /^accounts\/[A-Za-z0-9_-]+\/restart$/;
