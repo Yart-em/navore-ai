@@ -35,7 +35,7 @@ function syncDb(extra: Record<string, Record<string, unknown>[]> = {}) {
 
 function apiWith(pages: Record<string, Record<string, unknown>[]>): SyncApi {
   return async (path, params) => {
-    if (path === "email_folders") return { items: [{ id: "fld-junk", name: "Junk Email", role: "junk" }, { id: "fld-custom", name: "Суда", role: null }] };
+    if (path === "email_folders" || path === "folders") return { items: [{ id: "fld-junk", name: "Junk Email", role: "junk" }, { id: "fld-custom", name: "Суда", role: null }] };
     const key = params.folder_id ?? "flat";
     return { items: pages[key] ?? [], cursor: null };
   };

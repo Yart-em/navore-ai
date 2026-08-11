@@ -29,6 +29,7 @@ const LANE_INLINE_TILES = 120;
 import { resolveStowageFactor } from "@/lib/engine/matching/stem";
 import { buildCargoSpec, classByName, classFor, classDwtWindow } from "@/lib/engine/matching/cargo-spec";
 import { ensureStatics } from "@/lib/ais/statics";
+import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
 
 /** X44.6 — the statics stage's wall-clock ceiling. The lane runs inside a 300 s
@@ -558,7 +559,12 @@ export async function runLaneForOrder(
         // ORDER BY imo makes the pagination deterministic.
         const posRows: Record<string, unknown>[] = [];
         const P_SINCE = new Date(Date.now() - 96 * 3600_000).toISOString();
-        for (let from = 0; from < 20_000; from += 1_000) {
+        // X46.1(g): the 20,000 loop bound reported "exactly 20,000 hulls"
+        // twice — a round number at a known cap is a tell. Page until a SHORT
+        // PAGE, with a bound the sea can't plausibly reach; hitting the bound
+        // is a loud truncation, never a quiet fact about the sea.
+        const CIRCLE_READ_HARD_CAP = 100_000;
+        for (let from = 0; from < CIRCLE_READ_HARD_CAP; from += 1_000) {
           const { data: pageData, error: posErr } = await db.rpc("circle_positions", {
             p_since: P_SINCE,
             p_lat_min: box.latMin, p_lat_max: box.latMax,
@@ -569,6 +575,9 @@ export async function runLaneForOrder(
           const page = (pageData ?? []) as Record<string, unknown>[];
           posRows.push(...page);
           if (page.length < 1_000) break;
+          if (from + 1_000 >= CIRCLE_READ_HARD_CAP) {
+            resliceLog.push(`circle read TRUNCATED at the ${CIRCLE_READ_HARD_CAP.toLocaleString()}-row hard cap — the bound moved, the sea outgrew it anyway; named, never silent (X46.1g)`);
+          }
         }
         resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the box over 96 h (latest-per-hull in SQL, paged past the server row cap)`);
         for (const p of posRows) {
@@ -691,11 +700,28 @@ export async function runLaneForOrder(
       laneStamp(laneT0, "sweep + circle read done");
       // ---- registry particulars (built year, summer draft, class) for the swept fleet
       const imos = [...vendorRows.keys()];
-      const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null; vessel_class: string | null }>();
+      const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null; vessel_class: string | null; type_text: string | null; type_specific: string | null }>();
       for (let i = 0; i < imos.length; i += 200) {
-        const { data: vs } = await db.from("vessels").select("imo, name, dwt, built_year, summer_draft_m, vessel_class").in("imo", imos.slice(i, i + 200));
+        const { data: vs } = await db.from("vessels").select("imo, name, dwt, built_year, summer_draft_m, vessel_class, type_text, type_specific").in("imo", imos.slice(i, i + 200));
         for (const v of vs ?? []) registryByImo.set(v.imo as number, v as never);
       }
+
+      // X46.1(a): THE TYPE GATE — a hull the registry tags as provably NOT
+      // dry cargo (cruise, offshore, tanker…) is dropped before any statics
+      // spend and never reaches S3. Unknown/untagged hulls keep coverage
+      // (the boundary errs toward keeping; the vendor param stays rejected).
+      const typeGated: string[] = [];
+      for (const imo of imos) {
+        const reg = registryByImo.get(imo);
+        if (!reg) continue; // untagged (no registry row) — kept, the boundary errs toward coverage
+        if (!keepsForDryCargo({ typeText: reg.type_text, typeSpecific: reg.type_specific })) {
+          typeGated.push(`${reg.name ?? `IMO ${imo}`} (${reg.type_specific ?? reg.type_text ?? "tagged non-dry"})`);
+          vendorRows.delete(imo);
+          sweptPos.delete(imo);
+        }
+      }
+      if (typeGated.length) resliceLog.push(`type gate: ${typeGated.length} non-dry-cargo hull(s) dropped before any spend (X46.1a) — ${typeGated.slice(0, 5).join(", ")}${typeGated.length > 5 ? " …" : ""}`);
+      const typeGatedImos = new Set(vendorRows.keys()); // survivors after the gate (name kept for clarity below)
 
       laneStamp(laneT0, "registry particulars read");
       // ---- X42.33(b) STATICS-ON-SIGHT: a swept hull the registry can't size
@@ -717,6 +743,7 @@ export async function runLaneForOrder(
         // the precise trigger and the 0094 re-check marker; the caller's job is
         // only to skip rows that are already complete.
         const needRaw = imos.filter((i) => {
+          if (!typeGatedImos.has(i)) return false; // X46.1(a): never BUY statics for a non-dry hull
           const r = registryByImo.get(i);
           return !r || r.dwt == null || r.summer_draft_m == null || r.built_year == null;
         });
@@ -764,6 +791,8 @@ export async function runLaneForOrder(
               built_year: prev?.built_year ?? s.builtYear,
               summer_draft_m: prev?.summer_draft_m ?? s.draughtMaxM,
               vessel_class: prev?.vessel_class ?? null,
+              type_text: prev?.type_text ?? null, // X46.1(a): the merge must not drop the tag
+              type_specific: prev?.type_specific ?? null,
             });
           }
           staticsDeferred = st.deferred;

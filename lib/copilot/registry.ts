@@ -610,7 +610,7 @@ const vessel_lookup: Capability = {
   class: "read",
   freshnessHours: 12,
   description:
-    "one ship, everything held: particulars, sanctions status, position checks (claimed-vs-AIS verdicts), and this tenant's fixture history on her. " +
+    "one ship, everything held: particulars, the dry-cargo TYPE tag (type_text/type_specific — X46.1a; the lane's type gate reads it), sanctions status, position checks (claimed-vs-AIS verdicts), and this tenant's fixture history on her. " +
     "Fixture history excludes P&C-flagged rows by construction.",
   input: z.object({
     imo: z.number().int().positive().nullish(),

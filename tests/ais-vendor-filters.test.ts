@@ -78,14 +78,17 @@ test("the verified registry starts EMPTY: no vendor param is sent unproven, and 
   assert.match(stats.vendor_filters[0], /^none — client-side boundary only/, "an empty registry must never read as a vendor-filtered pull");
 });
 
-test("without smallTonnageOnly the sweep keeps everything, boundary off, vendor_filters empty", async () => {
+test("X46.1(a): the dry-cargo boundary is unconditional — a tanker is filtered even without smallTonnageOnly, named in the counts", async () => {
   const SWEPT = anchorsForRun(circleTiles({ key: "test-constanta", lat: 44.2, lon: 28.7, radius_nm: 80 }), SWEEP_MAX_AREAS_PER_RUN, new Date("2026-07-27T12:00:00Z")).sweep;
   const provider = new FixtureProvider([], [
     dv({ lat: SWEPT[0].lat, lon: SWEPT[0].lon, typeSpecific: "Oil or Chemical Tanker" }),
   ]);
   const { db } = fakeSupabase({ sweep_geometry: [{ kind: "port_circle", key: "test-constanta", label: "t", lat: 44.2, lon: 28.7, radius_nm: 80, priority: 10, last_swept_at: null, enabled: true }] });
   const stats = await runAisDiscoverySweep(provider, { now: new Date("2026-07-27T12:00:00Z"), db });
-  assert.equal(stats.vessels_discovered, 1);
-  assert.equal(stats.filtered_out_type, 0);
+  // X46.1(a) (Artem directive 2026-08-10): the vendor's type= param is
+  // probe-rejected, so the client boundary is the ONLY type filter and it
+  // runs on every sweep — the pre-directive "boundary off" pin died here
+  assert.equal(stats.vessels_discovered, 0);
+  assert.equal(stats.filtered_out_type, 1, "the tanker is filtered client-side, counted");
   assert.deepEqual(stats.vendor_filters, []);
 });

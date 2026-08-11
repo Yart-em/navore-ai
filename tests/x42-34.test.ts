@@ -175,7 +175,11 @@ test("X42.34 S1 / X44.5: the circle read is SQL-filtered, DEDUPED, and PAGED pas
   // work, so the read pages in 1,000-row windows until a short page.
   assert.ok(!/\.from\("vessel_positions"\)[\s\S]{0,400}\.limit\(5000\)/.test(laneRouteSrc), "the unpaged 5,000-row read is gone");
   assert.ok(laneRouteSrc.includes('db.rpc("circle_positions"'), "the RPC does the dedup in SQL");
-  assert.ok(/for \(let from = 0; from < 20_000; from \+= 1_000\)/.test(laneRouteSrc), "paged in 1,000-row windows");
+  // X46.1(g): the 20,000 loop bound was itself a cap that reported "exactly
+  // 20,000 hulls" twice — the bound is now a named constant past any plausible
+  // sea, and hitting it is a LOUD truncation, never a quiet fact
+  assert.ok(laneRouteSrc.includes("CIRCLE_READ_HARD_CAP = 100_000"), "the bound moved past any plausible circle and is named");
+  assert.ok(!laneRouteSrc.includes("from < 20_000"), "the silent 20k ceiling is gone");
   assert.ok(/\.range\(from, from \+ 999\)/.test(laneRouteSrc), "range offsets step past the server cap");
   assert.ok(/if \(page\.length < 1_000\) break;/.test(laneRouteSrc), "a short page ends the walk — never a fixed count");
   assert.ok(laneRouteSrc.includes("circleToBox(circleCenter.lat"), "the box is still the SQL predicate");

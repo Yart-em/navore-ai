@@ -34,10 +34,27 @@ export function vendorRateLimited(): void {
   successStreak = 0;
 }
 
-/** fetch() through the pool. The caller's AbortSignal/timeout rides init. */
+/** fetch() through the pool. The caller's AbortSignal/timeout rides init —
+ *  and X46.1(e): a caller whose deadline fires WHILE QUEUED rejects at the
+ *  wait, never starts a paid call after its invoker is dead (the 12:05 price
+ *  died inside a budgeted statics stage under sweep contention — the waiter
+ *  outlived its own invocation). */
 export async function vendorFetch(url: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const signal = init?.signal ?? null;
   if (inFlight >= limit) {
-    await new Promise<void>((resolve) => waiters.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) { reject(new Error("vendor pool: aborted before a slot ever opened")); return; }
+      const waiter = { wake: () => { cleanup(); resolve(); } };
+      const onAbort = () => {
+        const ix = waiters.indexOf(waiter.wake);
+        if (ix >= 0) waiters.splice(ix, 1); // never woken — the slot passes on
+        cleanup();
+        reject(new Error("vendor pool: caller's deadline fired while queued — the call never starts (X46.1e)"));
+      };
+      const cleanup = () => signal?.removeEventListener("abort", onAbort);
+      waiters.push(waiter.wake);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   }
   inFlight++;
   try {

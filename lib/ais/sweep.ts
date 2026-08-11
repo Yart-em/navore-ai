@@ -314,7 +314,12 @@ export async function sweepAnchors(
         if (seenIdentity.has(identity)) continue; // an edge-overlap duplicate, not a second ship
         seenIdentity.add(identity);
       }
-      if (opts.smallTonnageOnly && !keepsForDryCargo(v)) {
+      // X46.1(a): the dry-cargo boundary is UNCONDITIONAL now — the vendor's
+      // type= param is probe-rejected, so the client gate on type_specific is
+      // the ONLY type filter and it runs on EVERY sweep (a cruise ship ranked
+      // in the Orlivka normal cohort got here through a commissioned sweep,
+      // which passed no opts at all)
+      if (!keepsForDryCargo(v)) {
         stats.filtered_out_type++;
         continue;
       }
@@ -364,6 +369,9 @@ export async function sweepAnchors(
       const nowIso = new Date().toISOString();
       const stubRows = anchorImoVessels.map((v) => ({
         imo: v.imo!, name: v.name ?? `imo ${v.imo}`, dwt: v.dwt,
+        // X46.1(a): the type tag persists — S3 and the statics buyer gate on
+        // it without a vendor call (null-fill via ignoreDuplicates as today)
+        type_text: v.typeText ?? null, type_specific: v.typeSpecific ?? null,
         identity_kind: "imo", identity_confidence: "ais_discovered", updated_at: nowIso,
       }));
       for (let ci = 0; ci < stubRows.length; ci += CHUNK) {
@@ -603,12 +611,18 @@ export async function runCommissionedSweep(
   base.discovered = stats.vessels_discovered;
   const sweptTotal = sweptKeys.size + base.swept.length;
   base.tiles_swept_total = sweptTotal;
-  base.coverage_pct = tiles.length > 0 ? Math.round(((covered.length + sweptTotal) / tiles.length) * 1000) / 10 : 100;
+  // X46.1(h): coverage is a UNION count, clamped at 100 — covered_fresh and
+  // the cursor overlap (a tile freshly covered by the standing sweep can sit
+  // in sweptKeys too), and the naive sum reported 105.3%
+  const unionCount = new Set([...covered, ...sweptKeys, ...base.swept]).size;
+  const rawPct = tiles.length > 0 ? ((covered.length + sweptTotal) / tiles.length) * 100 : 100;
+  base.coverage_pct = tiles.length > 0 ? Math.min(100, Math.round((unionCount / tiles.length) * 1000) / 10) : 100;
+  if (rawPct > 100) notes.push(`coverage clamped: naive ${Math.round(rawPct * 10) / 10}% double-counted re-tiled tiles — the union is the truth (${unionCount}/${tiles.length}, X46.1h)`);
   base.remaining = Math.max(0, remaining.length - slice.length) + failed.size;
   if (base.remaining > 0) {
-    notes.push(`coverage ${base.coverage_pct}% (${covered.length + sweptTotal}/${tiles.length} tiles) — ${base.remaining} remain; the chain continues (X42.33c: a partial sweep NEVER reads as complete)`);
+    notes.push(`coverage ${base.coverage_pct}% (${unionCount}/${tiles.length} tiles) — ${base.remaining} remain; the chain continues (X42.33c: a partial sweep NEVER reads as complete)`);
   } else {
-    notes.push(`coverage ${base.coverage_pct}% — the WHOLE reachability circle is tiled (${covered.length + sweptTotal}/${tiles.length}; X42.33c)`);
+    notes.push(`coverage ${base.coverage_pct}% — the WHOLE reachability circle is tiled (${unionCount}/${tiles.length}; X42.33c)`);
   }
 
   // the ledger on the order row — register + T-5/T-2 all land here; the
