@@ -3,13 +3,12 @@ import { vesselKey } from "@/lib/market/identity";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
-import { resolvePlace } from "@/lib/engine/matching/resolve-place";
+import { resolveDestinations } from "@/lib/pipeline/dest-resolve";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
 import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
-import { pool as concurrent } from "@/lib/concurrency";
 
 /**
  * The market-wide matching pool (X2): own open tonnage ∪ released market
@@ -230,21 +229,26 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   // hundred ms each is ~2.5 minutes inside the price phase's 300 s (the
   // 12:59 price died with 155 s unaccounted exactly here). Same cure as the
   // dest-capture fix: distinct texts, bounded concurrency, memoized result.
+  //
+  // X46.3: the waterfall now runs COMPLETE here — artifact/range above, then
+  // open-marker + gazetteer inside resolveDestinations, and ONLY the residue
+  // spends a model call: batched, schema-forced, gazetteer-verified, banked
+  // in the permanent dest_resolutions cache so the next pool build (any
+  // tenant, any lane) reads the verdict for free.
   {
     const deepTexts = [...new Set(
       (marketRows ?? [])
         .map((r) => (typeof r.open_port === "string" ? r.open_port.trim() : ""))
         .filter((t) => t && !resolvePositionText(t, matchPortCode)), // the artifact knows the rest
     )];
-    await concurrent(deepTexts, 8, async (t) => {
-      try {
-        const deep = await resolvePlace(db, t);
-        if (deep.code) deepPositions.set(t.toLowerCase(), { code: deep.code, lat: deep.lat, lon: deep.lon });
-        else if (deep.note) deepNotes.push(deep.note);
-      } catch (e) {
-        deepNotes.push(`deep position resolve "${t}": ${(e as Error).message.slice(0, 100)}`);
-      }
-    });
+    const res = await resolveDestinations(db, deepTexts, { tenantId });
+    deepNotes.push(res.summary, ...res.notes.slice(0, 5));
+    for (const t of deepTexts) {
+      const r = res.byText.get(t);
+      if (!r) continue;
+      if (r.code) deepPositions.set(t.toLowerCase(), { code: r.code, lat: r.lat, lon: r.lon });
+      else deepNotes.push(r.note);
+    }
   }
 
   for (const r of marketRows ?? []) {

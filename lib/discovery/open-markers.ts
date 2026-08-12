@@ -41,6 +41,14 @@ export const OPEN_MARKERS: OpenMarker[] = [
     label: "AWAITING ORDERS",
     learnedFrom: "dictionary seed 2026-07-29",
   },
+  {
+    // WHOLE-TEXT only — a bare "ORDER" substring would misfire on port names
+    // (the dictionary's phrase-anchor rule); the entire destination broadcast
+    // being exactly "ORDER" is the same self-declared open signal, spelt down.
+    pattern: /^\s*orders?\s*$/i,
+    label: "ORDER",
+    learnedFrom: "live Novo/Bizerte run a966840e (2026-08-11) — X46.3: bare 'ORDER' AIS destinations quarantined as unresolved_discharge_port when the vessel was declaring herself open",
+  },
 ];
 
 /** The matched marker label, or null — null means "no self-declared open

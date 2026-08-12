@@ -76,10 +76,16 @@ export const GEARED_FLOOR_MULT = 1.015;
 export const REPOSITION_CAP_PCT = 0.25;
 
 /** X40.5b.2 — canal/strait/bunker-hub destinations are TRANSIT MARKS, never
- *  voyage ends: looked through, never dropped as "discharge unresolved". */
+ *  voyage ends: looked through, never dropped as "discharge unresolved".
+ *
+ *  "trist" was REMOVED 2026-08-12 (X46.3): TRIST is the gazetteer's UN/LOCODE
+ *  for TRIESTE — a real voyage end, not a transit mark. The entry was a guess
+ *  at "TR IST" (Istanbul shorthand); Istanbul stays under its own name, and a
+ *  bunkering/transit call the dictionary does not know is now the X46.3 model
+ *  classification's job, never a baked guess that eats a genuine port. */
 export const WAYPOINT_PORTS = new Set([
   "suez", "suez canal", "gosuez", "egsuz", "gibraltar", "gigib", "las palmas", "eslpa",
-  "singapore", "sgsin", "istanbul", "trist", "canakkale", "dardanelles", "bosphorus",
+  "singapore", "sgsin", "istanbul", "canakkale", "dardanelles", "bosphorus",
 ]);
 
 /** Basin re-entrants (X40.5b.4): a ship heading BACK toward the load basin —

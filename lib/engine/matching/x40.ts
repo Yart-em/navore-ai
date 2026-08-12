@@ -569,7 +569,10 @@ export function motivationDiscounts(input: {
     });
   }
   const dest = (input.destination_text ?? "").trim();
-  if (dest === "" || /^for orders\b/i.test(dest)) {
+  // X46.3: the X14.2b DICTIONARY decides the open advertisement — was a lone
+  // /^for orders/ regex; "TO ORDER"/"ORDER"/"AWAITING ORDERS" are the same
+  // self-declared open signal
+  if (dest === "" || matchOpenMarker(dest) != null) {
     discounts.push({
       signal: dest === "" ? "destination blank — an advertisement of openness" : `destination "${dest}" — an advertisement of openness`,
       amount_usd_day: Math.round(cfg.for_orders_discount_usd * mult),

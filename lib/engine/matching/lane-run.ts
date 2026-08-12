@@ -62,6 +62,7 @@ function laneTrail(db: unknown, orderId: string, t0: number, label: string) {
 }
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
+import { resolveDestinations, cachedDestResolution, normalizeDestText, type DestResolution } from "@/lib/pipeline/dest-resolve";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
@@ -72,6 +73,7 @@ import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand } from "@/lib/engine/matching/x40";
 import { attachLanes } from "@/lib/engine/matching/lanes";
 import { principalDischPort } from "@/lib/engine/matching/principal-ports";
+import { bunkerQuote } from "@/lib/engine/bunker";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { x40Config } from "@/lib/engine/matching/x40-config";
 import { type FindCandidate } from "@/lib/pipeline/vessel-find";
@@ -724,19 +726,39 @@ export async function runLaneForOrder(
           });
           const distinctDests = [...new Set(rows.map((p) => String(p.destination_text)))];
           const destGeoByText = new Map<string, { code: string; lat: number; lon: number } | null>();
+          let modelCaptures = 0;
+          const classSkips: string[] = [];
           await pool(distinctDests, 12, async (text) => {
             try {
               const deep = await resolvePlace(db, text);
-              if (!deep.code) { destGeoByText.set(text, null); return; }
-              const geo = deep.lat != null && deep.lon != null
-                ? { lat: deep.lat, lon: deep.lon }
-                : await portCoordsAny(db, deep.code);
-              destGeoByText.set(text, geo ? { code: deep.code, lat: geo.lat, lon: geo.lon } : null);
+              let code = deep.code, lat = deep.lat, lon = deep.lon, viaModel = false;
+              if (!code) {
+                // X46.3: the enrich phase's cached model verdict, read-only.
+                // A discharge_or_loading code is a real binding into the
+                // circle; a bunkering/waypoint call is LOOKED THROUGH (her
+                // voyage end lies beyond — invisible), an open marker is not
+                // a port at all — none of them is a capture.
+                const cls = await cachedDestResolution(db, text);
+                if (cls?.code && cls.purpose === "discharge_or_loading") {
+                  code = cls.code; lat = cls.lat; lon = cls.lon; viaModel = true;
+                } else if (cls) {
+                  classSkips.push(`"${text}" → ${cls.purpose}${cls.reason ? ` (${cls.reason})` : ""} — not a voyage end, never a capture (X46.3)`);
+                  destGeoByText.set(text, null); return;
+                }
+              }
+              if (!code) { destGeoByText.set(text, null); return; }
+              const geo = lat != null && lon != null
+                ? { lat, lon }
+                : await portCoordsAny(db, code);
+              destGeoByText.set(text, geo ? { code, lat: geo.lat, lon: geo.lon } : null);
+              if (viaModel && geo) modelCaptures++;
             } catch {
               destGeoByText.set(text, null); // one bad destination never takes the cross-index down
             }
           });
           resliceLog.push(`dest-capture: ${rows.length} recent fix(es) carried ${distinctDests.length} distinct destination(s) — resolved once each, concurrently (X42.33d)`);
+          if (modelCaptures) resliceLog.push(`dest-capture: ${modelCaptures} distinct text(s) resolved via the cached model classification (X46.3 — gazetteer-verified, bought in the enrich phase)`);
+          if (classSkips.length) resliceLog.push(`dest-capture skips (X46.3): ${classSkips.slice(0, 3).join(" · ")}${classSkips.length > 3 ? ` · +${classSkips.length - 3} more` : ""}`);
           for (const p of rows) {
             const imo = p.imo as number;
             if (capturedPos.has(imo)) continue;
@@ -867,6 +889,34 @@ export async function runLaneForOrder(
       }
 
       stamp("statics stage done");
+      // ---- X46.3 DEST-RESOLUTION (enrich phase ONLY — price never calls a
+      // model or vendor, X44.13b): the distinct destination texts on recent
+      // fixes run the fixed waterfall (artifact → range → open-marker →
+      // gazetteer); ONLY the residue spends a model call — batched, schema-
+      // forced, gazetteer-verified — and every verdict lands in the PERMANENT
+      // dest_resolutions cache (bought once, ever). The price phase's
+      // dest-capture and the behavioral lane read the cache; they never ask.
+      if (phase === "enrich") {
+        try {
+          const since = new Date(Date.now() - 72 * 3600_000).toISOString();
+          const { data: dRows, error: dErr } = await db
+            .from("vessel_positions")
+            .select("destination_text")
+            .not("destination_text", "is", null)
+            .gte("observed_at", since)
+            .limit(2000);
+          if (dErr) {
+            resliceLog.push(`dest-resolution read failed: ${dErr.message} — the X46.3 classification pass did not run (named)`);
+          } else {
+            const distinct = [...new Set((dRows ?? []).map((r) => String(r.destination_text).trim()).filter(Boolean))];
+            const res = await resolveDestinations(db, distinct, { tenantId: tenant_id });
+            resliceLog.push(res.summary);
+            resliceLog.push(...res.notes.slice(0, 5));
+          }
+        } catch (e) {
+          resliceLog.push(`dest-resolution pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (X46.3)`);
+        }
+      }
       if (phase === "enrich") {
         // self-chain until nothing is deferred — every slice its OWN 300 s
         // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
@@ -1112,6 +1162,13 @@ export async function runLaneForOrder(
 
       // ---- the environment, every number with its basis
       const portCodes = [order.load_port, order.disch_port].filter((x): x is string => !!x);
+      // X46.4: the fuel number rides the ONE read path — the TCT estimator,
+      // this env and run_estimate all call bunkerQuote, so the same route
+      // prices the same fuel in every lane (staleness named on the basis).
+      const bunkerQ = await bunkerQuote(db, {
+        load: order.load_port, disch: order.disch_port,
+        fallbackUsd: cfg.bunker_price_fallback_usd,
+      });
       const { data: pctx } = await db
         .from("port_context")
         .select("port_unlocode, as_of, war_risk_level, congestion_days, da_estimate_usd")
@@ -1152,6 +1209,20 @@ export async function runLaneForOrder(
         resolvePort: (text) => matchPortCode(text),
         // X42.33(n): the gazetteer deep-resolve on artifact misses
         resolvePlaceAsync: (text) => resolvePlace(db, text),
+        // X46.3: the dest_resolutions cache — the enrich phase's batched
+        // model verdicts, consulted READ-ONLY here (price never calls a
+        // model, X44.13b); memoized per run — the same text repeats hard
+        // across hulls. A miss means no verdict was ever bought; the lane
+        // quarantines with that named.
+        destClassificationFor: (() => {
+          const memo = new Map<string, Promise<DestResolution | null>>();
+          return (text: string) => {
+            const key = normalizeDestText(text);
+            let p = memo.get(key);
+            if (!p) { p = cachedDestResolution(db, text); memo.set(key, p); }
+            return p;
+          };
+        })(),
         classHire: (cls) => {
           const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
           return { hire_usd_day: preset.t.altTce, basis: `the ${cls} preset's altTce (assumed — no live TC index feed; a procurement item)` };
@@ -1160,10 +1231,7 @@ export async function runLaneForOrder(
           const preset = (CLASS_PRESET[cls] ?? CLASS_PRESET.supramax)();
           return { tce_usd_day: preset.t.altTce, basis: `the ${cls} preset's altTce (assumed — no live TC index feed)` };
         },
-        bunkerPrice: () => ({
-          usd: Number(process.env.BUNKER_PRICE_USD ?? cfg.bunker_price_fallback_usd),
-          basis: process.env.BUNKER_PRICE_USD ? "env BUNKER_PRICE_USD" : `fallback $${cfg.bunker_price_fallback_usd} (the voyage.ts convention; the hub feed is a procurement item)`,
-        }),
+        bunkerPrice: () => ({ usd: bunkerQ.usd, basis: bunkerQ.basis }),
         indexDirection: () => null, // not wired — the Baltic feeds are a procurement item (market-feeds header)
         warRisk: () =>
           maxRisk != null && maxRisk >= 2

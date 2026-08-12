@@ -216,8 +216,9 @@ export async function resolvePlace(
   return NONE([`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`, aliasNote].filter(Boolean).join(" · "));
 }
 
-/** ports.geo is the PostGIS point string "(lon,lat)". */
-function parseGeo(geo: unknown): { lat: number; lon: number } | null {
+/** ports.geo is the PostGIS point string "(lon,lat)". Exported for X46.3's
+ *  dest-resolve — the model-code verifier reads the same column the same way. */
+export function parseGeo(geo: unknown): { lat: number; lon: number } | null {
   const m = typeof geo === "string" ? geo.match(/^\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/) : null;
   return m ? { lon: Number(m[1]), lat: Number(m[2]) } : null;
 }

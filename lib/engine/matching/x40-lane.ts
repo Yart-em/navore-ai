@@ -26,6 +26,8 @@ import {
 } from "./x40";
 import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config, type RiskArea, classStowageRatio } from "./x40-config";
 import type { PlaceResolution } from "./resolve-place";
+import type { DestResolution } from "@/lib/pipeline/dest-resolve";
+import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { orderRiskLegs, runRiskGate, dwellQuarantine, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
 
 const DAYS = 86_400_000;
@@ -166,6 +168,12 @@ export interface LaneEnv {
   /** X42.33(n): the gazetteer deep-resolve — called ONLY on an artifact
    *  miss; the answer carries coords for the router's coordinate-snap. */
   resolvePlaceAsync?: (text: string) => Promise<PlaceResolution>;
+  /** X46.3: the dest_resolutions cache consult — the enrich phase's BATCHED
+   *  model verdicts (place + call purpose), READ-ONLY here (price never
+   *  calls a model, X44.13b). The lane asks it only for texts the artifact,
+   *  the open-marker dictionary and the gazetteer all refused; a miss means
+   *  no verdict was ever bought, and the quarantine says so. */
+  destClassificationFor?: (text: string) => Promise<DestResolution | null>;
   /** the class hire ($/day) — the index when published, else the preset's
    *  altTce flagged assumed. The basis string says which. */
   classHire: (cls: string) => { hire_usd_day: number; basis: string };
@@ -572,8 +580,41 @@ export async function runTonnageLane(
     // X40.5b.2 — a canal/strait/hub destination is a TRANSIT MARK, never a
     // voyage end: looked through, never dropped as "discharge unresolved"
     const destTextRaw = (pos?.dest_port_code ?? pos?.destination_text ?? "").trim().toLowerCase();
+    // X46.3 — the destination waterfall's two residue rungs ride the lane.
+    // The X14.2b open-marker DICTIONARY first: a "TO ORDER"-class broadcast
+    // is a self-declared OPEN signal, never a port. Then the dest_resolutions
+    // cache — the enrich phase's BATCHED model verdicts, consulted READ-ONLY
+    // (price never calls a model, X44.13b). The cache is asked only when the
+    // vendor carried no code, the dictionary said nothing, and the ARTIFACT
+    // refused — a text an upstream rung answers never even spends the read;
+    // the gazetteer rung still answers before the verdict is USED below.
+    const destMarker = pos != null && destTextRaw !== "" ? matchOpenMarker(destTextRaw) : null;
+    let destClass: DestResolution | null = null;
+    if (pos != null && destTextRaw !== "" && pos?.dest_port_code == null && !destMarker
+        && env.resolvePort(destTextRaw) == null && env.destClassificationFor) {
+      try {
+        destClass = await env.destClassificationFor(destTextRaw);
+      } catch (e) {
+        flags.push(`dest_resolutions consult failed (${(e as Error).message.slice(0, 80)}) — the deterministic rungs alone decide this row (named, never silent)`);
+      }
+    }
+    // a cached open verdict reads exactly like a dictionary marker
+    const destOpenMarker = destMarker ?? (destClass?.purpose === "orders_open"
+      ? `model-classified open signal${destClass.reason ? ` — ${destClass.reason}` : ""} (X46.3)`
+      : null);
     const isWaypoint = pos != null && destTextRaw !== "" && (WAYPOINT_PORTS.has(destTextRaw) || [...WAYPOINT_PORTS].some((w) => destTextRaw.includes(w)));
-    if (pos != null && isWaypoint) {
+    // X46.3: the model's bunkering/waypoint_transit verdict joins the same
+    // look-through — a bunker call the waypoint dictionary never heard of
+    // (Malta-class calls, fuzzy marks) is looked THROUGH, never timed as the
+    // discharge; treating one as the voyage end invents a free_at
+    const classLookThrough = !isWaypoint && destClass != null && (destClass.purpose === "bunkering" || destClass.purpose === "waypoint_transit");
+    if (pos != null && (isWaypoint || classLookThrough)) {
+      const lookThroughVia = classLookThrough
+        ? `dest "${destTextRaw}" → ${destClass!.code ?? "no port"} classified ${destClass!.purpose}${destClass!.reason ? ` (${destClass!.reason})` : ""} — model-resolved (X46.3)`
+        : null;
+      // the classified code is gazetteer-verified at the cache write; the
+      // dictionary marks keep their artifact resolve
+      const waypointCode = () => destClass?.code ?? env.resolvePort(destTextRaw);
       const re = RE_ENTRANT_HEADINGS[destTextRaw] ?? [...Object.entries(RE_ENTRANT_HEADINGS)].find(([k]) => destTextRaw.includes(k))?.[1];
       const loadBasin = env.basinFor?.(order.load_port) ?? null;
       const course = pos.course_deg ?? null;
@@ -586,7 +627,9 @@ export async function runTonnageLane(
         unresolved.push({
           name: row.name,
           cause: "discharge_port_unresolved",
-          reason: `laden with waypoint destination "${destTextRaw}" — her discharge lies beyond the transit and is not declared (X40.5b.2 chain: quarantine, never the forbidden default)`,
+          reason: classLookThrough
+            ? `laden, bound "${destTextRaw}" — ${lookThroughVia}: a ${destClass!.purpose === "bunkering" ? "bunker" : "transit"} call is looked THROUGH, never a voyage end; her discharge lies beyond it and is not declared (X40.5b.2 chain: quarantine, never the forbidden default of a free_at at the call)`
+            : `laden with waypoint destination "${destTextRaw}" — her discharge lies beyond the transit and is not declared (X40.5b.2 chain: quarantine, never the forbidden default)`,
         });
         continue;
       } else if (re && course != null && loadBasin && re.toward.includes(loadBasin) && re.courses.some((sec) => courseInSector(course, sec))) {
@@ -598,8 +641,9 @@ export async function runTonnageLane(
         // rather than silently scored blank.
         reEntrant = true;
         readiness = "open";
-        openPort = env.resolvePort(destTextRaw);
+        openPort = waypointCode();
         flags.push(`re_entrant: ${destTextRaw} transit toward ${loadBasin}, course ${Math.round(course)}° — the deviation from her track is the ballast, not the full leg (X40.5b.4)`);
+        if (lookThroughVia) flags.push(`${lookThroughVia} — the call is looked THROUGH; the re-entry signal decides`);
         if (openPort == null) flags.push(`"${destTextRaw}" is not a routable port in the artifact — she is kept on the re-entrancy signal alone; no ballast leg or breakeven is computed from it`);
       } else {
         // re-entrancy UNCONFIRMED: the waypoint is all she has, so it has to
@@ -608,18 +652,20 @@ export async function runTonnageLane(
         // and she would ride into the ranking scoring nothing (every
         // "waypoint transit" row of the 5 Aug direct run: ranked, all fields
         // blank). Quarantine loudly, the laden branch's rule.
-        const waypointPort = env.resolvePort(destTextRaw);
+        const waypointPort = waypointCode();
         if (waypointPort == null) {
           unresolved.push({
             name: row.name,
             cause: "discharge_port_unresolved",
-            reason: `waypoint destination "${destTextRaw}" is not a routable port in the artifact and her re-entrancy is unconfirmed — no open position to compute a ballast leg, free date or breakeven from (X40.5b.2: quarantine, never a blank-scored candidate)`,
+            reason: `${classLookThrough ? `${lookThroughVia} — the call` : `waypoint destination "${destTextRaw}"`} carries no routable port and her re-entrancy is unconfirmed — no open position to compute a ballast leg, free date or breakeven from (X40.5b.2: quarantine, never a blank-scored candidate)`,
           });
           continue;
         }
         readiness = "open";
         openPort = waypointPort;
-        flags.push(`waypoint transit — "${destTextRaw}" is a transit mark (X40.5b.2), open position taken at the waypoint; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`);
+        flags.push(lookThroughVia
+          ? `${lookThroughVia} — the leg is looked THROUGH: open position taken at the call, free_at comes from the leg after; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`
+          : `waypoint transit — "${destTextRaw}" is a transit mark (X40.5b.2), open position taken at the waypoint; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`);
       }
     } else if (pos == null && !row.heard) {
       // X40.6b.1 — no fix and nothing heard: no context to resolve her open
@@ -692,8 +738,13 @@ export async function runTonnageLane(
         //   otherwise → genuinely untimeable: quarantine, the cause named.
         const idleAtRestHere = pos.status === "anchored" || pos.status === "moored";
         const destTextHere = (pos.dest_port_code ?? pos.destination_text ?? "").trim();
+        // X46.3: the X14.2b DICTIONARY (plus a cached model open verdict)
+        // decides what is not a port — was a lone /^for orders/ regex, and
+        // "TO ORDER"/"ORDER"/"AWAITING ORDERS" slipped past it into the
+        // unresolved_discharge_port pile. An open marker is NOT a destination:
+        // moored + marker reads as idle-at-rest, never "discharging now".
         const hasDestHere = pos.dest_port_code != null
-          || (destTextHere !== "" && !/^for orders\b/i.test(destTextHere));
+          || (destTextHere !== "" && destOpenMarker == null);
         if (idleAtRestHere && hasDestHere) {
           readiness = pos.at_load_area ? "discharging_at_load_port" : "discharge_elsewhere_then_ballast";
           openPort = pos.at_load_area ? order.load_port : null;
@@ -711,7 +762,7 @@ export async function runTonnageLane(
           readiness = "open";
           if (pos.lat != null && pos.lon != null) openCoords = { lat: pos.lat, lon: pos.lon };
           flags.push(
-            `idle at rest (${pos.status}) with NO draught reading and nothing declared — the X44.4 open-now inference dates her below, ` +
+            `idle at rest (${pos.status}) with NO draught reading and ${destOpenMarker ? `destination "${destTextHere}" read as a self-declared OPEN marker (${destOpenMarker}, X14.2b) — an open signal, not a port` : "nothing declared"} — the X44.4 open-now inference dates her below, ` +
             `named as an inference; a missing draught field is not trim ambiguity (X46.1b)` +
             (repollNote ? `; ${repollNote}` : ""),
           );
@@ -733,11 +784,19 @@ export async function runTonnageLane(
               destDeepNote = deep.note;
             }
           }
+          // X46.3: the LAST rung — the enrich phase's cached model verdict,
+          // gazetteer-verified at the write. The "model-resolved" provenance
+          // rides the row wherever it decides a free_at.
+          if (!dest && destClass?.code && destClass.purpose === "discharge_or_loading") {
+            dest = destClass.code;
+            if (destClass.lat != null && destClass.lon != null) destCoords = { lat: destClass.lat, lon: destClass.lon };
+            flags.push(`dest "${destTextHere}" → ${destClass.code}${destClass.reason ? ` (${destClass.reason})` : ""}, discharge — model-resolved (X46.3, gazetteer-verified, cached in dest_resolutions)`);
+          }
           if (!dest) {
             unresolved.push({
               name: row.name,
               cause: "discharge_port_unresolved",
-              reason: `unresolved_discharge_port: destination "${destTextHere}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""} — no draught reading, so the employed-passage timing cannot even start; kept OUT of the ranking loudly, never dropped silently`,
+              reason: `unresolved_discharge_port: destination "${destTextHere}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""}${destClass ? ` — the model verdict is ${destClass.purpose}${destClass.reason ? `: ${destClass.reason}` : ""} (X46.3, cached)` : ""} — no draught reading, so the employed-passage timing cannot even start; kept OUT of the ranking loudly, never dropped silently`,
             });
             continue;
           }
@@ -776,7 +835,7 @@ export async function runTonnageLane(
           unresolved.push({
             name: row.name,
             cause: "no_destination_not_idle",
-            reason: `no free date computable: NO draught reading, ${pos.status ?? "no status reported"}, and no destination broadcast — not an employed passage to time through, not idle-at-rest to read as open (X46.1b: the reason names WHY; X40.6b.1's quarantine stands)` +
+            reason: `no free date computable: NO draught reading, ${pos.status ?? "no status reported"}, and ${destOpenMarker ? `destination "${destTextHere}" is a self-declared OPEN marker (${destOpenMarker}, X14.2b) — an open signal, not a voyage end to time through` : "no destination broadcast"} — not an employed passage to time through, not idle-at-rest to read as open (X46.1b: the reason names WHY; X40.6b.1's quarantine stands)` +
               (repollNote ? ` ${repollNote}` : ""),
           });
           continue;
@@ -802,6 +861,18 @@ export async function runTonnageLane(
       } else {
         const destText = pos?.dest_port_code ?? pos?.destination_text ?? null;
         let dest = pos?.dest_port_code ?? (destText ? env.resolvePort(destText) : null);
+        // X46.3: an open-marker broadcast is NOT a port — the X14.2b read
+        // outranks the gazetteer (the waterfall's fixed order). Laden with
+        // her discharge undeclared, the free date cannot be timed; the open
+        // signal rides as a finding, never as an unresolved port.
+        if (!dest && destOpenMarker) {
+          unresolved.push({
+            name: row.name,
+            cause: "orders_open",
+            reason: `destination "${destText}" is a self-declared OPEN marker (${destOpenMarker}, X14.2b) — laden with her discharge undeclared: the open signal is a finding for the desk to call on, never an unresolved_discharge_port and never a free_at invented at a port that was not named (X46.3)`,
+          });
+          continue;
+        }
         // X42.33(n): the gazetteer deep-resolves what the artifact's 178
         // names miss (ESVLC=Valencia, NGLOS=Lagos, IDSUB=Surabaya — real
         // codes, quarantined on every run before this). Coords ride for the
@@ -818,13 +889,22 @@ export async function runTonnageLane(
             destDeepNote = deep.note;
           }
         }
+        // X46.3: the LAST rung — the enrich phase's cached model verdict,
+        // gazetteer-verified at the write. A cached discharge_or_loading code
+        // ENDS the voyage (free_at = ETA + discharge time), the
+        // "model-resolved" provenance named on the row.
+        if (!dest && destText && destClass?.code && destClass.purpose === "discharge_or_loading") {
+          dest = destClass.code;
+          if (destClass.lat != null && destClass.lon != null) destCoords = { lat: destClass.lat, lon: destClass.lon };
+          flags.push(`dest "${destText}" → ${destClass.code}${destClass.reason ? ` (${destClass.reason})` : ""}, discharge — model-resolved (X46.3, gazetteer-verified, cached in dest_resolutions)`);
+        }
         if (!dest) {
           // a LOUD unresolved, never a silent drop — the Kamsar run lost 320
           // laden ships to a sparse gazetteer, more than the whole final list
           unresolved.push({
             name: row.name,
             cause: "discharge_port_unresolved",
-            reason: `unresolved_discharge_port: destination "${destText ?? "unknown"}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""} — the ship is kept OUT of the ranking loudly, never dropped silently`,
+            reason: `unresolved_discharge_port: destination "${destText ?? "unknown"}" does not resolve to a port${destDeepNote ? ` (${destDeepNote})` : ""}${destClass ? ` — the model verdict is ${destClass.purpose}${destClass.reason ? `: ${destClass.reason}` : ""} (X46.3, cached)` : ""} — the ship is kept OUT of the ranking loudly, never dropped silently`,
           });
           continue;
         }
@@ -884,7 +964,9 @@ export async function runTonnageLane(
     }
     const idleAtRest = (pos?.status === "anchored" || pos?.status === "moored");
     const nothingDeclared = (pos?.dest_port_code ?? null) == null
-      && ((pos?.destination_text ?? "").trim() === "" || /^for orders\b/i.test((pos?.destination_text ?? "").trim()));
+      // X46.3: the X14.2b dictionary + a cached model open verdict decide —
+      // was a lone /^for orders/ regex ("TO ORDER"/"ORDER" slipped it)
+      && ((pos?.destination_text ?? "").trim() === "" || matchOpenMarker(pos?.destination_text) != null || destClass?.purpose === "orders_open");
     if (openDate == null && readiness === "open" && idleAtRest && nothingDeclared && trim !== "laden") {
       // Open NOW, and said out loud. The funnel already defaults a missing open
       // date to "now"; the defect X44.4 names was never the value, it was that
@@ -1010,7 +1092,7 @@ export async function runTonnageLane(
     const cls = sizeClassFor(s.dwt);
     const idx = env.indexTce(cls);
     const destText = row?.position?.destination_text ?? null;
-    const explicitForOrders = /^for orders\b/i.test((destText ?? "").trim());
+    const explicitForOrders = matchOpenMarker(destText) != null; // X46.3: the X14.2b dictionary, not a lone /^for orders/ regex
     const destKnown = e?.trim === "laden" || row?.position?.dest_port_code != null;
     const motivationDest = destKnown && !explicitForOrders ? "NAMED" : destText;
     const motivation = motivationDiscounts(
@@ -1432,6 +1514,7 @@ export async function runTonnageLane(
       discharge_port_unresolved: "discharge port unresolved",
       discharge_timing_unverifiable: "discharge timing unverifiable",
       no_breakeven_no_date: "no breakeven AND no free date",
+      orders_open: "destination is a self-declared open marker (X14.2b) — discharge undeclared",
     };
     const tally = new Map<string, number>();
     let otherUnresolved = 0;
