@@ -165,6 +165,10 @@ const WORKERS: readonly WorkerReg[] = [
   // countable and rides /api/ops/pipeline's QUEUES; here the heartbeat watch
   // is the guard (parity with mine-mailbox).
   { worker: "signature-mine",  cron: "41 2 * * *",      intervalMinutes: 1440,  queue: null },
+  // X46.4: the bulugo hub-price poll. A silent refresh does NOT read as a
+  // dead feed at 2×3h — prices age into the labelled last-known band first
+  // (12h), so the alarm watches the heartbeat while the read path names the age.
+  { worker: "bunker-refresh",  cron: "13 */3 * * *",    intervalMinutes: 180,   queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

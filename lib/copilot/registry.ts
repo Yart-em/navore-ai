@@ -1777,6 +1777,16 @@ const run_estimate: Capability = {
     };
     if (a.rate_value == null) assumed.push("no rate given — output is the BREAKEVEN, not a TCE");
     assumed.push("port DAs $50k flat, no war AP, handling 10k mt/d (assumed — the estimate card names these)");
+    // X46.4: live fuel from the bulugo table — the SAME read path the
+    // matching env and the standalone estimator ride, so the copilot's
+    // estimate never diverges from the lane on the fuel number. A quote off
+    // the fallback chain is an assumption and joins the list, labelled.
+    const { bunkerQuote } = await import("@/lib/engine/bunker");
+    const bqFo = await bunkerQuote(ctx.db, { load, disch, grade: "vlsfo" });
+    const bqMgo = await bunkerQuote(ctx.db, { load, disch, grade: "mgo" });
+    st.b = { pFo: bqFo.usd, pMgo: bqMgo.usd };
+    for (const q of [bqFo, bqMgo]) if (q.source !== "bulugo") assumed.push(q.basis);
+    const fuelBasis = `fuel: ${bqFo.basis} · ${bqMgo.basis}`;
     const insurance = await fetchInsurancePrelude(st.v.dwt);
     const result = estimate(st, { insurance });
     const best = result.modes[result.modes.best];
@@ -1787,9 +1797,9 @@ const run_estimate: Capability = {
       : `BREAKEVEN $${Math.round(best.beFreight * 100) / 100}/mt over ${Math.round(best.days * 10) / 10} d (no rate given — no TCE, by design)`;
     return {
       summary:
-        `estimate ${load}→${disch} ${a.qty_mt}mt (${cls}): ${headline}` +
+        `estimate ${load}→${disch} ${a.qty_mt}mt (${cls}): ${headline} — ${fuelBasis}` +
         (assumed.length ? ` — ${assumed.join("; ")}` : ""),
-      payload: { estimate: result as unknown as Record<string, unknown>, inputs: { vessel_class: cls, dwt: st.v.dwt, load_port: load, disch_port: disch, qty_mt: a.qty_mt, rate_value: a.rate_value ?? null, open_port: open }, assumed },
+      payload: { estimate: result as unknown as Record<string, unknown>, inputs: { vessel_class: cls, dwt: st.v.dwt, load_port: load, disch_port: disch, qty_mt: a.qty_mt, rate_value: a.rate_value ?? null, open_port: open }, assumed, fuel_basis: fuelBasis },
       evidence_refs: [],
       gaps: assumed,
     };

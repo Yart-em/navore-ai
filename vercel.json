@@ -91,6 +91,10 @@
     {
       "path": "/api/workers/signature-mine",
       "schedule": "41 2 * * *"
+    },
+    {
+      "path": "/api/workers/bunker-refresh",
+      "schedule": "13 */3 * * *"
     }
   ]
 }

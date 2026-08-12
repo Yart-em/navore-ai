@@ -60,6 +60,23 @@ export async function POST(req: NextRequest) {
       };
     }
     const insurance = await fetchInsurancePrelude(input.v.dwt);
+    // X46.4 (opt-in): live hub prices from the bulugo table, the SAME read
+    // path the matching env and run_estimate ride. User-entered b.pFo/pMgo
+    // always win without the flag — the desk's own numbers are never
+    // overridden by the feed.
+    if ((body as { live_bunker?: boolean } | null)?.live_bunker) {
+      const { bunkerQuote } = await import("@/lib/engine/bunker");
+      const bunkDb = (await import("@/lib/supabase-admin")).supabaseAdmin();
+      const loadCode = input.rows.find((r) => r.purpose === "load")?.unlocode ?? null;
+      const dischCode = input.rows.find((r) => r.purpose === "disch")?.unlocode ?? null;
+      const fo = await bunkerQuote(bunkDb, { load: loadCode, disch: dischCode, grade: "vlsfo" });
+      const mgo = await bunkerQuote(bunkDb, { load: loadCode, disch: dischCode, grade: "mgo" });
+      input.b = { pFo: fo.usd, pMgo: mgo.usd };
+      input.flags = {
+        ...(input.flags ?? {}),
+        bunker_price: { value: `${fo.basis}; ${mgo.basis}`, source: "sourced" },
+      };
+    }
     // F6 FX: non-USD inputs convert with a dated, sourced rate (never assumed)
     const ccy = input.fx_ccy ?? "USD";
     const fx = ccy !== "USD" ? await fetchFxRate(ccy, "USD") : undefined;

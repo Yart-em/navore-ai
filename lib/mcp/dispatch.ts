@@ -727,7 +727,7 @@ const FxRateSchema = z.object({
  *  or the simple ports/qty/rate form mirroring the copilot's run_estimate —
  *  same presets, same routeBetween, x/e ZERO-FILLED (the NaN trap), so an MCP
  *  estimate reads identical to an in-chat one. */
-async function runEstimateFromParams(p: Record<string, unknown>): Promise<{ out: ReturnType<typeof estimate>; assumed: string[] }> {
+async function runEstimateFromParams(p: Record<string, unknown>, db?: Ctx["db"]): Promise<{ out: ReturnType<typeof estimate>; assumed: string[] }> {
   if (p.input != null) {
     const input = EstimateInputSchema.parse(p.input);
     const fx = p.fx != null ? FxRateSchema.parse(p.fx) : undefined;
@@ -772,6 +772,16 @@ async function runEstimateFromParams(p: Record<string, unknown>): Promise<{ out:
   };
   if (a.rate_value == null) assumed.push("no rate given — output is the BREAKEVEN, not a TCE");
   assumed.push("port DAs $50k flat, no war AP, handling 10k mt/d (assumed — the estimate card names these)");
+  // X46.4: the same bunkerQuote read path as the copilot's run_estimate and
+  // the matching env — an MCP estimate never diverges from them on fuel.
+  if (db) {
+    const { bunkerQuote } = await import("@/lib/engine/bunker");
+    const bqFo = await bunkerQuote(db, { load, disch, grade: "vlsfo" });
+    const bqMgo = await bunkerQuote(db, { load, disch, grade: "mgo" });
+    st.b = { pFo: bqFo.usd, pMgo: bqMgo.usd };
+    for (const q of [bqFo, bqMgo]) if (q.source !== "bulugo") assumed.push(q.basis);
+    assumed.push(`fuel basis: ${bqFo.basis} · ${bqMgo.basis}`);
+  }
   const insurance = await fetchInsurancePrelude(st.v.dwt);
   return { out: estimate(st, { insurance }), assumed };
 }
@@ -785,7 +795,7 @@ async function dispatch3(ctx: Ctx, action: string, tenantId: string | null, p: R
   };
   const estimateOr400 = async (render: boolean) => {
     try {
-      const { out, assumed } = await runEstimateFromParams(p);
+      const { out, assumed } = await runEstimateFromParams(p, ctx.db);
       if (!render) {
         const best = out.modes[out.modes.best];
         return { body: { estimate: out, headline: { tce: best.tce, breakeven_per_mt: best.beFreight, days: best.days }, assumed }, status: 200 };

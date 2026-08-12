@@ -877,6 +877,13 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     kind: "none",
     note: "No claim queue. A weekly refit over the whole fixture/evidence history; nothing waits for it in a countable sense.",
   },
+  "bunker-refresh": {
+    kind: "none",
+    note:
+      "No claim queue. X46.4: the bulugo poll APPENDS to bunker_prices every 3h; staleness is a read-path " +
+      "property (bunkerQuote serves last-known with the age NAMED past 12h, then the labelled env/config " +
+      "chain), so the liveness signal is the heartbeat's rows_written + as_of, not a table depth.",
+  },
   "calibration-fit": {
     kind: "none",
     note: "No claim queue. A monthly refit over trailing estimates vs fixtures; nothing waits for it in a countable sense.",
