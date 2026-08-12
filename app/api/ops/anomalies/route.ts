@@ -160,6 +160,11 @@ const WORKERS: readonly WorkerReg[] = [
   // those carrying an email, so a plain count would overstate the queue and
   // pin worker_dry on forever — reported unknown rather than wrong.
   { worker: "company-link-backfill", cron: "37 4 * * 1", intervalMinutes: 10080, queue: null },
+  // X46.9: the signature-mining pass — nightly off-peak over the mined-but-
+  // never-signature-read backlog (mine_signature_at null). Its queue IS
+  // countable and rides /api/ops/pipeline's QUEUES; here the heartbeat watch
+  // is the guard (parity with mine-mailbox).
+  { worker: "signature-mine",  cron: "41 2 * * *",      intervalMinutes: 1440,  queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

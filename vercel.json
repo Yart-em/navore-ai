@@ -87,6 +87,10 @@
     {
       "path": "/api/workers/company-link-backfill",
       "schedule": "37 4 * * 1"
+    },
+    {
+      "path": "/api/workers/signature-mine",
+      "schedule": "41 2 * * *"
     }
   ]
 }

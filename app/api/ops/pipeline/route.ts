@@ -642,6 +642,23 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
       "No queue. The nightly derivation sweeps every desk and rewrites its row; a desk with no row is " +
       "covered by the copilot capability's derive-on-first-read (X42.19d). depth is null, not 0.",
   },
+  "signature-mine": {
+    kind: "claim",
+    note:
+      "EXACT. X46.9: inbound messages the miner envelope-read (mined_at set) whose R2 body was never " +
+      "signature-parsed (mine_signature_at null, raw_ref present) — precisely the worker's scan filter, " +
+      "so the depth drains to zero as the nightly pass runs.",
+    counter: (db) =>
+      count(() =>
+        db
+          .from("messages")
+          .select("id", { count: "exact", head: true })
+          .eq("direction", "inbound")
+          .not("mined_at", "is", null)
+          .is("mine_signature_at", null)
+          .not("raw_ref", "is", null),
+      ),
+  },
   extract: {
     kind: "claim",
     note: "messages awaiting extraction: direction=inbound, processed_at is null (lib/pipeline/extract.ts's own claim filter).",
