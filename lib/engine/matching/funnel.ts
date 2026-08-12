@@ -302,12 +302,16 @@ export function runMatchingFunnel(
           ? { ...req.load_coords, code: member }
           : member;
       for (const ref of positionRefs) {
-        const refLabel = typeof ref === "string" ? ref : (ref.code ?? `${ref.lat.toFixed(2)},${ref.lon.toFixed(2)}`);
+        // golden-QA loop R2.2: 2dp labels are unique per hull and the memo
+        // never hit — the router snaps to a ~0.25° cell regardless, so the
+        // memo key rounds to 1dp and anchorage clusters share one routing
+        const refLabel = typeof ref === "string" ? ref : (ref.code ?? `${ref.lat.toFixed(1)},${ref.lon.toFixed(1)}`);
+        const refKey = typeof ref === "string" ? ref : `${ref.lat.toFixed(1)},${ref.lon.toFixed(1)}`;
         for (const member of loadMembers) {
           // golden-QA loop 4: routeBetween is the phase's hot spot (681 s on
           // 1,637 rows) and hulls SHARE open ports — memoize per run; a
           // RoutingError caches too (the same pair fails the same way)
-          const cacheKey = `${refLabel}|${member}|${c.draft_m ?? "x"}`;
+          const cacheKey = `${refKey}|${member}|${c.draft_m ?? "x"}`;
           try {
             // X13.4: a river load port enforces its class cap per CANDIDATE —
             // for sea-river designs; ocean hulls were bar-checked above and
