@@ -201,6 +201,10 @@ export interface LaneEnv {
   /** the itinerary's corridor crossings (routing zone flags, e.g. red_sea) —
    *  decides the transit legs of the behavioural gate */
   zoneFlagsFor?: (from: string, to: string) => string[];
+  /** golden-QA R2 loop 3: is this point inside a port/anchorage (≤ ~15 nm)?
+   *  Decides the idle read for STATUS-LESS bare fixes (inradius carries no
+   *  status field). Absent → status-less fixes keep the old quarantine. */
+  nearPortFor?: (lat: number, lon: number) => { code: string; nm: number } | null;
   /** X42.33(q): the around-route's distance avoiding the given zones — the
    *  gate-failed row's priced alternative. Absent → no reroute pricing (named). */
   routeAvoidNm?: (from: string, to: string, avoidZones: string[]) => number | null;
@@ -736,7 +740,15 @@ export async function runTonnageLane(
         //     destination + vendor ETA, or position-derived at service speed;
         //     exactly the X40.4 mechanics of the laden branch below.
         //   otherwise → genuinely untimeable: quarantine, the cause named.
-        const idleAtRestHere = pos.status === "anchored" || pos.status === "moored";
+        // golden-QA R2 loop 3: a STATUS-LESS bare fix (inradius carries no
+        // status — only pro does) sitting inside a port/anchorage reads as
+        // idle-at-rest too. NEW VICTORY's week-old bare fix at the Novo
+        // anchorage unresolved as "no status reported" while she was the
+        // manual board's #1 — position-in-port IS the idle signal when no
+        // status field exists at all.
+        const nearPort = pos.lat != null && pos.lon != null && env.nearPortFor ? env.nearPortFor(pos.lat, pos.lon) : null;
+        const idleAtRestHere = pos.status === "anchored" || pos.status === "moored"
+          || (pos.status == null && nearPort != null);
         const destTextHere = (pos.dest_port_code ?? pos.destination_text ?? "").trim();
         // X46.3: the X14.2b DICTIONARY (plus a cached model open verdict)
         // decides what is not a port — was a lone /^for orders/ regex, and
@@ -762,7 +774,7 @@ export async function runTonnageLane(
           readiness = "open";
           if (pos.lat != null && pos.lon != null) openCoords = { lat: pos.lat, lon: pos.lon };
           flags.push(
-            `idle at rest (${pos.status}) with NO draught reading and ${destOpenMarker ? `destination "${destTextHere}" read as a self-declared OPEN marker (${destOpenMarker}, X14.2b) — an open signal, not a port` : "nothing declared"} — the X44.4 open-now inference dates her below, ` +
+            `idle at rest (${pos.status ?? `no status field — fix is inside ${nearPort?.code ?? "a port"} at ${nearPort?.nm ?? "?"} nm, the idle read comes from geography`}) with NO draught reading and ${destOpenMarker ? `destination "${destTextHere}" read as a self-declared OPEN marker (${destOpenMarker}, X14.2b) — an open signal, not a port` : "nothing declared"} — the X44.4 open-now inference dates her below, ` +
             `named as an inference; a missing draught field is not trim ambiguity (X46.1b)` +
             (repollNote ? `; ${repollNote}` : ""),
           );

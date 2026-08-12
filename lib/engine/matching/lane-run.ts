@@ -1248,6 +1248,12 @@ export async function runLaneForOrder(
         riskZone: () => ({ level: maxRisk, note: riskNote }),
         // X40.5b.4: the load port's basin for the re-entrant heading check
         basinFor: (code) => knownPorts().find((p) => p.code === code)?.basin ?? null,
+        // golden-QA R2 loop 3: the port-proximity read for status-less fixes
+        // (inradius carries no status; a bare fix inside an anchorage reads idle)
+        nearPortFor: (lat, lon) => {
+          const np = nearestPort(lat, lon);
+          return np != null && np.nm <= 15 ? { code: np.code, nm: np.nm } : null;
+        },
         // X40.5c — the behavioural gate's evidence. One TARGETED existence
         // query per area per ship (bbox + speed in SQL, limit 1, newest first)
         // — never a fat row pull that truncates the 12-month window to days

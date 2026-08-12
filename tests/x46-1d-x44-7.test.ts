@@ -103,3 +103,25 @@ test("X44.7: the basin resolves to the nearest watched circle, and the seat's re
   assert.equal(await basinForPoint(db.client as never, 10, 10), null, "open ocean is no basin");
   assert.ok(CAPABILITY_REGISTRY.some((c) => c.name === "basin_fleet_read"), "the seat can ask who trades a basin");
 });
+
+test("golden-QA R2 loop 3: a status-less fix inside an anchorage reads idle-at-rest, never quarantined", async () => {
+  const { runTonnageLane } = await import("../lib/engine/matching/x40-lane");
+  const order = { qty_mt: 25000, tolerance: 0.1, option_direction: "owners", load_port: "RUNVS", disch_port: "TNBIZ", laycan_from: "2026-08-12", laycan_to: "2026-08-30", stowage_factor: 1.33 };
+  const fleet = [
+    { imo: 9159050, name: "NEW VICTORY", dwt: 26516, built_year: 1997, confidence: 0.8,
+      position: { lat: 44.13, lon: 36.51, status: null, draught_m: null, destination_text: null } },
+  ];
+  const env = {
+    now: new Date("2026-08-12T00:00:00Z"), service_speed_kn: 12, routeNm: () => 1533,
+    basinFor: () => null,
+    nearPortFor: () => ({ code: "RUNVS", nm: 4.2 }),
+    bunkerPrice: () => ({ usd: 600, basis: "t" }), indexDirection: () => null,
+    indexTce: () => ({ tce_usd_day: 16000, basis: "t" }), classHire: () => ({ hire_usd_day: 15000, basis: "t" }),
+    warRisk: () => ({ usd: 0, basis: "t" }), portCosts: () => ({ usd: 90000, basis: "t" }),
+    riskZone: () => ({ level: null, note: "t" }),
+  };
+  const r = await runTonnageLane(order as never, fleet as never, env as never);
+  const row = [...r.candidates, ...r.unpriced].find((c) => c.name === "NEW VICTORY");
+  assert.ok(row, "the golden board's #1 is listed — a bare fix at the anchorage is idle-at-rest");
+  assert.ok(row.flags.some((f) => f.includes("no status field")), "the status-less read is named on the row");
+});
