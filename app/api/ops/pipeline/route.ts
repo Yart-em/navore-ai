@@ -1209,7 +1209,7 @@ async function loadGraphLinks(db: SupabaseClient, now: Date) {
   const d30 = new Date(now.getTime() - 30 * DAY_MS).toISOString();
   const d90 = new Date(now.getTime() - 90 * DAY_MS).toISOString();
   const d365 = new Date(now.getTime() - 365 * DAY_MS).toISOString();
-  const [total, counterparty, marketCorr, registry, web, negative, disputed, aisWitness, commOp, f30, f90, f365] =
+  const [total, counterparty, marketCorr, registry, web, negative, disputed, aisWitness, commOp, f30, f90, f365, imoNull] =
     await Promise.all([
       count(() => base()),
       count(() => base().eq("source_tier", "counterparty_said")),
@@ -1223,13 +1223,19 @@ async function loadGraphLinks(db: SupabaseClient, now: Date) {
       count(() => base().gte("as_of", d30)),
       count(() => base().gte("as_of", d90)),
       count(() => base().gte("as_of", d365)),
+      // X46.7: the imo-less share — company-grade links wearing a vessel
+      // link's clothes, invisible to every hull join, until the NOT NULL lands
+      count(() => base().is("imo", null)),
     ]);
-  const all = [total, counterparty, marketCorr, registry, web, negative, disputed, aisWitness, commOp, f30, f90, f365];
+  const all = [total, counterparty, marketCorr, registry, web, negative, disputed, aisWitness, commOp, f30, f90, f365, imoNull];
   const errs = all.filter((r) => r.error).map((r) => r.error!);
   if (errs.length) return { value: null, error: `graph_links: ${errs.join("; ")}` };
+  const nullPct = total.depth ? Math.round(((imoNull.depth ?? 0) / total.depth) * 1000) / 10 : 0;
   return {
     value: {
       total: total.depth,
+      imo_null: imoNull.depth,
+      imo_null_pct: nullPct,
       by_source_tier: {
         counterparty_said: counterparty.depth,
         market_corroborated: marketCorr.depth,
@@ -1245,7 +1251,8 @@ async function loadGraphLinks(db: SupabaseClient, now: Date) {
         "X39: every link is a claim with a source tier, an as_of and a sign — never a bare fact. negative = a " +
         "counterparty's own denial on record (supersedes every tier); disputed = two first-person claimants inside " +
         "the decay window, both kept; within_365d is the share the X39.4 compose gate can still read without a " +
-        "live registry re-check.",
+        "live registry re-check. X46.7: imo_null is the company-grade share (company_contacts after the " +
+        "constraint) — a non-zero pct means hull lookups silently miss that share of the graph.",
     },
     error: null as string | null,
   };

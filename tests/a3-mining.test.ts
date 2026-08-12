@@ -294,7 +294,11 @@ test("X30.1/X30.3: evidence becomes vessel_contacts with X29.2 provenance; the r
   };
   const db = fakeDb(tables);
   const stats = await runGraphUpdate("t-1", db.client as never);
-  assert.equal(stats.links_written, 3);
+  // X46.7: the imo-carrying sighting writes the hull graph; the two name-only
+  // sightings write company_contacts (the honest company-grade table), counted
+  // separately so hull coverage is never overstated
+  assert.equal(stats.links_written, 1);
+  assert.equal(stats.company_links_written, 2);
   assert.equal(stats.direct_owner, 2, "both ships in the shipowner's own circular are direct access");
   assert.equal(stats.registry_only, 1, "a ship named in a cargo order is a target, not inventory (X29.2)");
 
@@ -306,9 +310,14 @@ test("X30.1/X30.3: evidence becomes vessel_contacts with X29.2 provenance; the r
   assert.equal(alpha.artifact_kind, "tonnage_circular");
   assert.equal(alpha.evidence_source, "desk_chat");
   assert.equal(alpha.last_seen_at, "2026-07-27T09:00:00Z", "the MESSAGE date (X31.1)");
-  const beta = links.find((l) => l.vessel_name === "MV BETA")!;
+  const companyLinks = db.ops.filter((o) => o.table === "company_contacts" && o.op === "insert").map((o) => o.payload as Record<string, unknown>);
+  assert.equal(companyLinks.length, 2, "both name-only sightings land company-grade");
+  assert.ok(companyLinks.every((l) => !("imo" in l)), "a company_contacts row never carries an imo");
+  const beta = companyLinks.find((l) => l.vessel_name === "MV BETA")!;
   assert.equal(beta.relation, "seeks_cargo_for");
   assert.equal(beta.access_kind, "registry_only", "never published as a route (X32.4)");
+  const own = companyLinks.find((l) => l.vessel_name === "MV OWN")!;
+  assert.equal(own.relation, "operates", "the ladder still runs on the company table");
 
   // logical_sources: three facts, two signatures (same subject+day+value groups)
   assert.ok(stats.logical_sources_written >= 2);
@@ -587,7 +596,8 @@ test("#14 completion: the stored vessel_name is trimmed at insert (the column bt
   };
   const db = fakeDb(tables);
   await runGraphUpdate("t-1", db.client as never);
-  const link = db.ops.find((o) => o.table === "vessel_contacts" && o.op === "insert")!.payload as Record<string, unknown>;
+  // X46.7: a name-only sighting (imo null) inserts into company_contacts — the trim rule is unchanged
+  const link = db.ops.find((o) => o.table === "company_contacts" && o.op === "insert")!.payload as Record<string, unknown>;
   assert.equal(link.vessel_name, "MV ALPHA", "an untrimmed LLM subject is trimmed at the door");
 });
 

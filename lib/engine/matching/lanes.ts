@@ -168,8 +168,33 @@ export async function attachLanes(
   candidates: { imo?: number | null; name: string }[],
 ): Promise<LaneInfo[]> {
   const out: LaneInfo[] = new Array(candidates.length);
+  // X46.7: until the NOT NULL lands, every lane read states the graph's own
+  // null rate — a bare lane count silently excludes the imo-less majority
+  const nullNote = await vesselGraphNullNote(db, tenantId);
   await pool(candidates, 8, async (c, i) => {
     out[i] = await laneForCandidate(db, tenantId, c);
+    if (nullNote) out[i].note = out[i].note ? `${out[i].note} · ${nullNote}` : nullNote;
   });
   return out;
+}
+
+/**
+ * X46.7: the vessel_contacts null rate, stated. A null-IMO row is a
+ * company-grade link invisible to every `.eq("imo", …)` join — until the
+ * constraint lands, a read that reports counts without this note is claiming
+ * a coverage it does not have. Returns null at 0% (post-constraint there is
+ * nothing to say) and a loud string when the count itself fails.
+ */
+export async function vesselGraphNullNote(db: SupabaseClient, tenantId: string): Promise<string | null> {
+  const [total, nulls] = await Promise.all([
+    db.from("vessel_contacts").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId),
+    db.from("vessel_contacts").select("id", { count: "exact", head: true }).eq("tenant_id", tenantId).is("imo", null),
+  ]);
+  if (total.error || nulls.error) {
+    return `vessel_contacts null-rate UNREADABLE (${(total.error ?? nulls.error)!.message}) — lane counts may be silently excluding imo-less rows (X46.7)`;
+  }
+  const t = total.count ?? 0, n = nulls.count ?? 0;
+  if (t === 0 || n === 0) return null;
+  const pct = Math.round((n / t) * 1000) / 10;
+  return `vessel_contacts graph: ${n}/${t} rows (${pct}%) carry no IMO — company-grade links, invisible to hull lookups until the X46.7 constraint lands`;
 }

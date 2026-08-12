@@ -32,6 +32,11 @@ export interface GraphStats {
   evidence_scanned: number;
   links_written: number;
   links_refreshed: number;
+  /** X46.7: name-only sightings — company-grade links written to
+   *  company_contacts, counted SEPARATELY so the hull graph's coverage is
+   *  never overstated. */
+  company_links_written?: number;
+  company_links_refreshed?: number;
   direct_owner: number;
   via_broker: number;
   registry_only: number;
@@ -217,20 +222,39 @@ export async function runGraphUpdate(
       if (ev.imo == null && !vesselName) { stats.unattributed++; continue; }
       const vesselKey = ev.imo != null ? String(ev.imo) : `name:${vesselName!.trim().toLowerCase()}`;
 
+      // X46.7: a name-only sighting is a COMPANY-grade link — with
+      // vessel_contacts.imo NOT NULL it can no longer enter the hull graph.
+      // It lands in company_contacts carrying the vessel name it claims,
+      // promotable by the resolver (tools/resolve-vessel-contact-imos.ts)
+      // when the name resolves. The observation ladder below runs on the
+      // company table for these, same rules.
+      const companyGrade = ev.imo == null;
+
       // the ladder needs the prior observation count before deciding — and only
       // POSITIVE rows count: a denial (X39.5) is not a sighting to build on, and
       // the re-climb after a denial starts from zero by design
       const { data: prior } = firstPersonOffer
-        ? await db
-            .from("vessel_contacts")
-            .select("id, relation, n_observations, last_seen_at, contact_id")
-            .eq("tenant_id", tenantId)
-            .eq("vessel_key", vesselKey)
-            .eq("contact_id", contact.id)
-            .in("relation", ["brokers", "commercial_operator", "operates"])
-            .gt("sign", 0)
-            .limit(1)
-            .maybeSingle()
+        ? companyGrade
+          ? await db
+              .from("company_contacts")
+              .select("id, relation, n_observations, last_seen_at, contact_id")
+              .eq("tenant_id", tenantId)
+              .eq("vessel_name", vesselName!.trim()) // as stored by this lane (trimmed at write)
+              .eq("contact_id", contact.id)
+              .in("relation", ["brokers", "commercial_operator", "operates"])
+              .gt("sign", 0)
+              .limit(1)
+              .maybeSingle()
+          : await db
+              .from("vessel_contacts")
+              .select("id, relation, n_observations, last_seen_at, contact_id")
+              .eq("tenant_id", tenantId)
+              .eq("vessel_key", vesselKey)
+              .eq("contact_id", contact.id)
+              .in("relation", ["brokers", "commercial_operator", "operates"])
+              .gt("sign", 0)
+              .limit(1)
+              .maybeSingle()
         : { data: null };
 
       let relation: string;
@@ -274,7 +298,9 @@ export async function runGraphUpdate(
       // sign>0: a NEGATIVE row is a denial on record, not a rival claim —
       // flagging it "disputed" would mislabel the denial and flag-noise every
       // legitimate claim made within 90 days of one (bounty)
-      if (relation === "commercial_operator") {
+      // X46.7: churn is a hull-graph concept (it keys on vessel_key) — a
+      // company-grade link skips it.
+      if (!companyGrade && relation === "commercial_operator") {
         const { data: rivals } = await db
           .from("vessel_contacts")
           .select("id, contact_id, last_seen_at")
@@ -291,6 +317,44 @@ export async function runGraphUpdate(
             (row as Record<string, unknown>).disputed = true;
           }
         }
+      }
+
+      // X46.7: the company-grade write — same sighting bookkeeping, on the
+      // honest table, keyed by the vessel NAME it claims
+      if (companyGrade) {
+        const { imo: _imo, ...companyRow } = row; // company_contacts carries no imo column
+        const { data: existingCo } = await db
+          .from("company_contacts")
+          .select("id, n_observations, last_seen_at")
+          .eq("tenant_id", tenantId)
+          .eq("vessel_name", companyRow.vessel_name as string)
+          .eq("contact_id", contact.id)
+          .eq("relation", relation)
+          .gt("sign", 0)
+          .limit(1)
+          .maybeSingle();
+        if (existingCo) {
+          const { error: upErr } = await db
+            .from("company_contacts")
+            .update({
+              last_seen_at: Date.parse(seenAt) > Date.parse(existingCo.last_seen_at as string) ? seenAt : existingCo.last_seen_at,
+              as_of: Date.parse(seenAt) > Date.parse(existingCo.last_seen_at as string) ? seenAt : existingCo.last_seen_at,
+              n_observations: (existingCo.n_observations as number) + 1,
+            })
+            .eq("id", existingCo.id);
+          if (upErr) { stats.errors.push(`company-link refresh ${ev.id}: ${upErr.message}`); continue; }
+          stats.company_links_refreshed = (stats.company_links_refreshed ?? 0) + 1;
+        } else {
+          const { error: coErr } = await db.from("company_contacts").insert(companyRow);
+          if (coErr) { stats.errors.push(`company-link ${ev.id}: ${coErr.message}`); continue; }
+          stats.company_links_written = (stats.company_links_written ?? 0) + 1;
+        }
+        // the access profile of the sighting is counted either way — the
+        // table differs, the desk's reach question does not
+        if (access === "direct_owner") stats.direct_owner++;
+        else if (access === "via_broker") stats.via_broker++;
+        else stats.registry_only++;
+        continue;
       }
 
       const { error: insErr } = await db.from("vessel_contacts").insert(row);

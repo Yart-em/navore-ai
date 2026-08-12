@@ -187,7 +187,11 @@ export async function runMcpAction(ctx: Ctx, action: string, tenantId: string | 
       if (p.name) q = q.ilike("vessel_name", String(p.name));
       const { data, error } = await q;
       if (error) throw new Error(`vessel_contacts: ${error.message}`);
-      return { body: { links: data ?? [] }, status: 200 };
+      // X46.7: the read states the graph's null rate until the NOT NULL lands —
+      // a link list without it silently excludes the imo-less majority
+      const { vesselGraphNullNote } = await import("@/lib/engine/matching/lanes");
+      const graph_note = await vesselGraphNullNote(db, t);
+      return { body: { links: data ?? [], graph_note }, status: 200 };
     }
     case "contact_lookup": {
       const t = needTenant();
