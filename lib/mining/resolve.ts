@@ -149,10 +149,81 @@ export interface ResolveStats {
   model_calls: number;
   /** X45.4: owner/operator verdicts that enumerated a fleet this run. */
   fleet_syncs?: number;
+  /** X46.8: verdicts the registry's tonnage evidence overrode this run. */
+  registry_overrides?: number;
   /** R8: the lane's latency + observed concurrency (X38 — measurable, never a feeling). */
   latency?: PoolMetrics;
   errors: string[];
 }
+
+/**
+ * X46.8 — what the company DOES, from the registry, before any contact mix.
+ * gmzhellas.com was classified snp_broker because its enriched contacts were
+ * S&P people — while GMZ sat in vessel_ownership as the registry commercial
+ * manager of three hulls. The source order is: registry manager/owner rows,
+ * then the graph's own IMO-keyed tonnage links; the message/contact mix is at
+ * most a tiebreaker, and a competing reading goes to
+ * classification.secondary_role with its evidence.
+ *
+ * Rung 1 matches the company's OWN IMO against the ownership record exactly
+ * (X16.2a: name similarity is never evidence at any tier — there is NO name
+ * rung here by doctrine). Rung 2 reads the desk's own graph: vessel_contacts
+ * rows keyed by IMO at write time.
+ */
+export interface TonnageEvidence {
+  role: "shipowner" | "operator";
+  evidence: string;
+  hulls: number[];
+}
+
+export async function registryTonnageRole(
+  db: SupabaseClient,
+  tenantId: string,
+  co: { id: string; company_imo?: number | null },
+): Promise<TonnageEvidence | null> {
+  if (co.company_imo != null) {
+    const [owner, op, mgr] = await Promise.all([
+      db.from("vessel_ownership").select("imo, registered_name").eq("beneficial_owner_imo", co.company_imo).limit(25),
+      db.from("vessel_ownership").select("imo, registered_name").eq("operator_imo", co.company_imo).limit(25),
+      db.from("vessel_ownership").select("imo, registered_name").eq("commercial_manager_imo", co.company_imo).limit(25),
+    ]);
+    for (const r of [owner, op, mgr]) if (r.error) throw new Error(`vessel_ownership: ${r.error!.message}`);
+    const ownerHulls = [...new Set((owner.data ?? []).map((r) => r.imo as number))];
+    const opHulls = [...new Set([...(op.data ?? []), ...(mgr.data ?? [])].map((r) => r.imo as number))];
+    const hulls = [...new Set([...ownerHulls, ...opHulls])];
+    if (hulls.length > 0) {
+      const parts = [
+        ownerHulls.length ? `beneficial_owner of ${ownerHulls.length}` : null,
+        opHulls.length ? `operator/commercial_manager of ${opHulls.length}` : null,
+      ].filter(Boolean).join(" and ");
+      return {
+        role: ownerHulls.length ? "shipowner" : "operator",
+        hulls,
+        evidence: `vessel_ownership: company IMO ${co.company_imo} is ${parts} — hulls ${hulls.join(", ")}`,
+      };
+    }
+  }
+  const { data: links, error } = await db
+    .from("vessel_contacts")
+    .select("imo, relation")
+    .eq("tenant_id", tenantId)
+    .eq("company_id", co.id)
+    .in("relation", ["owns", "operates", "commercial_operator"])
+    .not("imo", "is", null)
+    .gt("sign", 0)
+    .limit(25);
+  if (error) throw new Error(`vessel_contacts: ${error.message}`);
+  const hulls = [...new Set((links ?? []).map((l) => l.imo as number))];
+  if (hulls.length === 0) return null;
+  const owns = (links ?? []).some((l) => l.relation === "owns");
+  const relations = [...new Set((links ?? []).map((l) => String(l.relation)))].join("/");
+  return {
+    role: owns ? "shipowner" : "operator",
+    hulls,
+    evidence: `vessel_contacts graph: ${hulls.length} tonnage link(s) (${relations}) — hulls ${hulls.join(", ")}`,
+  };
+}
+
 
 /** X38 R2: the lane's pool — a NAMED constant, surfaced in /ops via the
  *  heartbeat stats. 16-way per invocation: hours → minutes. */
@@ -174,7 +245,7 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
   // the corpus grows.
   const { data: companies, error: cErr } = await db
     .from("companies")
-    .select("id, name, role, can_supply_tonnage")
+    .select("id, name, role, can_supply_tonnage, company_imo, classification")
     .eq("tenant_id", tenantId)
     .is("can_supply_tonnage", null)
     .order("resolve_attempted_at", { ascending: true, nullsFirst: true })
@@ -287,17 +358,55 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         });
         void primaryErr; // the retry answered — the primary's error is not a run error
       }
+      // X46.8 — role from what the company DOES. The registry's manager/owner
+      // rows (then the graph's IMO-keyed tonnage links) outrank the contact
+      // mix: a company that appears as commercial_manager in vessel_ownership
+      // cannot be classified into a broker role by contact titles alone. The
+      // competing reading is kept in classification.secondary_role WITH its
+      // evidence — the loser's evidence is never dropped.
+      let finalRole = verdict.role as string;
+      let finalCanSupply = verdict.can_supply_tonnage;
+      let secondaryRole: Record<string, unknown> | null = null;
+      let tonnage: TonnageEvidence | null = null;
+      try {
+        tonnage = await registryTonnageRole(db, tenantId, { id: co.id as string, company_imo: (co.company_imo as number | null) ?? null });
+      } catch (e) {
+        // the evidence read failed — write NOTHING. A broker label written
+        // blind stands forever (a resolved company is never re-judged);
+        // skipping leaves the company unresolved and retried next round.
+        stats.errors.push(`${co.name}: registry tonnage read — ${(e as Error).message} (verdict NOT written; retried next round)`);
+        return;
+      }
+      if (tonnage && tonnage.role !== verdict.role) {
+        secondaryRole = {
+          role: verdict.role,
+          evidence: verdict.evidence,
+          source: "x29_message_verdict",
+          overridden_by: "registry_tonnage",
+          decided_at: new Date().toISOString(),
+        };
+        finalRole = tonnage.role;
+        finalCanSupply = true; // the registry shows hulls under its control
+        stats.registry_overrides = (stats.registry_overrides ?? 0) + 1;
+      }
+      const verdictWrite: Record<string, unknown> = { role: finalRole, can_supply_tonnage: finalCanSupply };
+      if (secondaryRole) {
+        verdictWrite.classification = {
+          ...((co.classification as Record<string, unknown> | null) ?? {}),
+          secondary_role: secondaryRole,
+        };
+      }
       const { error: upErr } = await db
         .from("companies")
-        .update({ role: verdict.role, can_supply_tonnage: verdict.can_supply_tonnage })
+        .update(verdictWrite)
         .eq("id", co.id)
         .is("can_supply_tonnage", null); // a concurrent resolve (or human edit) wins
       if (upErr) { stats.errors.push(`: write — `); return; }
 
       // the evidence is quotable — relationship_notes.derivation (X29)
       const derivation = {
-        role: verdict.role,
-        can_supply_tonnage: verdict.can_supply_tonnage,
+        role: finalRole,
+        can_supply_tonnage: finalCanSupply,
         evidence: verdict.evidence,
         artifact_note: verdict.artifact_note,
         sample_size: texts.length,
@@ -307,6 +416,10 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         // every other input (domain from the company's OWN sending addresses)
         web_domain: webDomain,
         web_context: webContextKind,
+        // X46.8: the registry's reading, and the message verdict it overrode
+        registry_role: tonnage?.role ?? null,
+        registry_evidence: tonnage?.evidence ?? null,
+        secondary_role: secondaryRole,
       };
       const { data: existing } = await db
         .from("relationship_notes")
@@ -329,14 +442,16 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
       }
 
       stats.resolved++;
-      stats.roles[verdict.role] = (stats.roles[verdict.role] ?? 0) + 1;
-      if (verdict.can_supply_tonnage) stats.suppliers++;
+      stats.roles[finalRole] = (stats.roles[finalRole] ?? 0) + 1;
+      if (finalCanSupply) stats.suppliers++;
 
       // X45.4 trigger 1: an owner/operator verdict IS the fleet-sync event —
       // enumerate her registry fleet from the local directory (free, local;
       // a stale/missing directory returns a note, never an error). Failures
       // are named and non-fatal: the verdict stands regardless.
-      if (verdict.role === "shipowner" || verdict.role === "operator") {
+      // X46.8: the FINAL role fires this — a registry-overridden operator has
+      // a fleet to enumerate exactly like a verdict-found one.
+      if (finalRole === "shipowner" || finalRole === "operator") {
         try {
           const { syncCompanyFleet } = await import("@/lib/discovery/fleet-sync");
           const fs = await syncCompanyFleet(db, tenantId, co.id as string);
