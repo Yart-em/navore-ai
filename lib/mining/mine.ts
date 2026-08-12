@@ -185,11 +185,14 @@ async function writeVcard(
   tenantId: string,
   card: { display_name: string; phones: string[] },
   existing: Map<string, string>, // phone → contact_id
+  ownWall?: import("@/lib/contacts/own-channels").OwnChannelWall,
 ): Promise<number> {
   let written = 0;
   for (const raw of card.phones) {
     const phone = raw.replace(/[^\d+]/g, "");
     if (phone.length < 7) continue;
+    // X47.D.29: a desk-own number in a shared vCard never lands as counterparty
+    if (ownWall && phone.replace(/[^\d]/g, "") && ownWall.digits.has(phone.replace(/[^\d]/g, ""))) continue;
     const key = phone.replace(/^\+/, "");
     let contactId = existing.get(key);
     if (!contactId) {
@@ -330,8 +333,12 @@ export async function runMining(tenantId: string, dbOverride?: SupabaseClient): 
     if (r.status === "rejected") stats.errors.push(`raw read: ${(r.reason as Error).message}`);
   }
   for (const m of scannedList) if (m) scanned.push(m);
-  for (const card of vcards) {
-    stats.vcards_written += await writeVcard(db, tenantId, card, existingPhones);
+  {
+    const { loadOwnChannelWall } = await import("@/lib/contacts/own-channels");
+    const ownWall = await loadOwnChannelWall(db, tenantId);
+    for (const card of vcards) {
+      stats.vcards_written += await writeVcard(db, tenantId, card, existingPhones, ownWall);
+    }
   }
   const scanMetrics = [scanPool.metrics];
 

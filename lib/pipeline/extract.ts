@@ -564,6 +564,8 @@ export interface BatchStats {
   reports_landed?: number;
   /** X28.5: pages looped (keep-up mode reads the eligible queue to its end). */
   pages?: number;
+  /** X47.D.29: harvested channels dropped by the own-channel wall. */
+  own_channels_dropped?: number;
   /** X28.5: marked processed at the gate, zero LLM — permanent ignore list. */
   gated_suppressed?: number;
   /** X28.5: marked processed at the gate, zero LLM — cascade-judged not maritime. */
@@ -1446,7 +1448,9 @@ export async function runExtractionBatch(limit = 25, opts: BatchOpts = {}): Prom
     // X42.12(a): merge the page's channel harvest SERIALLY, per contact.
     if (ctx.harvest.size) {
       try {
-        stats.channels_harvested = (stats.channels_harvested ?? 0) + await mergeHarvestedChannels(db, ctx.harvest);
+        const ownCounters = { own_dropped: 0 };
+        stats.channels_harvested = (stats.channels_harvested ?? 0) + await mergeHarvestedChannels(db, ctx.harvest, ownCounters);
+        if (ownCounters.own_dropped) stats.own_channels_dropped = (stats.own_channels_dropped ?? 0) + ownCounters.own_dropped;
       } catch (e) {
         stats.errors.push(`channel harvest: ${(e as Error).message}`);
       }
@@ -1557,7 +1561,9 @@ export async function extractThreadNow(
   }
   if (ctx.harvest.size) {
     try {
-      stats.channels_harvested = (stats.channels_harvested ?? 0) + await mergeHarvestedChannels(db, ctx.harvest);
+      const ownCounters = { own_dropped: 0 };
+        stats.channels_harvested = (stats.channels_harvested ?? 0) + await mergeHarvestedChannels(db, ctx.harvest, ownCounters);
+        if (ownCounters.own_dropped) stats.own_channels_dropped = (stats.own_channels_dropped ?? 0) + ownCounters.own_dropped;
     } catch (e) {
       stats.errors.push(`channel harvest: ${(e as Error).message}`);
     }

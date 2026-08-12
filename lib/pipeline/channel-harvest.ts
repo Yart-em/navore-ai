@@ -12,6 +12,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { phoneType } from "@/lib/contacts/channels";
+import { loadOwnChannelWall, isOwnChannel, type OwnChannelWall } from "@/lib/contacts/own-channels";
 import type { HarvestEntry } from "@/lib/pipeline/extract";
 
 export interface ContactChannelRow { id: string; channel_ids: Record<string, unknown> }
@@ -44,17 +45,26 @@ export async function loadContactChannelMap(db: SupabaseClient, tenantId: string
 export async function mergeHarvestedChannels(
   db: SupabaseClient,
   harvest: Map<string, Map<string, HarvestEntry>>,
+  /** X47.D.29: dropped-own counter rides the caller's stats when given */
+  counters?: { own_dropped?: number },
 ): Promise<number> {
   let written = 0;
+  const walls = new Map<string, OwnChannelWall>(); // per-tenant, cached in-call
   for (const [contactId, entries] of harvest) {
     // re-read at write time — the map was built before the page processed
     const { data: c, error: rErr } = await db
       .from("contacts")
-      .select("id, channel_ids")
+      .select("id, tenant_id, channel_ids")
       .eq("id", contactId)
       .maybeSingle();
     if (rErr) throw new Error(`harvest read ${contactId}: ${rErr.message}`);
     if (!c) continue;
+    // X47.D.29 — THE OWN-CHANNEL WALL: a connected desk identity (quoted
+    // reply chains carry the desk's own signature) never lands as a
+    // counterparty channel. The TNS/Aleksey incident is the pin.
+    const tenantId = String(c.tenant_id);
+    let wall = walls.get(tenantId);
+    if (!wall) { wall = await loadOwnChannelWall(db, tenantId); walls.set(tenantId, wall); }
     const ids = (c.channel_ids ?? {}) as { wa?: unknown[]; email?: unknown[]; tg?: unknown[] };
     const wa = [...(ids.wa ?? [])];
     const email = [...(ids.email ?? [])];
@@ -62,6 +72,10 @@ export async function mergeHarvestedChannels(
     const emailKeys = new Set(email.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).trim().toLowerCase()));
     let changed = false;
     for (const e of entries.values()) {
+      if (isOwnChannel(wall, e.value)) {
+        if (counters) counters.own_dropped = (counters.own_dropped ?? 0) + 1;
+        continue;
+      }
       if (e.kind === "email") {
         if (emailKeys.has(e.value)) continue;
         email.push({ v: e.value, source: e.source, ...(e.label ? { person: e.label } : {}) });

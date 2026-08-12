@@ -589,6 +589,15 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       }
       const digits = q.phone ? q.phone.replace(/[^\d]/g, "") : null;
       const email = q.email?.trim().toLowerCase() ?? null;
+      // X47.D.29 — the own-channel wall: a connected desk identity is never
+      // a counterparty contact, even hand-entered (the wall is absolute)
+      {
+        const { loadOwnChannelWall, isOwnChannel } = await import("@/lib/contacts/own-channels");
+        const wall = await loadOwnChannelWall(db, t);
+        for (const v of [q.email, q.phone]) {
+          if (v && isOwnChannel(wall, v)) throw new Error(`upsert_contact: ${v} is a DESK-OWN channel (connected account) — the own-channel wall refuses it (X47.D.29)`);
+        }
+      }
       // book-first by channel — an existing contact merges, never duplicates
       const { data: contacts } = await db.from("contacts").select("id, channel_ids").eq("tenant_id", t).limit(3000);
       const existing = (contacts ?? []).find((c) => {

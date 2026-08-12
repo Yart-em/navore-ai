@@ -176,6 +176,8 @@ export async function importPartnerBatch(
   }
 
   // ── contacts (dedup by email; company via domain, stateless) ──
+  const { loadOwnChannelWall, isOwnChannel } = await import("@/lib/contacts/own-channels");
+  const ownWall = await loadOwnChannelWall(db, tenantId);
   const emails = (payload.contacts ?? []).map((c) => (c.email ?? c.channel_ids?.email?.[0] ?? "").toLowerCase()).filter(Boolean);
   const known = new Set<string>();
   for (let i = 0; i < emails.length; i += 100) {
@@ -191,6 +193,7 @@ export async function importPartnerBatch(
     try {
       const email = (ct.email ?? ct.channel_ids?.email?.[0] ?? "").toLowerCase();
       if (!email) { stats.errors.push(`contact ${ct.id}: no email`); continue; }
+      if (isOwnChannel(ownWall, email)) { stats.errors.push(`contact ${email}: DESK-OWN channel — wall (X47.D.29)`); continue; }
       if (known.has(email)) { stats.contacts_existing++; continue; }
       const domain = ct.company_domain ?? null;
       const companyId = domain ? await companyByDomain(db, tenantId, domain) : null;
