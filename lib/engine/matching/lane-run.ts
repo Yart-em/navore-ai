@@ -917,40 +917,20 @@ export async function runLaneForOrder(
         }
       }
 
-      // ---- X42.34 S4: pro positions for BAND SURVIVORS ONLY — and the 400
-      // cap is DELETED. The ceiling is the shared vendor pool's AIMD
-      // (concurrency, never count); credits are unlimited (standing ruling).
+      // ---- X42.34 S4 + X44.13b (golden-QA loop 3): PRICE NEVER POLLS THE
+      // VENDOR. The inline pro-poll of up to 2,000 band survivors was the
+      // wire block that twice killed the phase at the 800 s ceiling
+      // (FUNCTION_INVOCATION_TIMEOUT on the Novo QA run). Price composes from
+      // STORED fixes — swept positions (in-radius read) + dest-captured +
+      // whatever earlier pro polls already wrote. Fresh polls belong to the
+      // enrich chain and the ais verifier, which the run fires out-of-band.
       const provider = new DatalasticProvider();
-      let fixes: Awaited<ReturnType<typeof provider.latestPositions>>["fixes"] = [];
-      let positionErrors: string[] = [];
-      let positionNote: string | null = null;
-      // X44.13(c): the pro-poll rides the SAME fold — polling ten thousand
-      // hulls under vendor-pool contention (the sweep chain shares the AIMD
-      // slots) is minutes on the wire for positions the fold cuts anyway.
-      // The swept fix ranks; the fold polls; every unpolled hull keeps her
-      // swept position and is counted by the fold note below.
-      let positionImos = [...vendorRows.keys()];
-      if (positionImos.length > PRICE_COMPOSE_FOLD) {
-        positionImos = positionImos
-          .map((imo) => {
-            const sp = sweptPos.get(imo);
-            const nm = sp?.lat != null && sp?.lon != null
-              ? greatCircleNm([circleCenter.lat, circleCenter.lon], [sp.lat, sp.lon])
-              : Number.POSITIVE_INFINITY;
-            return { imo, nm };
-          })
-          .sort((a, b) => a.nm - b.nm)
-          .slice(0, PRICE_COMPOSE_FOLD)
-          .map((x) => x.imo);
-      }
-      try {
-        const batch = await provider.latestPositions(positionImos, { pro: true });
-        fixes = batch.fixes;
-        positionErrors = batch.errors;
-      } catch (e) {
-        if (!(e instanceof AisNotConfigured)) throw e;
-        positionNote = e.message;
-      }
+      void provider; // constructed for interface parity — price makes no vendor call
+      const positionErrors: string[] = [];
+      // X44.13b: price composes from stored fixes only — the note says what
+      // the DB held, and the fresh-poll ownership is named
+      const positionNote: string | null = `price composes from stored fixes (swept + dest-captured + previously polled) — no vendor call in this phase; fresh pro polls belong to the enrich chain and the ais verifier (X44.13b, golden-QA loop 3)`;
+      const fixes: Awaited<ReturnType<typeof provider.latestPositions>>["fixes"] = [];
       const fixByImo = new Map(fixes.map((f) => [f.imo, f]));
       // X42.34 S1/S4: the circle's swept positions seed the fix map (a hull
       // whose pro poll missed keeps her swept fix — draught/ETA refine when
