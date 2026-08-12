@@ -6223,3 +6223,17 @@ Four SOW items, one commit each: **093348b** (X46.5), **c0bb7ff** (X46.4), **bb0
 Suite 2246 pass / 0 fail, tsc clean, build green at every commit. (One transient during the session: eval-harness's spawnSync CLI test flaked once under full-suite parallelism — green standalone and on the two subsequent full runs. The parallel X46.3 lane's untracked file tripped QA16 mid-session; they fixed it in 34bbe92.)
 
 Session: kimi
+
+## 2026-08-12 · [kimi] X46.3–X46.9 all shipped + the golden QA (Novo order, RANKED-WITH-CONTACTS.md) — 3 loops, flagged residuals
+
+**Builds landed:** X46.3 (34bbe92 — LLM destination waterfall + permanent dest_resolutions cache 0111, enrich-phase only); X46.6 (99f0f62 — Lead Finder handshake spec-verified against the vendor's live OpenAPI: leads[] + contact_* fields, pending-job persistence, no more open polls; people-search company_site provenance satisfies R6; K3 exhaustion persists+resumes via adjudication_batches.people_batch 0108); X46.9 (2969d7c — signature mining with the backlog worker 0109, source=signature_mining); X46.5 (093348b — attachCompany SQL rungs + co:domain, merge_companies over all 11 tables, 0110); X46.4 (c0bb7ff — Bulugo bunker_prices 0112 append-only + nearest-hub read + the 3h cron; estimator and lane share one read path); X46.7 (bb04020 — vessel_contacts.imo NOT NULL after resolve-or-move, company_contacts 0113); X46.8 (e0db7b1 — role from registry tonnage first, contact mix demoted to tiebreaker, secondary_role keeps the competing reading).
+
+**The golden QA (order efae3ea4, Novo→Bizerte wheat) — 3 loops this round:** (1) the routeBetween memo keys rounded to the router's own 1dp snap granularity (2dp keys never hit — swept coords are unique per hull); (2) the lane-input fold — nearest 600 positioned + all own-book enter the lane, remainder named (the 681s lane segment that died at the 800s ceiling twice); (3) status-less bare fixes inside a port/anchorage read idle-at-rest (nearPortFor ≤15nm). Final run 42fe933c: 234 candidates ranked, 711 unresolved (from 976), the phase lands comfortably under the ceiling. Golden coverage 23/71 aboard, 1 with a contact lane.
+
+**FLAGGED RESIDUALS (the loop cap says name them):**
+1. **Bare-fix hulls beyond port-proximity stay unresolved** (NEW VICTORY sits 60+ nm off the gazetteer point — no status, no speed, no destination): the honest fix is the ENRICH phase pro-polling the prioritized cohort so status/draught fields exist before price composes (price correctly never polls, X44.13b — but enrich only buys statics today). This is the single biggest remaining lift toward the golden.
+2. **Contacts at 1/23** — the producers shipped but the ladder/people-search/signature passes haven't run the board's companies at scale; the 0110 merge backfill (tools/merge-duplicate-companies.ts, dry-run-first) hasn't run live. Backlog state, not a ranking bug.
+3. **5,894 hulls unsized even after vessel_info** (vendor misses, named in S3) — the registry's thin edge.
+4. **The fold's remainder (467 rows)** never enters the lane input on a big circle — named in reslices, re-ranks next run; the board is narrower for far hulls by construction.
+5. Migration 0113 (company_contacts) was MISSING at last probe — apply-pending now runs through 0113.
+Session: kimi
