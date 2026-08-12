@@ -18,7 +18,7 @@
  * rotation skips).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { normalizeCompanyName } from "@/lib/companies/identity";
+import { looksLikeDomain, normalizeCompanyName } from "@/lib/companies/identity";
 
 export interface BookFirstHit {
   companyId: string;
@@ -79,6 +79,24 @@ export async function bookFirstLookup(
     const n = await channelContactCount(db, tenantId, aliasHit.company_id as string);
     return { companyId: aliasHit.company_id as string, channelContacts: n, matchedBy: "alias", stubContactIds: [] };
   }
+  // X46.5: the exact normalized match resolves in SQL against the WHOLE book
+  // (the windowed scan below previously hid ~64% of it behind limit(1000)).
+  if (norm) {
+    const { data: exact, error: nErr } = await db
+      .from("companies")
+      .select("id")
+      .eq("tenant_id", tenantId)
+      .eq("name_normalized", norm)
+      .limit(1)
+      .maybeSingle();
+    if (nErr) throw new Error(`book-first name rung: ${nErr.message}`);
+    if (exact) {
+      const n = await channelContactCount(db, tenantId, exact.id as string);
+      return { companyId: exact.id as string, channelContacts: n, matchedBy: "name", stubContactIds: [] };
+    }
+  }
+  // the prefix lead ("cedar marine" ⊂ "cedar marine services sal") is a
+  // candidate-grade match with no SQL equality — the scan remains, bounded
   const { data: nameRows } = await db
     .from("companies")
     .select("id, name")
@@ -163,7 +181,15 @@ async function channelContactCount(db: SupabaseClient, tenantId: string, company
   return n;
 }
 
-/** The X39 identity get-or-create + the domain persist (X42.15a). */
+/** The X39 identity get-or-create + the domain persist (X42.15a).
+ *
+ *  X46.5 — the rungs resolve in SQL against the WHOLE tenant book, one query
+ *  per rung (company_imo eq → domain eq → name_normalized eq). The previous
+ *  shape read a limit(1000) UNORDERED window and matched in JS: on a 2,813-row
+ *  book ~64% of it was invisible to the dedupe check, and WHICH 64% was
+ *  arbitrary — that is how one counterparty (GMZ) existed as three rows. The
+ *  co:domain rung (X39.1, between imo and name) was never consulted at all.
+ *  A domain-only creation writes name = null + domain, NEVER name = domain. */
 export async function attachCompany(
   db: SupabaseClient,
   tenantId: string,
@@ -175,40 +201,59 @@ export async function attachCompany(
     /** where the domain came from ('ladder_0b_lite' for X42.15(a)) — fill-in only */
     domain_source?: string | null;
   },
-): Promise<{ companyId: string; created: boolean; matchedBy: "company_imo" | "name" | null }> {
-  const norm = normalizeCompanyName(input.name);
-  const { data: rows, error } = await db
-    .from("companies")
-    .select("id, name, company_imo, country, domain")
-    .eq("tenant_id", tenantId)
-    .limit(1000);
-  if (error) throw new Error(`attachCompany read: ${error.message}`);
-  const imoHit = input.company_imo != null
-    ? (rows ?? []).find((r) => r.company_imo != null && r.company_imo === input.company_imo)
-    : undefined;
-  const nameHit = (rows ?? []).find((r) => normalizeCompanyName(String(r.name)) === norm);
-  const hit = imoHit ?? nameHit;
+): Promise<{ companyId: string; created: boolean; matchedBy: "company_imo" | "domain" | "name" | null }> {
+  // X46.5 defect 3: a domain passed AS the name is reclassified to its honest
+  // column — the row enters the book as the same company awaiting a name.
+  const nameIsDomain = looksLikeDomain(input.name);
+  const cleanName = nameIsDomain ? null : input.name.trim();
+  const norm = cleanName ? normalizeCompanyName(cleanName) : "";
+  const domain = (input.domain?.trim().toLowerCase() || (nameIsDomain ? input.name.trim().toLowerCase() : "")) || null;
+
+  const RUNG_COLS = "id, name, company_imo, country, domain";
+  type RungRow = { id: string; name: string | null; company_imo: number | null; country: string | null; domain: string | null };
+  const rung = async (col: "company_imo" | "domain" | "name_normalized", val: number | string): Promise<RungRow | null> => {
+    const { data, error } = await db
+      .from("companies")
+      .select(RUNG_COLS)
+      .eq("tenant_id", tenantId)
+      .eq(col, val)
+      .order("id") // duplicates still collapse one at a time — deterministic, and the merge instrument owns the rest
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(`attachCompany ${col} rung: ${error.message}`);
+    return (data as RungRow | null) ?? null;
+  };
+
+  const imoHit = input.company_imo != null ? await rung("company_imo", input.company_imo) : null;
+  const domainHit = imoHit == null && domain != null ? await rung("domain", domain) : null;
+  const nameHit = imoHit == null && domainHit == null && norm ? await rung("name_normalized", norm) : null;
+  const hit = imoHit ?? domainHit ?? nameHit;
   if (hit) {
     // fill-in only — an existing value is never overwritten by a later lane
     const fill: Record<string, unknown> = {};
     if (hit.company_imo == null && input.company_imo != null) fill.company_imo = input.company_imo;
     if (hit.country == null && input.country != null) fill.country = input.country;
-    if (hit.domain == null && input.domain != null) fill.domain = input.domain;
+    if (hit.domain == null && domain != null) fill.domain = domain;
+    if (hit.name == null && cleanName != null) {
+      fill.name = cleanName;
+      fill.name_normalized = norm; // the trigger maintains this too; set explicitly so the write is self-describing
+    }
     if (Object.keys(fill).length > 0) {
       const { error: fErr } = await db.from("companies").update(fill).eq("id", hit.id as string);
       if (fErr) throw new Error(`attachCompany fill: ${fErr.message}`);
     }
-    return { companyId: hit.id as string, created: false, matchedBy: imoHit ? "company_imo" : "name" };
+    return { companyId: hit.id as string, created: false, matchedBy: imoHit ? "company_imo" : domainHit ? "domain" : "name" };
   }
   const { data: created, error: insErr } = await db
     .from("companies")
     .insert({
       tenant_id: tenantId,
-      name: input.name.trim(),
+      name: cleanName, // null when the input was a bare domain — NEVER name = domain (X46.5 defect 3)
+      name_normalized: cleanName ? norm : null,
       sanctions_status: "unknown",
       company_imo: input.company_imo ?? null,
       country: input.country ?? null,
-      domain: input.domain ?? null,
+      domain,
       ...(input.domain_source ? { classification: { domain_source: input.domain_source } } : {}),
     })
     .select("id")

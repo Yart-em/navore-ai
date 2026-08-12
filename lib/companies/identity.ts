@@ -47,6 +47,19 @@ export function normalizeCompanyName(raw: string): string {
   return words.join(" ");
 }
 
+/**
+ * X46.5 defect 3 — a domain is not a company NAME. Rows created from a
+ * domain with no resolved name ("gmzhellas.com" as `name`) poison the book
+ * twice: the name rung can never match them to their spelled-out twin, and
+ * the domain string drags classification with it. A domain-only creation
+ * writes name = null + domain, never name = domain.
+ */
+export function looksLikeDomain(name: string): boolean {
+  const t = name.trim().toLowerCase();
+  if (!t || /\s/.test(t)) return false;
+  return /^(www\.)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(t);
+}
+
 /* ── X39.1 — the companyKey ladder ── */
 
 export type CompanyKey =
