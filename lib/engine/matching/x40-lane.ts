@@ -757,7 +757,23 @@ export async function runTonnageLane(
         // moored + marker reads as idle-at-rest, never "discharging now".
         const hasDestHere = pos.dest_port_code != null
           || (destTextHere !== "" && destOpenMarker == null);
-        if (idleAtRestHere && hasDestHere) {
+        // X47.D.32/33(b): an open-marker destination lifts REGARDLESS of
+        // motion — "ORDER" broadcast by an UNDERWAY hull is still the
+        // strongest open signal there is (X14.2b). Underway does not unmake
+        // it: SEA PEARL S (13.1 kn, dest "ORDER", mid-band) quarantined for
+        // "no free date" while advertising herself open. Open at her current
+        // fix, dated by the named inference.
+        if (!idleAtRestHere && !hasDestHere && destOpenMarker != null) {
+          readiness = "open";
+          if (pos.lat != null && pos.lon != null) openCoords = { lat: pos.lat, lon: pos.lon };
+          openDate = new Date(now.getTime()).toISOString();
+          openDateInferred = true;
+          flags.push(
+            `destination "${destTextHere}" is a self-declared OPEN marker (${destOpenMarker}, X14.2b) read from an underway hull — ` +
+            `open at her current fix and dated by the X44.4 inference (named); underway does not unmake an open signal, and no discharge timing exists to verify (X47.D.32b)` +
+            (repollNote ? `; ${repollNote}` : ""),
+          );
+        } else if (idleAtRestHere && hasDestHere) {
           readiness = pos.at_load_area ? "discharging_at_load_port" : "discharge_elsewhere_then_ballast";
           openPort = pos.at_load_area ? order.load_port : null;
           if (!pos.at_load_area && pos.lat != null && pos.lon != null) openCoords = { lat: pos.lat, lon: pos.lon };
@@ -803,6 +819,19 @@ export async function runTonnageLane(
             dest = destClass.code;
             if (destClass.lat != null && destClass.lon != null) destCoords = { lat: destClass.lat, lon: destClass.lon };
             flags.push(`dest "${destTextHere}" → ${destClass.code}${destClass.reason ? ` (${destClass.reason})` : ""}, discharge — model-resolved (X46.3, gazetteer-verified, cached in dest_resolutions)`);
+          }
+          // X47.D.33(c): a resolved WAYPOINT is a transit mark, looked
+          // THROUGH — DARDANELLES/TRDAR/SKAW are not voyage ends. The leg
+          // continues beyond; free_at comes from the leg after, never from
+          // the mark itself. Named as its own cause, never
+          // discharge_port_unresolved.
+          if (dest && (WAYPOINT_PORTS.has(dest.toLowerCase()) || (destClass?.purpose === "bunkering" || destClass?.purpose === "waypoint_transit"))) {
+            unresolved.push({
+              name: row.name,
+              cause: "waypoint_transit",
+              reason: `destination ${dest} (${destTextHere}) is a ${destClass?.purpose === "bunkering" ? "BUNKER call" : "transit waypoint"} — looked THROUGH (X40.5b.2/X47.D.33c): her real discharge lies beyond the mark and is not declared; not a free_at at ${dest}, and not a discharge-port failure either`,
+            });
+            continue;
           }
           if (!dest) {
             unresolved.push({
@@ -1193,6 +1222,15 @@ export async function runTonnageLane(
       free_at: s.eta_date ?? null,
       free_at_inferred: e?.openDateInferred ?? false,
       cohort: (() => {
+        // X46.1(c) / X47.D.33(d): on a CAPPED stem the cohort keys on the
+        // STEM, never on what she can physically lift — a hull over
+        // max-decl ×1.1 is a part-loader even when the load's draft limit
+        // admits more (the MSC board-head embarrassment: 33.9k+ hulls
+        // ranked "normal" above a 32,763 cap)
+        if (band.part_loader_max_dwt != null) {
+          const maxDecl = order.qty_mt * (1 + (order.tolerance ?? 0));
+          return s.dwt != null && s.dwt <= maxDecl * 1.1 ? "normal" : "edge";
+        }
         const cap = e?.loadIntakeAtLimit ?? null;
         if (cap != null && s.dwt != null) return s.dwt <= cap * 1.1 ? "normal" : "edge";
         // no draft limit at the load: the deadfreight rule against the stem

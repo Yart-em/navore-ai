@@ -43,6 +43,9 @@ const STATICS_BUDGET_MS = 90_000;
 /** X44.13(c): how many positioned band survivors enter the expensive tail
  *  (pro-poll, dwell walk, the funnel) — nearest-first, remainder counted */
 const PRICE_COMPOSE_FOLD = 2_000;
+/** golden-QA loop 2: the discovery window (14 d — anchored hulls go quiet;
+ *  the free_at path and the X46.3 dest-resolution pass consume the SAME window) */
+export const CIRCLE_READ_WINDOW_H = 336;
 
 /** Stage timing. A run that dies at the platform ceiling writes NOTHING —
  *  no matching_run, no worker_runs — so the only way to learn WHERE it died is
@@ -624,7 +627,6 @@ export async function runLaneForOrder(
         // and priced with the caveat; the ais verifier re-polls her fresh for
         // the next run — X42.35d's fire-from-the-run). Judgments still cite
         // fix freshness; invisibility was never a freshness policy.
-        const CIRCLE_READ_WINDOW_H = 336;
         const P_SINCE = new Date(Date.now() - CIRCLE_READ_WINDOW_H * 3600_000).toISOString();
         // X46.1(g): the 20,000 loop bound reported "exactly 20,000 hulls"
         // twice — a round number at a known cap is a tell. Page until a SHORT
@@ -898,7 +900,11 @@ export async function runLaneForOrder(
       // dest-capture and the behavioral lane read the cache; they never ask.
       if (phase === "enrich") {
         try {
-          const since = new Date(Date.now() - 72 * 3600_000).toISOString();
+          // X47.D.33(a): the window must match what price's free_at consumes
+          // (the 14-day circle read) — the 72 h subset left 'ORDER'/
+          // DARDANELLES/TRDAR/SKAW permanently uncached: the waterfall was
+          // live and never met the hulls that needed it
+          const since = new Date(Date.now() - CIRCLE_READ_WINDOW_H * 3600_000).toISOString();
           const { data: dRows, error: dErr } = await db
             .from("vessel_positions")
             .select("destination_text")

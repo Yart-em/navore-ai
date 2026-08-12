@@ -125,3 +125,52 @@ test("golden-QA R2 loop 3: a status-less fix inside an anchorage reads idle-at-r
   assert.ok(row, "the golden board's #1 is listed — a bare fix at the anchorage is idle-at-rest");
   assert.ok(row.flags.some((f) => f.includes("no status field")), "the status-less read is named on the row");
 });
+
+test("X47.D.32(b): SEA PEARL S — underway with dest 'ORDER' lifts to open-at-fix with an inferred date", async () => {
+  const { runTonnageLane } = await import("../lib/engine/matching/x40-lane");
+  const order = { qty_mt: 25000, tolerance: 0.1, option_direction: "owners", load_port: "RUNVS", disch_port: "TNBIZ", laycan_from: "2026-08-12", laycan_to: "2026-08-30", stowage_factor: 1.33 };
+  const fleet = [
+    { imo: 9197935, name: "SEA PEARL S", dwt: 29952, built_year: 1999, confidence: 0.8,
+      position: { lat: 44.6, lon: 37.3, status: "underway", draught_m: null, destination_text: "ORDER", fix_age_d: 1.0 } },
+  ];
+  const env = {
+    now: new Date("2026-08-12T00:00:00Z"), service_speed_kn: 12, routeNm: () => 1533,
+    basinFor: () => null, nearPortFor: () => null,
+    bunkerPrice: () => ({ usd: 600, basis: "t" }), indexDirection: () => null,
+    indexTce: () => ({ tce_usd_day: 16000, basis: "t" }), classHire: () => ({ hire_usd_day: 15000, basis: "t" }),
+    warRisk: () => ({ usd: 0, basis: "t" }), portCosts: () => ({ usd: 90000, basis: "t" }),
+    riskZone: () => ({ level: null, note: "t" }),
+  };
+  const r = await runTonnageLane(order as never, fleet as never, env as never);
+  const row = [...r.candidates, ...r.unpriced].find((c) => c.name === "SEA PEARL S");
+  assert.ok(row, "the pinned golden regression is aboard — an underway open marker lifts");
+  assert.ok(row.free_at != null, "and dated (the named inference)");
+  assert.ok(row.flags.some((f) => f.includes("OPEN marker") && f.includes("underway")), "the lift is named on the row");
+});
+
+test("X47.D.33(d): on a capped stem, an over-band hull is EDGE — the intake limit never flips the cohort", async () => {
+  const { runTonnageLane } = await import("../lib/engine/matching/x40-lane");
+  const order = { qty_mt: 25000, tolerance: 0.1, option_direction: "owners", load_port: "RUNVS", disch_port: "TNBIZ", laycan_from: "2026-08-12", laycan_to: "2026-08-30", stowage_factor: 1.33 };
+  const fleet = [
+    { imo: 9159050, name: "MSC ANDRIANA III", dwt: 33871, built_year: 1997, confidence: 0.8,
+      position: { lat: 44.6, lon: 37.3, status: "underway", draught_m: null, destination_text: "ORDER" } },
+    { imo: 9197935, name: "SEA PEARL S", dwt: 29952, built_year: 1999, confidence: 0.8,
+      position: { lat: 44.6, lon: 37.3, status: "underway", draught_m: null, destination_text: "ORDER" } },
+  ];
+  const env = {
+    now: new Date("2026-08-12T00:00:00Z"), service_speed_kn: 12, routeNm: () => 1533,
+    basinFor: () => null, nearPortFor: () => null,
+    bunkerPrice: () => ({ usd: 600, basis: "t" }), indexDirection: () => null,
+    indexTce: () => ({ tce_usd_day: 16000, basis: "t" }), classHire: () => ({ hire_usd_day: 15000, basis: "t" }),
+    warRisk: () => ({ usd: 0, basis: "t" }), portCosts: () => ({ usd: 90000, basis: "t" }),
+    riskZone: () => ({ level: null, note: "t" }),
+  };
+  const r = await runTonnageLane(order as never, fleet as never, env as never);
+  const msc = [...r.candidates, ...r.unpriced].find((c) => c.name === "MSC ANDRIANA III");
+  assert.equal(msc?.cohort, "edge", "33,871 dwt over the 30,250 stem cap is EDGE — the intake limit is pricing input, not a cohort vote");
+  const sps = [...r.candidates, ...r.unpriced].find((c) => c.name === "SEA PEARL S");
+  assert.equal(sps?.cohort, "normal");
+  if (msc && sps && r.candidates.length >= 2) {
+    assert.ok(r.candidates.indexOf(sps) < r.candidates.indexOf(msc), "normal fronts the board");
+  }
+});
