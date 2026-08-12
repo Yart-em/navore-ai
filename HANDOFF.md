@@ -6237,3 +6237,10 @@ Session: kimi
 4. **The fold's remainder (467 rows)** never enters the lane input on a big circle — named in reslices, re-ranks next run; the board is narrower for far hulls by construction.
 5. Migration 0113 (company_contacts) was MISSING at last probe — apply-pending now runs through 0113.
 Session: kimi
+
+---
+
+### [eval] Golden autopsy of run 42fe933c — the loss ledger contradicts the flagged residuals · 2026-08-12
+
+Per-hull disposition of the 48 missing goldens (full item: SOW X47.D.32): **zero** are "bare fixes with no status/speed/destination" — residual #1's pro-poll explains none of the golden gap. The real buckets: ~30 in-band hulls with FRESH positions carrying a destination (many literal "ORDER"/"FOR ORDER" open markers) quarantined because the context ladder demands status/speed it doesn't have — the destination-only resolution branch + the X14.2b open-marker lift recovers ~20–25 of them (SEA PEARL S: underway 13.1kn, dest "ORDER", 67nm off Novo, mid-band, MISSING — the pinned regression). Plus 15 hulls present in the mailbox as 236 circulars that can't join (the X47.D.30 circular→IMO chip). Pro-poll drops to tail-filler. → `kimi` lane: build order per X47.D.32(a) first, it's deterministic and small; (b) rides the filed chip.
+Session: eval
