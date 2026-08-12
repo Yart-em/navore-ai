@@ -494,3 +494,13 @@ test("the folders endpoint is /folders — the invented email_folders name stays
   assert.ok(src.includes('api("folders"'), "probe-verified endpoint name");
   assert.ok(!src.includes('api("email_folders"'), "the 404 name never returns");
 });
+
+test("release lane: the third slice(0,10) wedge instance is dead — text never reaches date/int columns", async () => {
+  const { tonnageFromEvidence } = await import("../lib/market/release");
+  const row = tonnageFromEvidence({ imo: 9000001, payload: { subject: "MV VAN HUI", dwt: 56466.6, load_port: "ghtem", laycan_from: "early August" } });
+  assert.ok(row, "the row still lands — absence is honest, rejection is not");
+  assert.equal(row!.fields.open_date, null, '"early August" never becomes "early Augu"');
+  assert.equal(row!.fields.dwt, 56467, "decimals round for the integer column");
+  const iso = tonnageFromEvidence({ imo: 9000002, payload: { subject: "MV OK", dwt: 30000, load_port: "trger", laycan_from: "2026-08-20T00:00:00Z" } });
+  assert.equal(iso!.fields.open_date, "2026-08-20", "ISO datetimes still normalize");
+});

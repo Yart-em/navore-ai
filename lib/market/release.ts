@@ -74,7 +74,25 @@ export interface ReleaseStats {
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const up = (v: string | null): string | null => (v ? v.toUpperCase() : null);
-const dayOnly = (v: string | null): string | null => (v ? v.slice(0, 10) : null);
+/** ISO-shaped, calendar-validated dates ONLY — the third instance of the
+ * "05 Septemb" wedge class (2026-08-12): raw broker text ("early August" →
+ * "early Augu") was sliced into market_tonnage.open_date, failing ~97% of
+ * release inserts silently. Non-ISO text → null (honest absence, the row
+ * still lands); the parse belongs to the extractor/X42.33o, never a slice. */
+const dayOnly = (v: string | null): string | null => {
+  if (!v) return null;
+  const m = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]|\s*$)/.exec(v);
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+};
+/** integer columns never see a decimal (the "56466.6" class, same run). */
+const intOrNull = (v: unknown): number | null => {
+  const n = num(v);
+  return n == null ? null : Math.round(n);
+};
 const chunksOf = <T,>(arr: T[], size: number): T[][] => {
   const out: T[][] = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
@@ -105,7 +123,7 @@ export function tonnageFromEvidence(e: EvidenceLike): {
     fields: {
       imo: e.imo,
       vessel_name: str(p.subject),
-      dwt: num(p.dwt),
+      dwt: intOrNull(p.dwt),
       open_port: up(str(p.load_port)),
       open_date: dayOnly(str(p.laycan_from)),
     },
@@ -196,7 +214,7 @@ export function fixtureToMarketRow(f: FixtureLike): {
     fields: {
       imo: f.imo,
       vessel_name: dv.name ?? null,
-      dwt: dv.dwt ?? null,
+      dwt: intOrNull(dv.dwt),
       rate_value: f.rate?.value ?? null,
       rate_unit: f.rate?.unit ?? null,
       rate_currency: f.rate?.currency ?? null,
