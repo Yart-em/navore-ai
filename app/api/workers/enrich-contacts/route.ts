@@ -24,6 +24,10 @@ const Body = z.object({
   /** resume a vendor-pending batch by its vendor id (the pending row's
    *  spend.vendor_batch_id) — no new spend */
   resume_batch_id: z.string().min(1).optional(),
+  /** X46.6(c): resume a k3_pending people batch by its adjudication_batches
+   *  row id — adjudication re-runs over the persisted people; no
+   *  re-discovery, no vendor re-spend */
+  resume_people_batch_id: z.string().uuid().optional(),
 });
 
 /** A run's company ceiling — the pipeline is a batch gate, and a batch the
@@ -52,16 +56,18 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) {
     return NextResponse.json({ error: "invalid input", issues: parsed.error.issues.slice(0, 8) }, { status: 400 });
   }
-  const { tenant_id, company_ids, dry_cargo, poll_attempts, resume_batch_id } = parsed.data;
+  const { tenant_id, company_ids, dry_cargo, poll_attempts, resume_batch_id, resume_people_batch_id } = parsed.data;
   const db = supabaseAdmin();
 
   try {
     let result: (PipelineStats & { batch_id: string | null; state: string }) | null = null;
     return await withHeartbeat("enrich-contacts", async () => {
       // the rotation: companies a recent batch already covered wait their
-      // turn — the tail is reached, and re-runs don't re-buy the oldest 25
+      // turn — the tail is reached, and re-runs don't re-buy the oldest 25.
+      // A people-batch resume carries its own companies (the persisted
+      // payload) — the rotation and the company read are skipped entirely.
       const coveredRecently = new Set<string>();
-      if (!company_ids?.length && !resume_batch_id) {
+      if (!company_ids?.length && !resume_batch_id && !resume_people_batch_id) {
         const { data: recentBatches } = await db
           .from("adjudication_batches")
           .select("coverage")
@@ -86,7 +92,7 @@ export async function POST(req: NextRequest) {
         .limit(COMPANY_UNIVERSE);
       if (company_ids?.length) q = q.in("id", company_ids);
       else q = q.not("domain", "is", null); // no domain, no discovery (X40.12.1)
-      const { data: rows, error } = await q;
+      const { data: rows, error } = resume_people_batch_id ? { data: [] as never[], error: null } : await q;
       if (error) throw new Error(`companies read: ${error.message}`);
       const universeNote = (rows ?? []).length >= COMPANY_UNIVERSE
         ? `company universe past ${COMPANY_UNIVERSE} — the rotation sees the oldest slice, stated not silent`
@@ -113,6 +119,7 @@ export async function POST(req: NextRequest) {
         dryCargo: dry_cargo,
         pollAttempts: poll_attempts,
         resumeVendorBatchId: resume_batch_id,
+        resumePeopleBatchId: resume_people_batch_id,
       });
       result = out;
       if (universeNote) out.errors.push(universeNote);

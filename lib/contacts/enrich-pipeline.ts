@@ -25,8 +25,8 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { pool } from "@/lib/concurrency";
-import { deterministicGate, roleFilter, type QualityInput } from "./quality";
-import { screenRecord, adjudicateBatch, type AdjudicationRecord } from "./adjudicate";
+import { deterministicGate, roleFilter, type QualityInput, type QualityVerdict } from "./quality";
+import { screenRecord, adjudicateBatch, type AdjudicationRecord, type ScreenVerdict } from "./adjudicate";
 import { BetterContactClient, type EnrichmentVendor, type EnrichRequestRecord, type EnrichResultRecord } from "./enrichment-vendor";
 import { searchPeople, type PeopleSearchOutcome } from "./people-search";
 import { parsePhone } from "./phones";
@@ -44,7 +44,7 @@ export interface PipelineCompany {
 export interface PipelineStats {
   tenant_id: string;
   companies: number;
-  coverage: { company_id: string; name: string; domain: string | null; lead_finder: string; leads_found: number; people_after_filter: number; note?: string; people_search?: string; people_search_found?: number; pdf_skipped?: number }[];
+  coverage: { company_id: string; name: string; domain: string | null; lead_finder: string; leads_found: number; people_after_filter: number; note?: string; people_search?: string; people_search_found?: number; pdf_skipped?: number; lead_finder_job_id?: string }[];
   role_drops: { name: string; title: string; reason: string }[];
   deterministic: { pass: number; quarantine: number; reject: number };
   screen: { submit: number; submit_without_domain: number; hold: number; errors: number; skipped_deterministic_reject: number };
@@ -67,6 +67,22 @@ const DUP_SCAN_LIMIT = 5000; // desk scale; a tenant past it says so in errors, 
 const personKey = (s: string | null | undefined): string =>
   (s ?? "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 
+/** X46.6(b): the R6 anchor is EARNED per record. A name lifted from the
+ *  company's OWN site (the people-search person's source_url host is the
+ *  company domain or its subdomain) is `company_site`-sourced and satisfies
+ *  R6; a name from anywhere else is `directory` and R6 still refuses it
+ *  without a LinkedIn person URL. The 2026-08-11 run quarantined 10/10
+ *  people-search finds by construction — every record was stamped
+ *  "directory" blanket, including the ones lifted off the company's own
+ *  team page. The gate was right; the stamping was the defect. */
+function ownSiteHost(domain: string | null | undefined, url: string | null | undefined): boolean {
+  if (!domain || !url) return false;
+  let host = "";
+  try { host = new URL(url).hostname.replace(/^www\./, "").toLowerCase(); } catch { return false; }
+  const d = domain.replace(/^www\./, "").toLowerCase();
+  return host === d || host.endsWith(`.${d}`);
+}
+
 interface CandidatePerson {
   company: PipelineCompany;
   name: string | null;
@@ -78,6 +94,37 @@ interface CandidatePerson {
   phone?: string | null;
   name_source: QualityInput["name_source"];
   sources: string[]; // operator_resolve | crm_import | lead_finder | people_search (two+ = corroborated)
+}
+
+/**
+ * X46.6(c) — the persisted people batch. When the K3 backbone ladder
+ * exhausts, the found people used to be DISCARDED with the failure note
+ * ("backbone ladder exhausted … nothing ingested" — 10 already-found people
+ * dropped on 2026-08-11; the identical input adjudicated fine 2 minutes
+ * later). The vendor-pending resume (resume_batch_id) cannot help:
+ * vendor_batch_id is null when nothing was submitted. So the whole found
+ * set — person, gate verdicts, screen, vendor result — persists on the
+ * batch row (adjudication_batches.people_batch), and a resume re-runs
+ * ADJUDICATION ONLY over the same set: no re-discovery, no re-spend.
+ */
+export interface PersistedPeopleRecord {
+  person: {
+    company: PipelineCompany;
+    name: string | null;
+    title: string | null;
+    linkedin_url: string | null;
+    email: string | null;
+    phone: string | null;
+    name_source: QualityInput["name_source"];
+    sources: string[];
+  };
+  qi: QualityInput;
+  det: QualityVerdict;
+  det2: QualityVerdict | null;
+  screen: (ScreenVerdict & { modelId: string }) | null;
+  screen_error: string | null;
+  /** the vendor's answer, minus the bulky raw echo */
+  vendor: Omit<EnrichResultRecord, "raw"> | null;
 }
 
 /** The vendor-result key: self-describing rows are matched on linkedin_url
@@ -112,6 +159,10 @@ export async function runEnrichmentPipeline(
     /** resume: poll a previously submitted vendor batch instead of submitting
      *  anew (the pending row's spend.vendor_batch_id) */
     resumeVendorBatchId?: string;
+    /** X46.6(c): resume a people batch whose K3 adjudication exhausted the
+     *  backbone ladder (the k3_pending row's id) — adjudication re-runs over
+     *  the SAME persisted people; no re-discovery, no vendor re-spend. */
+    resumePeopleBatchId?: string;
   },
 ): Promise<PipelineStats & { batch_id: string | null; state: string }> {
   const stats: PipelineStats = {
@@ -173,6 +224,57 @@ export async function runEnrichmentPipeline(
     stats.errors.push(`contacts table past the ${DUP_SCAN_LIMIT}-row dedupe scan — dedupe is partial beyond it, stated not silent`);
   }
 
+  // ── X46.6(c): RESUME a persisted people batch. The K3 ladder exhausted on
+  //  a previous run; the found people were persisted WITH their verdicts.
+  //  This run re-adjudicates the SAME set — discovery, screens and vendor
+  //  spend are all skipped below (laneCompanies empties; finalInput comes
+  //  from the payload, not from a fresh find).
+  let resumed: { id: string; records: PersistedPeopleRecord[] } | null = null;
+  if (opts.resumePeopleBatchId) {
+    const { data: prow, error: pErr } = await db
+      .from("adjudication_batches")
+      .select("id, state, people_batch")
+      .eq("id", opts.resumePeopleBatchId)
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+    if (pErr) return failBatch("failed", `people-batch read: ${pErr.message}`);
+    if (!prow) return failBatch("failed", `people batch ${opts.resumePeopleBatchId} not found for this tenant — nothing resumed, nothing invented`);
+    const notPending = (state: unknown) => ({
+      ...stats,
+      batch_id: null,
+      state: "people_batch_not_pending",
+      errors: [...stats.errors, `people batch ${opts.resumePeopleBatchId} is state "${String(state)}", not k3_pending — already resumed or never pending; refusing to re-adjudicate a settled batch`],
+    });
+    if (prow.state !== "k3_pending") return notPending(prow.state);
+    const payload = prow.people_batch as { version?: number; records?: PersistedPeopleRecord[] } | null;
+    if (!payload || !Array.isArray(payload.records)) {
+      return failBatch("failed", `people batch ${opts.resumePeopleBatchId} carries no people_batch payload — the row stays k3_pending; a human looks, the lane never guesses`);
+    }
+    // the claim: a guarded flip — a concurrent resumer loses the race and
+    // exactly one run adjudicates the batch
+    const { data: claimed, error: clErr } = await db
+      .from("adjudication_batches")
+      .update({ state: "resume_claimed" })
+      .eq("id", opts.resumePeopleBatchId)
+      .eq("state", "k3_pending")
+      .select("id");
+    if (clErr) return failBatch("failed", `people-batch claim: ${clErr.message}`);
+    if (!(claimed ?? []).length) return notPending("k3_pending (claim lost the race)");
+    resumed = { id: prow.id as string, records: payload.records };
+    stats.vendor.state = "people_batch_resume";
+    stats.vendor.note = `resuming people batch ${prow.id} — ${payload.records.length} found people re-adjudicated WITHOUT re-discovery or re-spend (X46.6c); the original spend is on that row`;
+  }
+  const resumedCompanies: PipelineCompany[] = [];
+  if (resumed) {
+    const seen = new Set<string>();
+    for (const r of resumed.records) {
+      if (seen.has(r.person.company.id)) continue;
+      seen.add(r.person.company.id);
+      resumedCompanies.push(r.person.company);
+    }
+    stats.companies = resumedCompanies.length;
+  }
+
   // ── -1. BOOK — what the desk ALREADY holds, before any vendor is called
   //    (X40.12): a company we can already reach EXITS the lane here — a
   //    contact with a channel, or a prior send. Re-enriching a firm we
@@ -183,7 +285,7 @@ export async function runEnrichmentPipeline(
   // it never writes a second row)
   const graphByIdentity = new Map<string, { id: string; channel_ids: Record<string, unknown> }>();
   const byCompany = await Promise.all(
-    opts.companies.map(async (co) => {
+    (resumed ? resumedCompanies : opts.companies).map(async (co) => {
       const { data: existing } = await db
         .from("contacts")
         .select("id, name, title, channel_ids, source")
@@ -194,7 +296,7 @@ export async function runEnrichmentPipeline(
     }),
   );
   const bookExits: { company_id: string; name: string; route: string }[] = [];
-  {
+  if (!resumed) {
     const { data: priorSends } = await db
       .from("outreach_log")
       .select("counterparty_id")
@@ -221,7 +323,8 @@ export async function runEnrichmentPipeline(
     }
   }
   const bookExitIds = new Set(bookExits.map((b) => b.company_id));
-  const laneCompanies = opts.companies.filter((c) => !bookExitIds.has(c.id));
+  // X46.6(c): a resumed people batch IS the lane — discovery re-runs nothing
+  const laneCompanies = resumed ? [] : opts.companies.filter((c) => !bookExitIds.has(c.id));
   for (const b of bookExits) {
     stats.coverage.push({
       company_id: b.company_id, name: b.name, domain: null,
@@ -241,7 +344,9 @@ export async function runEnrichmentPipeline(
       }
     }
   }
-  for (const { co, existing } of byCompany) {
+  // X46.6(c): on a people-batch resume the graph feeds graphByIdentity ONLY
+  // (channel merges at ingest) — its rows never re-enter the candidate pool
+  for (const { co, existing } of resumed ? [] : byCompany) {
     // a book-exit company burns nothing downstream either (bounty #11): its
     // people never enter the candidate pool at all
     if (bookExitIds.has(co.id)) continue;
@@ -294,12 +399,35 @@ export async function runEnrichmentPipeline(
     }
   }
   // Lead Finder, POOLED across domain companies (X38) — each call is a slow
-  // vendor round-trip; serially they outlive the route
+  // vendor round-trip; serially they outlive the route.
+  // X46.6(a): a job that outlived its poll window last run is PENDING with
+  // its request id persisted on the coverage row — resume the SAME job here
+  // instead of re-billing a fresh submission (the 2026-08-11 leak: 10
+  // submissions billed, 0 consumed). The NEWEST coverage row per company
+  // decides — a later "ok"/"error" supersedes an older pending.
   const domainCompanies = laneCompanies.filter((c) => c.domain);
+  const pendingLfJobs = new Map<string, string>();
+  if (!opts.resumeVendorBatchId && !opts.resumePeopleBatchId) {
+    const { data: lfBatches, error: lfScanErr } = await db
+      .from("adjudication_batches")
+      .select("coverage")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false })
+      .limit(10);
+    if (lfScanErr) stats.errors.push(`lead-finder resume scan: ${lfScanErr.message} — pending jobs NOT resumed this run (stated, never silent)`);
+    const seenCo = new Set<string>();
+    for (const b of lfBatches ?? []) {
+      for (const c of (b.coverage as { company_id?: string; lead_finder?: string; lead_finder_job_id?: string }[] | null) ?? []) {
+        if (!c.company_id || seenCo.has(c.company_id)) continue;
+        seenCo.add(c.company_id);
+        if (c.lead_finder === "pending" && c.lead_finder_job_id) pendingLfJobs.set(c.company_id, c.lead_finder_job_id);
+      }
+    }
+  }
   const lfByCompany = new Map<string, Awaited<ReturnType<EnrichmentVendor["leadFinder"]>>>();
   const lfOutcome = await pool(domainCompanies, DISCOVER_POOL, async (co) => {
     try {
-      return await client.leadFinder({ name: co.name, domain: co.domain! });
+      return await client.leadFinder({ name: co.name, domain: co.domain! }, { resumeJobId: pendingLfJobs.get(co.id) ?? null });
     } catch (e) {
       // a network/timeout failure is per-company, never a run killer (bounty #4)
       return { status: "error" as const, people: [], note: `lead finder threw: ${(e as Error).message.slice(0, 200)}` };
@@ -392,6 +520,12 @@ export async function runEnrichmentPipeline(
         existingPerson.linkedin_url = existingPerson.linkedin_url ?? p.linkedin_url;
         existingPerson.email = existingPerson.email ?? p.email;
         existingPerson.phone = existingPerson.phone ?? p.phone;
+        // X46.6(b): the people-search evidence can EARN the anchor the graph
+        // row lacked — a name now seen on the company's own site upgrades
+        // directory → company_site (never the reverse)
+        if (existingPerson.name_source === "directory" && ownSiteHost(co.domain, p.source_url)) {
+          existingPerson.name_source = "company_site";
+        }
         continue;
       }
       people.push({
@@ -401,7 +535,9 @@ export async function runEnrichmentPipeline(
         linkedin_url: p.linkedin_url,
         email: p.email,
         phone: p.phone,
-        name_source: "directory",
+        // X46.6(b): provenance per record — company-site-lifted names carry
+        // the R6 anchor; true directory coin-flips still quarantine
+        name_source: ownSiteHost(co.domain, p.source_url) ? "company_site" : "directory",
         sources: ["people_search"],
       });
     }
@@ -423,6 +559,8 @@ export async function runEnrichmentPipeline(
         if (existingPerson) {
           if (!existingPerson.sources.includes("lead_finder")) existingPerson.sources.push("lead_finder");
           existingPerson.linkedin_url = existingPerson.linkedin_url ?? p.linkedin_url;
+          existingPerson.email = existingPerson.email ?? p.email ?? null;
+          existingPerson.phone = existingPerson.phone ?? p.phone ?? null;
           continue;
         }
       }
@@ -432,7 +570,10 @@ export async function runEnrichmentPipeline(
         name: p.name,
         title: p.title,
         linkedin_url: p.linkedin_url,
-        email: null,
+        // X46.6(a): the vendor's LeadObject channels ride the same gates as
+        // every other source — never around them
+        email: p.email ?? null,
+        phone: p.phone ?? null,
         name_source: "linkedin",
         sources: ["lead_finder"],
       });
@@ -445,6 +586,9 @@ export async function runEnrichmentPipeline(
       company_id: co.id, name: co.name, domain: co.domain ?? null,
       lead_finder: lf.status, leads_found: lf.people.length,
       people_after_filter: 0, // set after filtering
+      // X46.6(a): a pending job's id IS the resumption token — persisted here
+      // so the next run polls the SAME job instead of re-billing a submission
+      ...(lf.status === "pending" && lf.jobId ? { lead_finder_job_id: lf.jobId } : {}),
       ...(lf.note ? { note: lf.note } : {}),
       ...(ps ? { people_search: ps.status, people_search_found: ps.people.length, ...(ps.pdf_skipped ? { pdf_skipped: ps.pdf_skipped } : {}) } : {}),
     });
@@ -628,17 +772,49 @@ export async function runEnrichmentPipeline(
   // post-vendor: the deterministic gate re-fires on the VENDOR's data — its
   // company identity (R9/R10) AND its returned channels (bounty #2: a learned
   // class cannot re-enter through the vendor's own email)
-  const finalInput: (ScreenedPerson & { vendor: EnrichResultRecord | null; det2: ReturnType<typeof deterministicGate> | null })[] = adjudicationInput.map((sp) => {
-    const v = vendorByPerson.get(sp) ?? null;
-    if (!v) return { ...sp, vendor: null, det2: null };
-    const det2 = deterministicGate({
-      ...sp.qi,
-      email: v.email ?? sp.qi.email,
-      vendor_company_name: v.vendor_company_name ?? null,
-      vendor_company_industry: v.vendor_company_industry ?? null,
-    });
-    return { ...sp, vendor: v, det2 };
-  });
+  const finalInput: (ScreenedPerson & { vendor: EnrichResultRecord | null; det2: ReturnType<typeof deterministicGate> | null })[] = resumed
+    ? resumed.records.map((r) => ({
+        p: {
+          company: r.person.company,
+          name: r.person.name,
+          title: r.person.title,
+          linkedin_url: r.person.linkedin_url,
+          email: r.person.email,
+          phone: r.person.phone,
+          name_source: r.person.name_source,
+          sources: r.person.sources,
+        },
+        qi: r.qi,
+        det: r.det,
+        screen: r.screen,
+        screenError: r.screen_error,
+        vendor: r.vendor as EnrichResultRecord | null,
+        det2: r.det2,
+      }))
+    : adjudicationInput.map((sp) => {
+        const v = vendorByPerson.get(sp) ?? null;
+        if (!v) return { ...sp, vendor: null, det2: null };
+        const det2 = deterministicGate({
+          ...sp.qi,
+          email: v.email ?? sp.qi.email,
+          vendor_company_name: v.vendor_company_name ?? null,
+          vendor_company_industry: v.vendor_company_industry ?? null,
+        });
+        return { ...sp, vendor: v, det2 };
+      });
+  if (resumed) {
+    // the resumed batch's stats re-derive from the persisted verdicts — this
+    // run's row reports what IT adjudicated, the spend stays on the original
+    for (const sp of finalInput) {
+      stats.deterministic[sp.det.verdict === "pass" ? "pass" : sp.det.verdict === "reject" ? "reject" : "quarantine"]++;
+      if (sp.det.verdict === "reject") stats.screen.skipped_deterministic_reject++;
+      else if (sp.screenError) stats.screen.errors++;
+      else if (sp.screen?.verdict === "submit") stats.screen.submit++;
+      else if (sp.screen?.verdict === "hold") stats.screen.hold++;
+      else if (sp.screen?.verdict === "submit_without_domain") stats.screen.submit_without_domain++;
+      if (sp.vendor?.enriched) stats.vendor.enriched++;
+    }
+  }
 
   // ── X40.11 — the K3 sentinel over the whole batch, once — and it SEES the
   // vendor's channels (bounty #2: the sentinel was structurally blind to them)
@@ -662,14 +838,73 @@ export async function runEnrichmentPipeline(
       ? { verdict: "hold", reason: `screen ERROR (the gate never ran): ${sp.screenError.slice(0, 150)}`, modelId: "error" }
       : sp.screen,
   }));
+  // X46.6(c): a K3 failure used to DROP the found people ("nothing ingested"
+  // and the next run re-discovered them from scratch). Now the whole found
+  // set — person, gate verdicts, screen, vendor answer — persists on a
+  // k3_pending batch row, and resume_people_batch_id re-runs ADJUDICATION
+  // ONLY. The vendor_batch_id resume cannot cover this: it is null when
+  // nothing was ever submitted.
+  const persistPeopleBatch = async (note: string) => {
+    const payload = {
+      version: 1,
+      saved_at: new Date().toISOString(),
+      reason: note,
+      records: finalInput.map((sp): PersistedPeopleRecord => ({
+        person: {
+          company: sp.p.company,
+          name: sp.p.name,
+          title: sp.p.title,
+          linkedin_url: sp.p.linkedin_url,
+          email: sp.p.email,
+          phone: sp.p.phone ?? null,
+          name_source: sp.p.name_source,
+          sources: sp.p.sources,
+        },
+        qi: sp.qi,
+        det: sp.det,
+        det2: sp.det2,
+        screen: sp.screen,
+        screen_error: sp.screenError,
+        vendor: sp.vendor
+          ? {
+              input: sp.vendor.input,
+              enriched: sp.vendor.enriched,
+              email: sp.vendor.email ?? null,
+              phone: sp.vendor.phone ?? null,
+              vendor_company_name: sp.vendor.vendor_company_name ?? null,
+              vendor_company_industry: sp.vendor.vendor_company_industry ?? null,
+            }
+          : null,
+      })),
+    };
+    const { data: pb, error: pbErr } = await db.from("adjudication_batches").insert({
+      tenant_id: tenantId,
+      state: "k3_pending",
+      coverage: stats.coverage,
+      spend: {
+        requests_screened_out: stats.screen.hold + stats.screen.skipped_deterministic_reject,
+        requests_submitted: stats.vendor.submitted,
+        vendor_batch_id: stats.vendor.batch_id,
+        note: stats.vendor.note,
+      },
+      stats: { deterministic: stats.deterministic, screen: stats.screen, role_drops: stats.role_drops.length, model_calls: stats.model_calls },
+      people_batch: payload,
+      note: `${note} — the found people are PERSISTED on this row (people_batch); resume with resume_people_batch_id = this row's id: adjudication re-runs over the SAME set, no re-discovery, no re-spend (X46.6c)`,
+    }).select("id").single();
+    if (pbErr) {
+      stats.errors.push(`people-batch persist: ${pbErr.message} — K3 failed AND the resumption row did not land; the work IS dropped, stated loudly`);
+      return { ...stats, batch_id: null, state: "trail_failed" };
+    }
+    return { ...stats, batch_id: pb.id as string, state: "k3_pending" };
+  };
   let k3 = { verdicts: [] as { idx: number; verdict: "accept" | "quarantine" | "reject"; reason: string; proposed_rule: string | null }[], batchNote: null as string | null, modelId: "none" };
   if (k3Records.length > 0) {
     try {
       k3 = await adjudicate(k3Records);
       stats.model_calls++;
     } catch (e) {
-      stats.errors.push(`k3 adjudication: ${(e as Error).message} — the batch is NOT ingested unadjudicated (X40.11f.2)`);
-      return failBatch("failed", `K3 adjudication failed: ${(e as Error).message.slice(0, 300)} — nothing ingested`);
+      stats.errors.push(`k3 adjudication: ${(e as Error).message} — the batch is NOT ingested unadjudicated (X40.11f.2); the found people persist and adjudication resumes next run (X46.6c)`);
+      return persistPeopleBatch(`K3 adjudication failed: ${(e as Error).message.slice(0, 300)} — nothing ingested`);
     }
   }
   const k3ByIdx = new Map(k3.verdicts.map((v) => [v.idx, v]));
