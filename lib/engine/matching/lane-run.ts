@@ -50,6 +50,16 @@ const PRICE_COMPOSE_FOLD = 2_000;
 function laneStamp(t0: number, label: string) {
   console.log(`[lane] +${((Date.now() - t0) / 1000).toFixed(1)}s ${label}`);
 }
+
+/** Golden-QA loop 4: the stage trail PERSISTS (audit_log) — a phase that
+ *  dies at the platform ceiling leaves exactly where it died, never a
+ *  silent timeout. Fire-and-forget; a failed trail write never costs the phase. */
+function laneTrail(db: unknown, orderId: string, t0: number, label: string) {
+  const plus_s = Math.round((Date.now() - t0) / 100) / 10;
+  void import("@/lib/audit").then(({ appendAuditLog }) =>
+    appendAuditLog(db as never, "lane:stage", { cargo_order_id: orderId, plus_s, stage: label }),
+  ).catch(() => { /* the trail never blocks the phase */ });
+}
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
@@ -107,6 +117,7 @@ export async function runLaneForOrder(
   args: LaneRunArgs,
 ): Promise<LaneRunResult> {
   const laneT0 = Date.now();
+  const stamp = (label: string) => { laneStamp(laneT0, label); laneTrail(db, cargo_order_id, laneT0, label); };
   const phase: "start" | "enrich" | "price" = args.phase ?? "start";
   const depth = args.depth ?? 0;
   const secret = process.env.INGEST_WEBHOOK_SECRET ?? "";
@@ -449,7 +460,7 @@ export async function runLaneForOrder(
       // idea — vault benchmark at matching coordinates first, then the
       // evidence plane's quotes (geography-resolved, scaled, staleness-
       // weighted). Placed here because the scalings need the laden distance.
-      laneStamp(laneT0, "laden leg routed — deriving the freight idea");
+      stamp("laden leg routed — deriving the freight idea");
       let ideaNote: string | null = null;
       if (order.freight_idea_usd_mt != null) {
         ideaNote = deskIdea(order.freight_idea_usd_mt).basis;
@@ -501,7 +512,7 @@ export async function runLaneForOrder(
       if (order.sf_note) band.notes.push(order.sf_note);
       for (const n of cargoSpec.notes) band.notes.push(`cargo spec (X44.1): ${n}`);
 
-      laneStamp(laneT0, "order + cargo spec + band derived");
+      stamp("order + cargo spec + band derived");
       // ---- S1, X44.5(a): DISCOVERY IS THE VENDOR'S, RESOLUTION IS OURS.
       // Artem, 2026-08-09, on catching the old algo still running: "the first
       // step is Datalastic surfaces all the vessels inside the area; we
@@ -551,7 +562,7 @@ export async function runLaneForOrder(
           resliceLog.push(`S1 fresh discovery (X44.5a): ${sweepRes.swept.length} tile(s) bought THIS RUN (${sweepRes.discovered} vessel(s) surfaced), coverage now ${sweepRes.coverage_pct}%${sweepRes.remaining > 0 ? ` — ${sweepRes.remaining} tile(s) remain for the chain` : " — the circle is fully tiled"}; the vendor discovers, the database resolves`);
           if (sweepRes.stats.errors.length) resliceLog.push(...sweepRes.stats.errors.slice(0, 3).map((e) => `S1 sweep: ${e}`));
           co.sweep_log = [...(Array.isArray(co.sweep_log) ? (co.sweep_log as unknown[]) : []), { coverage_pct: sweepRes.coverage_pct, tiles: sweepRes.swept }];
-          laneStamp(laneT0, `S1 fresh vendor sweep done (${sweepRes.swept.length} tiles, ${sweepRes.discovered} vessels)`);
+          stamp(`S1 fresh vendor sweep done (${sweepRes.swept.length} tiles, ${sweepRes.discovered} vessels)`);
         } catch (e) {
           resliceLog.push(`S1 fresh discovery FAILED (${(e as Error).message.slice(0, 120)}) — composing from stored positions, and saying so (X44.5a: a degraded open is named, never silent)`);
         }
@@ -651,7 +662,7 @@ export async function runLaneForOrder(
             country_iso: null, type: null, type_specific: null,
           } as never);
         }
-        laneStamp(laneT0, `circle RPC + in-radius filter done (${sweptPos.size} hulls)`);
+        stamp(`circle RPC + in-radius filter done (${sweptPos.size} hulls)`);
         // the chain finishes what the inline slice could not buy — dispatched
         // untethered (the 5 s timeout IS the confirmation)
         const sweepLog = Array.isArray(co.sweep_log) ? (co.sweep_log as { coverage_pct?: number }[]) : [];
@@ -751,7 +762,7 @@ export async function runLaneForOrder(
         }
       }
 
-      laneStamp(laneT0, "sweep + circle read done");
+      stamp("sweep + circle read done");
       // ---- registry particulars (built year, summer draft, class) for the swept fleet
       const imos = [...vendorRows.keys()];
       const registryByImo = new Map<number, { name: string; dwt: number | null; built_year: number | null; summer_draft_m: number | null; vessel_class: string | null; type_text: string | null; type_specific: string | null }>();
@@ -777,7 +788,7 @@ export async function runLaneForOrder(
       if (typeGated.length) resliceLog.push(`type gate: ${typeGated.length} non-dry-cargo hull(s) dropped before any spend (X46.1a) — ${typeGated.slice(0, 5).join(", ")}${typeGated.length > 5 ? " …" : ""}`);
       const typeGatedImos = new Set(vendorRows.keys()); // survivors after the gate (name kept for clarity below)
 
-      laneStamp(laneT0, "registry particulars read");
+      stamp("registry particulars read");
       // ---- X42.33(b) STATICS-ON-SIGHT: a swept hull the registry can't size
       // gets vessel_info NOW (unlimited credits; the vendor pool is the only
       // ceiling) and the answer writes BACK — the 1,197 "unresolved" were
@@ -855,7 +866,7 @@ export async function runLaneForOrder(
         }
       }
 
-      laneStamp(laneT0, "statics stage done");
+      stamp("statics stage done");
       if (phase === "enrich") {
         // self-chain until nothing is deferred — every slice its OWN 300 s
         // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
@@ -956,13 +967,13 @@ export async function runLaneForOrder(
         });
       }
 
-      laneStamp(laneT0, "band filter done");
+      stamp("band filter done");
       // ---- the desk's tonnage pool rides the same list. Bounty #3: only OWN
       // heard rows override a paid live fix (a heard position outranks the
       // vendor snapshot); market-released and AIS-inferred pool rows FILL
       // gaps the sweep did not cover, they never displace a live fix.
       const { pool: tonnagePool } = await buildTonnagePool(db, tenant_id);
-      laneStamp(laneT0, `tonnage pool built (${tonnagePool.length} rows)`);
+      stamp(`tonnage pool built (${tonnagePool.length} rows)`);
       const ownPool = tonnagePool.filter((c) => (c.pool_source ?? "own") === "own");
       const inferredPool = tonnagePool.filter((c) => (c.pool_source ?? "own") !== "own");
       const ownImos = new Set(ownPool.map((c) => c.imo).filter((x): x is number => x != null));
@@ -1069,7 +1080,7 @@ export async function runLaneForOrder(
       {
         const dwellErrors: string[] = [];
         const windowStart = new Date(Date.now() - 60 * 86_400_000).toISOString();
-        laneStamp(laneT0, `behaviour facts: walking ${fleet.filter((f) => f.imo != null && f.position != null).length} hull(s)`);
+        stamp(`behaviour facts: walking ${fleet.filter((f) => f.imo != null && f.position != null).length} hull(s)`);
         await pool(fleet.filter((f) => f.imo != null && f.position != null), 16, async (row) => {
           const [recent, oldestInWindow] = await Promise.all([
             db.from("vessel_positions").select("ts, lat, lon").eq("imo", row.imo!).order("ts", { ascending: false }).limit(200),
@@ -1281,9 +1292,9 @@ export async function runLaneForOrder(
         resliceLog.push(`ballast prefetch: load port is off the grid's raster — ${vendorBallastNmByImo.size}/${rows.length} leg(s) vendor-routed through the cache${deferred ? `, ${deferred} deferred (60 s budget) — they stay "needs manual check"` : ""}`);
       }
 
-      laneStamp(laneT0, `fleet assembled (${fleet.length} rows) — entering the lane`);
+      stamp(`fleet assembled (${fleet.length} rows) — entering the lane`);
       const lane = await runTonnageLane(order, fleet, env);
-      laneStamp(laneT0, `lane returned (${lane.candidates.length} candidates)`);
+      stamp(`lane returned (${lane.candidates.length} candidates)`);
       const notes = [positionNote, composeFoldNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
