@@ -1360,8 +1360,28 @@ export async function runLaneForOrder(
         resliceLog.push(`ballast prefetch: load port is off the grid's raster — ${vendorBallastNmByImo.size}/${rows.length} leg(s) vendor-routed through the cache${deferred ? `, ${deferred} deferred (60 s budget) — they stay "needs manual check"` : ""}`);
       }
 
-      stamp(`fleet assembled (${fleet.length} rows) — entering the lane`);
-      const lane = await runTonnageLane(order, fleet, env);
+      // golden-QA R2 loop 3: THE LANE-INPUT FOLD. The lane segment measured
+      // 681 s on 1,637 rows and died at the 800 s ceiling twice — the funnel
+      // routes every row it is handed. The board only ever shows a few
+      // hundred; the fold prices the nearest 600 positioned hulls by
+      // great-circle to the load (the compose fold's own ordering) plus ALL
+      // own-book/heard rows (heard tonnage never folds), the remainder named
+      // and re-ranking next run. X44.13c's fold never reached the lane input.
+      const LANE_INPUT_FOLD = 600;
+      let laneFleet = fleet;
+      {
+        const positioned = fleet.filter((f) => f.position?.lat != null && f.position?.lon != null && (f as { pool_source?: string }).pool_source == null);
+        if (positioned.length > LANE_INPUT_FOLD) {
+          const byNm = positioned
+            .map((f) => ({ f, nm: greatCircleNm([circleCenter.lat, circleCenter.lon], [f.position!.lat!, f.position!.lon!]) }))
+            .sort((a, b) => a.nm - b.nm);
+          const keep = new Set(byNm.slice(0, LANE_INPUT_FOLD).map((x) => x.f));
+          laneFleet = fleet.filter((f) => keep.has(f) || (f as { pool_source?: string }).pool_source != null || f.position == null);
+          resliceLog.push(`lane-input fold (golden-QA R2): ${fleet.length} rows → ${laneFleet.length} into the lane — the nearest ${LANE_INPUT_FOLD} positioned swept hulls + every own-book/heard row; the remaining ${fleet.length - laneFleet.length} are named here and re-rank on the next run, never silently absent`);
+        }
+      }
+      stamp(`fleet assembled (${fleet.length} rows, ${laneFleet.length} into the lane) — entering the lane`);
+      const lane = await runTonnageLane(order, laneFleet, env);
       stamp(`lane returned (${lane.candidates.length} candidates)`);
       const notes = [positionNote, composeFoldNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
