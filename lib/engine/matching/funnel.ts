@@ -193,6 +193,9 @@ export function runMatchingFunnel(
   const now = opts.now ?? new Date();
   const speed = opts.service_speed_kn ?? 12;
   const bufferDays = opts.buffer_days ?? 1;
+  // golden-QA loop 4: the per-run routing memo — hulls share open ports;
+  // one routing per (position, member, draft) triple, never per hull
+  const routeMemo = new Map<string, { nm?: number; err?: Error }>();
   // Input-level guards: an invalid requirement fails loudly at the door —
   // garbage dates/speed must never let every candidate pass as feasible.
   if (!(speed > 0)) throw new MatchInputError(`service_speed_kn must be > 0, got ${speed}`);
@@ -301,13 +304,31 @@ export function runMatchingFunnel(
       for (const ref of positionRefs) {
         const refLabel = typeof ref === "string" ? ref : (ref.code ?? `${ref.lat.toFixed(2)},${ref.lon.toFixed(2)}`);
         for (const member of loadMembers) {
+          // golden-QA loop 4: routeBetween is the phase's hot spot (681 s on
+          // 1,637 rows) and hulls SHARE open ports — memoize per run; a
+          // RoutingError caches too (the same pair fails the same way)
+          const cacheKey = `${refLabel}|${member}|${c.draft_m ?? "x"}`;
           try {
             // X13.4: a river load port enforces its class cap per CANDIDATE —
             // for sea-river designs; ocean hulls were bar-checked above and
             // must NOT trip the class-cap throw on the shared lane
             const enforceClassCap = c.draft_m != null && !(loadRiver && !seaRiverClass);
-            const r = routeBetween(ref, memberRef(member) as never, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
-            if (!best || r.distance_nm < best.nm) best = { nm: r.distance_nm, port: refLabel, loadMember: member };
+            let r: { distance_nm: number } | null = null;
+            if (routeMemo.has(cacheKey)) {
+              const hit = routeMemo.get(cacheKey)!;
+              if (hit.err) throw hit.err;
+              r = { distance_nm: hit.nm! };
+            } else {
+              try {
+                const rr = routeBetween(ref, memberRef(member) as never, enforceClassCap ? { max_draft_m: c.draft_m } : undefined);
+                routeMemo.set(cacheKey, { nm: rr.distance_nm });
+                r = { distance_nm: rr.distance_nm };
+              } catch (e) {
+                routeMemo.set(cacheKey, { err: e as Error });
+                throw e;
+              }
+            }
+            if (r !== null && (!best || r.distance_nm < best.nm)) best = { nm: r.distance_nm, port: refLabel, loadMember: member };
           } catch (e) {
             if (e instanceof RoutingError && /river cap/i.test(e.message)) draftCapError = e.message;
             else if (e instanceof RoutingError) routingFailures++;

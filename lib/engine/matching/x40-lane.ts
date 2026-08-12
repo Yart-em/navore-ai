@@ -317,6 +317,21 @@ export async function runTonnageLane(
   const now = env.now;
   const speed = env.service_speed_kn ?? 12;
 
+  // golden-QA loop 4: env.routeNm is the hot path — memoize per run on
+  // rounded coords (1 dp ≈ 6 nm — routing-cell precision), and cap the
+  // trim re-poll (a vendor call per unknown-trim hull) at 25 per run.
+  const routeMemo = new Map<string, number>();
+  const routeNmMemo = (from: string | { lat: number; lon: number }, to: string | { lat: number; lon: number; code?: string }): number => {
+    const key = `${typeof from === "string" ? from : `${from.lat.toFixed(1)},${from.lon.toFixed(1)}`}→${typeof to === "string" ? to : `${to.lat.toFixed(1)},${to.lon.toFixed(1)}`}`;
+    const hit = routeMemo.get(key);
+    if (hit != null) return hit;
+    const nm = env.routeNm(from as never, to as never);
+    routeMemo.set(key, nm);
+    return nm;
+  };
+  let repollsUsed = 0;
+  const REPOLLS_PER_RUN = 25;
+
   // 1. the band (X40.1) — the laden leg sets the constants regime.
   // X42.21(a): the desk's explicit band WINS — never re-derived from a stem.
   // The caller's routed leg wins — it is the one built from PortRefs that
@@ -385,7 +400,8 @@ export async function runTonnageLane(
     // for ambiguity that survives FRESH data. Unlimited credits, the vendor
     // pool is the only ceiling.
     let repollNote: string | null = null;
-    if (trim === "unknown" && row.imo != null && env.repollFor) {
+    if (trim === "unknown" && row.imo != null && env.repollFor && repollsUsed < REPOLLS_PER_RUN) {
+      repollsUsed++;
       try {
         const fresh = await env.repollFor(row.imo);
         if (fresh?.draught_m != null) {
@@ -730,7 +746,7 @@ export async function runTonnageLane(
             if (pos.lat != null && pos.lon != null) {
               try {
                 const destRef = destCoords ? { lat: destCoords.lat, lon: destCoords.lon, code: dest } : dest;
-                const nmToDisch = env.routeNm({ lat: pos.lat, lon: pos.lon }, destRef);
+                const nmToDisch = routeNmMemo({ lat: pos.lat, lon: pos.lon }, destRef);
                 etaDischMs = now.getTime() + (nmToDisch / (speed * 24)) * DAYS;
                 flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
               } catch {
@@ -819,7 +835,7 @@ export async function runTonnageLane(
             try {
               // X42.33(n): a gazetteer-only code routes by its coordinates
               const destRef = destCoords ? { lat: destCoords.lat, lon: destCoords.lon, code: dest } : dest;
-              const nmToDisch = env.routeNm({ lat: pos.lat, lon: pos.lon }, destRef);
+              const nmToDisch = routeNmMemo({ lat: pos.lat, lon: pos.lon }, destRef);
               etaDischMs = now.getTime() + (nmToDisch / (speed * 24)) * DAYS;
               flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
             } catch {
