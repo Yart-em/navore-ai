@@ -603,7 +603,16 @@ export async function runLaneForOrder(
         // work; page in 1,000-row windows until a short page. The function's
         // ORDER BY imo makes the pagination deterministic.
         const posRows: Record<string, unknown>[] = [];
-        const P_SINCE = new Date(Date.now() - 96 * 3600_000).toISOString();
+        // Golden-QA loop 2 (2026-08-12): the 96 h window starved hulls that
+        // simply stopped broadcasting at anchor — NEW VICTORY's newest fix
+        // was 7 days old and she vanished from the board the manual run
+        // ranked #1. Discovery is not judgment: the read window is 14 DAYS,
+        // and the fix's AGE rides the row (fresh ≤96 h normal; older flagged
+        // and priced with the caveat; the ais verifier re-polls her fresh for
+        // the next run — X42.35d's fire-from-the-run). Judgments still cite
+        // fix freshness; invisibility was never a freshness policy.
+        const CIRCLE_READ_WINDOW_H = 336;
+        const P_SINCE = new Date(Date.now() - CIRCLE_READ_WINDOW_H * 3600_000).toISOString();
         // X46.1(g): the 20,000 loop bound reported "exactly 20,000 hulls"
         // twice — a round number at a known cap is a tell. Page until a SHORT
         // PAGE, with a bound the sea can't plausibly reach; hitting the bound
@@ -624,7 +633,7 @@ export async function runLaneForOrder(
             resliceLog.push(`circle read TRUNCATED at the ${CIRCLE_READ_HARD_CAP.toLocaleString()}-row hard cap — the bound moved, the sea outgrew it anyway; named, never silent (X46.1g)`);
           }
         }
-        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the box over 96 h (latest-per-hull in SQL, paged past the server row cap)`);
+        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the box over ${CIRCLE_READ_WINDOW_H / 24} d (latest-per-hull in SQL, paged past the server row cap; fix ages ride the rows, fresh ≤96 h)`);
         for (const p of posRows) {
           const imo = p.imo as number | null;
           if (imo == null || p.lat == null || p.lon == null) continue;
@@ -1003,6 +1012,9 @@ export async function runLaneForOrder(
                 // the lane's inbound_laden path reads it
                 dest_port_code: capturedPos.get(imo)?.dest_port_code ?? null,
                 eta_utc: fix.etaUtc ?? null,
+                // golden-QA loop 2: the fix's AGE rides the row — the lane
+                // flags anything older than 96 h, never drops it
+                fix_age_d: Math.round(((Date.now() - Date.parse(fix.observedAt)) / 86_400_000) * 10) / 10,
                 at_load_area: (() => {
                   // X44.13(c): bbox short-circuit — nearestPort walks the
                   // whole gazetteer per call; at basin scale (19k hulls) that

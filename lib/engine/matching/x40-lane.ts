@@ -121,6 +121,9 @@ export interface LaneFleetRow {
     dest_port_code?: string | null;
     /** vendor ETA at the destination, ISO */
     eta_utc?: string | null;
+    /** the fix's age in days at run time — >4 d gets the stale-fix flag,
+     *  never a silent fresh read (golden-QA loop 2) */
+    fix_age_d?: number | null;
     /** inside the load port's anchorage area (the lane's env decides) */
     at_load_area?: boolean;
     /** her heard open port, for ballast ships (text-resolved upstream) */
@@ -372,6 +375,11 @@ export async function runTonnageLane(
     });
     let trim = trimVerdict.trim;
     const flags: string[] = [];
+    // golden-QA loop 2: a fix older than 96 h is flagged, never dropped and
+    // never passed off as fresh — judgments cite the age
+    if (pos?.fix_age_d != null && pos.fix_age_d > 4) {
+      flags.push(`fix ${pos.fix_age_d} d old — priced on the last known position with the age named; the ais verifier re-polls her fresh for the next run (X42.35d)`);
+    }
     // X42.33(k): ONE fresh re-poll before the trim quarantine — a
     // draught-between-bands or stale snapshot may be mid-load; quarantine is
     // for ambiguity that survives FRESH data. Unlimited credits, the vendor
