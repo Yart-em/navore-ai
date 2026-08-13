@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
+import { applyGroupEvidence } from "@/lib/companies/groups";
 import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
 import { spreadSample, FREE_MAIL } from "@/lib/mining/cascade";
@@ -33,6 +34,13 @@ const Verdict = z.object({
   can_supply_tonnage: z.boolean(),
   evidence: z.string(),
   artifact_note: z.string(),
+  /** X48 — the GROUP plane, emitted ONLY on entity-grade evidence: the
+   *  company's own site/registry explicitly names a parent/head entity.
+   *  group_head = the head entity's registered name or domain; group_evidence
+   *  = the quotable claim. Name-token similarity is NEVER grouping evidence
+   *  and never produces these fields. */
+  group_head: z.string().optional(),
+  group_evidence: z.string().optional(),
 });
 
 export interface ResolveStats {
@@ -118,6 +126,13 @@ async function resolveOne(
       "number), pushes the verdict toward not_maritime and the reason goes in artifact_note. The " +
       "messages remain the PRIMARY evidence for the role; the site corroborates or contradicts, never " +
       "replaces them. " +
+      "GROUP MEMBERSHIP (X48): when the company's own website or a registry in evidence EXPLICITLY states a " +
+      "parent or head entity — an 'about/group' claim, a registered-name containment like 'COSCO SHIPPING " +
+      "Bulk Co., Ltd.' belonging to the COSCO SHIPPING group — report that head entity in group_head (its " +
+      "registered name or domain) and the quotable claim in group_evidence. Name-token similarity is NEVER " +
+      "grouping evidence: similarly-named companies (atlas-marine / atlasbulk / atlasmarinetrade, blueseas / " +
+      "bluemarinenav) are almost certainly unrelated — emit group_head ONLY on an explicit first-party or " +
+      "registry statement, and leave both fields out otherwise. " +
       "Quote the line that decided you in evidence; note the artifact mix in artifact_note.",
     user: `COMPANY: ${companyName}${webBlock}\n\nTHEIR MESSAGES (sample across the whole range):\n` +
       sample.map((t, i) => `--- ${i + 1} ---\n${t.slice(0, 700)}`).join("\n"),
@@ -130,6 +145,9 @@ async function resolveOne(
           can_supply_tonnage: { type: "boolean" },
           evidence: { type: "string" },
           artifact_note: { type: "string" },
+          // X48: optional — ONLY on an explicit first-party/registry group claim
+          group_head: { type: "string" },
+          group_evidence: { type: "string" },
         },
         required: ["role", "can_supply_tonnage", "evidence", "artifact_note"],
       },
@@ -151,6 +169,8 @@ export interface ResolveStats {
   fleet_syncs?: number;
   /** X46.8: verdicts the registry's tonnage evidence overrode this run. */
   registry_overrides?: number;
+  /** X48: parent_group pointers set from entity-grade group evidence this run. */
+  group_links?: number;
   /** R8: the lane's latency + observed concurrency (X38 — measurable, never a feeling). */
   latency?: PoolMetrics;
   errors: string[];
@@ -403,6 +423,25 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         .is("can_supply_tonnage", null); // a concurrent resolve (or human edit) wins
       if (upErr) { stats.errors.push(`: write — `); return; }
 
+      // X48 — the group assignment trigger fires AT VERDICT TIME: the resolver
+      // already holds the web evidence (no new model call — the verdict's own
+      // fields carry it). Entity-grade ONLY: group_head is emitted solely on
+      // an explicit first-party/registry claim, the head is find-or-created
+      // through the X46.5 attachCompany rungs, and parent_group is set with
+      // the no-nesting validation. Name-token similarity never reaches here.
+      let groupLink: { head_company_id: string; head_created: boolean } | null = null;
+      if (verdict.group_head) {
+        try {
+          const g = await applyGroupEvidence(db, tenantId, co.id as string, verdict.group_head);
+          if (g.applied && g.head_company_id) {
+            groupLink = { head_company_id: g.head_company_id, head_created: g.head_created };
+            stats.group_links = (stats.group_links ?? 0) + 1;
+          }
+        } catch (e) {
+          stats.errors.push(`${co.name}: group link — ${(e as Error).message.slice(0, 120)} (the verdict stands)`);
+        }
+      }
+
       // the evidence is quotable — relationship_notes.derivation (X29)
       const derivation = {
         role: finalRole,
@@ -420,6 +459,10 @@ export async function runCounterpartyResolve(tenantId: string, limit = 25, dbOve
         registry_role: tonnage?.role ?? null,
         registry_evidence: tonnage?.evidence ?? null,
         secondary_role: secondaryRole,
+        // X48: the group claim and what it wired — quotable, never silent
+        group_head: verdict.group_head ?? null,
+        group_evidence: verdict.group_evidence ?? null,
+        group_linked: groupLink?.head_company_id ?? null,
       };
       const { data: existing } = await db
         .from("relationship_notes")

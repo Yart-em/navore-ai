@@ -9,7 +9,10 @@ import { canonicalChannelEntry } from "@/lib/contacts/channels";
  *
  *  - companies merge by domain_root (then normalized name): existing rows
  *    are FILLED (null columns only) — a model/human verdict is NEVER
- *    clobbered; new rows keep the import's deterministic UUIDs.
+ *    clobbered; new rows keep the import's deterministic UUIDs. A
+ *    parent_group/group hint names the head's DOMAIN and resolves through
+ *    applyGroupEvidence (X48 — the attachCompany rungs + no-nesting
+ *    validation, never a raw self-FK write).
  *  - the role vocabulary maps to X29's enum with can_supply_tonnage set
  *    only where the classification supports it; every stamped role writes
  *    a relationship_notes derivation citing the import's evidence quote +
@@ -46,6 +49,10 @@ export interface ImportCompany {
   id: string; name: string; domain?: string | null; domain_root?: string | null;
   country?: string | null; lane?: string | null; role?: string | null;
   operational_status?: string | null; parent_group?: string | null;
+  /** X48: an alternative spelling of the parent hint — both name the head's
+   *  DOMAIN and resolve through applyGroupEvidence (never a raw column write:
+   *  parent_group is a self-FK, and a domain string is not a uuid) */
+  group?: string | null;
   classification?: { evidence?: { label?: string; quote?: string; url?: string }[]; confidence?: string; source_tier?: string } | null;
 }
 export interface ImportContact {
@@ -65,6 +72,8 @@ export interface PartnerImportStats {
   companies_skipped_existing_verdict: number; notes_written: number;
   contacts_created: number; contacts_existing: number; contacts_no_company: number;
   vessels_created: number; links_created: number; links_existing: number; links_no_company: number;
+  /** X48: parent_group pointers wired from import parent hints */
+  group_links?: number;
   errors: string[];
 }
 
@@ -118,7 +127,9 @@ export async function importPartnerBatch(
       if (co.lane) fill.lane = co.lane;
       const opStatus = mapOperationalStatus(co.operational_status);
       if (opStatus) fill.operational_status = opStatus;
-      if (co.parent_group) fill.parent_group = co.parent_group;
+      // X48: parent_group is NOT a fill column — the import's hint names the
+      // head's DOMAIN and resolves through applyGroupEvidence below (a raw
+      // write would stuff a domain string into a self-FK)
 
       let companyId: string;
       let stamped = false;
@@ -170,6 +181,22 @@ export async function importPartnerBatch(
           : await db.from("relationship_notes").insert({ tenant_id: tenantId, counterparty_id: companyId, derivation, recomputed_at: new Date().toISOString() });
         if (nErr) stats.errors.push(`company ${co.name}: note — ${nErr.message}`);
         else stats.notes_written++;
+      }
+
+      // X48 — the partner-import parent hint: a parent_group/group field
+      // naming the head's DOMAIN. The head is find-or-created through the
+      // X46.5 attachCompany rungs and parent_group set with the SAME
+      // validation as the group-admin worker (no nesting, idempotent).
+      const groupHint = (co.parent_group ?? co.group ?? "").trim();
+      if (groupHint) {
+        try {
+          const { applyGroupEvidence } = await import("@/lib/companies/groups");
+          const g = await applyGroupEvidence(db, tenantId, companyId, groupHint);
+          if (g.applied) stats.group_links = (stats.group_links ?? 0) + 1;
+          else if (g.reason && g.reason !== "already") stats.errors.push(`company ${co.name}: group hint "${groupHint}" — ${g.reason}`);
+        } catch (e) {
+          stats.errors.push(`company ${co.name}: group hint "${groupHint}" — ${(e as Error).message.slice(0, 120)}`);
+        }
       }
     } catch (e) {
       stats.errors.push(`company ${co.name}: ${(e as Error).message.slice(0, 120)}`);

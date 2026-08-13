@@ -215,6 +215,15 @@ export interface GateCandidate {
    *  so a key's presence here IS the continuity proof for this plane (an
    *  expired TC link inherits nothing; it stays in history). */
   commercial_control?: { key: string; display: string }[];
+  /** X48 — the GROUP plane: `grp:<head company id>` keys of the counterparty
+   *  groups the hull's controlling companies belong to (the caller resolves
+   *  parent_group pointers — entity-grade wiring, never name similarity).
+   *  A key's presence IS the membership proof: the pointer is a deliberate,
+   *  current fact, so no continuity window applies. WILLINGNESS inherits
+   *  group-wide (the X40.5c doctrine lifted from fleets to groups); role,
+   *  can_supply_tonnage, operational_status and fleet attribution NEVER do —
+   *  this key feeds the willingness verdict and nothing else. */
+  group?: { key: string; display: string }[];
   track?: TrackEvidence | null;
   blocked_presence?: string | null; // set when her current/last position IS a blocked port — evidence of NOTHING (X40.5d.3)
 }
@@ -232,6 +241,12 @@ export interface GateResult {
  * inheritance_unverified), within one risk area (each leg proves or inherits
  * separately), and never inheriting compliance (a note, never a fact — the
  * sanctions screen is per-hull and stays downstream).
+ *
+ * X48: the inheritance planes are now three — registry, commercial-control
+ * (X45.1a), and the counterparty GROUP (grp: keys from parent_group). A
+ * proven group member seeds the whole group's WILLINGNESS exactly like a
+ * proven hull seeds its fleet; role, can_supply_tonnage, operational_status
+ * and fleet attribution are per-subsidiary facts and never inherit.
  *
  * X40.5d.3: a candidate whose presence is a blocked port produces NO gate
  * evidence and seeds NO inheritance — the signal predates the blockade.
@@ -262,14 +277,19 @@ export function runRiskGate(
    *  then the commercial-control fleet (TC tonnage she is controlled by).
    *  The commercial keys arrive window-checked by the caller, so their
    *  presence IS that plane's continuity proof — a TC link past its validity
-   *  window produced no key and inherits nothing. */
-  const inheritanceKeys = (c: GateCandidate): { key: string; display: string; plane: "registry" | "commercial_control" }[] => {
-    const out: { key: string; display: string; plane: "registry" | "commercial_control" }[] = [];
+   *  window produced no key and inherits nothing. X48: the GROUP plane rides
+   *  the same mechanism — a proven member seeds the whole group. */
+  const inheritanceKeys = (c: GateCandidate): { key: string; display: string; plane: "registry" | "commercial_control" | "group" }[] => {
+    const out: { key: string; display: string; plane: "registry" | "commercial_control" | "group" }[] = [];
     const primary = operatorKey(c);
     if (primary) out.push({ key: primary, display: c.operator ?? primary, plane: "registry" });
     for (const cc of c.commercial_control ?? []) {
       if (!cc.key || out.some((k) => k.key === cc.key)) continue;
       out.push({ key: cc.key, display: cc.display || cc.key, plane: "commercial_control" });
+    }
+    for (const g of c.group ?? []) {
+      if (!g.key || out.some((k) => k.key === g.key)) continue;
+      out.push({ key: g.key, display: g.display || g.key, plane: "group" });
     }
     return out;
   };
@@ -325,6 +345,8 @@ export function runRiskGate(
   // qualification, with the three boundaries load-bearing. X45.1a: the
   // fleet-mate relation spans BOTH planes — the registry fleet (owned/managed)
   // and the commercial-control fleet (TC tonnage), the first proven key wins.
+  // X48: a THIRD plane — the counterparty GROUP (grp:<head>): a proven member
+  // seeds the whole group's willingness; role/can_supply_tonnage never ride it.
   for (const c of candidates) {
     const v = verdicts.get(c.imo)!;
     if (v.status === "proven") continue;
@@ -337,6 +359,12 @@ export function runRiskGate(
         // the caller window-checked the link: its presence IS the continuity
         // proof, so the registry plane's as_of staleness rule does not apply
         return { leg: l.leg, status: "inherited" as const, basis: `the decision sits with the controller, not the hull — inherits via ${proof.display} across the COMMERCIAL-CONTROL fleet (sister ${proof.vessel} proven ${proof.legs.join("+")}); the TC link is inside its validity window, which is this plane's continuity proof (X45.1a); per-hull sanctions screening is NEVER inherited (boundary 2)`, inherited_via: `${proof.display} / sister: ${proof.vessel}` };
+      }
+      if (match.plane === "group") {
+        // X48: the parent_group pointer is a deliberate, current fact — its
+        // presence IS the membership proof (no as_of rule, no window). The
+        // group plane carries sanctions/risk WILLINGNESS only.
+        return { leg: l.leg, status: "inherited" as const, basis: `the willingness decision sits with the group, not the subsidiary — inherits via ${proof.display} across the GROUP (sister ${proof.vessel} proven ${proof.legs.join("+")}); membership is the parent_group pointer, entity-wired and current (X48); role, can_supply_tonnage, operational_status and fleet attribution are per-subsidiary facts and NEVER inherit`, inherited_via: `${proof.display} / sister: ${proof.vessel} (group)` };
       }
       const controllerFresh = c.operator_as_of != null && now.getTime() - Date.parse(c.operator_as_of) < cfg.continuity_days * 86_400_000;
       if (!controllerFresh) {

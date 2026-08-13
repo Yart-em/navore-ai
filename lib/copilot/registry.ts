@@ -2294,6 +2294,23 @@ const propose_outreach: Capability = {
     qErr("negotiations", activeR.error);
     qErr("vessel_contacts", linkR.error);
     qErr("vessel_ownership", ownershipR.error);
+    // X48 — one approach per GROUP per order: the SAME guardrail the HTTP
+    // door runs, fed with the counterparty's group family and the OTHER
+    // members' outreach on this stem. Solo companies skip the read.
+    const { groupFamilyOf } = await import("@/lib/companies/groups");
+    const family = await groupFamilyOf(ctx.db, ctx.tenantId, a.counterparty_id);
+    const sisterIds = family.companyIds.filter((id) => id !== a.counterparty_id);
+    let groupRecentOutreach: { counterparty_id: string; status: string; sent_at: string | null; cargo_order_id: string | null }[] = [];
+    if (family.headId != null && sisterIds.length > 0 && a.cargo_order_id != null) {
+      const r = await ctx.db.from("outreach_log")
+        .select("counterparty_id, status, sent_at, cargo_order_id")
+        .eq("tenant_id", ctx.tenantId)
+        .in("counterparty_id", sisterIds)
+        .eq("cargo_order_id", a.cargo_order_id)
+        .limit(50);
+      qErr("outreach_log", r.error);
+      groupRecentOutreach = (r.data ?? []) as never;
+    }
     const verdict = evaluateGuardrails(
       { counterparty_id: a.counterparty_id, contact_id: a.contact_id ?? undefined, imo: a.imo ?? undefined, cargo_order_id: a.cargo_order_id ?? undefined },
       {
@@ -2303,6 +2320,8 @@ const propose_outreach: Capability = {
         vesselLink: a.imo ? ((linkR.data ?? null) as never) : undefined,
         registryRecheck: (ownershipR.data ?? null) as never,
         recentOutreach: (recentR.data ?? []) as never,
+        group: family.headId != null ? { head_id: family.headId, member_ids: family.memberIds } : null,
+        groupRecentOutreach,
         activeNegotiations: (activeR.data ?? []) as never,
         now: ctx.now,
       },

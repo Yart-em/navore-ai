@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { resolveStampDeskId } from "@/lib/desk/attribute";
 import { appendAuditLog } from "@/lib/audit";
 import { evaluateGuardrails } from "@/lib/outreach/guardrails";
+import { groupFamilyOf } from "@/lib/companies/groups";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -77,6 +78,25 @@ export async function POST(req: NextRequest) {
         : Promise.resolve({ data: null }),
     ]);
 
+    // X48 — the group the counterparty belongs to (parent_group): the ledger
+    // dedups one approach per GROUP per order, so the guardrail needs the
+    // OTHER members' outreach on this stem. Solo companies skip the read.
+    const family = await groupFamilyOf(db, tenant_id, counterparty_id);
+    const sisterIds = family.companyIds.filter((id) => id !== counterparty_id);
+    const groupRecentOutreach =
+      family.headId != null && sisterIds.length > 0 && cargo_order_id != null
+        ? await db.from("outreach_log")
+            .select("counterparty_id, status, sent_at, cargo_order_id")
+            .eq("tenant_id", tenant_id)
+            .in("counterparty_id", sisterIds)
+            .eq("cargo_order_id", cargo_order_id)
+            .limit(50)
+            .then((r) => {
+              if (r.error) throw new Error(`group outreach read: ${r.error.message}`);
+              return r.data ?? [];
+            })
+        : [];
+
     const verdict = evaluateGuardrails(
       { counterparty_id, contact_id, imo, cargo_order_id },
       {
@@ -86,6 +106,8 @@ export async function POST(req: NextRequest) {
         vesselLink: imo != null ? (vesselLink.data ?? null) : undefined,
         registryRecheck: ownership.data ?? null,
         recentOutreach: (outreach.data ?? []).map((o) => ({ ...o, created_at: o.sent_at })),
+        group: family.headId != null ? { head_id: family.headId, member_ids: family.memberIds } : null,
+        groupRecentOutreach,
         activeNegotiations: negotiations.data ?? [],
       },
     );

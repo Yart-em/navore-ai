@@ -21,7 +21,7 @@
  * never trusted from the source column.
  */
 
-export type ChannelStatus = "deliverable" | "undeliverable" | "unknown" | "shared_desk";
+export type ChannelStatus = "deliverable" | "undeliverable" | "unknown" | "shared_desk" | "legacy";
 export type ChannelType = "mobile" | "landline" | "unknown";
 
 export interface ChannelEntry {
@@ -196,7 +196,8 @@ export interface SendChannel {
  * The send worker's pick, with the X24.1/X25.5/X37 rules:
  *  - email kind: deliverable/unknown status over undeliverable; when EVERY
  *    address is undeliverable there is NO pick (X25 acceptance #6 — a bounced
- *    address stops the send worker re-picking it).
+ *    address stops the send worker re-picking it). X48: a `legacy` address
+ *    (a dead/legacy domain folded by an entity merge) is equally unpickable.
  *  - an entry whose reply verdict marked it wrong (X37: wrong_channel —
  *    "this is my private number"; wrong_contact — "not them") is as
  *    unpickable as a dead one: the tombstone stops INGEST; this stops SENDING
@@ -213,7 +214,10 @@ export function selectSendChannel(
   const ch = normalizeChannelIds(raw);
   if (kind === "email") {
     const emails = ch.email ?? [];
-    const good = emails.find((e) => e.status !== "undeliverable" && !UNPICKABLE_REPLY_STATUSES.has(e.reply_status ?? ""));
+    // X48: a `legacy`-marked address (a dead/legacy domain after an entity
+    // merge) is as unpickable as a bounced one — outreach never mails a dead
+    // lane, but the entry STAYS for identity matching
+    const good = emails.find((e) => e.status !== "undeliverable" && e.status !== "legacy" && !UNPICKABLE_REPLY_STATUSES.has(e.reply_status ?? ""));
     if (good) return { kind, value: good.v, why: `email ${good.status ?? "unknown"}` };
     return null; // all dead or none — a bounce is a hard stop, not a last resort
   }

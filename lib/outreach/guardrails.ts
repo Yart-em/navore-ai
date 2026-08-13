@@ -19,6 +19,9 @@
  *      org-wide, across users and threads.
  *   4. Duplicate-contact blocking: an open proposal or sent message already
  *      covers this counterparty + vessel + stem.
+ *   4b. X48 group dedup: one approach per GROUP per order — a sister company
+ *      of the counterparty's group (parent_group) with a live or sent
+ *      approach on this stem refuses the queueing, by name.
  *   5. Active-thread detection: a colleague is mid-negotiation on this
  *      vessel/stem — never double-lane an owner.
  */
@@ -52,6 +55,23 @@ export interface GuardrailContext {
     sent_at: string | null;
     created_at?: string;
     imo: number | null;
+    cargo_order_id: string | null;
+  }[];
+  /**
+   * X48 — the GROUP the counterparty belongs to (head + members, resolved by
+   * the caller from parent_group), and outreach_log rows by the OTHER group
+   * members on this order. One approach per GROUP per order: five COSCO
+   * desks mailed the same stem compare notes and the desk looks like a
+   * spammer. The rule keys on parent_group when set, else the company —
+   * an ungrouped counterparty never carries this context and is judged by
+   * rule 4 alone.
+   */
+  group?: { head_id: string; member_ids: string[] } | null;
+  groupRecentOutreach?: {
+    counterparty_id: string;
+    status: string;
+    sent_at: string | null;
+    created_at?: string | null;
     cargo_order_id: string | null;
   }[];
   /** negotiations considered active for the same vessel/stem. */
@@ -149,6 +169,23 @@ export function evaluateGuardrails(p: GuardrailProposal, ctx: GuardrailContext):
   );
   if (dupe) {
     reasons.push("an open proposal or sent message already covers this counterparty + vessel + stem");
+  }
+
+  // 4b. X48 — one approach per GROUP per order: a sister company of the same
+  // group with a live or sent approach on THIS stem refuses the queueing, by
+  // name (never a silent drop). Counts only what actually compares notes at
+  // the group: proposed/approved/sending/sent — a blocked or expired row
+  // never went anywhere.
+  if (p.cargo_order_id != null && ctx.group != null) {
+    const GROUP_LIVE = new Set(["proposed", "approved", "sending", "sent"]);
+    const sister = (ctx.groupRecentOutreach ?? []).find(
+      (o) => o.cargo_order_id === p.cargo_order_id && GROUP_LIVE.has(o.status),
+    );
+    if (sister) {
+      reasons.push(
+        `one approach per group per order (X48): ${sister.counterparty_id} — a sister company of this group — already has a ${sister.status} approach on this stem; the group compares notes and the desk reads as a spammer`,
+      );
+    }
   }
 
   // 5. active-thread detection

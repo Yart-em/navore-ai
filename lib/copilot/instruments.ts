@@ -13,6 +13,7 @@
 import { z } from "zod";
 import type { Capability, CapabilityContext, CapabilityResult } from "@/lib/copilot/registry";
 import { orderRiskLegs, runRiskGate, loadRiskAreas } from "@/lib/engine/matching/risk-gates";
+import { groupKeysForImos } from "@/lib/companies/groups";
 import { walkAreaPresence } from "@/lib/ais/history";
 
 /** X43.2.1 — the priced catalog: what another pass actually costs. */
@@ -444,9 +445,14 @@ const run_risk_gate: Capability = {
         walkNotes.push(`${c.name}: vendor walk failed (${(e as Error).message.slice(0, 80)}) — she stays on her local evidence, never silently unproven`);
       }
     }
+    // X48: the GROUP plane rides the gate — the hulls' group keys resolve
+    // from parent_group pointers (entity-wired, never name similarity); a
+    // proven member seeds the group's willingness, nothing else inherits
+    const groupKeys = await groupKeysForImos(ctx.db, ctx.tenantId, imos);
     const r = runRiskGate(leg, a.candidates.map((c) => ({
       imo: c.imo, name: c.name,
       operator: c.operator ?? null, operator_as_of: c.operator_as_of ?? null,
+      group: groupKeys.get(c.imo),
       track: trackFromLedger(c.imo),
     })), ctx.now);
     const partition = { proven: [] as string[], inherited: [] as string[], inheritance_unverified: [] as string[], unproven: [] as string[] };

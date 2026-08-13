@@ -19,10 +19,18 @@
  * reaches NO NAMED HUMAN (company-known, or direct-with-role-mailboxes-only)
  * names its company for a TARGETED mine of that company's domains — the
  * named signer lands within one board composition, not one cron cycle.
+ *
+ * X48 — the pick reads the GROUP: when a hull's edge companies are wired into
+ * a counterparty group (companies.parent_group, entity-grade evidence only —
+ * never name-token similarity), the contact surface ranks group-wide:
+ * named+mobile+email > named+email > named+WA-only > role mailbox, routing to
+ * the subsidiary whose lane fits the trade when distinguishable. A group-wide
+ * role-mailbox-only outcome still counts as no-named-human for the aim.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { pool } from "@/lib/concurrency";
+import { groupContactSurface } from "@/lib/companies/groups";
 
 export type LaneStatus = "direct" | "owner-fleet" | "company-known" | "enrichment-queued";
 
@@ -39,6 +47,10 @@ export interface LaneInfo {
    *  sendable channel; unset where the concept does not apply (the pivot's
    *  contacts are fleet-mates', and enrichment-queued has no company) */
   named_human?: boolean;
+  /** X48 — the pick rode the GROUP plane: the family heads and the chosen
+   *  subsidiary, with the group-wide rank that won (named+mobile+email >
+   *  named+email > named+WA-only > role mailbox) */
+  group?: { head_ids: string[]; chosen_company_id: string | null; rank: string };
   note?: string;
 }
 
@@ -97,13 +109,54 @@ export async function laneForCandidate(
     const contactIds = [...new Set(directSorted.map((r) => r.contact_id as string | null).filter((x): x is string => x != null))];
     const { sendable, named } = await sendableContactIds(db, contactIds);
     const sendableEdges = directSorted.filter((r) => r.contact_id != null && sendable.has(r.contact_id as string));
+
+    /*
+     * X48 — the pick reads the GROUP. The hull's edge companies may be wired
+     * into a counterparty group (parent_group, entity-grade evidence only);
+     * the board's contact surface then ranks group-wide: named+mobile+email >
+     * named+email > named+WA-only > role mailbox. A named human anywhere in
+     * the group outranks an unnamed role mailbox on the "right" subsidiary,
+     * and the pick routes to the subsidiary the hull's own edges point at
+     * when distinguishable (the lane note names it). The X42.33(e) wall is
+     * intact: every pick carries a sendable channel; a group-wide
+     * role-mailbox-only outcome keeps named_human=false, so the X48.2
+     * signature-mine aim still fires.
+     */
+    const edgeCompanyIds = [...new Set(directSorted.map((r) => r.company_id as string | null).filter((x): x is string => x != null))];
+    const group = await groupContactSurface(db, tenantId, edgeCompanyIds);
+
     if (sendableEdges.length) {
+      const directNamed = sendableEdges.some((r) => named.has(r.contact_id as string));
+      if (!directNamed && group && group.best.rank <= 2) {
+        return {
+          status: "direct",
+          contact_ids: [group.best.id, ...sendableEdges.map((r) => r.contact_id as string).filter((id) => id !== group.best.id)],
+          company_ids: [...new Set([group.best.company_id, ...sendableEdges.map((r) => r.company_id as string)].filter((x): x is string => x != null))],
+          named_human: true,
+          group: { head_ids: group.head_ids, chosen_company_id: group.best.company_id, rank: group.best.why },
+          note: `direct lane — group pick: ${group.best.name ?? "unnamed"} (${group.best.why}) at subsidiary ${group.best.company_id ?? "?"} outranks the hull's own role-mailbox-only surface (X48 group-wide rank)`,
+        };
+      }
       return {
         status: "direct",
         contact_ids: [...new Set(sendableEdges.map((r) => r.contact_id as string))],
         company_ids: [...new Set(sendableEdges.map((r) => r.company_id as string).filter(Boolean))],
-        named_human: sendableEdges.some((r) => named.has(r.contact_id as string)),
+        named_human: directNamed,
         note: `direct lane — sendable contact (${String(sendableEdges[0].access_kind)})`,
+      };
+    }
+
+    if (group) {
+      // the hull's own edges carry nobody sendable, but the GROUP does — the
+      // lane is direct THROUGH the group, the chosen subsidiary named; a
+      // group-wide role mailbox is direct-with-no-named-human (the aim fires)
+      return {
+        status: "direct",
+        contact_ids: [group.best.id, ...group.candidates.map((x) => x.id).filter((id) => id !== group.best.id)],
+        company_ids: [...new Set(group.family_company_ids)],
+        named_human: group.best.rank <= 2,
+        group: { head_ids: group.head_ids, chosen_company_id: group.best.company_id, rank: group.best.why },
+        note: `no sendable contact on the hull's own edges — the GROUP's surface gives ${group.best.name ?? "a role/anonymous mailbox"} (${group.best.why}) at subsidiary ${group.best.company_id ?? "?"} (X48)`,
       };
     }
   }
