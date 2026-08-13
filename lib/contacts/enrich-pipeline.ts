@@ -29,7 +29,7 @@ import { deterministicGate, roleFilter, type QualityInput, type QualityVerdict }
 import { screenRecord, adjudicateBatch, type AdjudicationRecord, type ScreenVerdict } from "./adjudicate";
 import { BetterContactClient, type EnrichmentVendor, type EnrichRequestRecord, type EnrichResultRecord } from "./enrichment-vendor";
 import { searchPeople, type PeopleSearchOutcome } from "./people-search";
-import { parsePhone } from "./phones";
+import { parsePhoneCandidates } from "./phones";
 
 export interface PipelineCompany {
   id: string;
@@ -52,6 +52,9 @@ export interface PipelineStats {
   k3: { accept: number; quarantine: number; reject: number; missing_verdicts: number };
   ingested: number;
   held_no_channel: number;
+  /** X48.1 — local-form phones dropped for want of any region evidence (null
+   *  company country is no longer a US guess) */
+  phone_region_unknown: number;
   rules_proposed: number;
   model_calls: number;
   errors: string[];
@@ -176,6 +179,7 @@ export async function runEnrichmentPipeline(
     k3: { accept: 0, quarantine: 0, reject: 0, missing_verdicts: 0 },
     ingested: 0,
     held_no_channel: 0,
+    phone_region_unknown: 0,
     rules_proposed: 0,
     model_calls: 0,
     errors: [],
@@ -967,7 +971,14 @@ export async function runEnrichmentPipeline(
       // not at all; a fixed line is a switchboard, never a WhatsApp route.
       // X42.16: a people_search record's own phone flows the same path.
       const phoneSource = vendorRow?.phone ?? sp.p.phone ?? null;
-      const parsedPhone = phoneSource ? parsePhone(phoneSource, sp.p.company.country ?? null) : null;
+      // X48.1: the loose-parse front end — split multi-number strings, strip
+      // edge junk, inherit a sibling's region. The FIRST valid candidate wins
+      // (this lane stores a single value); the strict core's wall stands —
+      // the unparseable is never stored as-found, and null country is no
+      // longer a US guess.
+      const phoneCand = phoneSource ? parsePhoneCandidates(phoneSource, sp.p.company.country ?? null) : null;
+      if (phoneCand) stats.phone_region_unknown += phoneCand.region_unknown;
+      const parsedPhone = phoneCand?.candidates[0] ?? null;
       const phone = parsedPhone?.e164 ?? null;
       if (phoneSource && !parsedPhone) {
         stats.errors.push(`unparseable phone for ${sp.p.name}: "${phoneSource}" — not stored (X40.12aa)`);

@@ -38,6 +38,8 @@ function summarize(s: SignatureMineStats) {
     unattributed: s.unattributed,
     companies_created: s.companies_created,
     missing_raw: s.missing_raw,
+    region_unknown: s.region_unknown,
+    ambiguous: s.ambiguous,
     model_calls: s.model_calls,
     queue_empty: s.queue_empty,
     errors: s.errors.slice(0, 30),
