@@ -47,6 +47,181 @@ const PRICE_COMPOSE_FOLD = 2_000;
  *  the free_at path and the X46.3 dest-resolution pass consume the SAME window) */
 export const CIRCLE_READ_WINDOW_H = 336;
 
+/** golden-QA R2 loop 3 / loop 2: THE LANE-INPUT FOLD — how many positioned
+ *  swept hulls (nearest-first by great-circle to the load) enter the lane at
+ *  all, with ALL own-book/heard rows admitted regardless. The fold exists
+ *  because the lane segment once measured 681 s on 1,637 rows and died at
+ *  the 800 s FUNCTION_INVOCATION_TIMEOUT ceiling twice — but that
+ *  measurement PREDATES the attachLanes pooling + provider-chunk-32 perf fix
+ *  (64e347e). Held at 600 on run 15cb7eaf-a785-486f-b2d6-37fec3502aef
+ *  (Novo→Bizerte), it cut 485 of 1,637 folded rows — and 7 golden hulls
+ *  (RAZONI, SANN TRO, KR RANIA, HONORINE, SDR UNIVERSE, S NEPTUNE,
+ *  DS MYKONOS) never entered the run at all, while the whole price phase
+ *  landed with clear headroom under the ceiling. 600 → 1000: the headroom
+ *  the pooling fix bought is spent on admitting the cut cohort. */
+export const LANE_INPUT_FOLD = 1_000;
+
+/** The row shape the fold needs — LaneFleetRow satisfies it structurally. */
+export interface LaneInputFoldRow {
+  name: string;
+  position?: { lat?: number | null; lon?: number | null } | null;
+  pool_source?: string | null;
+}
+
+/** The lane-input fold, factored pure so the cut's NAMING is pinnable. The
+ *  doctrine: nearest LANE_INPUT_FOLD positioned swept hulls + every
+ *  own-book/heard/unpositioned row; the cut rows re-rank on the next run and
+ *  are NAMED in the note (bounded at 40) — never silently absent. */
+export function laneInputFold<T extends LaneInputFoldRow>(
+  fleet: T[],
+  center: { lat: number; lon: number },
+): { laneFleet: T[]; note: string | null } {
+  const positioned = fleet.filter((f) => f.position?.lat != null && f.position?.lon != null && f.pool_source == null);
+  if (positioned.length <= LANE_INPUT_FOLD) return { laneFleet: fleet, note: null };
+  const byNm = positioned
+    .map((f) => ({ f, nm: greatCircleNm([center.lat, center.lon], [f.position!.lat!, f.position!.lon!]) }))
+    .sort((a, b) => a.nm - b.nm);
+  const keep = new Set(byNm.slice(0, LANE_INPUT_FOLD).map((x) => x.f));
+  const laneFleet = fleet.filter((f) => keep.has(f) || f.pool_source != null || f.position == null);
+  const cutNames = byNm.slice(LANE_INPUT_FOLD).map((x) => x.f.name);
+  const named = cutNames.slice(0, 40); // bounded — the note names the cut, it does not become the cut
+  const note =
+    `lane-input fold (golden-QA R2): ${fleet.length} rows → ${laneFleet.length} into the lane — the nearest ${LANE_INPUT_FOLD} positioned swept hulls + every own-book/heard row; ` +
+    `the remaining ${fleet.length - laneFleet.length} re-rank on the next run, never silently absent — named here (first ${named.length}${cutNames.length > named.length ? ` of ${cutNames.length}` : ""}): ${named.join(", ")}`;
+  return { laneFleet, note };
+}
+
+/* ───────────── golden-QA loop 2 (run 15cb7eaf): the enrich phase's cohort
+   pro-poll — the biggest live golden lever ─────────────
+   Run 15cb7eaf's unresolved ledger was ALL golden hulls and ALL starvation:
+   discharge_timing_unverifiable ×8 ("employed passage … no vendor ETA and
+   the fix is unroutable to the discharge port") and no_destination_not_idle
+   ×5 ("NO draught reading, no status reported, and no destination
+   broadcast"). Both classes die because the hull's stored AIS row lacks the
+   pro-carried fields (draught / status / destination). Price never calls a
+   vendor (X44.13b — untouched), so the enrich phase buys those fields for
+   EXACTLY the cohort price will compose, through the ais worker's own batch
+   path — never a second polling implementation. */
+
+/** The pro-poll stage's wall-clock share of the enrich slice's 300 s. Today's
+ *  enrich logged 895 statics 429s — the vendor's ceiling is CONCURRENCY, and
+ *  the AIMD pool (vendorFetch) is the only safe throttle; 60 s buys a few
+ *  32-imo slices a run and leaves statics (90 s) and the dest batch room. */
+const PRO_POLL_BUDGET_MS = 60_000;
+/** One runAisBatch per slice — the provider's own chunk size, so the vendor
+ *  pool's AIMD sees the same shape the verifier already sends. */
+const PRO_POLL_CHUNK = 32;
+
+export interface ProPollCohortEntry {
+  imo: number;
+  name: string;
+  /** great-circle nm from the load — the fold's own ordering */
+  nm: number;
+  /** which pro-carried fields the latest stored fix lacks — the ask predicate */
+  missing: ("draught" | "destination")[];
+}
+
+/** THE COHORT: the circle's band-surviving (in-band + EDGE), positioned,
+ *  swept hulls — the SAME set the lane-input fold admits at price time
+ *  (own-book/heard rows are heard already: skipped; unpositioned rows carry
+ *  no fix to refine: skipped; unsized hulls are S3's vendor misses, named
+ *  there). Prioritized missing-fields-first (the two unresolved classes are
+ *  exactly these hulls), nearest-first inside each class, capped at the
+ *  fold. Pure, so the selection is pinnable without the vendor.
+ *
+ *  Honesty note: ETA rides no vessel_positions column today (the worker's
+ *  write path persists draught/destination/status; eta_utc is consumed
+ *  in-memory only), so every stored fix is eta-missing and draught/
+ *  destination absence is the actionable discriminator. A fresh routable
+ *  fix + resolved destination is what un-breaks the timing branch. */
+export function selectProPollCohort(
+  fixes: ReadonlyMap<number, { lat: number; lon: number; draught_m: number | null; destination_text: string | null }>,
+  sized: ReadonlyMap<number, { name: string | null; dwt: number | null }>,
+  opts: {
+    center: { lat: number; lon: number };
+    bandMinDwt: number;
+    /** the EDGE admission ceiling (part_loader_max_dwt ?? max_dwt) — S3's own boundary */
+    edgeCeilingDwt: number;
+    /** own-book/heard imos — already heard, never polled */
+    skipImos?: ReadonlySet<number>;
+    fold?: number;
+  },
+): ProPollCohortEntry[] {
+  const out: ProPollCohortEntry[] = [];
+  for (const [imo, fix] of fixes) {
+    if (opts.skipImos?.has(imo)) continue;
+    const reg = sized.get(imo);
+    const dwt = reg?.dwt ?? null;
+    if (dwt == null || dwt < opts.bandMinDwt || dwt > opts.edgeCeilingDwt) continue;
+    const missing: ProPollCohortEntry["missing"] = [];
+    if (fix.draught_m == null) missing.push("draught");
+    if (fix.destination_text == null || fix.destination_text.trim() === "") missing.push("destination");
+    out.push({
+      imo,
+      name: reg?.name ?? `IMO ${imo}`,
+      nm: greatCircleNm([opts.center.lat, opts.center.lon], [fix.lat, fix.lon]),
+      missing,
+    });
+  }
+  out.sort((a, b) =>
+    (a.missing.length > 0) === (b.missing.length > 0)
+      ? a.nm - b.nm
+      : a.missing.length > 0 ? -1 : 1);
+  return out.slice(0, opts.fold ?? LANE_INPUT_FOLD);
+}
+
+export interface ProPollStats {
+  /** imos handed to the vendor this slice */
+  asked: number;
+  /** fixes written back through the worker's path (asked − answered = vendor misses, named in errors) */
+  answered: number;
+  /** never asked — the budget ran out first; named, re-queued next slice (the X44.6 doctrine) */
+  deferred: number;
+  deferredNames: string[];
+  errors: string[];
+  not_configured: boolean;
+}
+
+/** The budget driver, statics-doctrine exact: spend from the FRONT of the
+ *  prioritized list, stop STARTING work once the deadline passes, and count
+ *  the unstarted as DEFERRED — named (bounded at 40), never silently
+ *  stopped. `poll` is the seam: production wires runAisBatch (the ais
+ *  worker's own pro path — same write path, same freshness stamps); tests
+ *  wire a stub. A hull the poll ANSWERS now carries draught/destination/
+ *  status on her latest fix, so the next slice's cohort selection drops her
+ *  from the ask set — polled once this run, never re-asked. */
+export async function proPollBudgeted(
+  ask: ProPollCohortEntry[],
+  opts: {
+    budgetMs: number;
+    chunk?: number;
+    poll: (imos: number[]) => Promise<{ fixes: number; errors: string[]; not_configured?: boolean }>;
+  },
+): Promise<ProPollStats> {
+  const chunk = opts.chunk ?? PRO_POLL_CHUNK;
+  const deadline = Date.now() + opts.budgetMs;
+  const stats: ProPollStats = { asked: 0, answered: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
+  let done = 0; // cohort entries whose poll COMPLETED — the deferral cursor
+  for (let i = 0; i < ask.length; i += chunk) {
+    if (Date.now() >= deadline) break; // in-flight work finishes; the unstarted re-queue
+    const slice = ask.slice(i, i + chunk);
+    const r = await opts.poll(slice.map((x) => x.imo));
+    if (r.not_configured) {
+      // the AIS layer is off — nothing was bought and nothing below counts as asked
+      stats.not_configured = true;
+      break;
+    }
+    stats.asked += slice.length;
+    stats.answered += r.fixes;
+    stats.errors.push(...r.errors.slice(0, 10));
+    done = i + slice.length;
+  }
+  const rest = ask.slice(done);
+  stats.deferred = rest.length;
+  stats.deferredNames = rest.map((x) => x.name).slice(0, 40);
+  return stats;
+}
+
 /** Stage timing. A run that dies at the platform ceiling writes NOTHING —
  *  no matching_run, no worker_runs — so the only way to learn WHERE it died is
  *  to say so as it goes. Two 504s were spent guessing; this is cheaper. */
@@ -85,6 +260,7 @@ import { nearestPort } from "@/lib/ais/port-calls";
 import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
 import { loadRiskAreas } from "@/lib/engine/matching/risk-gates";
 import { pool } from "@/lib/concurrency";
+import { runAisBatch } from "@/lib/ais/worker";
 
 export interface LaneRunArgs {
   tenant_id: string;
@@ -101,7 +277,8 @@ export interface LaneRunArgs {
    *  served, never when a platform timer fires"). Each phase is a SEPARATE
    *  invocation with its own 300 s, chained by the cascade doctrine:
    *    start  — claim the intent, buy the fresh discovery slice, chain enrich
-   *    enrich — statics slices, self-chaining until nothing is deferred
+   *    enrich — statics + the lane-cohort pro-poll (golden-QA loop 2), in
+   *             budgeted slices, self-chaining until nothing is deferred
    *    price  — resolution, funnel, pricing, compose, persist the board
    *  Omitted = "start". The monolith that ran all of it in one invocation —
    *  and died at the ceiling writing nothing, twice — is dead. */
@@ -689,7 +866,8 @@ export async function runLaneForOrder(
       }
 
       // ---- X42.33(d) DESTINATION CAPTURE (price phase only — it feeds the
-      // pool, and the enrich phase's job is statics, nothing else)
+      // pool; the enrich phase owns the vendor spend — statics, the dest
+      // batch, and the golden-QA loop 2 cohort pro-poll)
       // ---- the behavioural evaluation existed
       // (X40.4 inbound_laden) but DISCOVERY only ever saw in-circle hulls. A
       // swept hull — this order's tiles, another order's, the standing basins' —
@@ -923,20 +1101,91 @@ export async function runLaneForOrder(
           resliceLog.push(`dest-resolution pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (X46.3)`);
         }
       }
+      // ---- golden-QA loop 2 (run 15cb7eaf-a785-486f-b2d6-37fec3502aef):
+      // PRO-POLL THE LANE COHORT (enrich phase ONLY — price never calls a
+      // vendor, X44.13b). The run's unresolved ledger was all golden hulls
+      // and all starvation: discharge_timing_unverifiable ×8 (a bare fix, no
+      // vendor ETA, unroutable to the discharge) + no_destination_not_idle
+      // ×5 (no draught, no status, no destination). The enrich chain buys
+      // the pro-carried fields (draught/status/destination) for EXACTLY the
+      // cohort price composes, so the fields exist before the board does.
+      let proPollNote: string | null = null;
+      let proPollDeferred = 0;
+      if (phase === "enrich") {
+        if (!persist) {
+          // a dry run never mutates the position layer (the statics doctrine)
+          proPollNote = "pro-poll skipped on a dry run (persist=false) — the cohort is never priced against the vendor and nothing is written (golden-QA loop 2)";
+          resliceLog.push(proPollNote);
+        } else try {
+          // one cheap read, never the full pool build: the own-book imos —
+          // heard rows are already heard, the poll skips them
+          const { data: ownRows } = await db
+            .from("open_tonnage_current")
+            .select("imo")
+            .eq("tenant_id", tenant_id)
+            .not("imo", "is", null)
+            .limit(500);
+          const ownBookImos = new Set((ownRows ?? []).map((r) => r.imo as number).filter((i): i is number => i != null));
+          const cohort = selectProPollCohort(sweptPos, registryByImo, {
+            center: circleCenter,
+            bandMinDwt: band.min_dwt,
+            edgeCeilingDwt: band.part_loader_max_dwt ?? band.max_dwt,
+            skipImos: ownBookImos,
+          });
+          const ask = cohort.filter((c) => c.missing.length > 0);
+          if (ask.length === 0) {
+            proPollNote = `pro-poll: the ${cohort.length}-hull lane cohort's latest stored fixes already carry draught + destination — no vendor spend this slice (golden-QA loop 2)`;
+            resliceLog.push(proPollNote);
+          } else {
+            const aisProvider = await defaultProvider();
+            const pp = await proPollBudgeted(ask, {
+              budgetMs: PRO_POLL_BUDGET_MS,
+              poll: async (imos) => {
+                // THE worker path — runAisBatch polls exactly this fleet at
+                // pro tier and writes through the SAME vessel_positions
+                // upsert the ais worker uses (the vendor's own observed_at
+                // freshness stamps, conditional draught/destination — never
+                // an erase). A hull answered here leaves the next slice's
+                // ask set: polled once this run, never re-asked.
+                const st = await runAisBatch(aisProvider, imos.length, { imos, pro: true });
+                return { fixes: st.fixes, errors: st.errors, not_configured: st.not_configured };
+              },
+            });
+            // a dead vendor layer is NOT a backlog: budget deferrals re-queue
+            // (the next slice buys them on a fresh 300 s), but an unconfigured
+            // provider answers nothing no matter how often the chain re-fires
+            proPollDeferred = pp.not_configured ? 0 : pp.deferred;
+            proPollNote =
+              `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the fold's own set), ${ask.length} missing draught/destination nearest-first → ` +
+              `${pp.asked} asked (pro tier, ${PRO_POLL_CHUNK}-imo slices through the ais worker's batch), ${pp.answered} answered, ` +
+              (pp.not_configured
+                ? `${pp.deferred} unasked — AIS provider NOT CONFIGURED: no re-queue (a dead vendor layer answers nothing), the cohort composes from stored fixes, named, never hidden`
+                : `${pp.deferred} DEFERRED (budget ${Math.round(PRO_POLL_BUDGET_MS / 1000)} s — never asked, re-queued next slice)` +
+                  `${pp.deferredNames.length ? ` — deferred named (first ${pp.deferredNames.length}): ${pp.deferredNames.join(", ")}${pp.deferred > pp.deferredNames.length ? " …" : ""}` : ""}`) +
+              ` (golden-QA loop 2)`;
+            resliceLog.push(proPollNote);
+            resliceLog.push(...pp.errors.slice(0, 5));
+          }
+        } catch (e) {
+          resliceLog.push(`pro-poll pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (golden-QA loop 2)`);
+        }
+      }
       if (phase === "enrich") {
         // self-chain until nothing is deferred — every slice its OWN 300 s
         // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
         // IS the cursor). Depth-capped against a vendor that never answers.
-        const deferredCount = staticsDeferred;
+        // Statics and the cohort pro-poll share the cursor: EITHER backlog
+        // re-fires the slice, and both drain before price composes.
+        const deferredCount = staticsDeferred + proPollDeferred;
         const next: "enrich" | "price" = deferredCount > 0 && depth < 8 ? "enrich" : "price";
         const handoff = await dispatchPhase(next, next === "enrich" ? depth + 1 : 0);
         return { status: 202, body: {
           status: "in_progress", phase_completed: `enrich[${depth}]`,
           next_phase: next, dispatch: handoff,
-          statics: staticsNote, notes: resliceLog.slice(-5),
+          statics: staticsNote, pro_poll: proPollNote, notes: resliceLog.slice(-5),
           detail: next === "enrich"
             ? `${deferredCount} hull(s) still unasked — the next enrich slice buys them on a fresh 300 s`
-            : "statics drained — the price phase composes and persists the board",
+            : "statics + the cohort pro-poll drained — the price phase composes and persists the board",
         } };
       }
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
@@ -1374,24 +1623,17 @@ export async function runLaneForOrder(
 
       // golden-QA R2 loop 3: THE LANE-INPUT FOLD. The lane segment measured
       // 681 s on 1,637 rows and died at the 800 s ceiling twice — the funnel
-      // routes every row it is handed. The board only ever shows a few
-      // hundred; the fold prices the nearest 600 positioned hulls by
-      // great-circle to the load (the compose fold's own ordering) plus ALL
-      // own-book/heard rows (heard tonnage never folds), the remainder named
-      // and re-ranking next run. X44.13c's fold never reached the lane input.
-      const LANE_INPUT_FOLD = 600;
-      let laneFleet = fleet;
-      {
-        const positioned = fleet.filter((f) => f.position?.lat != null && f.position?.lon != null && (f as { pool_source?: string }).pool_source == null);
-        if (positioned.length > LANE_INPUT_FOLD) {
-          const byNm = positioned
-            .map((f) => ({ f, nm: greatCircleNm([circleCenter.lat, circleCenter.lon], [f.position!.lat!, f.position!.lon!]) }))
-            .sort((a, b) => a.nm - b.nm);
-          const keep = new Set(byNm.slice(0, LANE_INPUT_FOLD).map((x) => x.f));
-          laneFleet = fleet.filter((f) => keep.has(f) || (f as { pool_source?: string }).pool_source != null || f.position == null);
-          resliceLog.push(`lane-input fold (golden-QA R2): ${fleet.length} rows → ${laneFleet.length} into the lane — the nearest ${LANE_INPUT_FOLD} positioned swept hulls + every own-book/heard row; the remaining ${fleet.length - laneFleet.length} are named here and re-rank on the next run, never silently absent`);
-        }
-      }
+      // routes every row it is handed. That measurement PREDATES the
+      // attachLanes pooling + provider-chunk-32 fix (64e347e): run 15cb7eaf
+      // (Novo→Bizerte) folded 1,637 rows at 600, cut 485 — 7 golden hulls
+      // never entered the run — and the price phase still landed with clear
+      // headroom. The fold is 1,000 now (LANE_INPUT_FOLD): the nearest
+      // 1,000 positioned swept hulls by great-circle to the load (the
+      // compose fold's own ordering) plus ALL own-book/heard rows (heard
+      // tonnage never folds), the remainder named in the note and re-ranking
+      // next run. X44.13c's fold never reached the lane input.
+      const { laneFleet, note: laneFoldNote } = laneInputFold(fleet, circleCenter);
+      if (laneFoldNote) resliceLog.push(laneFoldNote);
       stamp(`fleet assembled (${fleet.length} rows, ${laneFleet.length} into the lane) — entering the lane`);
       const lane = await runTonnageLane(order, laneFleet, env);
       stamp(`lane returned (${lane.candidates.length} candidates)`);

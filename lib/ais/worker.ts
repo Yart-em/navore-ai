@@ -89,7 +89,7 @@ export function subjectsForRun(
   return { tracked: derived.slice(0, limit), mode: "claim-derived" };
 }
 
-export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts: { imos?: number[] } = {}): Promise<AisStats> {
+export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts: { imos?: number[]; pro?: boolean } = {}): Promise<AisStats> {
   provider = provider ?? (await defaultProvider());
   const db = supabaseAdmin();
   const explicitMode = opts.imos != null && opts.imos.length > 0;
@@ -180,7 +180,12 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
 
   let fixes: PositionFix[] = [];
   try {
-    const batch = await provider.latestPositions(tracked);
+    // golden-QA loop 2: an explicit fleet may be polled at PRO tier outright —
+    // the lane's enrich phase buys draught/destination/ETA for its own lane
+    // cohort (the basic tier carries no draught at all, and the voyage-only
+    // pro top-up below was never meant for a pricing cohort). The cron's
+    // claim-derived mode stays basic + voyage pro top-up, unchanged.
+    const batch = await provider.latestPositions(tracked, opts.pro ? { pro: true } : undefined);
     fixes = batch.fixes;
     stats.errors.push(...batch.errors); // per-vessel failures are loud, never swallowed
     // X14.2: draught is pro-only (`current_draught`, 3 credits/call). It goes
@@ -189,9 +194,11 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
     // spends). Pro fixes merge into the basic ones by imo.
     const voyageImos = [...voyageByImo.keys()].filter((i) => tracked.includes(i));
     // proIncluded providers (ShipFinder): the single call already carries
-    // draught — a second pass buys nothing but rate-limit hits (X22a)
+    // draught — a second pass buys nothing but rate-limit hits (X22a).
+    // opts.pro likewise: the fleet was JUST polled at pro tier — a top-up
+    // buys nothing (golden-QA loop 2, same doctrine).
     const proIncluded = (provider as { proIncluded?: boolean }).proIncluded === true;
-    if (voyageImos.length && !proIncluded) {
+    if (voyageImos.length && !proIncluded && !opts.pro) {
       const pro = await provider.latestPositions(voyageImos, { pro: true });
       stats.errors.push(...pro.errors);
       const byImo = new Map(fixes.map((f) => [f.imo, f]));

@@ -82,10 +82,18 @@ export const REPOSITION_CAP_PCT = 0.25;
  *  for TRIESTE — a real voyage end, not a transit mark. The entry was a guess
  *  at "TR IST" (Istanbul shorthand); Istanbul stays under its own name, and a
  *  bunkering/transit call the dictionary does not know is now the X46.3 model
- *  classification's job, never a baked guess that eats a genuine port. */
+ *  classification's job, never a baked guess that eats a genuine port.
+ *
+ *  "skaw"/"skagen" ADDED 2026-08-13 (golden-QA loop 2, run 15cb7eaf): the
+ *  Skaw — Skagen, DK, the Baltic↔North Sea cape — is X47.D.33(c)'s own
+ *  example transit mark, but the set never carried it: BAM TRITON broadcast
+ *  destination "SKAW" and unresolved as discharge_port_unresolved instead of
+ *  reading the look-through. Entries stay lowercase (the set is matched on
+ *  lowercased destination text). */
 export const WAYPOINT_PORTS = new Set([
   "suez", "suez canal", "gosuez", "egsuz", "gibraltar", "gigib", "las palmas", "eslpa",
   "singapore", "sgsin", "istanbul", "canakkale", "dardanelles", "bosphorus",
+  "skaw", "skagen",
 ]);
 
 /** Basin re-entrants (X40.5b.4): a ship heading BACK toward the load basin —
