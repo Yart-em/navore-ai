@@ -74,7 +74,7 @@ import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidat
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand } from "@/lib/engine/matching/x40";
-import { attachLanes } from "@/lib/engine/matching/lanes";
+import { attachLanes, fireSignatureMineAims, SIGNATURE_MINE_AIM_LIMIT } from "@/lib/engine/matching/lanes";
 import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { bunkerQuote } from "@/lib/engine/bunker";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
@@ -1565,6 +1565,35 @@ export async function runLaneForOrder(
         );
       }
 
+      // X48.2 — the board's contact pick is the signature-miner's REAL
+      // trigger (X42.8/X42.35): a shortlist company with NO NAMED HUMAN
+      // (company-known, or only role/anonymous mailboxes on its lane) fires a
+      // TARGETED signature-mine for its domains NOW — the named signer lands
+      // within one board composition, not one cron cycle. Bounded (deduped,
+      // capped per board), idempotent (the signature_mine_runs claim table),
+      // non-blocking (the 5 s cascade doctrine).
+      let signatureMineDispatch: { fired: number; companies: string[] } = { fired: 0, companies: [] };
+      {
+        const origin = process.env.APP_ORIGIN ?? args.origin;
+        if (!origin) {
+          notes.push("signature-mine aims skipped — no origin for the dispatch (APP_ORIGIN unset and the caller passed none); the nightly sweep still covers them");
+        } else {
+          try {
+            const { fired } = await fireSignatureMineAims(db, tenant_id, laneInfos, (aim) =>
+              fireWorker(origin, secret, "/api/workers/signature-mine", {
+                tenant_id,
+                sender_domains: aim.domains,
+                limit: SIGNATURE_MINE_AIM_LIMIT,
+              }).then((r) => {
+                if (!r.dispatched) notes.push(`signature-mine aim for ${aim.company_id} dispatch failed (${r.detail}) — the nightly sweep still covers it`);
+              }));
+            signatureMineDispatch = { fired: fired.length, companies: fired.map((a) => a.company_id) };
+          } catch (e) {
+            notes.push(`signature-mine aims failed (${(e as Error).message.slice(0, 200)}) — the board stands; the nightly sweep still covers them`);
+          }
+        }
+      }
+
       await appendAuditLog(db, "worker:tonnage-lane", {
         tenant_id, cargo_order_id, run_id: runId,
         fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length,
@@ -1578,6 +1607,7 @@ export async function runLaneForOrder(
         enrichment_dispatch: enrichmentDispatch,
         people_search_dispatch: peopleSearchDispatch,
         ais_verify: aisVerify, // X42.35(d): the priced fleet's verifier poll
+        signature_mines: signatureMineDispatch, // X48.2: the human-less shortlist's targeted mines
       });
 
       return { status: 200, body: {
@@ -1606,6 +1636,10 @@ export async function runLaneForOrder(
         // X42.33(r): the company-known lane's own trigger, reported separately
         // — a run must never look like it enriched what it skipped
         people_search: peopleSearchDispatch,
+        // X48.2: the human-less shortlist companies' targeted signature-mines
+        // — fired at the pick, reported separately (the nightly cron is the
+        // sweep-up, never the trigger)
+        signature_mines: signatureMineDispatch,
         unresolved: lane.unresolved,
         dropped: lane.dropped,
         stages: lane.stages,

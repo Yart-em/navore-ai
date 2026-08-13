@@ -14,6 +14,11 @@
  * write to) is the new `company-known` status — a run that counted those
  * as "direct" overstated its reachable fleet. Every candidate leaves with
  * `lane_status`: direct | owner-fleet | company-known | enrichment-queued.
+ *
+ * X48.2 — the pick is the signature-miner's real trigger: a lane that
+ * reaches NO NAMED HUMAN (company-known, or direct-with-role-mailboxes-only)
+ * names its company for a TARGETED mine of that company's domains — the
+ * named signer lands within one board composition, not one cron cycle.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -28,6 +33,12 @@ export interface LaneInfo {
   company_ids: string[];
   /** the pivot's basis — WHICH owner and THROUGH which fleet-mate(s) */
   pivot?: { owner_imo: number; via_imos: number[] };
+  /** X48.2 — does the lane reach a NAMED HUMAN? false on a company-known
+   *  lane (nobody sendable) and on a direct lane whose sendable contacts are
+   *  ALL role/anonymous (name-less); true when a named person holds a
+   *  sendable channel; unset where the concept does not apply (the pivot's
+   *  contacts are fleet-mates', and enrichment-queued has no company) */
+  named_human?: boolean;
   note?: string;
 }
 
@@ -45,14 +56,20 @@ export function contactSendable(channelIds: unknown): boolean {
   return false;
 }
 
-/** The sendable subset of a set of contact ids (one batched read). */
-async function sendableContactIds(db: SupabaseClient, ids: string[]): Promise<Set<string>> {
-  if (!ids.length) return new Set();
-  const { data, error } = await db.from("contacts").select("id, channel_ids").in("id", ids).limit(50);
+/** The sendable subset of a set of contact ids (one batched read) — plus the
+ *  NAMED subset (X48.2): a sendable contact with no name is a role/anonymous
+ *  mailbox, and a lane that reaches only those has no human on it. */
+async function sendableContactIds(db: SupabaseClient, ids: string[]): Promise<{ sendable: Set<string>; named: Set<string> }> {
+  if (!ids.length) return { sendable: new Set(), named: new Set() };
+  const { data, error } = await db.from("contacts").select("id, name, channel_ids").in("id", ids).limit(50);
   if (error) throw new Error(`lane contact read: ${error.message}`);
-  return new Set(
-    (data ?? []).filter((r) => contactSendable((r as { channel_ids?: unknown }).channel_ids)).map((r) => r.id as string),
-  );
+  const sendableRows = (data ?? []).filter((r) => contactSendable((r as { channel_ids?: unknown }).channel_ids));
+  return {
+    sendable: new Set(sendableRows.map((r) => r.id as string)),
+    named: new Set(
+      sendableRows.filter((r) => typeof (r as { name?: unknown }).name === "string" && ((r as { name: string }).name.trim().length > 0)).map((r) => r.id as string),
+    ),
+  };
 }
 
 /** One candidate's lane. imo-less hulls can only queue for enrichment. */
@@ -78,13 +95,14 @@ export async function laneForCandidate(
   const directSorted = [...(direct ?? [])].sort((a, b) => (ACCESS_ORDER[String(a.access_kind)] ?? 9) - (ACCESS_ORDER[String(b.access_kind)] ?? 9));
   if (directSorted.length) {
     const contactIds = [...new Set(directSorted.map((r) => r.contact_id as string | null).filter((x): x is string => x != null))];
-    const sendable = await sendableContactIds(db, contactIds);
+    const { sendable, named } = await sendableContactIds(db, contactIds);
     const sendableEdges = directSorted.filter((r) => r.contact_id != null && sendable.has(r.contact_id as string));
     if (sendableEdges.length) {
       return {
         status: "direct",
         contact_ids: [...new Set(sendableEdges.map((r) => r.contact_id as string))],
         company_ids: [...new Set(sendableEdges.map((r) => r.company_id as string).filter(Boolean))],
+        named_human: sendableEdges.some((r) => named.has(r.contact_id as string)),
         note: `direct lane — sendable contact (${String(sendableEdges[0].access_kind)})`,
       };
     }
@@ -118,7 +136,7 @@ export async function laneForCandidate(
       // X42.33(e): the pivot's contacts must be SENDABLE too — a fleet-mate's
       // company-only edge is not a route you can write to
       const pivotContactIds = [...new Set((pivoted ?? []).map((r) => r.contact_id as string | null).filter((x): x is string => x != null))];
-      const pivotSendable = await sendableContactIds(db, pivotContactIds);
+      const { sendable: pivotSendable } = await sendableContactIds(db, pivotContactIds);
       const sendablePivots = (pivoted ?? []).filter((r) => r.contact_id != null && pivotSendable.has(r.contact_id as string));
       if (sendablePivots.length) {
         const viaImos = [...new Set(sendablePivots.map((r) => r.imo as number))];
@@ -144,6 +162,7 @@ export async function laneForCandidate(
       status: "company-known",
       contact_ids: [],
       company_ids: companyIds,
+      named_human: false, // X48.2: nobody sendable at all — no human by construction
       note: "company on file, no sendable contact — company-known, NOT a reachable lane (X42.33e)",
     };
   }
@@ -197,4 +216,66 @@ export async function vesselGraphNullNote(db: SupabaseClient, tenantId: string):
   if (t === 0 || n === 0) return null;
   const pct = Math.round((n / t) * 1000) / 10;
   return `vessel_contacts graph: ${n}/${t} rows (${pct}%) carry no IMO — company-grade links, invisible to hull lookups until the X46.7 constraint lands`;
+}
+
+/* ── X48.2 — the board-pick trigger: the read path is the real trigger,
+   not the cron (X42.8/X42.35) ── */
+
+/** Messages drained per targeted fire — one company's backlog slice is small
+ *  on purpose; the claim table's idempotence makes a re-fire a no-op. */
+export const SIGNATURE_MINE_AIM_LIMIT = 25;
+/** Companies fired per board composition — the board never blocks on more. */
+export const SIGNATURE_MINE_AIM_MAX_COMPANIES = 8;
+
+export interface SignatureMineAim {
+  company_id: string;
+  domains: string[];
+}
+
+/**
+ * X48.2 — which shortlist companies lack a named human: company-known lanes
+ * (nobody sendable) and direct lanes whose sendable contacts are ALL
+ * role/anonymous mailboxes (name-less). Deduped across candidates, capped
+ * per board composition, domains resolved in ONE read. A company with no
+ * domain on file cannot be aimed at — it stays with the nightly sweep.
+ */
+export async function signatureMineAims(
+  db: SupabaseClient,
+  tenantId: string,
+  lanes: LaneInfo[],
+): Promise<SignatureMineAim[]> {
+  const companyIds = [...new Set(
+    lanes.filter((l) => l.named_human === false).flatMap((l) => l.company_ids),
+  )].slice(0, SIGNATURE_MINE_AIM_MAX_COMPANIES);
+  if (!companyIds.length) return [];
+  const { data, error } = await db
+    .from("companies").select("id, domain").eq("tenant_id", tenantId).in("id", companyIds).limit(SIGNATURE_MINE_AIM_MAX_COMPANIES);
+  if (error) throw new Error(`signature-mine aim read: ${error.message}`);
+  const domainById = new Map((data ?? []).map((r) => [r.id as string, (r.domain as string | null) ?? null]));
+  return companyIds.flatMap((id) => {
+    const domain = domainById.get(id);
+    return domain ? [{ company_id: id, domains: [domain] }] : [];
+  });
+}
+
+/**
+ * X48.2 — fire the TARGETED signature-mines for the human-less shortlist
+ * companies. The fire itself is injected (the caller's fireWorker, the
+ * test's stub): bounded (deduped, capped by signatureMineAims), idempotent
+ * (the signature_mine_runs claim table already guarantees no double-
+ * processing), non-blocking for the board (the 5 s cascade doctrine).
+ */
+export async function fireSignatureMineAims(
+  db: SupabaseClient,
+  tenantId: string,
+  lanes: LaneInfo[],
+  fire: (aim: SignatureMineAim) => Promise<unknown>,
+): Promise<{ fired: SignatureMineAim[] }> {
+  const aims = await signatureMineAims(db, tenantId, lanes);
+  const fired: SignatureMineAim[] = [];
+  for (const aim of aims) {
+    await fire(aim);
+    fired.push(aim);
+  }
+  return { fired };
 }
