@@ -244,6 +244,10 @@ export interface RunResult {
 
 /** Full P&L for one mode (S6–S12). */
 export interface PriceResult {
+  /** the cargo the per-mt lines are earned on: min(requested, intake max) —
+   *  the ELIAS over-intake case (requested 30,000, lifted 25,346) priced its
+   *  breakeven on the REQUESTED figure and understated it $26.52 vs $31.39 */
+  loadedQty: number;
   days: number;
   seaD: number;
   portD: number;

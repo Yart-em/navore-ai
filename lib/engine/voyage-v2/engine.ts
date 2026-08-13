@@ -127,7 +127,16 @@ export function price(st: EstimateInput, R: RunResult): PriceResult {
   o.co2 = R.co2 * st.e.uplift;
   o.opex = st.t.insDay * R.days + st.t.wxr + st.t.misc;
   o.voyage = o.bunkers + o.das + o.transit + o.security + o.ets + o.fueleu + o.opex;
-  const qty = st.c.qty;
+  /* Per-mt economics are earned on the LOADED cargo, never the asked-for
+     number: when the ask exceeds what she lifts (over_intake), gross, all-in
+     and breakeven must divide by the effective intake. Live proof (MV ELIAS,
+     Tuapse→Alexandria): requested 30,000 vs stowage-bound 25,346 → beFreight
+     read $26.52/mt against a true $31.39/mt, and fixing at 26.52 lost $120k.
+     ik.max > 0 guards degenerate inputs (no particulars → max 0) — those keep
+     the commercial qty rather than zeroing the whole P&L. */
+  const ik = intake(st);
+  const qty = ik.max > 0 ? Math.min(st.c.qty, ik.max) : st.c.qty;
+  o.loadedQty = qty;
   o.gross = st.c.basis === "lumpsum" ? st.c.lumpsum : qty * st.c.freight;
   o.commPct = (st.c.addcom + st.c.brokerage + st.c.ftax) / 100;
   o.net = o.gross * (1 - o.commPct);
