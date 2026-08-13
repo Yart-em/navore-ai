@@ -162,6 +162,13 @@ export interface LaneEnv {
   vendorBallastNmByImo?: Map<number, { nm: number; basis: string }>;
   now: Date;
   routeNm: (from: string | { lat: number; lon: number }, to: string | { lat: number; lon: number; code?: string }) => number;
+  /** golden-QA loop 3: the PERMANENT sea_route_cache, consulted CACHE-ONLY as
+   *  the discharge ETA's last rung when the baked grid throws (the foreign
+   *  discharge ports off the raster — 117 hulls, 10 goldens on run 4a4f32ac).
+   *  The enrich phase's route prefetch bought the leg; a miss returns null and
+   *  NOTHING is fetched (price never calls a vendor, X44.13b). Absent → the
+   *  grid's throw stands and the loud unresolved decides, as before. */
+  seaRouteCacheNm?: (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => Promise<{ nm: number; basis: string } | null>;
   /** discharge-port resolution: free text → UN/LOCODE (matchPortCode, the
    *  vendor's /port endpoint upstream, never a fuzzy guess) */
   resolvePort: (text: string) => string | null;
@@ -798,7 +805,9 @@ export async function runTonnageLane(
           // an employed passage — time her THROUGH the discharge. Same
           // mechanics as the X40.4 laden branch: resolve the destination
           // (artifact first, the gazetteer deep-resolve second), vendor ETA
-          // first, position-derived at service speed next, loud unresolved last.
+          // first, position-derived at service speed next — grid first, the
+          // vendor sea-route CACHE where the grid is blind (golden-QA loop 3)
+          // — loud unresolved last.
           let dest = pos.dest_port_code ?? env.resolvePort(destTextHere);
           let destCoords: { lat: number; lon: number } | null = null;
           let destDeepNote: string | null = null;
@@ -850,7 +859,20 @@ export async function runTonnageLane(
                 etaDischMs = now.getTime() + (nmToDisch / (speed * 24)) * DAYS;
                 flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
               } catch {
-                etaDischMs = null;
+                // golden-QA loop 3: the grid is BLIND here (the discharge sits
+                // off the baked raster). The enrich phase bought fix→destination
+                // legs into the PERMANENT sea_route_cache — read it CACHE-ONLY
+                // (price never fetches, X44.13b). A miss keeps the loud
+                // unresolved exactly as before.
+                const cachedLeg = env.seaRouteCacheNm
+                  ? await env.seaRouteCacheNm({ lat: pos.lat, lon: pos.lon }, destCoords ? { lat: destCoords.lat, lon: destCoords.lon } : { unlocode: dest }).catch(() => null)
+                  : null;
+                if (cachedLeg != null) {
+                  etaDischMs = now.getTime() + (cachedLeg.nm / (speed * 24)) * DAYS;
+                  flags.push(`no vendor ETA — timed from the position fix at service speed (assumed) over ${cachedLeg.basis} — the grid is blind here (golden-QA loop 3)`);
+                } else {
+                  etaDischMs = null;
+                }
               }
             }
           }
@@ -960,8 +982,20 @@ export async function runTonnageLane(
               etaDischMs = now.getTime() + (nmToDisch / (speed * 24)) * DAYS;
               flags.push("no vendor ETA — timed from the position fix at service speed (assumed)");
             } catch {
-              etaDischMs = null;
-              timingNote = "the fix is unroutable to the discharge port (>45 nm from the graph, or outside a baked basin)";
+              // golden-QA loop 3: the grid is blind for this discharge — the
+              // enrich phase's route prefetch bought the leg into the
+              // PERMANENT sea_route_cache; CACHE-ONLY here (X44.13b), a miss
+              // keeps the loud unresolved.
+              const cachedLeg = env.seaRouteCacheNm
+                ? await env.seaRouteCacheNm({ lat: pos.lat, lon: pos.lon }, destCoords ? { lat: destCoords.lat, lon: destCoords.lon } : { unlocode: dest }).catch(() => null)
+                : null;
+              if (cachedLeg != null) {
+                etaDischMs = now.getTime() + (cachedLeg.nm / (speed * 24)) * DAYS;
+                flags.push(`no vendor ETA — timed from the position fix at service speed (assumed) over ${cachedLeg.basis} — the grid is blind here (golden-QA loop 3)`);
+              } else {
+                etaDischMs = null;
+                timingNote = "the fix is unroutable to the discharge port (>45 nm from the graph, or outside a baked basin) and no vendor-routed leg is cached (the enrich phase's prefetch buys it, golden-QA loop 3)";
+              }
             }
           } else {
             timingNote = "no position fix on record";

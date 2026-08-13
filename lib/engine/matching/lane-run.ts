@@ -18,7 +18,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
-import { vendorSeaRouteNm } from "@/lib/ais/sea-route";
+import { vendorSeaRouteNm, routeCacheKey } from "@/lib/ais/sea-route";
 import { runCommissionedSweep } from "@/lib/ais/sweep";
 
 /** X44.5(a) — the inline discovery slice. Smaller than the worker's 200: this
@@ -177,6 +177,10 @@ export interface ProPollStats {
   asked: number;
   /** fixes written back through the worker's path (asked − answered = vendor misses, named in errors) */
   answered: number;
+  /** 32-imo vendor chunks COMPLETED inside the budget — the loop's throughput made visible (golden-QA loop 3) */
+  chunks: number;
+  /** wall-clock the completed chunks consumed (ms) — the spend against the budget, named */
+  spentMs: number;
   /** never asked — the budget ran out first; named, re-queued next slice (the X44.6 doctrine) */
   deferred: number;
   deferredNames: string[];
@@ -191,7 +195,16 @@ export interface ProPollStats {
  *  worker's own pro path — same write path, same freshness stamps); tests
  *  wire a stub. A hull the poll ANSWERS now carries draught/destination/
  *  status on her latest fix, so the next slice's cohort selection drops her
- *  from the ask set — polled once this run, never re-asked. */
+ *  from the ask set — polled once this run, never re-asked.
+ *
+ *  golden-QA loop 3: the chunks LOOP until the 60 s budget is actually
+ *  exhausted — run 4a4f32ac asked ONE chunk a slice ("32 asked, 968
+ *  DEFERRED") because one contended chunk ate the budget; the loop stands
+ *  (a chunk that can't start before the deadline never starts, in-flight
+ *  finishes), and the per-chunk elapsed is now MEASURED and reported so the
+ *  throughput is visible on the phase response instead of inferred from the
+ *  deferral count. When the vendor answers fast a slice drains ~10× more;
+ *  under 429 contention it degrades to one slow chunk, as today. */
 export async function proPollBudgeted(
   ask: ProPollCohortEntry[],
   opts: {
@@ -202,10 +215,11 @@ export async function proPollBudgeted(
 ): Promise<ProPollStats> {
   const chunk = opts.chunk ?? PRO_POLL_CHUNK;
   const deadline = Date.now() + opts.budgetMs;
-  const stats: ProPollStats = { asked: 0, answered: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
+  const stats: ProPollStats = { asked: 0, answered: 0, chunks: 0, spentMs: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
   let done = 0; // cohort entries whose poll COMPLETED — the deferral cursor
+  const t0 = Date.now();
   for (let i = 0; i < ask.length; i += chunk) {
-    if (Date.now() >= deadline) break; // in-flight work finishes; the unstarted re-queue
+    if (Date.now() >= deadline) break; // the next chunk can't fit — it never starts; in-flight work finishes, the unstarted re-queue
     const slice = ask.slice(i, i + chunk);
     const r = await opts.poll(slice.map((x) => x.imo));
     if (r.not_configured) {
@@ -215,13 +229,171 @@ export async function proPollBudgeted(
     }
     stats.asked += slice.length;
     stats.answered += r.fixes;
+    stats.chunks++;
     stats.errors.push(...r.errors.slice(0, 10));
     done = i + slice.length;
   }
+  stats.spentMs = Date.now() - t0;
   const rest = ask.slice(done);
   stats.deferred = rest.length;
   stats.deferredNames = rest.map((x) => x.name).slice(0, 40);
   return stats;
+}
+
+/* ───────────── golden-QA loop 3 (run 4a4f32ac): the discharge-ETA ROUTE-LEG
+   prefetch — employed-passage legs route via the vendor cache ─────────────
+   discharge_timing_unverifiable was the run's biggest golden killer: 117
+   hulls, 10 goldens (OCEAN S→GEBUS, NEW LEVANT→LBKYE, AGORA→LYBEN, …), every
+   one a foreign discharge port off the baked routing grid — routeNmMemo
+   throws at BOTH x40-lane sites, no vendor ETA persisted, the hull died "the
+   fix is unroutable to the discharge port". The instrument already existed
+   (lib/ais/sea-route.ts, the PERMANENT sea_route_cache — a port-pair is
+   bought once, ever); what was missing was the ENRICH-phase spend and the
+   PRICE-phase cache read. Price stays vendor-free (X44.13b). */
+
+/** The route prefetch's wall-clock share of the enrich slice's 300 s — the
+ *  statics doctrine (90 s statics, 60 s pro-poll, 60 s here): deferrals are
+ *  named and re-queued next slice, vendor misses named, and a cached leg is
+ *  never re-bought (the cache-first read inside vendorSeaRouteNm IS the
+ *  idempotency). */
+const ROUTE_PREFETCH_BUDGET_MS = 60_000;
+
+export interface RoutePrefetchLeg {
+  imo: number;
+  name: string;
+  /** great-circle nm from the load — the cohort's own ordering (the pro-poll sort) */
+  nm: number;
+  from: { lat: number; lon: number };
+  /** coordinates when the resolution carried them, else the code the vendor
+   *  places — the SAME preference the price phase's cache read uses, so the
+   *  keys match by construction */
+  to: { lat: number; lon: number } | { unlocode: string };
+  destCode: string;
+  destText: string;
+}
+
+/** THE ROUTE COHORT, pure: the lane cohort (the pro-poll cohort by definition
+ *  — band survivors, positioned, swept, fold-capped, own-book skipped)
+ *  carrying a destination that the X46.3 machinery resolved to a VOYAGE END
+ *  (discharge_or_loading with a code). Waypoint/bunkering/open verdicts are
+ *  looked THROUGH (X47.D.33c) — no leg is bought to a transit mark — and
+ *  resolved WAYPOINT_PORTS members are excluded the same way. The caller
+ *  resolves the distinct texts (deterministic waterfall first, the permanent
+ *  cache for the residue — never a model call here). */
+export function selectRoutePrefetchCohort(
+  cohort: ProPollCohortEntry[],
+  fixes: ReadonlyMap<number, { lat: number; lon: number; destination_text: string | null }>,
+  resolvedDestFor: (text: string) => { code: string | null; lat: number | null; lon: number | null; purpose: string } | null,
+): RoutePrefetchLeg[] {
+  const out: RoutePrefetchLeg[] = [];
+  for (const c of cohort) {
+    const fix = fixes.get(c.imo);
+    const text = fix?.destination_text?.trim();
+    if (!fix || !text) continue; // nothing declared — no leg to buy
+    const r = resolvedDestFor(text);
+    if (r == null || r.code == null || r.purpose !== "discharge_or_loading") continue;
+    if (WAYPOINT_PORTS.has(r.code.toLowerCase())) continue; // a resolved transit mark is not a discharge (X40.5b.2)
+    out.push({
+      imo: c.imo,
+      name: c.name,
+      nm: c.nm,
+      from: { lat: fix.lat, lon: fix.lon },
+      to: r.lat != null && r.lon != null ? { lat: r.lat, lon: r.lon } : { unlocode: r.code },
+      destCode: r.code,
+      destText: text,
+    });
+  }
+  return out; // the cohort's own order — the budget spends from the front
+}
+
+export interface RoutePrefetchStats {
+  /** cohort legs selected this slice */
+  legs: number;
+  /** already in the permanent cache — the repeat ask was FREE */
+  cacheHits: number;
+  /** bought from the vendor this slice */
+  bought: number;
+  /** asked, no route back (or a vendor error) — named in errors */
+  vendorMisses: number;
+  /** never asked — the budget ran out first; named, re-queued next slice */
+  deferred: number;
+  deferredNames: string[];
+  errors: string[];
+  not_configured: boolean;
+}
+
+/** The budgeted buyer — the ballast-prefetch pattern (pooled at 8, a shared
+ *  deadline, the unstarted counted DEFERRED and named, bounded at 40).
+ *  `route` is the seam: production wires vendorSeaRouteNm (cache-first — a
+ *  bought leg is never re-bought, which is the idempotency); tests wire a
+ *  stub. */
+export async function routePrefetchBudgeted(
+  legs: RoutePrefetchLeg[],
+  opts: {
+    budgetMs: number;
+    concurrency?: number;
+    route: (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => Promise<{ nm: number; source: "cache" | "datalastic" } | null>;
+  },
+): Promise<RoutePrefetchStats> {
+  const stats: RoutePrefetchStats = { legs: legs.length, cacheHits: 0, bought: 0, vendorMisses: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
+  const deadline = Date.now() + opts.budgetMs;
+  const deferredNames: string[] = [];
+  await pool(legs, opts.concurrency ?? 8, async (leg) => {
+    if (Date.now() >= deadline) {
+      stats.deferred++;
+      if (deferredNames.length < 40) deferredNames.push(leg.name);
+      return;
+    }
+    try {
+      const r = await opts.route(leg.from, leg.to);
+      if (r == null) {
+        // the AIS vendor layer is off — a null is only ever "no apiKey"
+        stats.not_configured = true;
+        return;
+      }
+      if (r.source === "cache") stats.cacheHits++;
+      else stats.bought++;
+    } catch (e) {
+      stats.vendorMisses++;
+      if (stats.errors.length < 10) stats.errors.push(`${leg.name} ("${leg.destText}" → ${leg.destCode}): ${(e as Error).message.slice(0, 100)}`);
+    }
+  });
+  stats.deferredNames = deferredNames;
+  return stats;
+}
+
+/** golden-QA loop 3: is this unresolved destination text the enrich batch's
+ *  missing input? The price phase's dest-capture already knows the gazetteer
+ *  and the dest_resolutions cache refused it; the remaining deterministic
+ *  rungs are checked here SYNCHRONOUSLY so known non-ports never churn the
+ *  queue — a range is a membership claim (X2.6), an open marker is a signal
+ *  (X14.2b), and an artifact hit is a port the capture path simply never
+ *  asked. Everything else is the model's residue (X46.3). */
+export function queueableDestResidue(text: string): boolean {
+  return matchPortCode(text) == null && matchRange(text) == null && matchOpenMarker(text) == null;
+}
+
+/** golden-QA loop 3: the dest_resolve_queue drain's bookkeeping, pure so it
+ *  is pinnable. A queued text CLEARS when it is answered — a verdict banked
+ *  in dest_resolutions (positive OR negative: a bought verdict is never
+ *  re-bought, and the rejection verdict banks too) or a deterministic
+ *  resolution in the drain itself (it never needed the model). Anything else
+ *  stays with asked_at stamped — a transient model failure (call failed, id
+ *  omitted, waterfall errored) is NOT a bought verdict and re-asks next
+ *  slice (the X46.3 omission doctrine). */
+export function destQueueDrainOutcome(
+  queueTexts: string[],
+  byText: ReadonlyMap<string, DestResolution>,
+  bankedKeys: ReadonlySet<string>,
+): { cleared: string[]; asked: string[] } {
+  const cleared: string[] = [];
+  const asked: string[] = [];
+  for (const t of queueTexts) {
+    const r = byText.get(t);
+    if (bankedKeys.has(t) || (r != null && r.resolved_by !== "unresolved")) cleared.push(t);
+    else asked.push(t);
+  }
+  return { cleared, asked };
 }
 
 /** Stage timing. A run that dies at the platform ceiling writes NOTHING —
@@ -242,7 +414,9 @@ function laneTrail(db: unknown, orderId: string, t0: number, label: string) {
 }
 import { portCoordsAny } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
-import { resolveDestinations, cachedDestResolution, normalizeDestText, type DestResolution } from "@/lib/pipeline/dest-resolve";
+import { resolveDestinations, resolveDestinationDeterministic, cachedDestResolution, normalizeDestText, type DestResolution } from "@/lib/pipeline/dest-resolve";
+import { matchOpenMarker } from "@/lib/discovery/open-markers";
+import { matchRange } from "@/lib/engine/matching/ranges";
 import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea";
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
@@ -259,7 +433,7 @@ import { x40Config } from "@/lib/engine/matching/x40-config";
 import { type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured, defaultProvider } from "@/lib/ais/provider";
 import { nearestPort } from "@/lib/ais/port-calls";
-import { RISK_AREAS } from "@/lib/engine/matching/x40-config";
+import { RISK_AREAS, WAYPOINT_PORTS } from "@/lib/engine/matching/x40-config";
 import { loadRiskAreas } from "@/lib/engine/matching/risk-gates";
 import { pool } from "@/lib/concurrency";
 import { runAisBatch } from "@/lib/ais/worker";
@@ -910,6 +1084,11 @@ export async function runLaneForOrder(
           const destGeoByText = new Map<string, { code: string; lat: number; lon: number } | null>();
           let modelCaptures = 0;
           const classSkips: string[] = [];
+          // golden-QA loop 3: texts that resolve NOWHERE (not the gazetteer,
+          // no dest_resolutions row) are the enrich phase's X46.3 batch input
+          // that never reached it (the X47.D.33a phase-order inversion — 143
+          // hulls, 4 goldens, run 4a4f32ac). Collected here, persisted below.
+          const destResidue: string[] = [];
           await pool(distinctDests, 12, async (text) => {
             try {
               const deep = await resolvePlace(db, text);
@@ -928,7 +1107,14 @@ export async function runLaneForOrder(
                   destGeoByText.set(text, null); return;
                 }
               }
-              if (!code) { destGeoByText.set(text, null); return; }
+              if (!code) {
+                // the RESIDUE: exhausted the deterministic waterfall AND no
+                // verdict was ever bought — queue it for the enrich phase's
+                // model batch (dest_resolve_queue, 0117). Ranges and open
+                // markers are not ports by doctrine — they never queue.
+                if (queueableDestResidue(text)) destResidue.push(text);
+                destGeoByText.set(text, null); return;
+              }
               const geo = lat != null && lon != null
                 ? { lat, lon }
                 : await portCoordsAny(db, code);
@@ -963,6 +1149,27 @@ export async function runLaneForOrder(
             destCaptured++;
           }
           if (destCaptured) resliceLog.push(`dest-capture: ${destCaptured} swept hull(s) bound INTO this order's circle joined the pool (X42.33d)`);
+          // golden-QA loop 3: the residue LOOPS BACK to enrich. Upserted on
+          // (tenant_id, normalized_text) — first_seen_at survives the repeat
+          // sighting, so the hand-off is idempotent across runs. A dry run
+          // persists nothing; a missing 0117 table is named, never fatal.
+          if (destResidue.length && persist) {
+            const queueRows = [...new Set(destResidue.map(normalizeDestText).filter(Boolean))]
+              .map((t) => ({ tenant_id, normalized_text: t }));
+            let queued = 0;
+            for (let i = 0; i < queueRows.length; i += 200) {
+              const { error: qErr } = await db
+                .from("dest_resolve_queue")
+                .upsert(queueRows.slice(i, i + 200), { onConflict: "tenant_id,normalized_text", ignoreDuplicates: true });
+              if (qErr) {
+                resliceLog.push(`dest-residue queue write failed: ${qErr.message.slice(0, 100)} — the residue is NOT carried to the enrich phase this run (named; apply 0117)`);
+                queued = -1;
+                break;
+              }
+              queued += queueRows.slice(i, i + 200).length;
+            }
+            if (queued > 0) resliceLog.push(`dest-capture residue: ${queued} text(s) resolve NOWHERE (not artifact, not gazetteer, no cached verdict) — queued for the enrich phase's X46.3 model batch (dest_resolve_queue, golden-QA loop 3)`);
+          }
         }
       }
 
@@ -1080,6 +1287,27 @@ export async function runLaneForOrder(
       // dest-capture and the behavioral lane read the cache; they never ask.
       if (phase === "enrich") {
         try {
+          // golden-QA loop 3: drain the price phase's unresolved-destination
+          // RESIDUE first (dest_resolve_queue, 0117) — the X47.D.33a phase-
+          // order inversion: these texts exhausted every deterministic rung
+          // AND the cache at price time and died discharge_port_unresolved
+          // (143 hulls, 4 goldens on run 4a4f32ac) because this batch's drain
+          // window never met them. Queued texts ride FIRST; a banked verdict
+          // — INCLUDING a negative one — clears the row forever.
+          let queueTexts: string[] = [];
+          {
+            const { data: qRows, error: qErr } = await db
+              .from("dest_resolve_queue")
+              .select("normalized_text")
+              .eq("tenant_id", tenant_id)
+              .order("first_seen_at", { ascending: true })
+              .limit(200);
+            if (qErr) {
+              resliceLog.push(`dest_resolve_queue read failed: ${qErr.message.slice(0, 80)} — the residue loop-back is OFF this slice (named; apply 0117)`);
+            } else {
+              queueTexts = (qRows ?? []).map((r) => String((r as { normalized_text: string }).normalized_text));
+            }
+          }
           // X47.D.33(a): the window must match what price's free_at consumes
           // (the 14-day circle read) — the 72 h subset left 'ORDER'/
           // DARDANELLES/TRDAR/SKAW permanently uncached: the waterfall was
@@ -1094,10 +1322,32 @@ export async function runLaneForOrder(
           if (dErr) {
             resliceLog.push(`dest-resolution read failed: ${dErr.message} — the X46.3 classification pass did not run (named)`);
           } else {
-            const distinct = [...new Set((dRows ?? []).map((r) => String(r.destination_text).trim()).filter(Boolean))];
+            // the queue drains FIRST; a window text already queued is not doubled
+            const queuedKeys = new Set(queueTexts);
+            const windowTexts = [...new Set((dRows ?? []).map((r) => String(r.destination_text).trim()).filter(Boolean))];
+            const distinct = [...queueTexts, ...windowTexts.filter((t) => !queuedKeys.has(normalizeDestText(t)))];
             const res = await resolveDestinations(db, distinct, { tenantId: tenant_id });
             resliceLog.push(res.summary);
             resliceLog.push(...res.notes.slice(0, 5));
+            if (queueTexts.length) {
+              // what banked (this slice's buys AND another tenant's) — the
+              // clearing authority, per the 0117 contract
+              const { data: bankedRows } = await db
+                .from("dest_resolutions")
+                .select("normalized_text")
+                .in("normalized_text", queueTexts);
+              const bankedKeys = new Set((bankedRows ?? []).map((r) => String((r as { normalized_text: string }).normalized_text)));
+              const { cleared, asked } = destQueueDrainOutcome(queueTexts, res.byText, bankedKeys);
+              if (cleared.length) {
+                const { error: cErr } = await db.from("dest_resolve_queue").delete().eq("tenant_id", tenant_id).in("normalized_text", cleared);
+                if (cErr) resliceLog.push(`dest_resolve_queue clear failed: ${cErr.message.slice(0, 80)} — answered texts re-drain next slice, as cache hits by then (named)`);
+              }
+              if (asked.length) {
+                const { error: aErr } = await db.from("dest_resolve_queue").update({ asked_at: new Date().toISOString() }).eq("tenant_id", tenant_id).in("normalized_text", asked);
+                if (aErr) resliceLog.push(`dest_resolve_queue asked_at stamp failed: ${aErr.message.slice(0, 80)} (named)`);
+              }
+              resliceLog.push(`dest-residue loop-back (golden-QA loop 3): ${queueTexts.length} queued text(s) drained through the X46.3 batch FIRST — ${cleared.length} answered and cleared (a banked verdict is never re-bought, a negative one included), ${asked.length} still unresolved (asked_at stamped; a transient model failure re-asks next slice)`);
+            }
           }
         } catch (e) {
           resliceLog.push(`dest-resolution pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (X46.3)`);
@@ -1159,7 +1409,7 @@ export async function runLaneForOrder(
             proPollDeferred = pp.not_configured ? 0 : pp.deferred;
             proPollNote =
               `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the fold's own set), ${ask.length} missing draught/destination nearest-first → ` +
-              `${pp.asked} asked (pro tier, ${PRO_POLL_CHUNK}-imo slices through the ais worker's batch), ${pp.answered} answered, ` +
+              `${pp.asked} asked (pro tier, ${pp.chunks}× ${PRO_POLL_CHUNK}-imo slices through the ais worker's batch, ${Math.round(pp.spentMs / 1000)} s of the ${Math.round(PRO_POLL_BUDGET_MS / 1000)} s budget spent), ${pp.answered} answered, ` +
               (pp.not_configured
                 ? `${pp.deferred} unasked — AIS provider NOT CONFIGURED: no re-queue (a dead vendor layer answers nothing), the cohort composes from stored fixes, named, never hidden`
                 : `${pp.deferred} DEFERRED (budget ${Math.round(PRO_POLL_BUDGET_MS / 1000)} s — never asked, re-queued next slice)` +
@@ -1172,22 +1422,102 @@ export async function runLaneForOrder(
           resliceLog.push(`pro-poll pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (golden-QA loop 2)`);
         }
       }
+      // ---- golden-QA loop 3 (run 4a4f32ac): THE ROUTE-LEG PREFETCH. Price
+      // times an employed passage THROUGH her discharge by routing fix →
+      // destination; foreign discharge ports sit off the baked routing grid,
+      // the routeNmMemo throw killed 117 hulls (10 goldens) as
+      // discharge_timing_unverifiable. The enrich phase owns the spend
+      // (X44.13b): the legs are bought HERE into the PERMANENT sea_route_cache
+      // (a port-pair is bought once, ever); price reads them CACHE-ONLY.
+      let routePrefetchNote: string | null = null;
+      let routePrefetchDeferred = 0;
+      if (phase === "enrich") {
+        if (!persist) {
+          // a dry run never spends vendor money (the statics doctrine)
+          routePrefetchNote = "route prefetch skipped on a dry run (persist=false) — no leg is bought and nothing is written (golden-QA loop 3)";
+          resliceLog.push(routePrefetchNote);
+        } else try {
+          // the lane cohort IS the pro-poll cohort (same selection, same
+          // skips) — exactly the hulls price will compose
+          const { data: ownRows } = await db
+            .from("open_tonnage_current")
+            .select("imo")
+            .eq("tenant_id", tenant_id)
+            .not("imo", "is", null)
+            .limit(500);
+          const ownBookImos = new Set((ownRows ?? []).map((r) => r.imo as number).filter((i): i is number => i != null));
+          const cohort = selectProPollCohort(sweptPos, registryByImo, {
+            center: circleCenter,
+            bandMinDwt: band.min_dwt,
+            edgeCeilingDwt: band.part_loader_max_dwt ?? band.max_dwt,
+            skipImos: ownBookImos,
+          });
+          // resolve each distinct destination text ONCE through the X46.3
+          // machinery — the deterministic waterfall first, the PERMANENT
+          // dest_resolutions cache for the residue. NEVER a model call here:
+          // the dest batch above already asked over this window (and the
+          // queue), and the enrich spend for routes is the vendor route buy.
+          const destTexts = [...new Set(cohort
+            .map((c) => sweptPos.get(c.imo)?.destination_text?.trim())
+            .filter((t): t is string => !!t))];
+          const resolvedByText = new Map<string, DestResolution | null>();
+          await pool(destTexts, 12, async (t) => {
+            try {
+              let r: DestResolution | null = await resolveDestinationDeterministic(db, t);
+              if (r.resolved_by === "unresolved") r = (await cachedDestResolution(db, t)) ?? r;
+              resolvedByText.set(t, r);
+            } catch {
+              resolvedByText.set(t, null); // one bad text never takes the prefetch down
+            }
+          });
+          const legs = selectRoutePrefetchCohort(cohort, sweptPos, (t) => resolvedByText.get(t) ?? null);
+          if (legs.length === 0) {
+            routePrefetchNote = `route prefetch: nothing to buy — the ${cohort.length}-hull lane cohort carries no resolved voyage-end destination this slice (golden-QA loop 3)`;
+            resliceLog.push(routePrefetchNote);
+          } else {
+            const rp = await routePrefetchBudgeted(legs, {
+              budgetMs: ROUTE_PREFETCH_BUDGET_MS,
+              route: async (from, to) => {
+                const vr = await vendorSeaRouteNm(db, from, to);
+                return vr != null ? { nm: vr.distance_nm, source: vr.source } : null;
+              },
+            });
+            // a dead vendor layer is NOT a backlog (the pro-poll doctrine)
+            routePrefetchDeferred = rp.not_configured ? 0 : rp.deferred;
+            routePrefetchNote =
+              `route prefetch: ${legs.length} employed-passage leg(s) fix→destination (the lane cohort's resolved voyage ends, in the cohort's own order) → ` +
+              `${rp.cacheHits} already cached (free), ${rp.bought} BOUGHT into the permanent sea_route_cache, ${rp.vendorMisses} vendor miss(es)` +
+              (rp.not_configured
+                ? ` — AIS vendor NOT CONFIGURED: no re-queue (a dead vendor layer answers nothing), named, never hidden`
+                : rp.deferred
+                  ? `, ${rp.deferred} DEFERRED (budget ${Math.round(ROUTE_PREFETCH_BUDGET_MS / 1000)} s — never asked, re-queued next slice)` +
+                    `${rp.deferredNames.length ? ` — deferred named (first ${rp.deferredNames.length}): ${rp.deferredNames.join(", ")}${rp.deferred > rp.deferredNames.length ? " …" : ""}` : ""}`
+                  : "") +
+              ` (golden-QA loop 3)`;
+            resliceLog.push(routePrefetchNote);
+            resliceLog.push(...rp.errors.slice(0, 5));
+          }
+        } catch (e) {
+          resliceLog.push(`route prefetch failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (golden-QA loop 3)`);
+        }
+      }
       if (phase === "enrich") {
         // self-chain until nothing is deferred — every slice its OWN 300 s
         // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
         // IS the cursor). Depth-capped against a vendor that never answers.
-        // Statics and the cohort pro-poll share the cursor: EITHER backlog
-        // re-fires the slice, and both drain before price composes.
-        const deferredCount = staticsDeferred + proPollDeferred;
+        // Statics, the cohort pro-poll and the route prefetch share the
+        // cursor: ANY backlog re-fires the slice, and all drain before price
+        // composes.
+        const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred;
         const next: "enrich" | "price" = deferredCount > 0 && depth < 8 ? "enrich" : "price";
         const handoff = await dispatchPhase(next, next === "enrich" ? depth + 1 : 0);
         return { status: 202, body: {
           status: "in_progress", phase_completed: `enrich[${depth}]`,
           next_phase: next, dispatch: handoff,
-          statics: staticsNote, pro_poll: proPollNote, notes: resliceLog.slice(-5),
+          statics: staticsNote, pro_poll: proPollNote, route_prefetch: routePrefetchNote, notes: resliceLog.slice(-5),
           detail: next === "enrich"
             ? `${deferredCount} hull(s) still unasked — the next enrich slice buys them on a fresh 300 s`
-            : "statics + the cohort pro-poll drained — the price phase composes and persists the board",
+            : "statics + the cohort pro-poll + the route prefetch drained — the price phase composes and persists the board",
         } };
       }
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
@@ -1454,6 +1784,25 @@ export async function runLaneForOrder(
         vendorBallastNmByImo,
         now: new Date(),
         routeNm,
+        // golden-QA loop 3: the discharge-ETA leg off the PERMANENT
+        // sea_route_cache, CACHE-ONLY — the enrich phase's route prefetch
+        // bought it, and a miss is the answer, NEVER a fetch (X44.13b's price
+        // purity is pinned by the cacheOnly hole-close in sea-route.ts).
+        // Memoized per run on the cache key: hulls sharing an anchorage and a
+        // discharge share one read.
+        seaRouteCacheNm: (() => {
+          const memo = new Map<string, Promise<{ nm: number; basis: string } | null>>();
+          return (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => {
+            const key = routeCacheKey(from, to);
+            let p = memo.get(key);
+            if (!p) {
+              p = vendorSeaRouteNm(db, from, to, { cacheOnly: true })
+                .then((vr) => (vr != null ? { nm: vr.distance_nm, basis: vr.basis } : null));
+              memo.set(key, p);
+            }
+            return p;
+          };
+        })(),
         // X42.34(S5): the ports' curated maxima for the draft gate (both ends)
         portMaxDraftFor: (code) => portMaxDraft.get(code) ?? null,
         // X42.33(k): one fresh re-poll before a trim quarantine — pro tier

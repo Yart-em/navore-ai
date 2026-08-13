@@ -62,7 +62,7 @@ export async function vendorSeaRouteNm(
   db: SupabaseClient,
   from: SeaRouteEnd,
   to: SeaRouteEnd,
-  opts: { fetchImpl?: typeof fetch; apiKey?: string } = {},
+  opts: { fetchImpl?: typeof fetch; apiKey?: string; cacheOnly?: boolean } = {},
 ): Promise<SeaRouteResult | null> {
   const key = routeCacheKey(from, to);
   const { data: hit } = await db
@@ -79,6 +79,11 @@ export async function vendorSeaRouteNm(
       basis: `sea route ${Math.round(Number(hit.distance_nm)).toLocaleString()} nm — vendor-routed, cached (bought once, ever)`,
     };
   }
+
+  // golden-QA loop 3: the PRICE phase reads this cache but may NEVER fetch
+  // (X44.13b) — cacheOnly makes a miss the answer. Without it the apiKey
+  // fallthrough below would buy the leg even on a cache-only intent.
+  if (opts.cacheOnly) return null;
 
   const apiKey = opts.apiKey ?? process.env.DATALASTIC_API_KEY;
   if (!apiKey) return null; // not configured — the caller keeps its grid answer
