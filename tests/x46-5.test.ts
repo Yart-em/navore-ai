@@ -278,8 +278,34 @@ test("X46.5: chooseSurvivor — vessel links first, then company_imo, then most 
   assert.equal(byContacts.survivorId, "b", "most contacts, last");
 });
 
-/* ─────────────────────── the migration's own pins ─────────────────────── */
+test("X46.5: relationship_notes seat collisions fold, never violate relationship_notes_cp_seat_uidx (the COSCO merge failure)", async () => {
+  // live 2026-08-13: merging the four COSCO Bulk rows threw on the repoint —
+  // two rows held notes for the same seat. The survivor wins its seat; of
+  // loser-vs-loser collisions exactly one note survives (latest recomputed).
+  const db = fakeSupabase({
+    companies: [
+      { id: "surv", tenant_id: T, name: "COSCO SHIPPING Bulk Co., Ltd.", role: "shipowner", company_imo: null, domain: "chinabulker.com", country: null, fleet_size: null, parent_group: null, can_supply_tonnage: null, sanctions_status: "unknown", classification: null },
+      { id: "lose-a", tenant_id: T, name: "COSCO Shipping Bulk", role: null, company_imo: null, domain: "coscoshippingbulk.com", country: null, fleet_size: null, parent_group: null, can_supply_tonnage: null, sanctions_status: "unknown", classification: null },
+      { id: "lose-b", tenant_id: T, name: "chinacoscobulk.com", role: "shipowner", company_imo: null, domain: "chinacoscobulk.com", country: null, fleet_size: null, parent_group: null, can_supply_tonnage: null, sanctions_status: "unknown", classification: null },
+    ],
+    relationship_notes: [
+      { id: "rn-s", tenant_id: T, counterparty_id: "surv", acting_for: "charterer", recomputed_at: "2026-08-10" },
+      { id: "rn-a1", tenant_id: T, counterparty_id: "lose-a", acting_for: "charterer", recomputed_at: "2026-08-11" }, // survivor holds the seat → drops
+      { id: "rn-a2", tenant_id: T, counterparty_id: "lose-a", acting_for: "owner", recomputed_at: "2026-08-01" },      // collides with rn-b3, older → drops
+      { id: "rn-b1", tenant_id: T, counterparty_id: "lose-b", acting_for: "charterer", recomputed_at: "2026-08-12" }, // survivor holds the seat → drops
+      { id: "rn-b2", tenant_id: T, counterparty_id: "lose-b", acting_for: null, recomputed_at: null },                 // null seat never collides → repoints
+      { id: "rn-b3", tenant_id: T, counterparty_id: "lose-b", acting_for: "owner", recomputed_at: "2026-08-03" },      // the surviving loser-loser note → repoints
+    ],
+  });
+  const r = await mergeCompanies(db.db, T, "surv", ["lose-a", "lose-b"], { decidedBy: "x48-cosco" });
+  const audit = db.to("company_merges").find((w) => w.op === "insert");
+  const map = (audit!.row as Record<string, unknown>).repoint_map as Record<string, { count: number; ids: string[] }>;
+  assert.deepEqual(map.relationship_notes.ids.sort(), ["rn-b2", "rn-b3"], "only the non-colliding notes repoint");
+  assert.deepEqual(map.relationship_notes_duplicates_dropped.ids.sort(), ["rn-a1", "rn-a2", "rn-b1"], "every seat collision is dropped and NAMED");
+  assert.deepEqual(r.repointed.relationship_notes, 2);
+});
 
+/* ─────────────────────── the migration's own pins ─────────────────────── */
 test("X46.5 migration: the normalized-name rung, the honest null name, and the merge ledger", () => {
   const dir = join(ROOT, "supabase/migrations");
   const f = readdirSync(dir).find((x) => x.startsWith("0110"));

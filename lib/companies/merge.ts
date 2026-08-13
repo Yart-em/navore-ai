@@ -133,6 +133,51 @@ export async function mergeCompanies(
       ids = ids.filter((id) => !dupeIds.includes(id));
     }
 
+    // relationship_notes is unique (tenant_id, counterparty_id, acting_for):
+    // a loser note on a seat the survivor ALREADY holds cannot repoint, and
+    // two losers holding the same seat collide with each other on the way in.
+    // The survivor's note wins its seat; of colliding loser notes exactly ONE
+    // survives (latest recomputed, ties by id) — the rest delete as the exact
+    // per-seat duplicates they are, named in the map. Notes are derived data
+    // (the derivation re-runs), so a dropped duplicate is never information
+    // loss. NULL acting_for never collides (unique-index null semantics).
+    if (table === "relationship_notes" && ids.length > 0) {
+      const { data: survivorNotes, error: nErr } = await db
+        .from("relationship_notes")
+        .select("acting_for")
+        .eq("tenant_id", tenantId)
+        .eq("counterparty_id", survivorId);
+      if (nErr) throw new Error(`merge_companies survivor notes read: ${nErr.message}`);
+      const held = new Set((survivorNotes ?? []).map((n) => String(n.acting_for)).filter((k) => k !== "null" && k !== "undefined"));
+      const { data: loserNotes, error: lnErr } = await db
+        .from("relationship_notes")
+        .select("id, acting_for, recomputed_at")
+        .eq("tenant_id", tenantId)
+        .in("id", ids);
+      if (lnErr) throw new Error(`merge_companies loser notes read: ${lnErr.message}`);
+      const dupeIds = new Set<string>();
+      const bySeat = new Map<string, { id: string; recomputed_at: string | null }[]>();
+      for (const n of loserNotes ?? []) {
+        const seat = n.acting_for == null ? null : String(n.acting_for);
+        if (seat == null) continue; // null seats never collide
+        if (held.has(seat)) { dupeIds.add(n.id as string); continue; }
+        const arr = bySeat.get(seat) ?? [];
+        arr.push({ id: n.id as string, recomputed_at: (n.recomputed_at as string | null) ?? null });
+        bySeat.set(seat, arr);
+      }
+      for (const arr of bySeat.values()) {
+        if (arr.length < 2) continue;
+        arr.sort((a, b) => (b.recomputed_at ?? "").localeCompare(a.recomputed_at ?? "") || a.id.localeCompare(b.id));
+        for (const loserNote of arr.slice(1)) dupeIds.add(loserNote.id);
+      }
+      if (dupeIds.size > 0) {
+        const { error: dErr } = await db.from("relationship_notes").delete().in("id", [...dupeIds]);
+        if (dErr) throw new Error(`merge_companies notes dedupe: ${dErr.message}`);
+        repointMap["relationship_notes_duplicates_dropped"] = { column, count: dupeIds.size, ids: [...dupeIds] };
+      }
+      ids = ids.filter((id) => !dupeIds.has(id));
+    }
+
     if (ids.length > 0) {
       const { error: uErr } = await db.from(table).update({ [column]: survivorId }).in("id", ids);
       if (uErr) throw new Error(`merge_companies ${table} repoint: ${uErr.message}`);
