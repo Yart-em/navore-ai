@@ -58,6 +58,12 @@ create policy tenant_read on company_contacts for select
   using (tenant_id = current_tenant_id());
 revoke insert, update, delete on company_contacts from anon, authenticated;
 
+-- ─── 0. the editor-timeout fix: the backfill UPDATEs correlate
+--    lower(btrim(name)) per row — without these indexes every row is a full
+--    scan and the statement dies at the SQL editor's upstream timeout ───
+create index if not exists vessels_name_norm_idx on vessels (lower(btrim(name)));
+create index if not exists vessel_aliases_alias_norm_idx on vessel_aliases (lower(btrim(alias)));
+
 -- ─── 1. resolve by exact vessel name (unique matches only) ───
 update vessel_contacts vc
 set imo = v.imo
