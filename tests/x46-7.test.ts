@@ -141,10 +141,17 @@ test("X46.7 migration: resolve-or-move BEFORE the constraint, and the DB proves 
 
   assert.match(code, /create table if not exists company_contacts/, "the honest company-grade home");
   assert.match(code, /revoke insert, update, delete on company_contacts from anon, authenticated/, "service-role writes only");
-  // resolve rung 1: unique exact vessel name only — the count guard is the never-a-guess rule
-  assert.match(code, /update vessel_contacts vc\s+set imo = v\.imo\s+from vessels v[\s\S]*?count\(\*\)[\s\S]*?\) = 1/, "vessels.name, unique matches only");
-  // resolve rung 2: the curated alias mirror at merge confidence
-  assert.match(code, /from vessel_aliases va[\s\S]*?va\.confidence >= 0\.9/, "the alias mirror, ≥0.9 only");
+  // APPLIED FORM (c88e742, 2026-08-13): compute-then-elect — the whole candidate
+  // map is computed once, ONE winner per claim key is elected, duplicates fold.
+  // resolve rung 1: unique exact vessel name only — having count(*)=1 is the never-a-guess rule
+  assert.match(code, /select lower\(btrim\(name\)\) as k, min\(imo\) as imo[\s\S]*?group by 1 having count\(\*\) = 1/, "vessels.name, unique matches only");
+  // resolve rung 2: the curated alias mirror at merge confidence, unique aliases only
+  assert.match(code, /select lower\(btrim\(alias\)\) as k, min\(imo\) as imo[\s\S]*?confidence >= 0\.9[\s\S]*?group by 1 having count\(\*\) = 1/, "the alias mirror, ≥0.9 and unique only");
+  // the elect step: one winner per (tenant, imo, contact, relation) — never a blanket update
+  assert.match(code, /create temp table _winners as[\s\S]*?select distinct on \(r\.tenant_id, r\.rimo, r\.contact_id, r\.relation\)/, "compute-then-elect, one winner per claim key");
+  assert.match(code, /update vessel_contacts vc\s+set imo = w\.rimo\s+from _winners w/, "the elect update rides the winners map");
+  // duplicate claims fold their observations into the survivor, never vanish silently
+  assert.match(code, /n_observations = ex\.n_observations \+ f\.obs[\s\S]*?delete from vessel_contacts where id in \(select dup_id from _folds\)/, "duplicates fold, then delete");
   // the move preserves identity and is re-runnable
   assert.match(code, /insert into company_contacts[\s\S]*?from vessel_contacts\s+where imo is null\s+on conflict \(id\) do nothing/, "the move, id preserved, idempotent");
   assert.match(code, /delete from vessel_contacts where imo is null/, "no null row survives the move");
@@ -152,7 +159,7 @@ test("X46.7 migration: resolve-or-move BEFORE the constraint, and the DB proves 
 
   // ordering: the constraint is the LAST vessel_contacts statement — resolve and move run first
   const alterAt = code.indexOf("alter table vessel_contacts alter column imo set not null");
-  const resolveAt = code.indexOf("update vessel_contacts vc");
+  const resolveAt = code.indexOf("from _winners w");
   const moveAt = code.indexOf("insert into company_contacts");
   assert.ok(resolveAt > 0 && moveAt > resolveAt && alterAt > moveAt, "resolve → move → constrain, in that order");
 });
