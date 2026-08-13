@@ -64,28 +64,73 @@ revoke insert, update, delete on company_contacts from anon, authenticated;
 create index if not exists vessels_name_norm_idx on vessels (lower(btrim(name)));
 create index if not exists vessel_aliases_alias_norm_idx on vessel_aliases (lower(btrim(alias)));
 
--- ─── 1. resolve by exact vessel name (unique matches only) ───
-update vessel_contacts vc
-set imo = v.imo
-from vessels v
-where vc.imo is null
-  and vc.vessel_name is not null
-  and lower(btrim(v.name)) = lower(btrim(vc.vessel_name))
-  and (select count(*) from vessels vv where lower(btrim(vv.name)) = lower(btrim(vc.vessel_name))) = 1;
+-- ─── the candidate map (compute-then-elect; APPLIED FORM 2026-08-13) ───
+-- The original row-at-a-time resolve both TIMED OUT (correlated count over
+-- 33k vessels per row) and COLLIDED on vessel_contacts_tenant_vessel_key_uidx
+-- (two alias spellings of one hull resolving onto one (tenant, hull, contact,
+-- relation) key). This form computes the whole candidate map once, elects ONE
+-- winner per target key, and folds every other resolvable row into the
+-- survivor. Same rules: unique vessel name first; curated alias only when the
+-- name matches NO vessel.
+create temp table _res as
+with unique_names as (
+  select lower(btrim(name)) as k, min(imo) as imo
+  from vessels where name is not null
+  group by 1 having count(*) = 1
+),
+vessel_names as (
+  select distinct lower(btrim(name)) as k from vessels where name is not null
+),
+unique_aliases as (
+  select lower(btrim(alias)) as k, min(imo) as imo
+  from vessel_aliases
+  where imo is not null and confidence >= 0.9 and alias is not null
+  group by 1 having count(*) = 1
+)
+select vc.id, vc.tenant_id, vc.contact_id, vc.relation, vc.last_seen_at, vc.n_observations,
+       coalesce(un.imo, case when vn.k is null then ua.imo end) as rimo
+from vessel_contacts vc
+left join unique_names un on un.k = lower(btrim(vc.vessel_name))
+left join vessel_names vn on vn.k = lower(btrim(vc.vessel_name))
+left join unique_aliases ua on ua.k = lower(btrim(vc.vessel_name))
+where vc.imo is null and vc.vessel_name is not null
+  and coalesce(un.imo, case when vn.k is null then ua.imo end) is not null;
 
--- ─── 2. resolve by the curated alias mirror (only when the direct name matched nothing) ───
-update vessel_contacts vc
-set imo = va.imo
-from vessel_aliases va
-where vc.imo is null
-  and vc.vessel_name is not null
-  and va.imo is not null
-  and va.confidence >= 0.9
-  and lower(btrim(va.alias)) = lower(btrim(vc.vessel_name))
-  and (select count(*) from vessel_aliases vv where vv.imo is not null and vv.confidence >= 0.9 and lower(btrim(vv.alias)) = lower(btrim(vc.vessel_name))) = 1
-  and not exists (select 1 from vessels v where lower(btrim(v.name)) = lower(btrim(vc.vessel_name)));
+create temp table _winners as
+select distinct on (r.tenant_id, r.rimo, r.contact_id, r.relation) r.id, r.rimo
+from _res r
+where not exists (
+  select 1 from vessel_contacts ex
+  where ex.tenant_id = r.tenant_id and ex.imo = r.rimo
+    and ex.contact_id is not distinct from r.contact_id and ex.relation = r.relation)
+order by r.tenant_id, r.rimo, r.contact_id, r.relation, r.id;
 
--- ─── 3. the genuinely company-only rows move, id preserved ───
+update vessel_contacts vc
+set imo = w.rimo
+from _winners w
+where vc.id = w.id;
+
+-- every other resolvable row is a duplicate claim: fold observations into the
+-- survivor (pre-existing or just-elected), then delete
+create temp table _folds as
+select distinct on (r.id) r.id as dup_id, ex.id as keep_id, r.last_seen_at, r.n_observations
+from _res r
+join vessel_contacts ex
+  on ex.tenant_id = r.tenant_id and ex.imo = r.rimo
+ and ex.contact_id is not distinct from r.contact_id and ex.relation = r.relation
+where r.id not in (select id from _winners)
+order by r.id, ex.id;
+
+update vessel_contacts ex
+set last_seen_at = greatest(coalesce(ex.last_seen_at, f.max_seen), coalesce(f.max_seen, ex.last_seen_at)),
+    n_observations = ex.n_observations + f.obs
+from (select keep_id, max(last_seen_at) as max_seen, sum(n_observations)::int as obs
+      from _folds group by 1) f
+where ex.id = f.keep_id;
+
+delete from vessel_contacts where id in (select dup_id from _folds);
+
+-- ─── the genuinely company-only rows move, id preserved ───
 insert into company_contacts (
   id, tenant_id, desk_id, company_id, contact_id, relation, access_kind, evidence_source,
   vessel_name, first_seen_at, last_seen_at, n_observations, source_message_id, speaker,
@@ -101,7 +146,7 @@ on conflict (id) do nothing;
 
 delete from vessel_contacts where imo is null;
 
--- ─── 4. the constraint — the DB itself proves zero nulls remain ───
+-- ─── the constraint — the DB itself proves zero nulls remain ───
 alter table vessel_contacts alter column imo set not null;
 
 comment on column vessel_contacts.imo is 'X46.7: NOT NULL — the graph answers by hull or it does not answer. Company-grade links live in company_contacts.';
