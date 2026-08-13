@@ -33,8 +33,8 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8"
 
 /* ── 1. the lane-input fold ─────────────────────────────────────────────── */
 
-test("fold: LANE_INPUT_FOLD is 1000 — the post-pooling headroom, measured on run 15cb7eaf", () => {
-  assert.equal(LANE_INPUT_FOLD, 1000, "600 cut 485 of 1,637 folded rows on the live run — 7 golden hulls never entered it");
+test("fold: LANE_INPUT_FOLD is 700 — 1,000 died at the 800 s ceiling (2026-08-13, no stage stamp), 600 fit", () => {
+  assert.equal(LANE_INPUT_FOLD, 700, "~1,550 lane inputs exceeded the 800 s platform ceiling; ~1,250 is the measured middle until price-phase slicing lands");
 });
 
 test("fold: a fleet over the fold keeps the nearest 1,000 positioned + every own-book/heard row — and the note NAMES the cut (bounded at 40)", () => {
@@ -49,24 +49,24 @@ test("fold: a fleet over the fold keeps the nearest 1,000 positioned + every own
   fleet.push({ name: "HEARD-1", position: null, pool_source: "own" });
   const { laneFleet, note } = laneInputFold(fleet, center);
   assert.ok(note, "a fleet over the fold speaks");
-  assert.equal(laneFleet.length, 1000 + 2, "the nearest 1,000 positioned swept hulls + every own-book/heard row");
-  assert.ok(laneFleet.some((f) => f.name === "HULL-0000") && laneFleet.some((f) => f.name === "HULL-0999"), "the nearest survive");
-  assert.ok(!laneFleet.some((f) => f.name === "HULL-1000"), "the 1,001st positioned hull is beyond the fold");
+  assert.equal(laneFleet.length, 700 + 2, "the nearest 700 positioned swept hulls + every own-book/heard row");
+  assert.ok(laneFleet.some((f) => f.name === "HULL-0000") && laneFleet.some((f) => f.name === "HULL-0699"), "the nearest survive");
+  assert.ok(!laneFleet.some((f) => f.name === "HULL-0700"), "the 701st positioned hull is beyond the fold");
   assert.ok(laneFleet.some((f) => f.name === "OWN-BOOK-1") && laneFleet.some((f) => f.name === "HEARD-1"), "heard tonnage never folds");
   // the note's claim "named here" is TRUE now — first 40 cut hulls, bounded
-  assert.ok(note.includes("HULL-1000") && note.includes("HULL-1039"), "the first 40 cut hulls are named");
-  assert.ok(!note.includes("HULL-1040"), "the 41st cut hull is beyond the naming bound");
-  assert.ok(note.includes("first 40 of 100"), "the bound itself is stated");
+  assert.ok(note.includes("HULL-0700") && note.includes("HULL-0739"), "the first 40 cut hulls are named");
+  assert.ok(!note.includes("HULL-0740"), "the 41st cut hull is beyond the naming bound");
+  assert.ok(note.includes("first 40 of 400"), "the bound itself is stated");
   assert.ok(note.includes("never silently absent"), "the doctrine line stands");
 });
 
 test("fold: a fleet at or under the fold passes through untouched, noteless", () => {
   const center = { lat: 44.6, lon: 37.9 };
-  const fleet: LaneInputFoldRow[] = Array.from({ length: 1000 }, (_, i) => ({
+  const fleet: LaneInputFoldRow[] = Array.from({ length: 700 }, (_, i) => ({
     name: `H${i}`, position: { lat: center.lat + (i + 1) * 0.01, lon: center.lon },
   }));
   const { laneFleet, note } = laneInputFold(fleet, center);
-  assert.equal(laneFleet.length, 1000, "no cut at exactly the fold");
+  assert.equal(laneFleet.length, 700, "no cut at exactly the fold");
   assert.equal(note, null, "nothing to say — no fold happened");
 });
 

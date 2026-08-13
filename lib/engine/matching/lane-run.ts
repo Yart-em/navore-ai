@@ -55,11 +55,13 @@ export const CIRCLE_READ_WINDOW_H = 336;
  *  measurement PREDATES the attachLanes pooling + provider-chunk-32 perf fix
  *  (64e347e). Held at 600 on run 15cb7eaf-a785-486f-b2d6-37fec3502aef
  *  (Novo→Bizerte), it cut 485 of 1,637 folded rows — and 7 golden hulls
- *  (RAZONI, SANN TRO, KR RANIA, HONORINE, SDR UNIVERSE, S NEPTUNE,
- *  DS MYKONOS) never entered the run at all, while the whole price phase
- *  landed with clear headroom under the ceiling. 600 → 1000: the headroom
- *  the pooling fix bought is spent on admitting the cut cohort. */
-export const LANE_INPUT_FOLD = 1_000;
+ *  never entered the run at all. Raised to 1,000 for the next run, the price
+ *  phase (~1,550 lane inputs) DIED at the 800 s platform ceiling without a
+ *  single stage stamp (2026-08-13, intent 52ed30b2, watchdog-confirmed dead).
+ *  700 is the measured middle: ~1,250 inputs — above the 1,152 that landed,
+ *  well clear of the ~1,550 that died. The structural fix is price-phase
+ *  slicing (the enrich pattern); until then the fold IS the ceiling guard. */
+export const LANE_INPUT_FOLD = 700;
 
 /** The row shape the fold needs — LaneFleetRow satisfies it structurally. */
 export interface LaneInputFoldRow {
@@ -1623,14 +1625,13 @@ export async function runLaneForOrder(
 
       // golden-QA R2 loop 3: THE LANE-INPUT FOLD. The lane segment measured
       // 681 s on 1,637 rows and died at the 800 s ceiling twice — the funnel
-      // routes every row it is handed. That measurement PREDATES the
-      // attachLanes pooling + provider-chunk-32 fix (64e347e): run 15cb7eaf
-      // (Novo→Bizerte) folded 1,637 rows at 600, cut 485 — 7 golden hulls
-      // never entered the run — and the price phase still landed with clear
-      // headroom. The fold is 1,000 now (LANE_INPUT_FOLD): the nearest
-      // 1,000 positioned swept hulls by great-circle to the load (the
-      // compose fold's own ordering) plus ALL own-book/heard rows (heard
-      // tonnage never folds), the remainder named in the note and re-ranking
+      // routes every row it is handed. Fold history, measured: 600 fit
+      // (run 15cb7eaf, 1,152 inputs landed); 1,000 died at the ceiling with
+      // zero stage stamps (2026-08-13, ~1,550 inputs) — 700 is the measured
+      // middle until price-phase slicing lands. The nearest LANE_INPUT_FOLD
+      // positioned swept hulls by great-circle to the load (the compose
+      // fold's own ordering) plus ALL own-book/heard rows (heard tonnage
+      // never folds), the remainder named in the note and re-ranking
       // next run. X44.13c's fold never reached the lane input.
       const { laneFleet, note: laneFoldNote } = laneInputFold(fleet, circleCenter);
       if (laneFoldNote) resliceLog.push(laneFoldNote);
