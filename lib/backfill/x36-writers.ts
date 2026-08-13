@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { canonicalChannelEntry, unionChannelEntries, type ChannelEntry } from "@/lib/contacts/channels";
 
 /**
  * X36 — the campaign backfill's writers. The two campaign days (2026-07-30/31)
@@ -165,25 +166,19 @@ export async function upsertContacts(
       }
     }
 
-    const channelIds: Record<string, { v: string; source: string }[]> = { email: [], wa: [], tg: [] };
-    for (const e of seed.emails ?? []) channelIds.email.push({ v: e.trim(), source: seed.source });
-    for (const p of seed.phones ?? []) channelIds.wa.push({ v: p.trim(), source: seed.source });
+    // X48 species 4: entries mint canonical — {v, source} via the ONE helper
+    const channelIds: { email: ChannelEntry[]; wa: ChannelEntry[]; tg: ChannelEntry[] } = { email: [], wa: [], tg: [] };
+    for (const e of seed.emails ?? []) channelIds.email.push(canonicalChannelEntry(e.trim(), seed.source));
+    for (const p of seed.phones ?? []) channelIds.wa.push(canonicalChannelEntry(p.trim(), seed.source));
     const channels = [...(seed.emails ?? []), ...(seed.phones ?? [])].map(channelKey).filter(Boolean);
     const hit = channels.map((k) => contactByChannel.get(k)).find(Boolean);
 
     if (hit) {
       // merge channels onto the existing contact — dedupe, never duplicate
-      const ids = (hit.channel_ids ?? {}) as Record<string, { v: string; source?: string }[]>;
-      const next = { ...ids };
-      let changed = false;
-      for (const kind of ["email", "wa", "tg"] as const) {
-        const have = new Set((next[kind] ?? []).map((e) => channelKey(e.v)));
-        for (const e of channelIds[kind as "email" | "wa"] ?? []) {
-          if (!have.has(channelKey(e.v))) { (next[kind] ??= []).push(e); changed = true; }
-        }
-      }
-      if (changed) {
-        const { error } = await db.from("contacts").update({ channel_ids: next }).eq("id", hit.id);
+      // (X48 species 4: the ONE union writer; legacy strings upgrade on write)
+      const u = unionChannelEntries(hit.channel_ids as never, { email: channelIds.email, wa: channelIds.wa });
+      if (u.added > 0) {
+        const { error } = await db.from("contacts").update({ channel_ids: u.ids }).eq("id", hit.id);
         if (error) errors.push(`contact merge ${hit.id}: ${error.message}`);
         else merged++;
       }

@@ -30,6 +30,7 @@ import { screenRecord, adjudicateBatch, type AdjudicationRecord, type ScreenVerd
 import { BetterContactClient, type EnrichmentVendor, type EnrichRequestRecord, type EnrichResultRecord } from "./enrichment-vendor";
 import { searchPeople, type PeopleSearchOutcome } from "./people-search";
 import { parsePhoneCandidates } from "./phones";
+import { canonicalChannelEntry, unionChannelEntries } from "./channels";
 
 export interface PipelineCompany {
   id: string;
@@ -999,12 +1000,15 @@ export async function runEnrichmentPipeline(
           final = "ingested_duplicate";
           contactId = graphRow.id;
         } else {
+          // X48 species 4: the channel append rides the ONE union writer —
+          // canonical entries, deduped on the E.164/lowercase key
+          const channelSource = sp.p.sources.join("+");
+          const u = unionChannelEntries(graphRow.channel_ids as never, {
+            email: newEmail ? [canonicalChannelEntry(newEmail, channelSource, { status: "unknown" })] : [],
+            wa: newPhone ? [canonicalChannelEntry(newPhone, channelSource, { status: "unknown", ...(parsedPhone ? { type: parsedPhone.type, whatsapp_capable: parsedPhone.whatsapp_capable } : {}) })] : [],
+          });
           const { error: mErr } = await db.from("contacts").update({
-            channel_ids: {
-              ...ch,
-              email: [...(ch.email ?? []), ...(newEmail ? [{ v: newEmail, status: "unknown", source: sp.p.sources.join("+") }] : [])],
-              wa: [...(ch.wa ?? []), ...(newPhone ? [{ v: newPhone, status: "unknown", source: sp.p.sources.join("+"), ...(parsedPhone ? { type: parsedPhone.type, whatsapp_capable: parsedPhone.whatsapp_capable } : {}) }] : [])],
-            },
+            ...(u.added > 0 ? { channel_ids: u.ids } : {}),
             // the anchor rides evidence — appended, never overwriting what the row knows
             ...(linkedinNote ? { confirmation_evidence: { linkedin_url: linkedinNote, merged_by: "enrichment_lane" } } : {}),
           }).eq("id", graphRow.id);
@@ -1034,8 +1038,8 @@ export async function runEnrichmentPipeline(
             name: sp.p.name,
             title: sp.p.title,
             channel_ids: {
-              email: email ? [{ v: email, status: "unknown", source: sp.p.sources.join("+") }] : [],
-              wa: phone ? [{ v: phone, status: "unknown", source: sp.p.sources.join("+"), ...(parsedPhone ? { type: parsedPhone.type, whatsapp_capable: parsedPhone.whatsapp_capable } : {}) }] : [],
+              email: email ? [canonicalChannelEntry(email, sp.p.sources.join("+"), { status: "unknown" })] : [],
+              wa: phone ? [canonicalChannelEntry(phone, sp.p.sources.join("+"), { status: "unknown", ...(parsedPhone ? { type: parsedPhone.type, whatsapp_capable: parsedPhone.whatsapp_capable } : {}) })] : [],
               tg: [],
             },
             sanctions_status: "unknown",

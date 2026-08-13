@@ -52,6 +52,7 @@ import { pool } from "@/lib/concurrency";
 import { domainRoot } from "@/lib/mining/company-link";
 import { loadOwnChannelWall, isOwnChannel, type OwnChannelWall } from "./own-channels";
 import { parsePhoneCandidates } from "./phones";
+import { canonicalChannelEntry, unionChannelEntries } from "./channels";
 
 /* ── 1. the deterministic cut ── */
 
@@ -441,27 +442,20 @@ async function writePerson(
   });
 
   if (match) {
-    const ids = (match.channel_ids ?? {}) as { email?: unknown[]; wa?: unknown[]; tg?: unknown[] };
-    const emails = [...(ids.email ?? [])];
-    const was = [...(ids.wa ?? [])];
-    const haveEmails = new Set(emails.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).trim().toLowerCase()));
-    const havePhones = new Set(was.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).replace(/[^\d]/g, "")));
-    let changed = false;
-    if (ch.email && !haveEmails.has(ch.email)) {
-      emails.push({ v: ch.email, status: "unknown", source: "signature_mining" });
-      changed = true;
-    }
-    for (const p of ch.phones) {
-      if (havePhones.has(p.e164.replace(/[^\d]/g, ""))) continue;
-      was.push({ v: p.e164, status: "unknown", source: "signature_mining", type: p.type ?? undefined, whatsapp_capable: p.whatsapp_capable });
-      changed = true;
-    }
+    // X48 species 4: the append goes through the ONE union writer — the
+    // stored row's legacy strings upgrade to canonical entries on write,
+    // a known channel is never duplicated (skip-on-collision)
+    const u = unionChannelEntries(match.channel_ids as never, {
+      email: ch.email ? [canonicalChannelEntry(ch.email, "signature_mining", { status: "unknown" })] : [],
+      wa: ch.phones.map((p) => canonicalChannelEntry(p.e164, "signature_mining", { status: "unknown", type: p.type ?? undefined, whatsapp_capable: p.whatsapp_capable })),
+    });
+    const changed = u.added > 0;
     const fill: Record<string, unknown> = {};
     if (!match.name && person.name) fill.name = person.name;
     if (!match.title && person.title) fill.title = person.title;
     if (!changed && Object.keys(fill).length === 0) return; // nothing new — a true no-op
     const { error: uErr } = await db.from("contacts").update({
-      ...(changed ? { channel_ids: { ...ids, email: emails, wa: was } } : {}),
+      ...(changed ? { channel_ids: u.ids } : {}),
       ...fill,
     }).eq("id", match.id as string);
     if (uErr) { stats.errors.push(`signature merge ${person.name}: ${uErr.message}`); return; }
@@ -475,8 +469,8 @@ async function writePerson(
     name: person.name,
     title: person.title,
     channel_ids: {
-      email: ch.email ? [{ v: ch.email, status: "unknown", source: "signature_mining" }] : [],
-      wa: ch.phones.map((p) => ({ v: p.e164, status: "unknown", source: "signature_mining", type: p.type ?? undefined, whatsapp_capable: p.whatsapp_capable })),
+      email: ch.email ? [canonicalChannelEntry(ch.email, "signature_mining", { status: "unknown" })] : [],
+      wa: ch.phones.map((p) => canonicalChannelEntry(p.e164, "signature_mining", { status: "unknown", type: p.type ?? undefined, whatsapp_capable: p.whatsapp_capable })),
       tg: [],
     },
     sanctions_status: "unknown",

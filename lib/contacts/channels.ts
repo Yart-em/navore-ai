@@ -6,13 +6,22 @@
  * shape is now typed per channel entry; the legacy `{email: string[]}` shape
  * still parses (normalize first, never break on old rows).
  *
+ * X48 species 4 — the shape split blinded dedup: the same person existed as
+ * one row holding bare-string emails (crm_import shape) and one holding
+ * `{v, source}` objects, and email-equality across the shapes never fired.
+ * There is now ONE canonical entry shape — `{v, source, status?, ...}` —
+ * minted only by `canonicalChannelEntry`, and ONE union writer,
+ * `unionChannelEntries`, that every channel-appending lane goes through.
+ * Reads stay both-shape tolerant (old rows may exist until migration 0115
+ * folds them); writes are canonical-only from here on.
+ *
  * WhatsApp REQUIRES a mobile number, and vendor "mobile" columns are
  * frequently wrong (five landlines arrived labelled mobile: +90 212/216,
  * +380 44, +30 210) — so type is re-derived from national mobile prefixes,
  * never trusted from the source column.
  */
 
-export type ChannelStatus = "deliverable" | "undeliverable" | "unknown";
+export type ChannelStatus = "deliverable" | "undeliverable" | "unknown" | "shared_desk";
 export type ChannelType = "mobile" | "landline" | "unknown";
 
 export interface ChannelEntry {
@@ -45,6 +54,105 @@ export function normalizeChannelIds(raw: ChannelIds | null | undefined): Partial
       .filter((e): e is ChannelEntry => e != null);
   }
   return out;
+}
+
+/* ── X48 species 4: the ONE canonical write path ── */
+
+/**
+ * The dedup key for a channel value: lowercase-trimmed email, digit-string
+ * phone (E.164's "+" is presentation, the digits are the identity — the NEW-7
+ * lesson: a "+90 532 …" vs "90532…" format difference never double-writes a
+ * channel). This is the key every lane's matcher already converges on.
+ */
+export function channelEntryKey(kind: "email" | "wa" | "tg", value: string): string {
+  const t = value.trim();
+  return kind === "email" ? t.toLowerCase() : t.replace(/[^\d]/g, "");
+}
+
+/**
+ * Mint the ONE canonical channel entry: `{v, source, ...}` — v trimmed,
+ * provenance mandatory, quality/status/labels as extras. Every lane that
+ * appends a channel builds its entries here, so the two historical shapes
+ * (bare string vs object) can never diverge again.
+ */
+export function canonicalChannelEntry(
+  value: string,
+  source: string,
+  extra?: Record<string, unknown>,
+): ChannelEntry {
+  return { v: value.trim(), source, ...(extra ?? {}) };
+}
+
+export interface ChannelUnion {
+  /** The merged channel_ids object: untouched keys pass through verbatim;
+   *  touched arrays come back canonical (legacy strings upgrade to entries —
+   *  the markUndeliverable doctrine: old rows upgrade on write, never break). */
+  ids: ChannelIds;
+  /** How many incoming entries were genuinely new (appended). */
+  added: number;
+}
+
+/**
+ * Union incoming entries into a channel_ids object, deduped on
+ * channelEntryKey. Default collision rule is SKIP: an incoming entry whose
+ * key is already held never mutates the stored one (X24.1: a dead address
+ * must never resurrect to "unknown" because a fresh import arrived).
+ *
+ * `onCollision: "fill"` is the DEDUP-PASS rule, for merging two rows of the
+ * same person: the stored entry's MISSING fields fill from the incoming one,
+ * with two safety overrides — `undeliverable` always wins (a bounce is a
+ * hard stop, X25.5) and an unpickable reply verdict (X37's wrong_channel /
+ * wrong_contact) is never lost to a bare duplicate.
+ */
+export function unionChannelEntries(
+  raw: ChannelIds | null | undefined,
+  incoming: Partial<Record<"email" | "wa" | "tg", (ChannelEntry | string)[]>>,
+  opts: { onCollision?: "skip" | "fill" } = {},
+): ChannelUnion {
+  const out: ChannelIds = { ...(raw ?? {}) };
+  let added = 0;
+  for (const kind of ["email", "wa", "tg"] as const) {
+    const list = incoming[kind];
+    if (!list) continue; // an untouched kind passes through verbatim
+    // the existing array comes back canonical: objects untouched (their
+    // status/type/verified_at are evidence), bare strings upgrade with
+    // honest provenance — never an invented one (parity with migration 0115)
+    const rawList = Array.isArray(raw?.[kind]) ? raw[kind]! : [];
+    const entries: ChannelEntry[] = [];
+    for (const e of rawList) {
+      if (typeof e === "string") { if (e.trim()) entries.push(canonicalChannelEntry(e, "unknown_legacy")); continue; }
+      if (e && typeof e === "object" && typeof e.v === "string" && e.v.trim()) entries.push(e);
+    }
+    const byKey = new Map(entries.map((e, i) => [channelEntryKey(kind, e.v), i]));
+    for (const inc of list) {
+      // strip v/source from the extras so they cannot clobber the canonical head
+      const { v: rawV, source: rawSource, ...rest } = typeof inc === "string" ? { v: inc, source: undefined } : inc;
+      const entry = canonicalChannelEntry(rawV ?? "", rawSource ?? "unknown_legacy", rest);
+      if (!entry.v) continue;
+      const key = channelEntryKey(kind, entry.v);
+      const at = byKey.get(key);
+      if (at === undefined) {
+        byKey.set(key, entries.length);
+        entries.push(entry);
+        added++;
+      } else if (opts.onCollision === "fill") {
+        const kept = entries[at];
+        const filled = { ...kept } as Record<string, unknown>;
+        for (const [k, v] of Object.entries(entry)) {
+          if (k === "v") continue;
+          if (filled[k] == null && v != null && v !== "") {
+            filled[k] = v;
+          }
+        }
+        if (kept.status === "undeliverable" || entry.status === "undeliverable") filled.status = "undeliverable";
+        const unpickable = (s: unknown) => s === "wrong_channel" || s === "wrong_contact";
+        if (unpickable(entry.reply_status) && !unpickable(kept.reply_status)) filled.reply_status = entry.reply_status;
+        entries[at] = filled as unknown as ChannelEntry;
+      }
+    }
+    out[kind] = entries;
+  }
+  return { ids: out, added };
 }
 
 /**

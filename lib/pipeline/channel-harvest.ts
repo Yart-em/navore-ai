@@ -11,7 +11,7 @@
  * the LLM's signature harvest, reply_to_header for the deterministic header.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { phoneType } from "@/lib/contacts/channels";
+import { phoneType, canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
 import { loadOwnChannelWall, isOwnChannel, type OwnChannelWall } from "@/lib/contacts/own-channels";
 import type { HarvestEntry } from "@/lib/pipeline/extract";
 
@@ -65,41 +65,31 @@ export async function mergeHarvestedChannels(
     const tenantId = String(c.tenant_id);
     let wall = walls.get(tenantId);
     if (!wall) { wall = await loadOwnChannelWall(db, tenantId); walls.set(tenantId, wall); }
-    const ids = (c.channel_ids ?? {}) as { wa?: unknown[]; email?: unknown[]; tg?: unknown[] };
-    const wa = [...(ids.wa ?? [])];
-    const email = [...(ids.email ?? [])];
-    const waDigits = new Set(wa.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).replace(/[^\d]/g, "")));
-    const emailKeys = new Set(email.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).trim().toLowerCase()));
-    let changed = false;
+    // X48 species 4: the ONE union writer. Dedup follows the NEW-7 lesson —
+    // phones compare by DIGITS, emails by their lowercase form — and every
+    // entry lands canonical with its provenance (body_signature for the LLM's
+    // signature harvest, reply_to_header for the deterministic header).
+    const incoming: { email: ReturnType<typeof canonicalChannelEntry>[]; wa: ReturnType<typeof canonicalChannelEntry>[] } = { email: [], wa: [] };
     for (const e of entries.values()) {
       if (isOwnChannel(wall, e.value)) {
         if (counters) counters.own_dropped = (counters.own_dropped ?? 0) + 1;
         continue;
       }
       if (e.kind === "email") {
-        if (emailKeys.has(e.value)) continue;
-        email.push({ v: e.value, source: e.source, ...(e.label ? { person: e.label } : {}) });
-        emailKeys.add(e.value);
-        changed = true;
-        written++;
+        incoming.email.push(canonicalChannelEntry(e.value, e.source, e.label ? { person: e.label } : {}));
       } else {
-        const d = e.value.replace(/[^\d]/g, "");
-        if (waDigits.has(d)) continue;
-        wa.push({
-          v: e.value,
+        incoming.wa.push(canonicalChannelEntry(e.value, e.source, {
           type: phoneType(e.value),
-          source: e.source,
           label: e.kind, // the SOW's channel label: wa | tel
           ...(e.label ? { person: e.label } : {}),
-        });
-        waDigits.add(d);
-        changed = true;
-        written++;
+        }));
       }
     }
-    if (changed) {
-      const { error: uErr } = await db.from("contacts").update({ channel_ids: { ...ids, wa, email } }).eq("id", contactId);
+    const u = unionChannelEntries(c.channel_ids as never, incoming);
+    if (u.added > 0) {
+      const { error: uErr } = await db.from("contacts").update({ channel_ids: u.ids }).eq("id", contactId);
       if (uErr) throw new Error(`harvest write ${contactId}: ${uErr.message}`);
+      written += u.added;
     }
   }
   return written;

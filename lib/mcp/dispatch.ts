@@ -19,6 +19,7 @@ import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, loadCountryPorts, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
+import { canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -610,16 +611,14 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           (digits && digits.length >= 7 && (ids.wa ?? []).some((e) => String(typeof e === "string" ? e : e.v).replace(/[^\d]/g, "") === digits));
       });
       if (existing) {
-        const ids = (existing.channel_ids ?? {}) as { email?: unknown[]; wa?: unknown[]; tg?: unknown[] };
-        const wa = [...(ids.wa ?? [])];
-        const em = [...(ids.email ?? [])];
-        const waDigits = new Set(wa.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).replace(/[^\d]/g, "")));
-        const emKeys = new Set(em.map((e) => String(typeof e === "string" ? e : (e as { v?: unknown }).v).trim().toLowerCase()));
-        let changed = false;
-        if (email && !emKeys.has(email)) { em.push({ v: email, source: "mcp_desk" }); changed = true; }
-        if (digits && digits.length >= 7 && !waDigits.has(digits)) { wa.push({ v: q.phone, source: "mcp_desk" }); changed = true; }
+        // X48 species 4: the ONE union writer — canonical entries, deduped on
+        // the digits/lowercase key; a held channel is never duplicated
+        const u = unionChannelEntries(existing.channel_ids as never, {
+          email: email ? [canonicalChannelEntry(email, "mcp_desk")] : [],
+          wa: digits && digits.length >= 7 && q.phone ? [canonicalChannelEntry(q.phone, "mcp_desk")] : [],
+        });
         const fill: Record<string, unknown> = {};
-        if (changed) fill.channel_ids = { ...ids, wa, email: em };
+        if (u.added > 0) fill.channel_ids = u.ids;
         if (q.title) fill.title = q.title;
         if (q.name) fill.name = q.name;
         if (companyId) fill.company_id = companyId;
@@ -632,8 +631,8 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         title: q.title ?? null,
         company_id: companyId,
         channel_ids: {
-          email: email ? [{ v: email, source: "mcp_desk" }] : [],
-          wa: digits && digits.length >= 7 ? [{ v: q.phone, source: "mcp_desk" }] : [],
+          email: email ? [canonicalChannelEntry(email, "mcp_desk")] : [],
+          wa: digits && digits.length >= 7 && q.phone ? [canonicalChannelEntry(q.phone, "mcp_desk")] : [],
           tg: [],
         },
         sanctions_status: "unknown",

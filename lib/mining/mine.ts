@@ -11,7 +11,7 @@ import {
   isReadableDocument, normalizeChannelId, type ChatMessage,
 } from "@/lib/mining/cascade";
 import { linkCompanylessContacts } from "@/lib/mining/company-link";
-import { phoneType } from "@/lib/contacts/channels";
+import { phoneType, canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
 import { pool, mergeMetrics, type PoolMetrics } from "@/lib/concurrency";
 
 /**
@@ -164,8 +164,8 @@ export async function materializeSender(
       tenant_id: tenantId,
       name: null,
       channel_ids: channel === "email"
-        ? { email: [{ v: sender.trim().toLowerCase(), status: "unknown", source: "mining_survivor" }], wa: [], tg: [] }
-        : { email: [], wa: [{ v: sender, type: phoneType(sender), source: "mining_survivor" }], tg: [] },
+        ? { email: [canonicalChannelEntry(sender.trim().toLowerCase(), "mining_survivor", { status: "unknown" })], wa: [], tg: [] }
+        : { email: [], wa: [canonicalChannelEntry(sender, "mining_survivor", { type: phoneType(sender) })], tg: [] },
       sanctions_status: "unknown",
       source: "unipile",
       confirmed_by_user: false,
@@ -206,12 +206,15 @@ async function writeVcard(
       existing.set(key, contactId);
     }
     const { data: c } = await db.from("contacts").select("channel_ids").eq("id", contactId).single();
-    const ids = (c?.channel_ids ?? {}) as Record<string, unknown[]>;
-    const wa = Array.isArray(ids.wa) ? ids.wa : [];
-    if (wa.some((e) => String((e as Record<string, unknown>)?.v ?? e).replace(/[^\d]/g, "") === key)) continue;
+    // X48 species 4: the ONE union writer — dedup on the digits key, never a
+    // second entry for a number the card already holds
+    const u = unionChannelEntries((c?.channel_ids ?? {}) as never, {
+      wa: [canonicalChannelEntry(phone, "contact_card", { type: phoneType(phone) })],
+    });
+    if (u.added === 0) continue;
     const { error: upErr } = await db
       .from("contacts")
-      .update({ channel_ids: { ...ids, wa: [...wa, { v: phone, type: phoneType(phone), source: "contact_card" }] } })
+      .update({ channel_ids: u.ids })
       .eq("id", contactId);
     if (!upErr) written++;
   }

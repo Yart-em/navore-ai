@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
-import { normalizeChannelIds } from "@/lib/contacts/channels";
+import { normalizeChannelIds, canonicalChannelEntry } from "@/lib/contacts/channels";
 
 /**
  * X37 — reply-confirmed contacts. An enriched address is a guess until the
@@ -244,7 +244,7 @@ export async function applyVerdict(
       if (referral) {
         const channelIds: Record<string, unknown[]> = { email: [], wa: [], tg: [] };
         if (referral.channel && referral.address) {
-          channelIds[referral.channel] = [{ v: referral.address, source: "counterparty_referral" }];
+          channelIds[referral.channel] = [canonicalChannelEntry(referral.address, "counterparty_referral")];
         }
         const { data: newContact, error: nErr } = await db.from("contacts").insert({
           tenant_id: tenantId,

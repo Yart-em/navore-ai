@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { canonicalChannelEntry } from "@/lib/contacts/channels";
 
 /**
  * Partner-list import (Artem, 2026-08-10): the ~3.5k-email partner list,
@@ -202,7 +203,7 @@ export async function importPartnerBatch(
         tenant_id: tenantId,
         company_id: companyId,
         name: ct.name ?? ct.candidate_name ?? null,
-        channel_ids: { email: [{ v: email, source: IMPORT_SOURCE }], wa: [], tg: [] },
+        channel_ids: { email: [canonicalChannelEntry(email, IMPORT_SOURCE)], wa: [], tg: [] },
         source: "crm_import",
         confirmed_by_user: false,
       });

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { dedupeContact, parseCsv, rowsToContacts } from "@/lib/contacts/import";
-import { normalizeChannelIds, passesImportGate, phoneType } from "@/lib/contacts/channels";
+import { canonicalChannelEntry, passesImportGate, phoneType, unionChannelEntries } from "@/lib/contacts/channels";
 import { normalizeCompanyName } from "@/lib/companies/identity";
 
 export const runtime = "nodejs";
@@ -87,28 +87,21 @@ export async function POST(req: NextRequest) {
 
         if (d.action === "merge" && d.existing_id) {
           const { data: cur } = await db.from("contacts").select("channel_ids, title").eq("id", d.existing_id).single();
-          const ch = normalizeChannelIds(cur?.channel_ids as never);
           // X24.1: PROVENANCE SURVIVES MERGE — existing entries keep their
           // status/verified_at/source; only genuinely new channels join as
           // fresh typed entries. A dead address must never resurrect to
           // "unknown" because a CSV arrived (round-1 HIGH).
-          const mergeEntries = (kind: "email" | "wa", incoming: string[], mk: (v: string) => { v: string; [k: string]: unknown }) => {
-            const existing = ch[kind] ?? [];
-            // normalize both sides of the comparison — a legacy stored entry
-            // ("Orhan@Deval.com") must match its normalized incoming or the
-            // same channel appends twice (N7)
-            const norm = kind === "email" ? (v: string) => v.trim().toLowerCase() : (v: string) => v.replace(/[^\d+]/g, "");
-            const have = new Set(existing.map((e) => norm(e.v)));
-            return [...existing, ...incoming.filter((v) => v && !have.has(norm(v))).map(mk)];
-          };
+          // X48 species 4: the ONE union writer — normalize both sides of the
+          // comparison (a legacy stored "Orhan@Deval.com" matches its
+          // normalized incoming, N7) and never duplicate a held channel.
+          const u = unionChannelEntries(cur?.channel_ids as never, {
+            email: c.email ? [canonicalChannelEntry(c.email, "crm_import", { status: c.email_status ?? "unknown" })] : [],
+            wa: c.phone ? [canonicalChannelEntry(c.phone, "crm_import", { type: phoneType(c.phone) })] : [],
+          });
           const { error: upErr } = await db
             .from("contacts")
             .update({
-              channel_ids: {
-                ...ch,
-                email: mergeEntries("email", [c.email], (v) => ({ v, status: c.email_status ?? "unknown", source: "crm_import" })),
-                wa: mergeEntries("wa", [c.phone], (v) => ({ v, type: phoneType(v), source: "crm_import" })),
-              },
+              channel_ids: u.ids,
               company_id: companyId ?? undefined,
               name: c.name || undefined,
               // X24.2: title fills only when ABSENT — an ops-curated title is
@@ -127,8 +120,8 @@ export async function POST(req: NextRequest) {
             // X24.1/X24.2: typed channel shape + the person's title (0067)
             title: c.role || null,
             channel_ids: {
-              email: c.email ? [{ v: c.email, status: c.email_status ?? "unknown", source: "crm_import" }] : [],
-              wa: c.phone ? [{ v: c.phone, type: phoneType(c.phone), source: "crm_import" }] : [],
+              email: c.email ? [canonicalChannelEntry(c.email, "crm_import", { status: c.email_status ?? "unknown" })] : [],
+              wa: c.phone ? [canonicalChannelEntry(c.phone, "crm_import", { type: phoneType(c.phone) })] : [],
               tg: [],
             },
             sanctions_status: "unknown",

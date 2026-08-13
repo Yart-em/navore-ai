@@ -6,7 +6,7 @@ import { runResolutionLoop, PerplexityNotConfigured } from "@/lib/discovery/oper
 import { operatorTierDecision } from "@/lib/discovery/tier-guard";
 import { bookFirstLookup } from "@/lib/discovery/book-first";
 import { normalizeCompanyName } from "@/lib/companies/identity";
-import { phoneType } from "@/lib/contacts/channels";
+import { phoneType, canonicalChannelEntry } from "@/lib/contacts/channels";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -244,8 +244,8 @@ export async function POST(req: NextRequest) {
           name: c.name,
           title: c.title, // X24.2 — who is written to first
           channel_ids: {
-            email: c.emails.map((v) => ({ v, status: "unknown", source: c.source_url })),
-            wa: c.phones.map((v) => ({ v, type: phoneType(v), source: c.source_url })),
+            email: c.emails.map((v) => canonicalChannelEntry(v, c.source_url, { status: "unknown" })),
+            wa: c.phones.map((v) => canonicalChannelEntry(v, c.source_url, { type: phoneType(v) })),
             tg: [],
           },
           sanctions_status: "unknown",
