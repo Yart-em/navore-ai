@@ -26,7 +26,7 @@ import {
   type DeadweightBand, type DayRates, type Readiness, type TrimClass,
   type WellVerdict, type FixabilityScore, type MotivationDiscount, type OptionDirection,
 } from "./x40";
-import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, RE_ENTRANT_HEADINGS, courseInSector, type X40Config, type RiskArea, classStowageRatio } from "./x40-config";
+import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, waypointCoordsFor, RE_ENTRANT_HEADINGS, courseInSector, type X40Config, type RiskArea, classStowageRatio } from "./x40-config";
 import type { PlaceResolution } from "./resolve-place";
 import type { DestResolution } from "@/lib/pipeline/dest-resolve";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
@@ -143,6 +143,10 @@ export interface LaneFleetRow {
     /** her heard open port, for ballast ships (text-resolved upstream) */
     open_port_code?: string | null;
   } | null;
+  /** the desk-pool provenance ("own" | "market" | "ais_inferred") — golden-QA
+   *  loop 4: the slice partition's rider predicate (own-book/heard and
+   *  unpositioned rows ride slice 0 always). Null/undefined on swept rows. */
+  pool_source?: string | null;
   /** heard open date for ballast ships; null = open now (assumed, flagged) */
   open_date?: string | null;
   open_date_source?: "sourced" | "assumed";
@@ -633,7 +637,7 @@ export async function runTonnageLane(
     const destOpenMarker = destMarker ?? (destClass?.purpose === "orders_open"
       ? `model-classified open signal${destClass.reason ? ` — ${destClass.reason}` : ""} (X46.3)`
       : null);
-    const isWaypoint = pos != null && destTextRaw !== "" && (WAYPOINT_PORTS.has(destTextRaw) || [...WAYPOINT_PORTS].some((w) => destTextRaw.includes(w)));
+    const isWaypoint = pos != null && destTextRaw !== "" && (WAYPOINT_PORTS.has(destTextRaw) || [...WAYPOINT_PORTS.keys()].some((w) => destTextRaw.includes(w)));
     // X46.3: the model's bunkering/waypoint_transit verdict joins the same
     // look-through — a bunker call the waypoint dictionary never heard of
     // (Malta-class calls, fuzzy marks) is looked THROUGH, never timed as the
@@ -685,18 +689,57 @@ export async function runTonnageLane(
         // blank). Quarantine loudly, the laden branch's rule.
         const waypointPort = waypointCode();
         if (waypointPort == null) {
-          unresolved.push({
-            name: row.name,
-            cause: "discharge_port_unresolved",
-            reason: `${classLookThrough ? `${lookThroughVia} — the call` : `waypoint destination "${destTextRaw}"`} carries no routable port and her re-entrancy is unconfirmed — no open position to compute a ballast leg, free date or breakeven from (X40.5b.2: quarantine, never a blank-scored candidate)`,
-          });
-          continue;
+          // golden-QA loop 4 (the BAM TRITON class, run cd6147f1): the mark
+          // carries COORDINATES now (WAYPOINT_PORTS is a map). A BALLAST hull
+          // bound for the mark reads re-entrancy THROUGH it: open position AT
+          // the mark, free_at = the fix→mark ETA — the internal grid first,
+          // then the sea-route cache CACHE-ONLY where the grid is blind (the
+          // loop-3 pattern; price never fetches, X44.13b) — and the funnel
+          // prices the mark→load ballast leg from the mark's coords. A hull
+          // whose leg does not compute stays loudly unresolved, exactly as
+          // before; an unknown-trim hull keeps the quarantine too (a missing
+          // draught is the pro-poll's job, not a reason to guess her story).
+          const mark = waypointCoordsFor(destTextRaw);
+          let nmToMark: number | null = null;
+          let markBasis: string | null = null;
+          if (mark != null && trim === "ballast" && pos.lat != null && pos.lon != null) {
+            try {
+              nmToMark = routeNmMemo({ lat: pos.lat, lon: pos.lon }, { lat: mark.lat, lon: mark.lon });
+            } catch {
+              const cachedLeg = env.seaRouteCacheNm
+                ? await env.seaRouteCacheNm({ lat: pos.lat, lon: pos.lon }, { lat: mark.lat, lon: mark.lon }).catch(() => null)
+                : null;
+              if (cachedLeg != null) {
+                nmToMark = cachedLeg.nm;
+                markBasis = cachedLeg.basis;
+              }
+            }
+          }
+          if (mark == null || nmToMark == null) {
+            unresolved.push({
+              name: row.name,
+              cause: "discharge_port_unresolved",
+              reason: `${classLookThrough ? `${lookThroughVia} — the call` : `waypoint destination "${destTextRaw}"`} carries no routable port and her re-entrancy is unconfirmed — no open position to compute a ballast leg, free date or breakeven from (X40.5b.2: quarantine, never a blank-scored candidate)`,
+            });
+            continue;
+          }
+          reEntrant = true;
+          readiness = "open";
+          openCoords = { lat: mark.lat, lon: mark.lon };
+          openDate = new Date(now.getTime() + (nmToMark / (speed * 24)) * DAYS).toISOString();
+          flags.push(
+            `waypoint transit "${destTextRaw}" — the mark carries coordinates but no routable port in the artifact (golden-QA loop 4): a ballast hull transiting toward the order's basin reads re-entrancy THROUGH the mark — ` +
+            `open AT the mark (${mark.lat.toFixed(2)}/${mark.lon.toFixed(2)}), free at the fix→mark ETA (${Math.round(nmToMark).toLocaleString()} nm at ${speed} kn${markBasis ? ` over ${markBasis} — the grid is blind here` : " on the internal grid"}); ` +
+            `the mark→load ballast leg prices from the mark's coordinates (X40.5b.2/X40.5b.4)`,
+          );
+          if (lookThroughVia) flags.push(`${lookThroughVia} — the call is looked THROUGH; the re-entry read decides`);
+        } else {
+          readiness = "open";
+          openPort = waypointPort;
+          flags.push(lookThroughVia
+            ? `${lookThroughVia} — the leg is looked THROUGH: open position taken at the call, free_at comes from the leg after; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`
+            : `waypoint transit — "${destTextRaw}" is a transit mark (X40.5b.2), open position taken at the waypoint; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`);
         }
-        readiness = "open";
-        openPort = waypointPort;
-        flags.push(lookThroughVia
-          ? `${lookThroughVia} — the leg is looked THROUGH: open position taken at the call, free_at comes from the leg after; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`
-          : `waypoint transit — "${destTextRaw}" is a transit mark (X40.5b.2), open position taken at the waypoint; re-entrancy unconfirmed${loadBasin ? "" : " (no basin for the load port)"}`);
       }
     } else if (pos == null && !row.heard) {
       // X40.6b.1 — no fix and nothing heard: no context to resolve her open

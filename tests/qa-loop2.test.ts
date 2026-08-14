@@ -6,7 +6,9 @@
  *   1. THE LANE-INPUT FOLD was stale at 600 — its 681 s measurement predates
  *      the attachLanes pooling + provider-chunk-32 fix (64e347e). 1,000 now,
  *      and the fold note NAMES the cut rows (bounded at 40) instead of
- *      claiming to.
+ *      claiming to. [golden-QA loop 4: the fold became the price-phase
+ *      WINDOW — the tests below pin the partition semantics; the "re-rank
+ *      on the next run" claim was provably false and is dead.]
  *   2. SKAW/SKAGEN join WAYPOINT_PORTS — the Baltic↔North Sea cape is
  *      X47.D.33(c)'s own example transit mark; BAM TRITON unresolved as
  *      discharge_port_unresolved on destination "SKAW" because the set never
@@ -22,8 +24,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  LANE_INPUT_FOLD, laneInputFold, selectProPollCohort, proPollBudgeted,
-  type LaneInputFoldRow, type ProPollCohortEntry,
+  LANE_INPUT_FOLD, laneSliceWindows, laneSliceNote, selectProPollCohort, proPollBudgeted,
+  type LaneSliceRow, type ProPollCohortEntry,
 } from "../lib/engine/matching/lane-run";
 import { WAYPOINT_PORTS } from "../lib/engine/matching/x40-config";
 import { runTonnageLane, type LaneOrder, type LaneFleetRow, type LaneEnv } from "../lib/engine/matching/x40-lane";
@@ -31,43 +33,48 @@ import { routeBetween, type PortRef } from "../lib/engine/routing";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 
-/* ── 1. the lane-input fold ─────────────────────────────────────────────── */
+/* ── 1. the lane-input fold → the loop-4 WINDOW partition ───────────────── */
 
 test("fold: LANE_INPUT_FOLD is 700 — 1,000 died at the 800 s ceiling (2026-08-13, no stage stamp), 600 fit", () => {
-  assert.equal(LANE_INPUT_FOLD, 700, "~1,550 lane inputs exceeded the 800 s platform ceiling; ~1,250 is the measured middle until price-phase slicing lands");
+  assert.equal(LANE_INPUT_FOLD, 700, "~1,550 lane inputs exceeded the 800 s platform ceiling; 700 is now the per-slice WINDOW of the price-phase slicer (golden-QA loop 4) — every window gets a slice, nothing is cut");
 });
 
-test("fold: a fleet over the fold keeps the nearest 1,000 positioned + every own-book/heard row — and the note NAMES the cut (bounded at 40)", () => {
-  const center = { lat: 44.6, lon: 37.9 }; // the Novo circle's centre-ish
-  const fleet: LaneInputFoldRow[] = [];
-  // 1,100 positioned swept hulls, nearest-first by construction
+test("fold → window: a fleet over the window PARTITIONS — own-book/heard/unpositioned ride slice 0, the union of windows is the whole set, nothing is cut", () => {
+  const fleet: LaneSliceRow[] = [];
+  // 1,100 positioned swept hulls (imos ascending by construction)
   for (let i = 0; i < 1100; i++) {
-    fleet.push({ name: `HULL-${String(i).padStart(4, "0")}`, position: { lat: center.lat + (i + 1) * 0.01, lon: center.lon } });
+    fleet.push({ imo: 9100000 + i, name: `HULL-${String(i).padStart(4, "0")}`, position: { lat: 44.6 + (i + 1) * 0.01, lon: 37.9 } });
   }
-  // own-book/heard rows never fold — unpositioned or pool-sourced
+  // own-book/heard rows never window — unpositioned or pool-sourced
   fleet.push({ name: "OWN-BOOK-1", position: null });
   fleet.push({ name: "HEARD-1", position: null, pool_source: "own" });
-  const { laneFleet, note } = laneInputFold(fleet, center);
-  assert.ok(note, "a fleet over the fold speaks");
-  assert.equal(laneFleet.length, 700 + 2, "the nearest 700 positioned swept hulls + every own-book/heard row");
-  assert.ok(laneFleet.some((f) => f.name === "HULL-0000") && laneFleet.some((f) => f.name === "HULL-0699"), "the nearest survive");
-  assert.ok(!laneFleet.some((f) => f.name === "HULL-0700"), "the 701st positioned hull is beyond the fold");
-  assert.ok(laneFleet.some((f) => f.name === "OWN-BOOK-1") && laneFleet.some((f) => f.name === "HEARD-1"), "heard tonnage never folds");
-  // the note's claim "named here" is TRUE now — first 40 cut hulls, bounded
-  assert.ok(note.includes("HULL-0700") && note.includes("HULL-0739"), "the first 40 cut hulls are named");
-  assert.ok(!note.includes("HULL-0740"), "the 41st cut hull is beyond the naming bound");
-  assert.ok(note.includes("first 40 of 400"), "the bound itself is stated");
-  assert.ok(note.includes("never silently absent"), "the doctrine line stands");
+  const { windows, positioned, riders } = laneSliceWindows(fleet);
+  assert.equal(windows.length, 2, "1,100 positioned over a 700 window = 2 slices");
+  assert.equal(positioned, 1100);
+  assert.equal(riders, 2);
+  assert.equal(windows[0].length, 700 + 2, "slice 0: the first window + every rider");
+  assert.equal(windows[1].length, 400, "slice 1: the remainder — a WINDOW, not a cut");
+  assert.ok(windows[0].some((f) => f.name === "OWN-BOOK-1") && windows[0].some((f) => f.name === "HEARD-1"), "heard tonnage rides slice 0 always");
+  assert.ok(!windows[1].some((f) => f.name === "OWN-BOOK-1"), "never duplicated onto a later slice");
+  assert.ok(windows[0].some((f) => f.name === "HULL-0000") && windows[1].some((f) => f.name === "HULL-0700"), "the 701st positioned hull gets her own slice");
+  const union = new Set(windows.flat().map((f) => f.name));
+  assert.equal(union.size, fleet.length, "the union of the windows IS the whole set — nothing silently absent");
+  // the note's language: no remainder claim, no "re-rank on the next run"
+  const note = laneSliceNote({ lane_slice: 0, total_slices: 2, window: LANE_INPUT_FOLD, positioned, riders });
+  assert.ok(note.includes("slice 0 of 2") && note.includes("rows 1–700 of 1,100"), "the window is named by its rows");
+  assert.ok(note.includes("every window gets a slice, nothing is cut"), "the doctrine line");
+  assert.ok(!note.includes("re-rank"), "the re-rank claim was provably false across four runs — it is dead");
 });
 
-test("fold: a fleet at or under the fold passes through untouched, noteless", () => {
-  const center = { lat: 44.6, lon: 37.9 };
-  const fleet: LaneInputFoldRow[] = Array.from({ length: 700 }, (_, i) => ({
-    name: `H${i}`, position: { lat: center.lat + (i + 1) * 0.01, lon: center.lon },
+test("fold → window: a fleet at or under the window is a single slice", () => {
+  const fleet: LaneSliceRow[] = Array.from({ length: 700 }, (_, i) => ({
+    imo: 9200000 + i, name: `H${i}`, position: { lat: 44.6 + (i + 1) * 0.01, lon: 37.9 },
   }));
-  const { laneFleet, note } = laneInputFold(fleet, center);
-  assert.equal(laneFleet.length, 700, "no cut at exactly the fold");
-  assert.equal(note, null, "nothing to say — no fold happened");
+  const { windows, positioned, riders } = laneSliceWindows(fleet);
+  assert.equal(windows.length, 1, "one window, one slice — the run persists exactly as before");
+  assert.equal(windows[0].length, 700);
+  assert.equal(positioned, 700);
+  assert.equal(riders, 0);
 });
 
 /* ── 2. the Skaw is a transit waypoint ──────────────────────────────────── */

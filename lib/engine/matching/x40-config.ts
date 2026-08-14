@@ -88,13 +88,48 @@ export const REPOSITION_CAP_PCT = 0.25;
  *  Skaw — Skagen, DK, the Baltic↔North Sea cape — is X47.D.33(c)'s own
  *  example transit mark, but the set never carried it: BAM TRITON broadcast
  *  destination "SKAW" and unresolved as discharge_port_unresolved instead of
- *  reading the look-through. Entries stay lowercase (the set is matched on
- *  lowercased destination text). */
-export const WAYPOINT_PORTS = new Set([
-  "suez", "suez canal", "gosuez", "egsuz", "gibraltar", "gigib", "las palmas", "eslpa",
-  "singapore", "sgsin", "istanbul", "canakkale", "dardanelles", "bosphorus",
-  "skaw", "skagen",
+ *  reading the look-through. Entries stay lowercase (matched on lowercased
+ *  destination text).
+ *
+ *  golden-QA loop 4 (2026-08-14, run cd6147f1): the set becomes a MAP — every
+ *  mark now carries the transit's COORDINATES. A bare name could look a hull
+ *  THROUGH the mark but never route her: "waypoint destination skaw carries
+ *  no routable port and her re-entrancy is unconfirmed" quarantined the whole
+ *  BAM TRITON class while her re-entrant open position was computable. With
+ *  coordinates the look-through routes fix→mark (the lane times her ETA) and
+ *  the funnel prices mark→load by coordinate-snap. Membership reads
+ *  (`.has(...)`) are unchanged for every consumer. */
+export const WAYPOINT_PORTS: ReadonlyMap<string, { lat: number; lon: number }> = new Map([
+  ["suez", { lat: 30.50, lon: 32.35 }],
+  ["suez canal", { lat: 30.50, lon: 32.35 }],
+  ["gosuez", { lat: 30.50, lon: 32.35 }],
+  ["egsuz", { lat: 30.50, lon: 32.35 }],
+  ["gibraltar", { lat: 35.95, lon: -5.75 }],
+  ["gigib", { lat: 35.95, lon: -5.75 }],
+  ["las palmas", { lat: 28.15, lon: -15.41 }],
+  ["eslpa", { lat: 28.15, lon: -15.41 }],
+  ["singapore", { lat: 1.25, lon: 103.85 }],
+  ["sgsin", { lat: 1.25, lon: 103.85 }],
+  ["istanbul", { lat: 41.12, lon: 29.08 }],
+  ["bosphorus", { lat: 41.12, lon: 29.08 }],
+  ["canakkale", { lat: 40.02, lon: 26.40 }],
+  ["dardanelles", { lat: 40.02, lon: 26.40 }],
+  ["skaw", { lat: 57.72, lon: 10.59 }],
+  ["skagen", { lat: 57.72, lon: 10.59 }],
 ]);
+
+/** golden-QA loop 4: the mark's coordinates for a lowercased destination
+ *  text — exact membership first, then the same contains-match the
+ *  look-through's `isWaypoint` uses. Null = not a transit mark. */
+export function waypointCoordsFor(text: string): { lat: number; lon: number } | null {
+  const t = text.trim().toLowerCase();
+  const exact = WAYPOINT_PORTS.get(t);
+  if (exact) return exact;
+  for (const [mark, coords] of WAYPOINT_PORTS) {
+    if (t.includes(mark)) return coords;
+  }
+  return null;
+}
 
 /** Basin re-entrants (X40.5b.4): a ship heading BACK toward the load basin —
  *  coming home empty or freeing, her timing self-aligns, her owner hunts the

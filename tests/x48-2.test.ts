@@ -527,7 +527,7 @@ test("the trigger: human-less shortlist companies fire a TARGETED mine with thei
 
 test("the trigger is wired: the lane fires /api/workers/signature-mine with sender_domains and the small aim limit", () => {
   assert.ok(laneRunSrc.includes("attachLanes(db, tenant_id, lane.candidates)"), "the pick still runs");
-  assert.ok(laneRunSrc.includes("fireSignatureMineAims(db, tenant_id, laneInfos"), "the pick's human-less companies fire from the lane");
+  assert.ok(laneRunSrc.includes("fireSignatureMineAims(db, tenant_id, firePairs.map((x) => x.lane)"), "the pick's human-less companies fire from the board's lanes — firePairs is the in-memory laneInfos on a single-window run and the WHOLE composed board (read back) on a sliced one (golden-QA loop 4)");
   assert.ok(
     laneRunSrc.includes('fireWorker(origin, secret, "/api/workers/signature-mine"'),
     "the fire goes through the X42.35(c) cascade pattern",

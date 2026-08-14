@@ -40,57 +40,338 @@ import { plausibleDraftCeilingM } from "@/lib/engine/matching/cargo-spec";
  *  room. A run that finishes and names 400 unasked hulls is worth more than one
  *  that asks all of them and dies writing nothing. */
 const STATICS_BUDGET_MS = 90_000;
-/** X44.13(c): how many positioned band survivors enter the expensive tail
- *  (pro-poll, dwell walk, the funnel) — nearest-first, remainder counted */
-const PRICE_COMPOSE_FOLD = 2_000;
+/** X44.13(c)'s compose fold is DEAD (golden-QA loop 4): the per-slice window
+ *  (LANE_INPUT_FOLD) IS the evidence-tail spend bound — a cut that
+ *  re-promotes nothing is not a bound, it is a hole. */
 /** golden-QA loop 2: the discovery window (14 d — anchored hulls go quiet;
  *  the free_at path and the X46.3 dest-resolution pass consume the SAME window) */
 export const CIRCLE_READ_WINDOW_H = 336;
 
-/** golden-QA R2 loop 3 / loop 2: THE LANE-INPUT FOLD — how many positioned
- *  swept hulls (nearest-first by great-circle to the load) enter the lane at
- *  all, with ALL own-book/heard rows admitted regardless. The fold exists
- *  because the lane segment once measured 681 s on 1,637 rows and died at
- *  the 800 s FUNCTION_INVOCATION_TIMEOUT ceiling twice — but that
- *  measurement PREDATES the attachLanes pooling + provider-chunk-32 perf fix
- *  (64e347e). Held at 600 on run 15cb7eaf-a785-486f-b2d6-37fec3502aef
- *  (Novo→Bizerte), it cut 485 of 1,637 folded rows — and 7 golden hulls
- *  never entered the run at all. Raised to 1,000 for the next run, the price
- *  phase (~1,550 lane inputs) DIED at the 800 s platform ceiling without a
- *  single stage stamp (2026-08-13, intent 52ed30b2, watchdog-confirmed dead).
- *  700 is the measured middle: ~1,250 inputs — above the 1,152 that landed,
- *  well clear of the ~1,550 that died. The structural fix is price-phase
- *  slicing (the enrich pattern); until then the fold IS the ceiling guard. */
+/** golden-QA R2 loop 3 / loop 2 / LOOP 4: THE LANE-INPUT WINDOW — the rows
+ *  of positioned swept hulls ONE price slice composes (own-book/heard and
+ *  unpositioned rows ride slice 0 on top of it). Born as the lane-input FOLD
+ *  (a cut): the lane segment once measured 681 s on 1,637 rows and died at
+ *  the 800 s FUNCTION_INVOCATION_TIMEOUT ceiling twice; 600 fit (run
+ *  15cb7eaf, 1,152 inputs landed), 1,000 died (~1,550 inputs, 2026-08-13, no
+ *  stage stamp) — 700 was the measured middle. Loop 4 (run cd6147f1) proved
+ *  the fold's "they re-rank next run" claim FALSE across four runs —
+ *  the same 31 golden hulls lost the nearest-N race every time as coverage
+ *  densified. The fold is dead; 700 is now the per-slice WINDOW of the
+ *  price-phase slicer (the enrich pattern ported to price): every window
+ *  gets a slice, nothing is cut. */
 export const LANE_INPUT_FOLD = 700;
 
-/** The row shape the fold needs — LaneFleetRow satisfies it structurally. */
-export interface LaneInputFoldRow {
+/** The row shape the window partition needs — LaneFleetRow satisfies it
+ *  structurally. */
+export interface LaneSliceRow {
+  imo?: number | null;
   name: string;
   position?: { lat?: number | null; lon?: number | null } | null;
   pool_source?: string | null;
 }
 
-/** The lane-input fold, factored pure so the cut's NAMING is pinnable. The
- *  doctrine: nearest LANE_INPUT_FOLD positioned swept hulls + every
- *  own-book/heard/unpositioned row; the cut rows re-rank on the next run and
- *  are NAMED in the note (bounded at 40) — never silently absent. */
-export function laneInputFold<T extends LaneInputFoldRow>(
+/** golden-QA loop 4: THE PRICE-PHASE PARTITION, factored pure so the slicing
+ *  is pinnable. The full post-S3 fleet is rebuilt identically every slice
+ *  (the pre-lane stages are read-only and cache-served), then windowed:
+ *  own-book/heard (`pool_source != null`) and unpositioned rows ride SLICE 0
+ *  ALWAYS (heard tonnage never windows); positioned swept rows sort by a
+ *  STABLE key — imo ascending, NOT distance: positions drift between slices
+ *  and a distance order would re-shuffle the windows hop to hop — and window
+ *  by `lane_slice × window`. Deterministic across rebuilds: the same fleet
+ *  in yields the same windows out, even with position jitter. */
+export function laneSliceWindows<T extends LaneSliceRow>(
   fleet: T[],
-  center: { lat: number; lon: number },
-): { laneFleet: T[]; note: string | null } {
-  const positioned = fleet.filter((f) => f.position?.lat != null && f.position?.lon != null && f.pool_source == null);
-  if (positioned.length <= LANE_INPUT_FOLD) return { laneFleet: fleet, note: null };
-  const byNm = positioned
-    .map((f) => ({ f, nm: greatCircleNm([center.lat, center.lon], [f.position!.lat!, f.position!.lon!]) }))
-    .sort((a, b) => a.nm - b.nm);
-  const keep = new Set(byNm.slice(0, LANE_INPUT_FOLD).map((x) => x.f));
-  const laneFleet = fleet.filter((f) => keep.has(f) || f.pool_source != null || f.position == null);
-  const cutNames = byNm.slice(LANE_INPUT_FOLD).map((x) => x.f.name);
-  const named = cutNames.slice(0, 40); // bounded — the note names the cut, it does not become the cut
-  const note =
-    `lane-input fold (golden-QA R2): ${fleet.length} rows → ${laneFleet.length} into the lane — the nearest ${LANE_INPUT_FOLD} positioned swept hulls + every own-book/heard row; ` +
-    `the remaining ${fleet.length - laneFleet.length} re-rank on the next run, never silently absent — named here (first ${named.length}${cutNames.length > named.length ? ` of ${cutNames.length}` : ""}): ${named.join(", ")}`;
-  return { laneFleet, note };
+  window: number = LANE_INPUT_FOLD,
+): { windows: T[][]; positioned: number; riders: number } {
+  const riders = fleet.filter((f) => f.pool_source != null || f.position?.lat == null || f.position?.lon == null);
+  const positioned = fleet.filter((f) => f.pool_source == null && f.position?.lat != null && f.position?.lon != null);
+  const sorted = [...positioned].sort(
+    (a, b) => (a.imo ?? Number.MAX_SAFE_INTEGER) - (b.imo ?? Number.MAX_SAFE_INTEGER) || a.name.localeCompare(b.name),
+  );
+  const totalSlices = Math.max(1, Math.ceil(sorted.length / window));
+  const windows: T[][] = [];
+  for (let s = 0; s < totalSlices; s++) {
+    const sliceRows = sorted.slice(s * window, (s + 1) * window);
+    windows.push(s === 0 ? [...riders, ...sliceRows] : sliceRows);
+  }
+  return { windows, positioned: sorted.length, riders: riders.length };
+}
+
+/** The slice note — the fold's remainder language ("re-rank next run") is
+ *  dead: every window GETS a slice, so nothing is ever cut. */
+export function laneSliceNote(opts: {
+  lane_slice: number;
+  total_slices: number;
+  window: number;
+  positioned: number;
+  riders: number;
+}): string {
+  const from = opts.lane_slice * opts.window + 1;
+  const to = Math.min((opts.lane_slice + 1) * opts.window, opts.positioned);
+  return (
+    `price slice ${opts.lane_slice} of ${opts.total_slices} (golden-QA loop 4): rows ${from.toLocaleString()}–${to.toLocaleString()} of ${opts.positioned.toLocaleString()} positioned swept hulls, windowed by imo (a stable key — positions drift between slices and a distance order would re-shuffle the windows)` +
+    (opts.lane_slice === 0 ? ` + the ${opts.riders} own-book/heard/unpositioned row(s) — they ride slice 0 always` : "") +
+    `; every window gets a slice, nothing is cut`
+  );
+}
+
+/** One slice's summary, stored by index on the run row's stages.slicing —
+ *  REPLACED by index, so a refired slice never double-counts. */
+export interface LaneSliceSummary {
+  candidates: number;
+  unresolved: number;
+  spec_in: number;
+  spec_out: number;
+  laycan_in: number;
+  laycan_out: number;
+}
+
+/** The run-row stages read-modify-write, factored pure so the accumulation is
+ *  pinnable. Every slice appends its `unresolved`/`unpriced` entries (deduped
+ *  — a refire re-appends nothing), pushes its slice note onto the reslice log
+ *  once, sets its per-slice summary BY INDEX, and bumps `slicing.completed`
+ *  to the count of persisted slices. The FINAL slice additionally overwrites
+ *  headlines/status/notes with the full picture — mid-chain the row says
+ *  "composing", never a completeness claim (golden-QA loop 4). */
+export function mergeSliceStages(
+  prev: Record<string, unknown>,
+  lane_slice: number,
+  m: {
+    unresolved: { name: string; reason: string; cause?: string }[];
+    unpriced: { name: string; [k: string]: unknown }[];
+    reslice_note: string;
+    summary: LaneSliceSummary;
+    finalize: { headlines: string[]; status: string; note: string } | null;
+  },
+): Record<string, unknown> {
+  const prevSlicing = (prev.slicing ?? {}) as Record<string, unknown>;
+  const perSlice = Array.isArray(prevSlicing.per_slice) ? [...prevSlicing.per_slice] : [];
+  perSlice[lane_slice] = m.summary;
+  const completed = perSlice.filter((x) => x != null).length;
+  const prevUnresolved = Array.isArray(prev.unresolved) ? (prev.unresolved as { name: string; reason: string; cause?: string }[]) : [];
+  const seenU = new Set(prevUnresolved.map((u) => `${u.name}|${u.reason}|${u.cause ?? ""}`));
+  const unresolved = [...prevUnresolved, ...m.unresolved.filter((u) => !seenU.has(`${u.name}|${u.reason}|${u.cause ?? ""}`))];
+  const prevUnpriced = Array.isArray(prev.unpriced) ? (prev.unpriced as { name: string }[]) : [];
+  const seenP = new Set(prevUnpriced.map((u) => u.name));
+  const unpriced = [...prevUnpriced, ...m.unpriced.filter((u) => !seenP.has(u.name))];
+  const prevReslices = Array.isArray(prev.reslices) ? (prev.reslices as string[]) : [];
+  const reslices = prevReslices.includes(m.reslice_note) ? prevReslices : [...prevReslices, m.reslice_note];
+  return {
+    ...prev,
+    unresolved,
+    unpriced,
+    reslices,
+    ...(m.finalize
+      ? {
+          headlines: m.finalize.headlines,
+          status: m.finalize.status,
+          notes: [...(Array.isArray(prev.notes) ? (prev.notes as string[]) : []), m.finalize.note],
+        }
+      : {}),
+    slicing: { ...prevSlicing, completed, per_slice: perSlice },
+  };
+}
+
+export interface LaneSlicePersistInput {
+  tenant_id: string;
+  cargo_order_id: string;
+  /** 0-based slice index (the chain's depth cursor) */
+  lane_slice: number;
+  total_slices: number;
+  /** rows per window — LANE_INPUT_FOLD */
+  window: number;
+  /** whole-fleet counts — identical on every slice by construction */
+  fleet_rows: number;
+  positioned: number;
+  riders: number;
+  /** the chain-carried run id — a CHAINED slice always carries one; slice 0
+   *  with none MINTS a fresh run (a whole new run is the desk's intent then) */
+  run_id: string | null;
+  /** a FRESH run row's payload (slice 0 mints/rewrites with it) */
+  mint: { requirement: Record<string, unknown>; stages: Record<string, unknown>; graph_version: string };
+  /** this slice's append payload for the run row's stages */
+  append: {
+    unresolved: { name: string; reason: string; cause?: string }[];
+    unpriced: { name: string; [k: string]: unknown }[];
+    reslice_note: string;
+    summary: LaneSliceSummary;
+  };
+  /** set on the FINAL slice — the helper composes the completion line from
+   *  the accumulated per-slice totals */
+  finalize: boolean;
+  /** the final slice's own lane headlines (order-level lines recompute
+   *  identically every slice; the completion line carries the totals) */
+  final_headlines: string[];
+  /** candidate rows WITHOUT run_id — the helper injects the resolved run's id */
+  candidates: Record<string, unknown>[];
+  /** the window's fleet imos — the idempotency delete's scope (chunked) */
+  window_imos: number[];
+}
+
+export interface LaneSlicePersistOutcome {
+  run_id: string;
+  action: "minted" | "rewrote" | "attached";
+  /** true when the slice's summary was already on the run row — a refire is
+   *  a no-op for the ledger (the chain re-dispatch still happens outside) */
+  already: boolean;
+  completed: number;
+  /** the composed completion line on the final slice, else null */
+  completion_note: string | null;
+}
+
+/** golden-QA loop 4: THE SLICE'S PERSISTENCE. Slice 0 mints the run row
+ *  FIRST (the candidates FK to it, 0014 schema) with the whole-fleet
+ *  aggregates + `slicing: {window, total_slices, completed: 0}`; a slice 0
+ *  carrying the run_id of an existing run for the order REWRITES the row
+ *  (update, never a second insert) after deleting the whole run's
+ *  candidates. Every slice deletes its window's candidates before inserting
+ *  (a refired slice never double-inserts), then read-modify-writes the run
+ *  row's stages (append unresolved/unpriced, the reslice log records the
+ *  slice, per-slice summary by index, `slicing.completed` bumps). The final
+ *  slice's merge carries the finalize overwrite — "all N slices composed". */
+export async function persistLaneSlice(
+  db: ReturnType<typeof supabaseAdmin>,
+  input: LaneSlicePersistInput,
+): Promise<LaneSlicePersistOutcome> {
+  const slicingBase = {
+    window: input.window,
+    total_slices: input.total_slices,
+    completed: 0,
+    fleet_rows: input.fleet_rows,
+    positioned: input.positioned,
+    riders: input.riders,
+    per_slice: [] as unknown[],
+  };
+  let runId = input.run_id;
+  let prevStages: Record<string, unknown> | null = null;
+  let action: LaneSlicePersistOutcome["action"];
+  if (input.lane_slice === 0) {
+    let rewrote = false;
+    if (runId) {
+      const { data: existing, error: rErr } = await db
+        .from("matching_runs")
+        .select("id")
+        .eq("id", runId)
+        .eq("tenant_id", input.tenant_id)
+        .eq("cargo_order_id", input.cargo_order_id)
+        .maybeSingle();
+      if (rErr) throw new Error(`run read: ${rErr.message}`);
+      if (existing?.id) {
+        // the refire doctrine: the whole run's candidates go, the row is
+        // REWRITTEN — never a second insert against the same run
+        const { error: dErr } = await db.from("matching_candidates").delete().eq("run_id", runId);
+        if (dErr) throw new Error(`slice 0 rewrite delete: ${dErr.message}`);
+        prevStages = { ...input.mint.stages, slicing: slicingBase };
+        const { error: uErr } = await db
+          .from("matching_runs")
+          .update({ requirement: input.mint.requirement, stages: prevStages })
+          .eq("id", runId);
+        if (uErr) throw new Error(`slice 0 rewrite: ${uErr.message}`);
+        rewrote = true;
+      } else {
+        runId = null; // a carried id that matches nothing mints fresh
+      }
+    }
+    if (!rewrote) {
+      prevStages = { ...input.mint.stages, slicing: slicingBase };
+      const { data: run, error: runErr } = await db
+        .from("matching_runs")
+        .insert({
+          tenant_id: input.tenant_id,
+          cargo_order_id: input.cargo_order_id,
+          requirement: input.mint.requirement,
+          stages: prevStages,
+          graph_version: input.mint.graph_version,
+        })
+        .select("id")
+        .single();
+      if (runErr) throw new Error(`run insert: ${runErr.message}`);
+      runId = run.id as string;
+      action = "minted";
+    } else {
+      action = "rewrote";
+    }
+  } else {
+    if (!runId) {
+      throw new Error(`price slice ${input.lane_slice} carries no run_id — a chained slice always carries one (the caller adopts on a watchdog refire); refusing to orphan its candidates`);
+    }
+    const { data: existing, error: rErr } = await db.from("matching_runs").select("id, stages").eq("id", runId).maybeSingle();
+    if (rErr) throw new Error(`run read: ${rErr.message}`);
+    if (!existing) {
+      throw new Error(`price slice ${input.lane_slice} carries run ${runId} but the row is gone — the chain's root insert is missing (loud, never silent)`);
+    }
+    prevStages = ((existing as { stages?: Record<string, unknown> }).stages ?? {}) as Record<string, unknown>;
+    action = "attached";
+    const perSlice = (prevStages.slicing as { per_slice?: unknown[] } | undefined)?.per_slice;
+    if (Array.isArray(perSlice) && perSlice[input.lane_slice] != null) {
+      return {
+        run_id: runId,
+        action,
+        already: true,
+        completed: ((prevStages.slicing as { completed?: number }).completed ?? 0) as number,
+        completion_note: null,
+      };
+    }
+  }
+
+  // every branch above either resolved a run row or threw — say so anyway
+  if (runId == null || prevStages == null) {
+    throw new Error("slice persist reached the ledger without a run row — unreachable by the branch contract, named anyway");
+  }
+  const runRowId = runId;
+  const prev = prevStages;
+
+  // THE IDEMPOTENCY DELETE — a refired slice's (partial) insert dies first,
+  // then the window's candidates insert fresh (chunked: the IN list is
+  // window-sized, and PostgREST caps a request line long before 700 values).
+  // A rewrite already deleted the whole run's candidates above.
+  if (action !== "rewrote") {
+    for (let i = 0; i < input.window_imos.length; i += 200) {
+      const { error: dErr } = await db
+        .from("matching_candidates")
+        .delete()
+        .eq("run_id", runRowId)
+        .in("imo", input.window_imos.slice(i, i + 200));
+      if (dErr) throw new Error(`slice candidate idempotency delete: ${dErr.message}`);
+    }
+  }
+  if (input.candidates.length) {
+    const { error: candErr } = await db.from("matching_candidates").insert(
+      input.candidates.map((c) => ({ ...c, run_id: runRowId })),
+    );
+    if (candErr) throw new Error(`candidates insert: ${candErr.message}`);
+  }
+
+  // the completion line is composed from the accumulated per-slice totals —
+  // the FINAL slice's merge overwrites the mid-chain "composing" headline
+  let finalize: { headlines: string[]; status: string; note: string } | null = null;
+  if (input.finalize) {
+    const prevPerSlice: (LaneSliceSummary | null)[] = Array.isArray((prev.slicing as { per_slice?: unknown[] } | undefined)?.per_slice)
+      ? [...((prev.slicing as { per_slice: (LaneSliceSummary | null)[] }).per_slice)]
+      : [];
+    prevPerSlice[input.lane_slice] = input.append.summary;
+    const totalCandidates = prevPerSlice.reduce((a: number, s) => a + (s?.candidates ?? 0), 0);
+    const completion =
+      `price slicing complete (golden-QA loop 4): all ${input.total_slices} slices composed — ${totalCandidates} candidate(s) persisted from ${input.fleet_rows.toLocaleString()} fleet rows ` +
+      `(${input.positioned.toLocaleString()} positioned swept in ${input.total_slices} window(s) of ${input.window} + ${input.riders} own-book/heard/unpositioned row(s) on slice 0); every window got a slice, nothing was cut`;
+    finalize = { headlines: [...input.final_headlines, completion], status: "complete", note: completion };
+  }
+  const merged = mergeSliceStages(prev, input.lane_slice, {
+    unresolved: input.append.unresolved,
+    unpriced: input.append.unpriced,
+    reslice_note: input.append.reslice_note,
+    summary: input.append.summary,
+    finalize,
+  });
+  const { error: uErr } = await db.from("matching_runs").update({ stages: merged }).eq("id", runRowId);
+  if (uErr) throw new Error(`run stages update: ${uErr.message}`);
+  return {
+    run_id: runRowId,
+    action,
+    already: false,
+    completed: ((merged.slicing as { completed?: number }).completed ?? 0) as number,
+    completion_note: finalize?.note ?? null,
+  };
 }
 
 /* ───────────── golden-QA loop 2 (run 15cb7eaf): the enrich phase's cohort
@@ -117,19 +398,19 @@ const PRO_POLL_CHUNK = 32;
 export interface ProPollCohortEntry {
   imo: number;
   name: string;
-  /** great-circle nm from the load — the fold's own ordering */
+  /** great-circle nm from the load — the lane cohort's own ordering */
   nm: number;
   /** which pro-carried fields the latest stored fix lacks — the ask predicate */
   missing: ("draught" | "destination")[];
 }
 
 /** THE COHORT: the circle's band-surviving (in-band + EDGE), positioned,
- *  swept hulls — the SAME set the lane-input fold admits at price time
+ *  swept hulls — the SAME set the price phase composes across its slices
  *  (own-book/heard rows are heard already: skipped; unpositioned rows carry
  *  no fix to refine: skipped; unsized hulls are S3's vendor misses, named
  *  there). Prioritized missing-fields-first (the two unresolved classes are
  *  exactly these hulls), nearest-first inside each class, capped at the
- *  fold. Pure, so the selection is pinnable without the vendor.
+ *  per-slice window. Pure, so the selection is pinnable without the vendor.
  *
  *  Honesty note: ETA rides no vessel_positions column today (the worker's
  *  write path persists draught/destination/status; eta_utc is consumed
@@ -307,7 +588,7 @@ export interface RoutePrefetchLeg {
 }
 
 /** THE ROUTE COHORT, pure: the lane cohort (the pro-poll cohort by definition
- *  — band survivors, positioned, swept, fold-capped, own-book skipped)
+ *  — band survivors, positioned, swept, window-capped, own-book skipped)
  *  carrying a destination that the X46.3 machinery resolved to a VOYAGE END
  *  (discharge_or_loading with a code). Waypoint/bunkering/open verdicts are
  *  looked THROUGH (X47.D.33c) — no leg is bought to a transit mark — and
@@ -409,7 +690,7 @@ export async function routePrefetchBudgeted(
  *  center's coordinates), so the keys match by construction. Same
  *  budgeted/deferred doctrine: the 60 s slice budget, DEFERRED named and
  *  re-queued, vendor misses named, cache-first idempotency — and the cohort
- *  is the fold's own set, bounded. */
+ *  is the lane cohort's own set, bounded. */
 export function selectGatePrefetchLegs(
   cohort: ProPollCohortEntry[],
   fixes: ReadonlyMap<number, { lat: number; lon: number; destination_text: string | null }>,
@@ -508,7 +789,7 @@ import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidat
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
 import { deadweightBand } from "@/lib/engine/matching/x40";
-import { attachLanes, fireSignatureMineAims, SIGNATURE_MINE_AIM_LIMIT } from "@/lib/engine/matching/lanes";
+import { attachLanes, fireSignatureMineAims, SIGNATURE_MINE_AIM_LIMIT, type LaneInfo } from "@/lib/engine/matching/lanes";
 import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { bunkerQuote } from "@/lib/engine/bunker";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
@@ -557,6 +838,18 @@ export interface LaneRunArgs {
    *  rest of the dispatch payload: that slice re-asks once, the set
    *  rebuilds, and the note's count keeps it visible — never silent. */
   answered_empty?: number[];
+  /** golden-QA loop 4: the price phase's WINDOW index (0-based) — the fold
+   *  became a slicer. Slice 0 mints the run row and chains; every chained
+   *  slice recomputes the SAME deterministic partition (laneSliceWindows)
+   *  and composes only its own window. Omitted = slice 0 (and `depth`
+   *  carries it hop-to-hop — the watchdog's refire payload has only depth,
+   *  so a resurrected price hop lands on its window by construction). */
+  lane_slice?: number;
+  /** golden-QA loop 4: the matching_runs row slice 0 minted, carried
+   *  hop-to-hop so a chained slice's candidates FK to the ONE run. Never set
+   *  by an outside caller: slice 0 with no run_id always mints a fresh run
+   *  (a whole new run is the desk's intent then). */
+  run_id?: string;
 }
 
 /** Status + body, so the HTTP route stays a thin adapter and the in-process
@@ -574,6 +867,13 @@ export async function runLaneForOrder(
   const stamp = (label: string) => { laneStamp(laneT0, label); laneTrail(db, cargo_order_id, laneT0, label); };
   const phase: "start" | "enrich" | "price" = args.phase ?? "start";
   const depth = args.depth ?? 0;
+  // golden-QA loop 4: the price phase's slice cursor. `lane_slice` wins; the
+  // depth cursor carries it hop-to-hop (the watchdog's refire payload has
+  // only depth, so a resurrected price hop lands on its window). The depth
+  // cap for the price chain is the computed total_slices, still bounded by
+  // the route's MAX guard.
+  let laneSlice = phase === "price" ? Math.max(0, args.lane_slice ?? depth) : 0;
+  let carriedRunId = phase === "price" ? (args.run_id ?? null) : null;
   const secret = process.env.INGEST_WEBHOOK_SECRET ?? "";
   /** cascade doctrine (X42.33c): fire the next phase untethered — an awaited
    *  5 s timeout IS the dispatch confirmation; a real failure is returned to
@@ -584,7 +884,7 @@ export async function runLaneForOrder(
    *  dispatch_confirmed_at on the intent; the watchdog refires a
    *  never-confirmed hop at 2 min and reserves the 16-min stall for a
    *  successor that started and died. */
-  const dispatchPhase = async (next: "enrich" | "price", nextDepth: number, answeredEmpty?: number[]): Promise<{ dispatched: boolean; detail: string }> => {
+  const dispatchPhase = async (next: "enrich" | "price", nextDepth: number, answeredEmpty?: number[], runId?: string | null): Promise<{ dispatched: boolean; detail: string }> => {
     const origin = process.env.APP_ORIGIN ?? args.origin;
     if (!origin) return { dispatched: false, detail: "no origin for the phase dispatch (APP_ORIGIN unset and the caller passed none)" };
     // X44.13: record the handoff BEFORE firing it. The abort below is a coin
@@ -603,7 +903,12 @@ export async function runLaneForOrder(
             // the answered-empty exclusion rides the chain hop exactly like
             // the depth cursor (loop-3 residual #1 / X49.4) — per-RUN: the
             // start phase never carries it, a fresh run re-asks
-            ...(answeredEmpty?.length ? { answered_empty: answeredEmpty.slice(0, 2000) } : {}) }),
+            ...(answeredEmpty?.length ? { answered_empty: answeredEmpty.slice(0, 2000) } : {}),
+            // golden-QA loop 4: the price chain's slice cursor + run id ride
+            // the hop too — a chained slice always carries its run_id; the
+            // watchdog's refire reconstructs the window from next_depth
+            ...(next === "price" && nextDepth > 0 ? { lane_slice: nextDepth } : {}),
+            ...(next === "price" && runId != null ? { run_id: runId } : {}) }),
           signal: AbortSignal.timeout(5_000),
         });
         outcome = { dispatched: true, detail: `http ${res.status}` };
@@ -1001,10 +1306,33 @@ export async function runLaneForOrder(
       }
       const circleCenter = { lat: co.load_lat as number, lon: co.load_lon as number };
       const circleRadius = co.reach_radius_nm as number;
+      // golden-QA loop 4: a chained price slice ALWAYS carries its run_id.
+      // The watchdog's refire payload has only the depth cursor — a
+      // resurrected slice ≥ 1 lands here with no run_id and must ADOPT the
+      // order's in-progress sliced run (never mint a second board); with no
+      // adoptable run the honest recovery is a fresh chain from slice 0.
+      if (phase === "price" && persist && laneSlice > 0 && carriedRunId == null) {
+        const { data: latest } = await db
+          .from("matching_runs")
+          .select("id, stages")
+          .eq("tenant_id", tenant_id)
+          .eq("cargo_order_id", cargo_order_id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const sl = ((latest as { stages?: { slicing?: { completed?: number; total_slices?: number } } } | null)?.stages)?.slicing;
+        if (latest?.id && sl?.total_slices != null && (sl.completed ?? 0) < sl.total_slices) {
+          carriedRunId = latest.id as string;
+          resliceLog.push(`price slice ${laneSlice}: no run_id on the dispatch (a watchdog refire carries only the depth) — adopted the order's in-progress sliced run ${latest.id} (${sl.completed ?? 0}/${sl.total_slices} slices done); the window's delete-before-insert keeps the overlap idempotent`);
+        } else {
+          resliceLog.push(`price slice ${laneSlice}: no run_id and no in-progress sliced run to adopt — restarting the chain from slice 0 (a fresh run; the orphaned dispatch is named, never silent)`);
+          laneSlice = 0;
+        }
+      }
       // X49.2: the CAPTURE set — the basin-budget isochrone's circles when
       // the order carries a complete reach_basins set, else the ONE legacy
       // radial circle (the named fallback). circleCenter/circleRadius stay
-      // the LOAD PORT's below: the fold ordering, the likely-open origin and
+      // the LOAD PORT's below: the cohort ordering, the likely-open origin and
       // the fix-anchoring remain POL-relative — only capture unions basins.
       const captureCircles = orderCaptureCircles({
         load_lat: co.load_lat as number, load_lon: co.load_lon as number,
@@ -1547,7 +1875,7 @@ export async function runLaneForOrder(
             // provider answers nothing no matter how often the chain re-fires
             proPollDeferred = pp.not_configured ? 0 : pp.deferred;
             proPollNote =
-              `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the fold's own set), ${ask.length} missing draught/destination nearest-first` +
+              `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the lane cohort's own set), ${ask.length} missing draught/destination nearest-first` +
               (answeredEmptyExcluded.length
                 ? ` (${answeredEmptyExcluded.length} answered_empty EXCLUDED — asked earlier this run, the answer carried no draught/destination; the loop-3 stall fix, X49.4)`
                 : "") +
@@ -1825,6 +2153,7 @@ export async function runLaneForOrder(
           built_year: c.built_year ?? null,
           draft_m: c.draft_m ?? null,
           position: null, // heard, not AIS-backed — the lane says so on the row
+          pool_source: c.pool_source ?? "own", // golden-QA loop 4: the slice partition's rider predicate — own-book/heard rows ride slice 0 always
           open_date: c.open_date ?? null,
           open_date_source: c.open_date_source ?? "assumed",
           open_port_code: c.open_port ?? null,
@@ -1835,33 +2164,25 @@ export async function runLaneForOrder(
         });
       }
 
-      // X44.13(c): THE COMPOSE FOLD. At basin scale the band survives ~10k
-      // positioned hulls, and the per-hull evidence tail below (dwell walk at
-      // two queries per hull, the behaviour facts, the funnel itself) was
-      // priced for hundreds — the 12:30 price died at the 300 s kill right
-      // here. Nearest-first is the same proxy the statics budget uses
-      // (proximity is the cheapest stand-in for a workable ballast leg), and
-      // the cut is COUNTED in the run's notes, never silent (no-silent-caps
-      // doctrine). Heard/own rows are never cut — the desk's own book always
-      // composes.
-      let composeFoldNote: string | null = null;
-      {
-        const positioned = fleet.filter((f) => f.position != null);
-        if (positioned.length > PRICE_COMPOSE_FOLD) {
-          const keep = new Set(
-            positioned
-              .map((f) => ({ f, nm: greatCircleNm([circleCenter.lat, circleCenter.lon], [Number(f.position!.lat), Number(f.position!.lon)]) }))
-              .sort((a, b) => a.nm - b.nm)
-              .slice(0, PRICE_COMPOSE_FOLD)
-              .map((x) => x.f),
-          );
-          const kept = fleet.filter((f) => f.position == null || keep.has(f));
-          const dropped = positioned.length - PRICE_COMPOSE_FOLD;
-          fleet.length = 0;
-          fleet.push(...kept);
-          composeFoldNote = `compose fold (X44.13c): ${positioned.length} positioned band survivors — the nearest ${PRICE_COMPOSE_FOLD} entered the evidence tail, ${dropped} beyond the fold this run (counted, not silent; they re-rank on the next run)`;
-        }
+      // golden-QA loop 4: THE PARTITION. The compose fold (X44.13c) and the
+      // lane-input fold (golden-QA R2) are both DEAD — cuts whose "they
+      // re-rank next run" note was provably false across four runs
+      // (the same hulls lose the nearest-N race every time as coverage
+      // densifies; run cd6147f1: 31 of 44 missing golden hulls were nowhere
+      // in the run). The price phase now SLICES — the enrich pattern ported
+      // to price: the full post-S3 fleet is rebuilt identically every slice
+      // (the pre-lane stages are read-only and cache-served), then windowed
+      // by the deterministic laneSliceWindows partition, and only THIS
+      // slice's window pays the evidence tail (dwell walk, the funnel).
+      const { windows: laneWindows, positioned: positionedCount, riders: riderCount } = laneSliceWindows(fleet);
+      const totalSlices = laneWindows.length;
+      if (laneSlice >= totalSlices) {
+        resliceLog.push(`price slice ${laneSlice} is beyond the rebuilt partition (${totalSlices} window(s) — the fleet shifted between hops); clamping to the final window — the delete-before-insert keeps the overlap idempotent`);
+        laneSlice = totalSlices - 1;
       }
+      const laneFleet = laneWindows[laneSlice];
+      const sliceNote = laneSliceNote({ lane_slice: laneSlice, total_slices: totalSlices, window: LANE_INPUT_FOLD, positioned: positionedCount, riders: riderCount });
+      resliceLog.push(sliceNote);
 
       // X40.5d — the static-position check needs dwell days on EVERY
       // candidate (a check that is never populated is a dead check — bounty).
@@ -1874,8 +2195,10 @@ export async function runLaneForOrder(
       {
         const dwellErrors: string[] = [];
         const windowStart = new Date(Date.now() - 60 * 86_400_000).toISOString();
-        stamp(`behaviour facts: walking ${fleet.filter((f) => f.imo != null && f.position != null).length} hull(s)`);
-        await pool(fleet.filter((f) => f.imo != null && f.position != null), 16, async (row) => {
+        // golden-QA loop 4: the evidence tail runs on the SLICE'S WINDOW, not
+        // the whole fleet — the window is the spend bound (the fold is dead)
+        stamp(`behaviour facts: walking ${laneFleet.filter((f) => f.imo != null && f.position != null).length} hull(s)`);
+        await pool(laneFleet.filter((f) => f.imo != null && f.position != null), 16, async (row) => {
           const [recent, oldestInWindow] = await Promise.all([
             db.from("vessel_positions").select("ts, lat, lon").eq("imo", row.imo!).order("ts", { ascending: false }).limit(200),
             db.from("vessel_positions").select("ts, lat, lon").eq("imo", row.imo!).gte("ts", windowStart).order("ts", { ascending: true }).limit(1).maybeSingle(),
@@ -2117,7 +2440,7 @@ export async function runLaneForOrder(
       if (ladenNote?.includes("VENDOR-routed") && loadRef != null && typeof loadRef !== "string") {
         const PREFETCH_BUDGET_MS = 60_000;
         const t0 = Date.now();
-        const rows = fleet.filter((f) => f.imo != null && f.position?.lat != null && f.position?.lon != null);
+        const rows = laneFleet.filter((f) => f.imo != null && f.position?.lat != null && f.position?.lon != null);
         let deferred = 0;
         await pool(rows, 8, async (row) => {
           if (Date.now() - t0 > PREFETCH_BUDGET_MS) { deferred++; return; }
@@ -2129,18 +2452,9 @@ export async function runLaneForOrder(
         resliceLog.push(`ballast prefetch: load port is off the grid's raster — ${vendorBallastNmByImo.size}/${rows.length} leg(s) vendor-routed through the cache${deferred ? `, ${deferred} deferred (60 s budget) — they stay "needs manual check"` : ""}`);
       }
 
-      // golden-QA R2 loop 3: THE LANE-INPUT FOLD. The lane segment measured
-      // 681 s on 1,637 rows and died at the 800 s ceiling twice — the funnel
-      // routes every row it is handed. Fold history, measured: 600 fit
-      // (run 15cb7eaf, 1,152 inputs landed); 1,000 died at the ceiling with
-      // zero stage stamps (2026-08-13, ~1,550 inputs) — 700 is the measured
-      // middle until price-phase slicing lands. The nearest LANE_INPUT_FOLD
-      // positioned swept hulls by great-circle to the load (the compose
-      // fold's own ordering) plus ALL own-book/heard rows (heard tonnage
-      // never folds), the remainder named in the note and re-ranking
-      // next run. X44.13c's fold never reached the lane input.
-      const { laneFleet, note: laneFoldNote } = laneInputFold(fleet, circleCenter);
-      if (laneFoldNote) resliceLog.push(laneFoldNote);
+      // golden-QA loop 4: the lane-input fold is dead — the window was
+      // computed at the partition (right after fleet assembly, so the dwell
+      // walk and the ballast prefetch pay only this slice's rows).
 
       // X49.3 — the cancelling must EXIST before the lane's gates run. A
       // spot/prompt order whose laycan resolves to nothing testable
@@ -2186,7 +2500,7 @@ export async function runLaneForOrder(
       stamp(`fleet assembled (${fleet.length} rows, ${laneFleet.length} into the lane) — entering the lane`);
       const lane = await runTonnageLane(order, laneFleet, env);
       stamp(`lane returned (${lane.candidates.length} candidates)`);
-      const notes = [positionNote, composeFoldNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
+      const notes = [positionNote, dwellNote, staticsNote, ideaNote, circleNote, ladenNote, ...positionErrors.slice(0, 5).map((e) => `position: ${e}`)].filter(Boolean) as string[];
 
       // X42.20(d): every candidate carries its contact lane — direct, the
       // owner-fleet pivot (X37.4 order), or enrichment-queued. Part of the
@@ -2195,73 +2509,190 @@ export async function runLaneForOrder(
       const laneOf = (i: number) => laneInfos[i] ?? { status: "enrichment-queued" as const, contact_ids: [], company_ids: [] };
 
       // ---- persist (matching_runs/candidates — the X2 tables, X40 detail in enrichment)
+      // golden-QA loop 4: PRICE-PHASE SLICING (the enrich pattern ported to
+      // price). A single-window run persists exactly as before; a fleet
+      // bigger than the window composes in SLICES — slice 0 mints the run
+      // row FIRST (the candidates FK to it, 0014) with `slicing:
+      // {window, total_slices, completed: 0}`, every chained slice recomputes
+      // the SAME deterministic partition, persists its own window against the
+      // carried run_id (delete-before-insert — a refire never doubles), and
+      // self-dispatches until the final slice finalizes the board. The depth
+      // cap is the computed total_slices (bounded by the route's MAX guard).
+      const isFinalSlice = laneSlice >= totalSlices - 1;
+      const slicedRun = totalSlices > 1 || carriedRunId != null;
       let runId: string | null = null;
       let aisVerify: { dispatched: boolean; detail: string } | null = null;
+      let slicingMeta: { window: number; total_slices: number; completed: number } | null = null;
+      let completionNote: string | null = null;
+      // the candidate rows, mapped once — either persist path injects run_id
+      const candidateRows = lane.candidates.map((c, i) => ({
+        tenant_id,
+        imo: c.imo ?? null,
+        name: c.name,
+        score: c.fixability?.fixability_usd_day ?? null,
+        eta_date: c.eta_date ?? null,
+        ballast_nm: c.ballast_nm != null ? Math.round(c.ballast_nm) : null,
+        flags: c.flags,
+        enrichment: {
+          lane: "x40",
+          cohort: c.cohort, // X44.12a — the board split survives persistence
+          dwt: c.dwt, built_year: c.built_year, trim: c.trim,
+          readiness: c.readiness, pending_ops: c.pending_ops,
+          free_at: c.free_at, slack_d: c.slack_d, idle_d: c.idle_d,
+          fixability: c.fixability, clearing_freight_usd_mt: c.clearing_freight_usd_mt,
+          be_freight_usd_mt: c.be_freight_usd_mt ?? null, tce_basis: c.tce_basis ?? null, cost_rank: c.cost_rank,
+          motivation: c.motivation, well: c.well,
+          // X42.20(d): the lane status rides the row
+          lane_status: laneOf(i).status,
+          lanes: { contact_ids: laneOf(i).contact_ids, company_ids: laneOf(i).company_ids, pivot: laneOf(i).pivot ?? null, note: laneOf(i).note ?? null },
+          // golden-QA loop 4: lets the final slice rebuild the board's lanes
+          // from the persisted rows, so the X48.2 aims fire over the WHOLE
+          // composed board, never just the final window
+          named_human: laneOf(i).named_human ?? null,
+        },
+      }));
       if (persist) {
-        const { data: run, error: runErr } = await db
-          .from("matching_runs")
-          .insert({
+        if (slicedRun) {
+          const outcome = await persistLaneSlice(db, {
             tenant_id,
             cargo_order_id,
-            requirement: { ...order, lane: "x40" },
-            stages: {
-              ...lane.stages,
-              band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, part_loader_max_dwt: band.part_loader_max_dwt, notes: band.notes },
-              headlines: lane.headlines,
+            lane_slice: laneSlice,
+            total_slices: totalSlices,
+            window: LANE_INPUT_FOLD,
+            fleet_rows: fleet.length,
+            positioned: positionedCount,
+            riders: riderCount,
+            run_id: carriedRunId,
+            mint: {
+              requirement: { ...order, lane: "x40" },
+              graph_version: "navore-tonnage-lane/x40",
+              stages: {
+                ...lane.stages,
+                band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, part_loader_max_dwt: band.part_loader_max_dwt, notes: band.notes },
+                headlines: [...lane.headlines, `price slicing (golden-QA loop 4): composing, slice 0 of ${totalSlices} — ${positionedCount.toLocaleString()} positioned swept hulls windowed by imo at ${LANE_INPUT_FOLD} a slice (+ ${riderCount} own-book/heard/unpositioned row(s) riding slice 0); the compare reads candidates by run_id, so a mid-chain read sees a PARTIAL board (named) — the final slice overwrites these headlines with the full picture`],
+                status: "composing",
+                unresolved: [], // appended by the shared merge — one code path, refire-safe
+                unpriced: [],
+                reslices: resliceLog,
+                notes,
+              },
+            },
+            append: {
               unresolved: lane.unresolved,
               unpriced: lane.unpriced.map((c) => ({ name: c.name, imo: c.imo ?? null, dwt: c.dwt ?? null, free_at: c.free_at, note: "below the pricing fold — no breakeven (X42.33h)" })),
-              reslices: resliceLog,
-              notes,
+              reslice_note: sliceNote,
+              summary: { candidates: lane.candidates.length, unresolved: lane.unresolved.length, spec_in: lane.stages.spec.in, spec_out: lane.stages.spec.out, laycan_in: lane.stages.laycan.in, laycan_out: lane.stages.laycan.out },
             },
-            graph_version: "navore-tonnage-lane/x40",
-          })
-          .select("id")
-          .single();
-        if (runErr) throw new Error(`run insert: ${runErr.message}`);
-        runId = run.id as string;
-        if (lane.candidates.length) {
-          const { error: candErr } = await db.from("matching_candidates").insert(
-            lane.candidates.map((c, i) => ({
-              run_id: runId,
+            finalize: isFinalSlice,
+            final_headlines: lane.headlines,
+            candidates: candidateRows,
+            window_imos: [...new Set(laneFleet.map((f) => f.imo).filter((i): i is number => i != null))],
+          });
+          runId = outcome.run_id;
+          slicingMeta = { window: LANE_INPUT_FOLD, total_slices: totalSlices, completed: outcome.completed };
+          completionNote = outcome.completion_note;
+        } else {
+          // a single-window run persists exactly as it always has
+          const { data: run, error: runErr } = await db
+            .from("matching_runs")
+            .insert({
               tenant_id,
-              imo: c.imo ?? null,
-              name: c.name,
-              score: c.fixability?.fixability_usd_day ?? null,
-              eta_date: c.eta_date ?? null,
-              ballast_nm: c.ballast_nm != null ? Math.round(c.ballast_nm) : null,
-              flags: c.flags,
-              enrichment: {
-                lane: "x40",
-                cohort: c.cohort, // X44.12a — the board split survives persistence
-                dwt: c.dwt, built_year: c.built_year, trim: c.trim,
-                readiness: c.readiness, pending_ops: c.pending_ops,
-                free_at: c.free_at, slack_d: c.slack_d, idle_d: c.idle_d,
-                fixability: c.fixability, clearing_freight_usd_mt: c.clearing_freight_usd_mt,
-                be_freight_usd_mt: c.be_freight_usd_mt ?? null, tce_basis: c.tce_basis ?? null, cost_rank: c.cost_rank,
-                motivation: c.motivation, well: c.well,
-                // X42.20(d): the lane status rides the row
-                lane_status: laneOf(i).status,
-                lanes: { contact_ids: laneOf(i).contact_ids, company_ids: laneOf(i).company_ids, pivot: laneOf(i).pivot ?? null, note: laneOf(i).note ?? null },
+              cargo_order_id,
+              requirement: { ...order, lane: "x40" },
+              stages: {
+                ...lane.stages,
+                band: { min_dwt: band.min_dwt, max_dwt: band.max_dwt, constants_mt: band.constants_mt, regime: band.regime, branch: band.branch, option_direction: band.option_direction, widened_down: band.widened_down, part_loader_max_dwt: band.part_loader_max_dwt, notes: band.notes },
+                headlines: lane.headlines,
+                unresolved: lane.unresolved,
+                unpriced: lane.unpriced.map((c) => ({ name: c.name, imo: c.imo ?? null, dwt: c.dwt ?? null, free_at: c.free_at, note: "below the pricing fold — no breakeven (X42.33h)" })),
+                reslices: resliceLog,
+                notes,
               },
-            })),
-          );
-          if (candErr) throw new Error(`candidates insert: ${candErr.message}`);
+              graph_version: "navore-tonnage-lane/x40",
+            })
+            .select("id")
+            .single();
+          if (runErr) throw new Error(`run insert: ${runErr.message}`);
+          runId = run.id as string;
+          if (candidateRows.length) {
+            const { error: candErr } = await db.from("matching_candidates").insert(candidateRows.map((r) => ({ run_id: runId, ...r })));
+            if (candErr) throw new Error(`candidates insert: ${candErr.message}`);
+          }
+        }
+      }
 
-          // X42.35(d): the verifier polls EXACTLY the fleet this run is
-          // pricing — fired the moment the candidates persist, never waiting
-          // for the 9/29/49 clock's claim-derived subjects (that cron stays
-          // as the safety net). A candidate-less run fires nothing.
-          const priceImos = [...new Set(lane.candidates.map((c) => c.imo).filter((i): i is number => i != null && i > 0))].slice(0, 200);
-          if (priceImos.length) {
-            const origin = process.env.APP_ORIGIN ?? args.origin;
-            if (!origin) {
-              aisVerify = { dispatched: false, detail: "no origin for the ais dispatch (APP_ORIGIN unset and the caller passed none)" };
-            } else {
-              aisVerify = await fireWorker(origin, secret, "/api/workers/ais", { imos: priceImos });
-            }
-            if (!aisVerify.dispatched) {
-              notes.push(`ais verify dispatch failed (${aisVerify.detail}) — the 9/29/49 cron still polls the claim-derived set; the priced fleet's fresh fixes wait for it`);
-            }
+      // a dry run carries the partition truth too (nothing persisted — the
+      // note below says so; the window/total are the display)
+      if (slicingMeta == null && totalSlices > 1) {
+        slicingMeta = { window: LANE_INPUT_FOLD, total_slices: totalSlices, completed: 0 };
+      }
+
+      // a mid-chain slice persists its window and CHAINS — the end-of-run
+      // fires below ride the FINAL slice only (never per-slice duplicates)
+      if (!isFinalSlice) {
+        if (persist && runId) {
+          const handoff = await dispatchPhase("price", laneSlice + 1, undefined, runId);
+          return { status: 202, body: {
+            status: "in_progress", phase_completed: `price[${laneSlice}]`,
+            run_id: runId,
+            next_phase: "price", dispatch: handoff,
+            slicing: slicingMeta,
+            candidates: lane.candidates.length, unresolved: lane.unresolved.length,
+            notes: resliceLog.slice(-5),
+            detail: `price slice ${laneSlice} of ${totalSlices} persisted (${lane.candidates.length} candidate(s) against run ${runId}) — slice ${laneSlice + 1} composes the next window on a fresh 800 s (golden-QA loop 4)`,
+          } };
+        }
+        // a dry run does not chain — it reports its window and the partition
+        notes.push(`dry run: price slice ${laneSlice} of ${totalSlices} shown — nothing persisted, nothing chained; a persisted run composes every window (golden-QA loop 4)`);
+      }
+
+      // golden-QA loop 4: the final slice's fires ride the WHOLE composed
+      // board — a sliced run reads its persisted candidates back once (each
+      // slice persisted its own window; the enrichment carries the lanes)
+      let boardPairs: { c: { imo: number | null; name: string; be_freight_usd_mt: number | null }; lane: LaneInfo }[] | null = null;
+      if (persist && isFinalSlice && runId && slicedRun) {
+        const { data: boardRows, error: bErr } = await db.from("matching_candidates").select("imo, name, enrichment").eq("run_id", runId);
+        if (bErr) {
+          notes.push(`sliced-board read-back failed: ${bErr.message} — the end-of-run fires ride this slice's window only (named, never silent)`);
+        } else {
+          boardPairs = (boardRows ?? []).map((r) => {
+            const enr = (r.enrichment ?? {}) as Record<string, unknown>;
+            const ln = (enr.lanes ?? {}) as { contact_ids?: string[]; company_ids?: string[]; pivot?: LaneInfo["pivot"]; note?: string };
+            return {
+              c: { imo: (r.imo as number | null) ?? null, name: r.name as string, be_freight_usd_mt: (enr.be_freight_usd_mt as number | null) ?? null },
+              lane: {
+                status: (enr.lane_status as LaneInfo["status"] | undefined) ?? "enrichment-queued",
+                contact_ids: ln.contact_ids ?? [],
+                company_ids: ln.company_ids ?? [],
+                ...(ln.pivot != null ? { pivot: ln.pivot } : {}),
+                ...(ln.note != null ? { note: ln.note } : {}),
+                ...(enr.named_human != null ? { named_human: enr.named_human as boolean } : {}),
+              },
+            };
+          });
+        }
+      }
+      const firePairs: { c: { imo?: number | null; name: string; be_freight_usd_mt?: number | null }; lane: LaneInfo }[] =
+        boardPairs ?? lane.candidates.map((c, i) => ({ c, lane: laneOf(i) }));
+
+      // X42.35(d): the verifier polls EXACTLY the fleet this run is
+      // pricing — fired the moment the run's candidates are ALL persisted
+      // (the final slice; intermediate slices fire nothing), never waiting
+      // for the 9/29/49 clock's claim-derived subjects (that cron stays
+      // as the safety net). A candidate-less run fires nothing.
+      if (persist && isFinalSlice && runId) {
+        const priceImos = boardPairs
+          ? [...new Set(firePairs.map((x) => x.c.imo).filter((i): i is number => i != null && i > 0))].slice(0, 200)
+          : [...new Set(lane.candidates.map((c) => c.imo).filter((i): i is number => i != null && i > 0))].slice(0, 200);
+        if (priceImos.length) {
+          const origin = process.env.APP_ORIGIN ?? args.origin;
+          if (!origin) {
+            aisVerify = { dispatched: false, detail: "no origin for the ais dispatch (APP_ORIGIN unset and the caller passed none)" };
+          } else {
+            aisVerify = await fireWorker(origin, secret, "/api/workers/ais", { imos: priceImos });
+          }
+          if (!aisVerify.dispatched) {
+            notes.push(`ais verify dispatch failed (${aisVerify.detail}) — the 9/29/49 cron still polls the claim-derived set; the priced fleet's fresh fixes wait for it`);
           }
         }
       }
@@ -2276,12 +2707,13 @@ export async function runLaneForOrder(
       // results back to the run's candidate rows.
       // X42.33(r): the queue is ORDERED BY BOARD VALUE — the ladder's
       // capacity hits the best breakevens first, never 135 hulls equally.
-      const byBoardValue = (a: (typeof lane.candidates)[number], b: (typeof lane.candidates)[number]) =>
+      // golden-QA loop 4: firePairs is the WHOLE composed board on a sliced
+      // run (read back above), the slice's own candidates otherwise.
+      const byBoardValue = (a: { be_freight_usd_mt?: number | null }, b: { be_freight_usd_mt?: number | null }) =>
         (a.be_freight_usd_mt ?? Infinity) - (b.be_freight_usd_mt ?? Infinity);
       let enrichmentQueued = 0;
       let enrichmentDispatch: { dispatched: boolean; detail: string } = { dispatched: false, detail: "no zero-lane candidates" };
-      const zeroLane = lane.candidates
-        .map((c, i) => ({ c, lane: laneOf(i) }))
+      const zeroLane = firePairs
         .filter((x) => x.lane.status === "enrichment-queued")
         .sort((a, b) => byBoardValue(a.c, b.c));
       if (zeroLane.length) {
@@ -2320,8 +2752,7 @@ export async function runLaneForOrder(
       // producer (inside the enrichment pipeline, which resolves the domain
       // off the company row) — ordered by board value, same as the ladder.
       let peopleSearchDispatch: { dispatched: boolean; detail: string } = { dispatched: false, detail: "no company-known candidates" };
-      const companyKnown = lane.candidates
-        .map((c, i) => ({ c, lane: laneOf(i) }))
+      const companyKnown = firePairs
         .filter((x) => x.lane.status === "company-known" && x.lane.company_ids.length > 0)
         .sort((a, b) => byBoardValue(a.c, b.c));
       // dedupe company ids KEEPING board order — the best breakeven's company
@@ -2370,7 +2801,7 @@ export async function runLaneForOrder(
           notes.push("signature-mine aims skipped — no origin for the dispatch (APP_ORIGIN unset and the caller passed none); the nightly sweep still covers them");
         } else {
           try {
-            const { fired } = await fireSignatureMineAims(db, tenant_id, laneInfos, (aim) =>
+            const { fired } = await fireSignatureMineAims(db, tenant_id, firePairs.map((x) => x.lane), (aim) =>
               fireWorker(origin, secret, "/api/workers/signature-mine", {
                 tenant_id,
                 sender_domains: aim.domains,
@@ -2389,10 +2820,13 @@ export async function runLaneForOrder(
         tenant_id, cargo_order_id, run_id: runId,
         fleet: fleet.length, vendor_rows: vendorRows.size, own_pool: ownPool.length, inferred_pool: inferredPool.length,
         reslices: resliceLog.length, candidates: lane.candidates.length, unresolved: lane.unresolved.length,
+        // golden-QA loop 4: the slicing truth rides the run (null on a
+        // single-window run — the board was composed in one pass, as before)
+        slicing: slicingMeta,
         lane_statuses: {
-          reachable: laneInfos.filter((l) => l.status === "direct").length,
-          company_known: laneInfos.filter((l) => l.status === "company-known").length,
-          owner_fleet: laneInfos.filter((l) => l.status === "owner-fleet").length,
+          reachable: firePairs.filter((x) => x.lane.status === "direct").length,
+          company_known: firePairs.filter((x) => x.lane.status === "company-known").length,
+          owner_fleet: firePairs.filter((x) => x.lane.status === "owner-fleet").length,
           enrichment_queued: enrichmentQueued,
         },
         enrichment_dispatch: enrichmentDispatch,
@@ -2410,14 +2844,19 @@ export async function runLaneForOrder(
         risk: lane.risk,
         gear: lane.gear,
         resweep_dates: lane.resweep_dates,
+        // golden-QA loop 4: on a sliced run the body carries the FINAL
+        // slice's window — the whole composed board is persisted against
+        // run_id (the compare reads candidates by run_id); `slicing` says so
         candidates: lane.candidates.map((c, i) => ({ ...c, lane_status: laneOf(i).status, lanes: { contact_ids: laneOf(i).contact_ids, company_ids: laneOf(i).company_ids, pivot: laneOf(i).pivot ?? null, note: laneOf(i).note ?? null } })),
         unpriced: lane.unpriced, // X42.33(h): below the pricing fold, never ranked among the priced
+        slicing: slicingMeta,
+        completion: completionNote,
         lane_statuses: {
           // X42.33(e): ONLY sendable lanes count as reachable — company-only
           // edges (LIMNOS class) are their own count, never "direct"
-          reachable: laneInfos.filter((l) => l.status === "direct").length,
-          company_known: laneInfos.filter((l) => l.status === "company-known").length,
-          owner_fleet: laneInfos.filter((l) => l.status === "owner-fleet").length,
+          reachable: firePairs.filter((x) => x.lane.status === "direct").length,
+          company_known: firePairs.filter((x) => x.lane.status === "company-known").length,
+          owner_fleet: firePairs.filter((x) => x.lane.status === "owner-fleet").length,
           enrichment_queued: enrichmentQueued,
         },
         enrichment: enrichmentDispatch,

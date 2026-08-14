@@ -8,8 +8,9 @@ export const runtime = "nodejs";
 // X44.13(d): 800 s (Fluid compute's ceiling) — the 300 s assumption killed
 // five price attempts in a row at basin scale (19k-hull circle) even after
 // the vendor skip and both compose folds; each fix moved the wall to the
-// next stage. The folds STAY as spend bounds; the ceiling stops being the
-// thing that decides whether a board exists.
+// next stage. golden-QA loop 4: the folds became the price-phase SLICER —
+// each slice gets its own 800 s, and the window (not the ceiling) bounds
+// what one invocation composes.
 export const maxDuration = 800;
 
 const Body = z.object({
@@ -27,6 +28,15 @@ const Body = z.object({
    *  exclusion, threaded by the enrich self-chain (never set by a caller —
    *  a fresh run starts with the empty set) */
   answered_empty: z.array(z.number().int().positive()).max(2000).optional(),
+  /** golden-QA loop 4: the price phase's WINDOW index (0-based) — the fold
+   *  became a slicer; the depth cursor carries it hop-to-hop (the watchdog's
+   *  refire payload has only depth), so a resurrected price hop lands on its
+   *  window. Never set by an outside caller. */
+  lane_slice: z.number().int().min(0).max(12).optional(),
+  /** golden-QA loop 4: the chain-carried matching_runs id — a chained slice
+   *  attaches its candidates to slice 0's run row. Never set by an outside
+   *  caller (slice 0 with none mints a fresh run). */
+  run_id: z.string().uuid().optional(),
 });
 
 /**
