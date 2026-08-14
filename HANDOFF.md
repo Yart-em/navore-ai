@@ -6321,3 +6321,11 @@ Also repaired along the way: the x42 time-bomb (fixtures crossed the 10-day fres
 
 Suite 2356 pass / 0 fail / 1 skip, tsc clean, build green. HEAD: cc704a5.
 Session: kimi
+
+## 2026-08-14 · [kimi] the Khomeini field report — resolver fuzzy rung + cancel_order (2619810)
+
+**Root cause, for the record:** resolvePlace's ladder had NO fuzzy rung — exact/comma/prefix all fail on transliteration ("Bandar Imam Khomeini" vs gazetteer "Bandar-e Emam Khomeyni"), and the final refusal carried zero candidates, stranding the desk (order bb7f187d active with disch_port null). **Fix (rung 7):** consonant-skeleton ilike pool (vowels are transliteration noise — "khomeini"/"khomeyni" share %k%h%m%n%) → trigram-Dice ranking → the distinctive-token skeleton requirement (so "Bandar Abbas" can't ride shared "bandar" trigrams into the list). Candidates SURFACE, never auto-resolve — the re-ask is one word long. Verified against the live gazetteer: IRBKM 0.80 / IRBKK 0.667 / IRBIK 0.52, exactly the three real rows, nothing else.
+
+**cancel_order MCP action** (X42.9 lifecycle, both transports — the registry pin moved to 32 tools): active/heard → cancelled with the reason stamped on the row; open lane intents closed BY ID LIST (the watchdog stops resurrecting the chain); the sweep lifecycle drops it by status (dueResweeps reads active only); fixed stems refuse (a fixture is a commercial fact); idempotent; audited as mcp.cancel_order. **bb7f187d cancelled live** (superseded by 84a66f9f). amend_order remains a named follow-up (field-level edits + circle recompute need their own design).
+
+Suite 2363 pass / 0 fail / 1 skip, tsc clean, build green. Session: kimi
