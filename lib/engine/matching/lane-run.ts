@@ -139,6 +139,10 @@ export function mergeSliceStages(
   m: {
     unresolved: { name: string; reason: string; cause?: string }[];
     unpriced: { name: string; [k: string]: unknown }[];
+    /** the funnel/gate drops — "every drop with stage + reason" must SURVIVE
+     *  to the run row, or a hull dying at spec/laycan is invisible (33 golden
+     *  hulls were nowhere-visible on run 6e33d321 until this rode) */
+    dropped: { name: string; stage: string; reason: string }[];
     reslice_note: string;
     summary: LaneSliceSummary;
     finalize: { headlines: string[]; status: string; note: string } | null;
@@ -154,12 +158,16 @@ export function mergeSliceStages(
   const prevUnpriced = Array.isArray(prev.unpriced) ? (prev.unpriced as { name: string }[]) : [];
   const seenP = new Set(prevUnpriced.map((u) => u.name));
   const unpriced = [...prevUnpriced, ...m.unpriced.filter((u) => !seenP.has(u.name))];
+  const prevDropped = Array.isArray(prev.dropped) ? (prev.dropped as { name: string; stage: string; reason: string }[]) : [];
+  const seenD = new Set(prevDropped.map((d) => `${d.name}|${d.stage}|${d.reason}`));
+  const dropped = [...prevDropped, ...m.dropped.filter((d) => !seenD.has(`${d.name}|${d.stage}|${d.reason}`))];
   const prevReslices = Array.isArray(prev.reslices) ? (prev.reslices as string[]) : [];
   const reslices = prevReslices.includes(m.reslice_note) ? prevReslices : [...prevReslices, m.reslice_note];
   return {
     ...prev,
     unresolved,
     unpriced,
+    dropped,
     reslices,
     ...(m.finalize
       ? {
@@ -193,6 +201,7 @@ export interface LaneSlicePersistInput {
   append: {
     unresolved: { name: string; reason: string; cause?: string }[];
     unpriced: { name: string; [k: string]: unknown }[];
+    dropped: { name: string; stage: string; reason: string }[];
     reslice_note: string;
     summary: LaneSliceSummary;
   };
@@ -359,6 +368,7 @@ export async function persistLaneSlice(
   const merged = mergeSliceStages(prev, input.lane_slice, {
     unresolved: input.append.unresolved,
     unpriced: input.append.unpriced,
+    dropped: input.append.dropped,
     reslice_note: input.append.reslice_note,
     summary: input.append.summary,
     finalize,
@@ -2573,6 +2583,7 @@ export async function runLaneForOrder(
                 status: "composing",
                 unresolved: [], // appended by the shared merge — one code path, refire-safe
                 unpriced: [],
+                dropped: [],
                 reslices: resliceLog,
                 notes,
               },
@@ -2580,6 +2591,7 @@ export async function runLaneForOrder(
             append: {
               unresolved: lane.unresolved,
               unpriced: lane.unpriced.map((c) => ({ name: c.name, imo: c.imo ?? null, dwt: c.dwt ?? null, free_at: c.free_at, note: "below the pricing fold — no breakeven (X42.33h)" })),
+              dropped: lane.dropped,
               reslice_note: sliceNote,
               summary: { candidates: lane.candidates.length, unresolved: lane.unresolved.length, spec_in: lane.stages.spec.in, spec_out: lane.stages.spec.out, laycan_in: lane.stages.laycan.in, laycan_out: lane.stages.laycan.out },
             },
@@ -2605,6 +2617,7 @@ export async function runLaneForOrder(
                 headlines: lane.headlines,
                 unresolved: lane.unresolved,
                 unpriced: lane.unpriced.map((c) => ({ name: c.name, imo: c.imo ?? null, dwt: c.dwt ?? null, free_at: c.free_at, note: "below the pricing fold — no breakeven (X42.33h)" })),
+                dropped: lane.dropped, // golden-QA loop 5: every drop survives with stage + reason — never a count-only graveyard
                 reslices: resliceLog,
                 notes,
               },

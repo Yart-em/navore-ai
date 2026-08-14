@@ -178,6 +178,7 @@ function sliceInput(over: Partial<LaneSlicePersistInput>): LaneSlicePersistInput
       },
     },
     append: {
+      dropped: [],
       unresolved: [{ name: "HULL-A", reason: "no AIS fix and nothing heard", cause: "no_position" }],
       unpriced: [{ name: "HULL-U", imo: 3009, dwt: 63000, free_at: "2026-08-10", note: "below the pricing fold" }],
       reslice_note: "price slice 0 of 3 (golden-QA loop 4): rows 1–700 of 1,177 positioned swept hulls",
@@ -238,6 +239,7 @@ test("a chained slice inserts against the carried run_id — never a second run 
     candidates: [{ tenant_id: "t1", imo: 3003, name: "HULL-C", score: 0.7 }],
     window_imos: [3003],
     append: {
+      dropped: [],
       unresolved: [{ name: "HULL-C2", reason: "uncertain trim", cause: "trim_unresolvable" }],
       unpriced: [],
       reslice_note: "price slice 1 of 3 (golden-QA loop 4): rows 701–1,400 of 1,548",
@@ -282,7 +284,7 @@ test("the final slice finalizes: status complete, 'all N slices composed', total
     finalize: true,
     candidates: [{ tenant_id: "t1", imo: 3004, name: "HULL-D", score: 0.6 }],
     window_imos: [3004],
-    append: { unresolved: [], unpriced: [], reslice_note: "price slice 2 of 3", summary: SUMMARY(1) },
+    append: { unresolved: [], unpriced: [], dropped: [], reslice_note: "price slice 2 of 3", summary: SUMMARY(1) },
   }));
   assert.ok(out.completion_note != null && out.completion_note.includes("all 3 slices composed"), "the completion line");
   assert.ok(out.completion_note.includes("4 candidate(s)"), "the totals are the SUM of the per-slice summaries (2+1+1)");
@@ -370,12 +372,14 @@ test("mergeSliceStages is refire-safe: the same slice applied twice changes noth
     headlines: ["h"], status: "composing", notes: ["n0"],
     unresolved: [{ name: "A", reason: "r", cause: "no_position" }],
     unpriced: [{ name: "U" }],
+    dropped: [{ name: "D0", stage: "spec", reason: "gear" }],
     reslices: ["slice 0 note"],
     slicing: { window: 700, total_slices: 3, completed: 1, per_slice: [SUMMARY(2)] },
   };
   const m = {
     unresolved: [{ name: "B", reason: "r2", cause: "trim_unresolvable" }],
     unpriced: [{ name: "V" }],
+    dropped: [{ name: "GOLDEN-1", stage: "laycan", reason: "ETA past cancelling" }],
     reslice_note: "slice 1 note",
     summary: SUMMARY(1),
     finalize: null,
@@ -383,12 +387,18 @@ test("mergeSliceStages is refire-safe: the same slice applied twice changes noth
   const once = mergeSliceStages(prev, 1, m);
   const twice = mergeSliceStages(once as Record<string, unknown>, 1, m);
   assert.deepEqual(twice, once, "a refired merge is a fixed point");
+  // loop 5: the funnel/gate drops survive to the run row, deduped on refire
+  assert.deepEqual(
+    (once.dropped as { name: string; stage: string }[]).map((d) => d.name),
+    ["D0", "GOLDEN-1"],
+    "every drop persists with stage + reason — never a count-only graveyard",
+  );
   const slicing = once.slicing as { completed: number; per_slice: unknown[] };
   assert.equal(slicing.completed, 2);
   assert.equal(slicing.per_slice.length, 2, "the summary is SET by index, never pushed");
   assert.equal((once.unresolved as unknown[]).length, 2, "appended exactly once");
   assert.equal(once.status, "composing", "no finalize — no completeness claim");
-  const fin = mergeSliceStages(once, 2, { unresolved: [], unpriced: [], reslice_note: "slice 2 note", summary: SUMMARY(3), finalize: { headlines: ["full picture"], status: "complete", note: "all 3 slices composed" } });
+  const fin = mergeSliceStages(once, 2, { unresolved: [], unpriced: [], dropped: [], reslice_note: "slice 2 note", summary: SUMMARY(3), finalize: { headlines: ["full picture"], status: "complete", note: "all 3 slices composed" } });
   assert.equal(fin.status, "complete");
   assert.deepEqual(fin.headlines, ["full picture"], "the final slice overwrites the headlines");
   assert.deepEqual(fin.notes, ["n0", "all 3 slices composed"], "and appends the completion note");
