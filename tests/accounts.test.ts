@@ -669,9 +669,10 @@ test("channel_accounts is not writable by a tenant JWT, and the fix is in the ap
   });
   const nums = resolved.trim().split(/\s+/).filter(Boolean);
   assert.ok(nums.length > 0, "the default migration set is empty");
-  assert.ok(nums.every((n) => Number(n) > 85),
-    `the default set resolves to "${resolved.trim()}" — the applied baseline is 0085 (moved from 0045 on ` +
-    "2026-08-05 when Artem applied the full file), and pre-baseline migrations re-paste assumptions that abort the whole transaction");
+  assert.ok(nums.every((n) => Number(n) > 113),
+    `the default set resolves to "${resolved.trim()}" — the applied baseline is 0113 (moved 0085→0113 on ` +
+    "2026-08-13: 0086-0113 verified APPLIED in prod by direct probes, and Artem's rule is the pending file carries " +
+    "only really-pending chunks), and pre-baseline migrations re-paste assumptions that abort the whole transaction");
   const verifySection = builder.slice(builder.indexOf("============ verification"));
   assert.ok(!/market_cells/.test(verifySection),
     "the verification block must not assert the trimmed era (the pre-flight NAMED notice excepted — it warns, never aborts)");

@@ -5,24 +5,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Default = every migration AFTER the applied baseline. Baseline 2026-08-05:
-# 0085 (Artem ran the full consolidated file through 0085 — previous
-# baseline 0045, set 2026-07-29 when 0021..0045 were trimmed after a
-# re-paste failed on market_cells: the consolidated file assumed the
-# 0001-era tables exist, and where that assumption is wrong the FK
-# references and the verify block aborted the WHOLE transaction — which is
-# why it "migrated each time". All migrations are idempotent, so re-pasting
-# is still harmless.)
+# Default = every migration AFTER the applied baseline. Baseline 2026-08-13:
+# 0113 (0086-0113 verified APPLIED in prod by direct table/column probes on
+# 2026-08-13; Artem's rule: the pending file carries only really-pending
+# chunks — re-pasting applied migrations is what made the editor "migrate
+# each time". Earlier baselines: 0085 (2026-08-05), 0045 (2026-07-29).
 # The number is INLINE in the awk, not a variable: tests/accounts.test.ts
 # evaluates this exact line standalone to pin the boundary.
-MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk '$1+0 > 85' | tr '\n' ' ')}
+MIGRATIONS=${@:-$(cd supabase/migrations && ls *.sql | cut -c1-4 | sort -u | awk '$1+0 > 113' | tr '\n' ' ')}
 
 OUT=supabase/apply-pending.sql
 
 {
 echo "-- ============================================================================="
 echo "-- NAVORE PENDING MIGRATIONS — consolidated apply file (one paste, idempotent)"
-echo "-- Generated $(date +%Y-%m-%d). Covers 0086+ (the applied baseline is 0085)."
+echo "-- Generated $(date +%Y-%m-%d). Covers 0114+ (the applied baseline is 0113)."
 echo "-- Safe to re-run: every statement is idempotent or guarded."
 echo "-- The DO block at the end verifies the landed state and RAISE WARNING on drift."
 echo "-- ============================================================================="
@@ -30,7 +27,7 @@ echo ""
 echo "begin;"
 echo ""
 echo "-- ============ pre-flight: what this file assumes exists ============"
-echo "-- Pending migrations ALTER and POLICY tables from the 0085 baseline."
+echo "-- Pending migrations ALTER and POLICY tables from the 0113 baseline."
 echo "-- A missing prerequisite is NAMED here (notice, not an abort) so a gap in"
 echo "-- the baseline is visible instead of rolling the whole paste back later."
 cat <<'EOF'
@@ -69,7 +66,7 @@ done
 if [[ -z "${MIGRATIONS// /}" ]]; then
   echo ""
   echo "-- ============ nothing pending ============"
-  echo "-- The baseline (0085) is current — no migrations to apply. The verify"
+  echo "-- The baseline (0113) is current — no migrations to apply. The verify"
   echo "-- block below still runs: it checks the baseline for drift."
 fi
 echo ""
@@ -290,10 +287,10 @@ begin
   if not exists (
     select 1 from pg_indexes where indexname = 'cargo_orders_heard_dedup'
   ) then raise warning 'MISSING cargo_orders_heard_dedup (re-run 0085) — fresh-order dedup is read-then-write only, races double-hear'; end if;
-  raise notice 'migration apply verified: the 0085 baseline is intact';
+  raise notice 'migration apply verified: the baseline is intact (foundation checks through 0085; the pending window opens at 0114)';
 end $$;
 commit;
 EOF
 } > "$OUT"
 
-echo "wrote $OUT ($(wc -l < "$OUT" | tr -d ' ') lines), era 0086+ (baseline 0085)"
+echo "wrote $OUT ($(wc -l < "$OUT" | tr -d ' ') lines), era 0114+ (baseline 0113)"
