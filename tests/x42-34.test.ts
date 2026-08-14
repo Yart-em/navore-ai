@@ -182,8 +182,12 @@ test("X42.34 S1 / X44.5: the circle read is SQL-filtered, DEDUPED, and PAGED pas
   assert.ok(!laneRouteSrc.includes("from < 20_000"), "the silent 20k ceiling is gone");
   assert.ok(/\.range\(from, from \+ 999\)/.test(laneRouteSrc), "range offsets step past the server cap");
   assert.ok(/if \(page\.length < 1_000\) break;/.test(laneRouteSrc), "a short page ends the walk — never a fixed count");
-  assert.ok(laneRouteSrc.includes("circleToBox(circleCenter.lat"), "the box is still the SQL predicate");
-  assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the exact circle test still runs per row — the box is a superset");
+  // X49.2: the box is still the SQL predicate — one per CAPTURE circle now
+  // (the basin union when the order carries the isochrone, the one legacy
+  // radial box otherwise); the exact membership test is the per-row union
+  assert.ok(laneRouteSrc.includes("captureBoxes = captureCircles.map((c) => circleToBox("), "the box is still the SQL predicate — one per capture circle (X49.2)");
+  assert.ok(laneRouteSrc.includes("inCaptureSet(captureCircles,"), "the exact circle test still runs per row — the capture union (X49.2)");
+  assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the load-port-relative measures (fold, anchors) stay POL-centred");
 
   const mig = readFileSync(new URL("../supabase/migrations/0099_circle_positions.sql", import.meta.url), "utf8");
   assert.ok(mig.includes("distinct on (vp.imo)"), "the dedup is in Postgres");

@@ -18,6 +18,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { basinForPoint, recordBasinPresence } from "@/lib/ais/basin-fleets";
+import { orderCaptureCircles } from "@/lib/ais/isochrone";
 
 export const AISSTREAM_URL = "wss://stream.aisstream.io/v0/stream";
 /** One window's length — the route's maxDuration minus the flush margin. */
@@ -38,22 +39,26 @@ export function circleToBox(lat: number, lon: number, radiusNm: number): StreamB
   };
 }
 
-/** The boxes the feed watches: every active order's circle, then the enabled
- *  sweep geometry, deduped by overlap-ish key, capped. */
+/** The boxes the feed watches: every active order's capture set — the X49.2
+ *  basin circles when the order carries a complete isochrone, else the one
+ *  legacy radial circle — then the enabled sweep geometry, capped. */
 export async function streamBoxes(db: SupabaseClient): Promise<{ boxes: StreamBox[]; sources: { orders: number; geometry: number } }> {
   const boxes: StreamBox[] = [];
   let orders = 0;
   let geometry = 0;
   const { data: orderRows, error: oErr } = await db
     .from("cargo_orders")
-    .select("id, load_lat, load_lon, reach_radius_nm")
+    .select("id, load_lat, load_lon, reach_radius_nm, reach_basins")
     .eq("status", "active")
     .not("load_lat", "is", null)
     .not("reach_radius_nm", "is", null)
     .limit(50);
   if (oErr) throw new Error(`stream boxes (orders): ${oErr.message}`);
   for (const o of orderRows ?? []) {
-    boxes.push(circleToBox(o.load_lat as number, o.load_lon as number, o.reach_radius_nm as number));
+    const circles = orderCaptureCircles(o as { load_lat: number; load_lon: number; reach_radius_nm: number; reach_basins?: unknown });
+    for (const c of circles ?? [{ lat: o.load_lat as number, lon: o.load_lon as number, radius_nm: o.reach_radius_nm as number, basin: null }]) {
+      boxes.push(circleToBox(c.lat, c.lon, c.radius_nm));
+    }
     orders++;
   }
   if (boxes.length < STREAM_MAX_BOXES) {

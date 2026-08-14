@@ -8,6 +8,7 @@ import { ensureStatics } from "@/lib/ais/statics";
 import { basinForPoint, recordBasinPresence } from "@/lib/ais/basin-fleets";
 import { pool } from "@/lib/concurrency";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
+import { ensureReachBasins, type IsochroneRouteFn, type ReachBasinEntry } from "@/lib/ais/isochrone";
 
 /**
  * X14.1 — the discovery sweep. The AIS layer was a VERIFIER (per-IMO polling
@@ -524,6 +525,11 @@ export interface CommissionedResult {
   order_id: string;
   kind: string;
   circle: { lat: number; lon: number; radius_nm: number } | null;
+  /** X49.2: the basin circles this commission tiles when the order carries a
+   *  complete isochrone set (null = the legacy radial circle, the named
+   *  fallback). tiles counts this pass's tile set per basin, after the
+   *  overlap drop — the union is the coverage truth. */
+  basins: { basin: string; radius_nm: number; tiles: number }[] | null;
   tiles_total: number;
   /** X42.33(c): cumulative truth — tiles swept across ALL this circle's
    *  slices (the cursor), and the coverage headline. A partial sweep NEVER
@@ -550,6 +556,9 @@ interface CommissionableOrder {
   sweep_log?: unknown;
   reach_radius_nm?: number | null;
   reach_inputs?: unknown;
+  /** X49.2: the persisted basin set (0118). Read here; (re)computed by
+   *  ensureReachBasins on this commission path when missing/stale/partial. */
+  reach_basins?: unknown;
 }
 
 /**
@@ -572,13 +581,17 @@ export async function runCommissionedSweep(
      *  split safe: whatever the inline slice does not buy, the next slice does. */
     maxTiles?: number;
     /** wall-clock budget for the slice's vendor work — see sweepAnchors */
-    budgetMs?: number },
+    budgetMs?: number;
+    /** X49.2: the isochrone walk's route seam — production defaults to
+     *  vendorSeaRouteNm (cache-first, buys allowed on THIS path); the tests
+     *  drive fixtures through it */
+    route?: IsochroneRouteFn },
 ): Promise<CommissionedResult> {
   const now = opts.now ?? new Date();
   const stats = emptySweepStats();
   const notes: string[] = [];
   const base: CommissionedResult = {
-    order_id: order.id, kind: opts.kind, circle: null,
+    order_id: order.id, kind: opts.kind, circle: null, basins: null,
     tiles_total: 0, tiles_swept_total: 0, coverage_pct: 0, remaining: 0,
     covered_fresh: [], swept: [], deferred: [],
     discovered: 0, stats, notes,
@@ -603,8 +616,48 @@ export async function runCommissionedSweep(
   const circle = { ...center, radius_nm: reach.radius_nm };
   base.circle = circle;
 
-  const tiles = circleTiles({ key: `order:${order.id}`, ...circle });
-  swStamp(`order circle tiled (${tiles.length} tiles after land-drop)`);
+  // X49.2: capture rides the basin-budget isochrone when the order carries a
+  // COMPLETE set — one circle per basin the cancelling's budget reaches
+  // through the chokepoint graph. The compute MAY spend vendor on this path
+  // (the graph legs are bought once, ever, into the permanent sea_route_cache);
+  // a dark vendor, a budget-cut partial field, or a pre-0118 row keeps the
+  // legacy radial circle — the fallback is NAMED, never silent.
+  const iso = await ensureReachBasins(db, order, opts.route ? { route: opts.route } : {});
+  notes.push(...iso.notes);
+  swStamp("reach basins ensured");
+  const circleSet: { key: string; lat: number; lon: number; radius_nm: number; basin: string | null }[] =
+    iso.basins
+      ? iso.basins.map((b: ReachBasinEntry) => ({ key: `order:${order.id}:${b.basin}`, lat: b.center.lat, lon: b.center.lon, radius_nm: b.radius_nm, basin: b.basin }))
+      : [{ key: `order:${order.id}`, ...circle, basin: null }];
+  if (iso.basins) {
+    notes.push(`capture rides ${iso.basins.length} basin circle(s) — the X49.2 isochrone (${iso.basins.map((b) => `${b.basin} ${b.radius_nm} nm, remaining ${b.remaining_budget_nm.toLocaleString()} nm${b.via.length ? ` via ${b.via.join("→")}` : ""}`).join("; ")})`);
+  } else if (iso.source === "radial_fallback" || iso.source === "unavailable") {
+    notes.push(`capture rides the LEGACY radial circle (${Math.round(circle.radius_nm).toLocaleString()} nm from ${order.load_port}) — no complete reach_basins set (named fallback, X49.2)`);
+  }
+
+  const tiles: SweepAnchor[] = [];
+  const basinTileCount = new Map<string, number>();
+  let overlapDropped = 0;
+  const acceptedCircles: { lat: number; lon: number; radius_nm: number }[] = [];
+  for (const c of circleSet) {
+    const cTiles = circleTiles(c);
+    for (const t of cTiles) {
+      // the union accounting (X49.2): a tile whose center an EARLIER circle
+      // already covers is the same water — swept with it, counted ONCE; the
+      // coverage % never double-counts basin overlaps
+      if (acceptedCircles.some((a) => greatCircleNm([a.lat, a.lon], [t.lat, t.lon]) <= a.radius_nm)) { overlapDropped++; continue; }
+      tiles.push(t);
+      if (c.basin != null) basinTileCount.set(c.basin, (basinTileCount.get(c.basin) ?? 0) + 1);
+    }
+    acceptedCircles.push(c);
+  }
+  if (overlapDropped > 0) {
+    notes.push(`${overlapDropped} tile(s) dropped as basin-circle overlap — the water is swept with the earlier circle and counted once (the union, X49.2)`);
+  }
+  if (iso.basins) {
+    base.basins = iso.basins.map((b) => ({ basin: b.basin, radius_nm: b.radius_nm, tiles: basinTileCount.get(b.basin) ?? 0 }));
+  }
+  swStamp(`order capture set tiled (${tiles.length} tiles across ${circleSet.length} circle(s) after land-drop${overlapDropped ? `, ${overlapDropped} overlap-dropped` : ""})`);
   base.tiles_total = tiles.length;
   const { rows } = await geometryAnchors(db);
   swStamp("geometry anchors read");
@@ -650,7 +703,7 @@ export async function runCommissionedSweep(
   if (base.remaining > 0) {
     notes.push(`coverage ${base.coverage_pct}% (${unionCount}/${tiles.length} tiles) — ${base.remaining} remain; the chain continues (X42.33c: a partial sweep NEVER reads as complete)`);
   } else {
-    notes.push(`coverage ${base.coverage_pct}% — the WHOLE reachability circle is tiled (${unionCount}/${tiles.length}; X42.33c)`);
+    notes.push(`coverage ${base.coverage_pct}% — the WHOLE ${iso.basins ? "basin capture set" : "reachability circle"} is tiled (${unionCount}/${tiles.length}; X42.33c)`);
   }
 
   // the ledger on the order row — register + T-5/T-2 all land here; the
@@ -660,6 +713,10 @@ export async function runCommissionedSweep(
     tiles: base.swept, covered_fresh: covered.length, deferred: base.deferred.length,
     tiles_swept_total: sweptTotal, coverage_pct: base.coverage_pct, remaining: base.remaining,
     discovered: stats.vessels_discovered, radius_nm: circle.radius_nm,
+    // X49.2: which capture object this slice tiled — the basin set or the
+    // legacy radial circle (the named fallback)
+    capture: iso.basins ? "basins" as const : "radius" as const,
+    basin_count: iso.basins?.length ?? 0,
   };
   const { error } = await db.from("cargo_orders")
     .update({ sweep_log: [...priorLog, entry] })
@@ -678,7 +735,7 @@ export async function dueResweeps(
 ): Promise<{ order: CommissionableOrder; kind: string }[]> {
   const { data, error } = await db
     .from("cargo_orders")
-    .select("id, tenant_id, load_port, laycan_from, laycan_to, terms, sweep_log, reach_radius_nm, reach_inputs, status")
+    .select("id, tenant_id, load_port, laycan_from, laycan_to, terms, sweep_log, reach_radius_nm, reach_inputs, reach_basins, status")
     .eq("status", "active")
     .not("laycan_from", "is", null)
     .not("laycan_to", "is", null)

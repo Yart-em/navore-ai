@@ -472,6 +472,7 @@ import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea"
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { circleToBox } from "@/lib/ais/stream";
+import { inCaptureSet, orderCaptureCircles } from "@/lib/ais/isochrone";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -624,7 +625,7 @@ export async function runLaneForOrder(
       // ---- the order
       const { data: co, error: coErr } = await db
         .from("cargo_orders")
-        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, sweep_log")
+        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, reach_basins, sweep_log")
         .eq("id", cargo_order_id)
         .eq("tenant_id", tenant_id)
         .maybeSingle();
@@ -953,6 +954,22 @@ export async function runLaneForOrder(
       }
       const circleCenter = { lat: co.load_lat as number, lon: co.load_lon as number };
       const circleRadius = co.reach_radius_nm as number;
+      // X49.2: the CAPTURE set — the basin-budget isochrone's circles when
+      // the order carries a complete reach_basins set, else the ONE legacy
+      // radial circle (the named fallback). circleCenter/circleRadius stay
+      // the LOAD PORT's below: the fold ordering, the likely-open origin and
+      // the fix-anchoring remain POL-relative — only capture unions basins.
+      const captureCircles = orderCaptureCircles({
+        load_lat: co.load_lat as number, load_lon: co.load_lon as number,
+        reach_radius_nm: co.reach_radius_nm as number,
+        reach_basins: (co as Record<string, unknown>).reach_basins,
+      }) ?? [{ ...circleCenter, radius_nm: circleRadius, basin: null }];
+      {
+        const basinsNamed = captureCircles.filter((c) => c.basin != null);
+        resliceLog.push(basinsNamed.length === captureCircles.length && basinsNamed.length > 0
+          ? `capture rides ${captureCircles.length} basin circle(s) — the X49.2 isochrone (${captureCircles.map((c) => `${c.basin} ${c.radius_nm} nm`).join(", ")}); the legacy radius is the fallback, not the sweep`
+          : `capture rides the LEGACY radial circle (${Math.round(circleRadius).toLocaleString()} nm from the load) — no complete reach_basins on the order (named fallback, X49.2; the commission computes the set on its next slice)`);
+      }
       {
         // ── step 1: FRESH VENDOR DISCOVERY, inline ──────────────────────────
         // The same engine the worker runs (tiles, cursor, sweep_log, stub +
@@ -967,7 +984,9 @@ export async function runLaneForOrder(
             id: co.id as string, tenant_id, load_port: co.load_port as string,
             laycan_from: co.laycan_from as string, laycan_to: co.laycan_to as string,
             terms: co.terms, sweep_log: co.sweep_log, reach_radius_nm: co.reach_radius_nm as number,
-            reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null, status: "active",
+            reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null,
+            reach_basins: (co as Record<string, unknown>).reach_basins ?? null, // X49.2: the commission rides the basin set
+            status: "active",
           } as never, { kind: "lane-inline", maxTiles: LANE_INLINE_TILES, budgetMs: 90_000 });
           resliceLog.push(`S1 fresh discovery (X44.5a): ${sweepRes.swept.length} tile(s) bought THIS RUN (${sweepRes.discovered} vessel(s) surfaced), coverage now ${sweepRes.coverage_pct}%${sweepRes.remaining > 0 ? ` — ${sweepRes.remaining} tile(s) remain for the chain` : " — the circle is fully tiled"}; the vendor discovers, the database resolves`);
           if (sweepRes.stats.errors.length) resliceLog.push(...sweepRes.stats.errors.slice(0, 3).map((e) => `S1 sweep: ${e}`));
@@ -1003,7 +1022,11 @@ export async function runLaneForOrder(
         // The box is the SQL predicate (a superset of the circle); the exact
         // great-circle test still runs per row below. Fourth instance of the
         // single-request row cap in this codebase — page it, always.
-        const box = circleToBox(circleCenter.lat, circleCenter.lon, circleRadius);
+        // X49.2: ONE BOX PER CAPTURE CIRCLE — the basin union when the order
+        // carries the isochrone, else the single legacy radial box. The box
+        // stays the SQL predicate (a superset of its circle); the exact
+        // great-circle membership test runs per row below (inCaptureSet).
+        const captureBoxes = captureCircles.map((c) => circleToBox(c.lat, c.lon, c.radius_nm));
         // ONE call, deduped in SQL (0099). The paged read fixed the truncation
         // but shipped 20,740 rows over 21 round-trips to do it, and that pushed
         // the run past the 300 s platform ceiling — the 14:20 run claimed its
@@ -1038,6 +1061,7 @@ export async function runLaneForOrder(
         // PAGE, with a bound the sea can't plausibly reach; hitting the bound
         // is a loud truncation, never a quiet fact about the sea.
         const CIRCLE_READ_HARD_CAP = 100_000;
+        for (const box of captureBoxes) {
         for (let from = 0; from < CIRCLE_READ_HARD_CAP; from += 1_000) {
           const { data: pageData, error: posErr } = await db.rpc("circle_positions", {
             p_since: P_SINCE,
@@ -1053,11 +1077,14 @@ export async function runLaneForOrder(
             resliceLog.push(`circle read TRUNCATED at the ${CIRCLE_READ_HARD_CAP.toLocaleString()}-row hard cap — the bound moved, the sea outgrew it anyway; named, never silent (X46.1g)`);
           }
         }
-        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in the box over ${CIRCLE_READ_WINDOW_H / 24} d (latest-per-hull in SQL, paged past the server row cap; fix ages ride the rows, fresh ≤96 h)`);
+        }
+        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in ${captureBoxes.length > 1 ? `the ${captureBoxes.length} capture boxes (the X49.2 basin union)` : "the box"} over ${CIRCLE_READ_WINDOW_H / 24} d (latest-per-hull in SQL, paged past the server row cap; fix ages ride the rows, fresh ≤96 h)`);
         for (const p of posRows) {
           const imo = p.imo as number | null;
           if (imo == null || p.lat == null || p.lon == null) continue;
-          if (greatCircleNm([circleCenter.lat, circleCenter.lon], [p.lat as number, p.lon as number]) > circleRadius) continue;
+          // X49.2: the capture UNION — any basin circle admits her; cross-box
+          // duplicates die at the latest-per-hull merge just below
+          if (!inCaptureSet(captureCircles, p.lat as number, p.lon as number)) continue;
           const prev = sweptPos.get(imo);
           if (prev && String(p.observed_at) <= prev.observed_at) continue; // latest per hull
           sweptPos.set(imo, {
@@ -1116,8 +1143,10 @@ export async function runLaneForOrder(
         if (posErr) {
           resliceLog.push(`dest-capture read failed: ${posErr.message} — the cross-index did not run (named)`);
         } else {
-          const center = circleCenter;
-          const radius = circleRadius;
+          // X49.2: "bound INTO the circle" = into ANY capture circle (the
+          // basin union when the isochrone rides, the one legacy radial
+          // circle otherwise) — inCaptureSet, never a bare radius
+          //
           // The rows first, THEN the geography. This loop used to await
           // resolvePlace (and often portCoordsAny after it) once per position
           // row, in sequence: up to 2,000 rows × 1-2 DB round-trips, strictly
@@ -1186,8 +1215,7 @@ export async function runLaneForOrder(
             if (!resolved) continue;
             const deep = { code: resolved.code };
             const destGeo = { lat: resolved.lat, lon: resolved.lon };
-            const nm = greatCircleNm([center.lat, center.lon], [destGeo.lat, destGeo.lon]);
-            if (nm > radius) continue;
+            if (!inCaptureSet(captureCircles, destGeo.lat, destGeo.lon)) continue;
             capturedPos.set(imo, {
               lat: p.lat as number, lon: p.lon as number,
               draught_m: (p.draught_m as number | null) ?? null,

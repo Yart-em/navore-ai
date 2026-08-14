@@ -114,17 +114,27 @@ export const CHOKEPOINT_TOLLS: ChokepointToll[] = [
   },
 ];
 
-/** The toll over a route, with each crossing named. Waypoints are the
- *  vendor's [lon, lat] pairs as stored on the cache row (firm); the
- *  corridor fallback fires only when no waypoints were stored and both
- *  ends carry coordinates. */
-export function chokepointTollDays(
+/** One tolled crossing, keyed — X49.2's isochrone walk consumes this shape
+ *  (the per-edge tolls it spends the budget on, and the via-chokepoint
+ *  provenance the basin entries carry). */
+export interface ChokepointCrossing {
+  key: string;
+  label: string;
+  days: number;
+  /** firm = a cached waypoint inside the strait's box; corridor = the
+   *  conservative sides-straddle fallback (assumed, named) */
+  detection: "waypoints" | "corridor";
+}
+
+/** The crossings over a route, keyed. Waypoints are the vendor's [lon, lat]
+ *  pairs as stored on the cache row (firm); the corridor fallback fires only
+ *  when no waypoints were stored and both ends carry coordinates. */
+export function chokepointCrossings(
   from: { lat: number; lon: number } | null,
   to: { lat: number; lon: number } | null,
   waypoints: [number, number][] | null,
-): { days: number; notes: string[] } {
-  const notes: string[] = [];
-  let days = 0;
+): ChokepointCrossing[] {
+  const out: ChokepointCrossing[] = [];
   for (const t of CHOKEPOINT_TOLLS) {
     let crossed: "waypoints" | "corridor" | null = null;
     if (waypoints != null && waypoints.length > 0) {
@@ -134,16 +144,25 @@ export function chokepointTollDays(
       const inB = (p: { lat: number; lon: number }) => t.sides.b.some((b) => inBox(p.lat, p.lon, b));
       if ((inA(from) && inB(to)) || (inB(from) && inA(to))) crossed = "corridor";
     }
-    if (crossed != null) {
-      days += t.days;
-      notes.push(
-        crossed === "waypoints"
-          ? `${t.label} +${t.days} d`
-          : `${t.label} +${t.days} d (assumed — no waypoint detail on the leg; the corridor check straddles ${t.key})`,
-      );
-    }
+    if (crossed != null) out.push({ key: t.key, label: t.label, days: t.days, detection: crossed });
   }
-  return { days, notes };
+  return out;
+}
+
+/** The toll over a route, with each crossing named. */
+export function chokepointTollDays(
+  from: { lat: number; lon: number } | null,
+  to: { lat: number; lon: number } | null,
+  waypoints: [number, number][] | null,
+): { days: number; notes: string[] } {
+  const crossings = chokepointCrossings(from, to, waypoints);
+  return {
+    days: crossings.reduce((s, c) => s + c.days, 0),
+    notes: crossings.map((c) =>
+      c.detection === "waypoints"
+        ? `${c.label} +${c.days} d`
+        : `${c.label} +${c.days} d (assumed — no waypoint detail on the leg; the corridor check straddles ${c.key})`),
+  };
 }
 
 /** The answer the lane's cache-only read returns (the enrich phase's

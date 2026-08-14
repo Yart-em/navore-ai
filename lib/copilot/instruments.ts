@@ -15,6 +15,7 @@ import type { Capability, CapabilityContext, CapabilityResult } from "@/lib/copi
 import { orderRiskLegs, runRiskGate, loadRiskAreas } from "@/lib/engine/matching/risk-gates";
 import { groupKeysForImos } from "@/lib/companies/groups";
 import { walkAreaPresence } from "@/lib/ais/history";
+import { readReachBasins } from "@/lib/ais/isochrone";
 
 /** X43.2.1 — the priced catalog: what another pass actually costs. */
 export const INSTRUMENT_PRICES: Record<string, string> = {
@@ -31,7 +32,7 @@ export const INSTRUMENT_PRICES: Record<string, string> = {
 async function orderRow(ctx: CapabilityContext, orderId: string) {
   const { data, error } = await ctx.db
     .from("cargo_orders")
-    .select("id, load_port, disch_port, laycan_from, laycan_to, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, sweep_log")
+    .select("id, load_port, disch_port, laycan_from, laycan_to, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, reach_basins, sweep_log")
     .eq("id", orderId).eq("tenant_id", ctx.tenantId).maybeSingle();
   if (error) throw new Error(`order read: ${error.message}`);
   return data as Record<string, unknown> | null;
@@ -57,10 +58,15 @@ const reachability_readout: Capability = {
     const o = await orderRow(ctx, roId);
     if (!o) return { summary: "no such cargo order for this desk", payload: {}, evidence_refs: [], gaps: ["the order id does not resolve — nothing to read a cone from"] };
     const radius = (o.reach_radius_nm as number | null) ?? null;
+    // X49.2: the basin-budget isochrone when the order carries a complete
+    // set — the sweep set the commission actually tiles; the bare radius is
+    // the named radial fallback
+    const reachBasins = readReachBasins(o.reach_basins);
     const sweep = (o.sweep_log ?? {}) as Record<string, unknown>;
     const coverage = typeof sweep.coverage_pct === "number" ? sweep.coverage_pct : null;
     const gaps: string[] = [];
-    if (radius == null) gaps.push("reach_radius_nm is null on this order — the circle was never computed, so geography cannot bound the search yet");
+    if (radius == null && reachBasins == null) gaps.push("reach_radius_nm is null on this order — the circle was never computed, so geography cannot bound the search yet");
+    if (radius != null && reachBasins == null) gaps.push("no complete reach_basins set on this order — capture runs the LEGACY radial circle (named fallback, X49.2; the next commission slice computes the isochrone)");
     if (coverage == null) gaps.push("no sweep coverage recorded — the circle has never been tiled; a pool built now is what the DB happened to hold, not what is there");
     else if (coverage < 100) gaps.push(`the circle is only ${coverage}% swept — an unswept arc is unlooked-at, NOT empty (X42.34)`);
     // X43.4.2: bands, not one radius. The bands are read-outs over the same
@@ -72,9 +78,11 @@ const reachability_readout: Capability = {
     ];
     return {
       summary:
-        `reach ${radius ?? "unknown"} nm${coverage != null ? `, ${coverage}% swept` : ", never swept"}` +
-        (bands.length ? ` — bands ${bands.map((b) => `${b.band}=${b.nm}nm`).join(", ")}` : ""),
-      payload: { order_id: a.order_id, reach_radius_nm: radius, coverage_pct: coverage, bands, sweep_log: sweep },
+        reachBasins
+          ? `reach isochrone (X49.2): ${reachBasins.length} basin circle(s) — ${reachBasins.map((b) => `${b.basin} ${b.radius_nm} nm (remaining ${b.remaining_budget_nm.toLocaleString()} nm${b.via.length ? `, via ${b.via.join("→")}` : ""})`).join("; ")}${coverage != null ? `, ${coverage}% swept` : ", never swept"}`
+          : `reach ${radius ?? "unknown"} nm${coverage != null ? `, ${coverage}% swept` : ", never swept"}` +
+            (bands.length ? ` — bands ${bands.map((b) => `${b.band}=${b.nm}nm`).join(", ")}` : ""),
+      payload: { order_id: a.order_id, reach_radius_nm: radius, reach_basins: reachBasins, coverage_pct: coverage, bands, sweep_log: sweep },
       evidence_refs: [String(a.order_id)],
       gaps,
     };

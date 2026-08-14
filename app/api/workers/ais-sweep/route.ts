@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
       const db = supabaseAdmin();
       const { data: order, error } = await db
         .from("cargo_orders")
-        .select("id, tenant_id, load_port, laycan_from, laycan_to, terms, sweep_log, reach_radius_nm, reach_inputs, status")
+        .select("id, tenant_id, load_port, laycan_from, laycan_to, terms, sweep_log, reach_radius_nm, reach_inputs, reach_basins, status")
         .eq("id", parsed.data.order_id)
         .maybeSingle();
       if (error) throw new Error(`order read: ${error.message}`);
