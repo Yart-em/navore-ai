@@ -342,6 +342,52 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       if (error) throw new Error(`cancel_campaign: ${error.message}`);
       return { body: { cancelled: (data ?? []).length }, status: 200 };
     }
+    /* X42.9-family — order lifecycle. Trigger: the desk's explicit MCP call
+     * (a broker cancels a stem, or a registration error strands one — the
+     * 2026-08-14 Khomeini fuzzy-miss left bb7f187d active with disch_port
+     * null and NO product path to retire it). Cancelling closes the order's
+     * open lane intents (the watchdog stops resurrecting a dead chain) and
+     * drops it out of the sweep lifecycle (dueResweeps reads status='active'
+     * only); bought AIS stays bought — the data is an asset, never undone. */
+    case "cancel_order": {
+      const t = needTenant();
+      const Q = z.object({ order_id: z.string().uuid(), reason: z.string().min(3) });
+      const q = Q.parse(p);
+      const { data: order, error: rErr } = await db
+        .from("cargo_orders").select("id, status, terms").eq("id", q.order_id).eq("tenant_id", t).maybeSingle();
+      if (rErr) throw new Error(`cancel_order read: ${rErr.message}`);
+      if (!order) return { body: { cancelled: false, error: "no such order for this tenant" }, status: 404 };
+      const cur = String((order as { status?: string }).status ?? "");
+      if (cur === "cancelled") {
+        return { body: { cancelled: true, order_id: q.order_id, previous_status: "cancelled", note: "already cancelled — idempotent, nothing moved" }, status: 200 };
+      }
+      if (cur !== "active" && cur !== "heard") {
+        return { body: { cancelled: false, order_id: q.order_id, error: `order is "${cur}" — only active/heard orders cancel; a fixed stem is a commercial fact, talk to the desk` }, status: 409 };
+      }
+      const terms = ((order as { terms?: Record<string, unknown> }).terms ?? {}) as Record<string, unknown>;
+      const { error: uErr } = await db.from("cargo_orders")
+        .update({ status: "cancelled", terms: { ...terms, cancelled: { reason: q.reason, at: new Date().toISOString(), by: "mcp_desk" } } })
+        .eq("id", q.order_id).eq("tenant_id", t);
+      if (uErr) throw new Error(`cancel_order: ${uErr.message}`);
+      // close the chain: open intents resolve to done — the watchdog's
+      // never-confirmed/stall refires stop resurrecting a cancelled order.
+      // By id list, never a blanket filtered update (the X46.5 repoint rule).
+      const { data: openIntents, error: oErr } = await db.from("lane_run_intents")
+        .select("id").eq("tenant_id", t).eq("cargo_order_id", q.order_id).neq("next_phase", "done");
+      if (oErr) throw new Error(`cancel_order intent read: ${oErr.message}`);
+      const intentIds = (openIntents ?? []).map((r) => (r as { id: string }).id);
+      if (intentIds.length > 0) {
+        const { error: iErr } = await db.from("lane_run_intents")
+          .update({ next_phase: "done" }).in("id", intentIds);
+        if (iErr) throw new Error(`cancel_order intent close: ${iErr.message}`);
+      }
+      await appendAuditLog(db, "mcp.cancel_order", { order_id: q.order_id, previous_status: cur, reason: q.reason, intents_closed: intentIds.length, tenant_id: t }).catch(() => {});
+      return { body: {
+        cancelled: true, order_id: q.order_id, previous_status: cur,
+        intents_closed: intentIds.length,
+        note: "out of the sweep lifecycle (dueResweeps reads active only); bought AIS stays bought — the data is an asset. A same-stem re-registration is a fresh row (the heard-dedup index guards 'heard' only)",
+      }, status: 200 };
+    }
     case "list_queue": {
       const t = needTenant();
       const { data, error } = await db.from("outreach_log").select("id, status, imo, counterparty_id, created_at, meta").eq("tenant_id", t).in("status", ["pending_approval", "approved", "sending"]).order("created_at", { ascending: false }).limit(100);
@@ -1003,7 +1049,7 @@ async function dispatch3(ctx: Ctx, action: string, tenantId: string | null, p: R
           actions: [
             "lane_trigger", "lane_status", "orders", "matching_runs", "declared_opens", "vessel_graph", "contact_lookup",
             "reachability", "worker_health", "spend_readout", "outbound_queue", "queue_message", "cancel_message",
-            "cancel_campaign", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
+            "cancel_campaign", "cancel_order", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
             "record_declared_open", "set_candidate_outcome", "attach_note", "estimate_voyage", "render_calc",
             "list_recent_inbound", "read_thread", "search_messages", "sync_source", "resolve_thread", "query_readonly",
             "vessel_position",

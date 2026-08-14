@@ -213,7 +213,97 @@ export async function resolvePlace(
       );
     }
   }
-  return NONE([`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`, aliasNote].filter(Boolean).join(" · "));
+  // 7. fuzzy NAME candidates — Artem's re-ask doctrine (2026-08-11), the
+  // rung whose ABSENCE stranded "Bandar Imam Khomeini" (2026-08-14, order
+  // bb7f187d): the exact/comma/prefix rungs all fail on transliteration
+  // ("Bandar-e Emam Khomeyni", "Imam Khomeini Pt"), and a bare "genuinely
+  // unknown" with NO candidates leaves the desk nothing to re-ask with.
+  // This rung never resolves — it SURFACES the near-miss names as
+  // candidates, ranked, so the re-ask is one word long.
+  const fuzzy = await fuzzyNameCandidates(db, normName);
+  if (fuzzy.candidates.length > 0) {
+    return NONE(
+      [`"${raw}" matches no port exactly, but ${fuzzy.candidates.length} near-miss name(s) exist — re-ask with a UN/LOCODE, never a computed guess (transliteration-tolerant match)`, fuzzy.note, aliasNote].filter(Boolean).join(" · "),
+      fuzzy.candidates,
+    );
+  }
+  return NONE([`"${raw}" is neither an artifact port nor a gazetteer place — genuinely unknown, stated`, fuzzy.note, aliasNote].filter(Boolean).join(" · "));
+}
+
+/** Stop tokens carry no identity — "Port of X" is X. */
+const NAME_STOP_TOKENS = new Set(["port", "of", "the", "pt", "harbor", "harbour", "terminal", "city"]);
+
+/** A token's consonant skeleton as an ilike pattern: vowels and repeats are
+ *  transliteration noise ("khomeini"/"khomeyni" both reduce to k-h-m-n), so
+ *  the DB pool is fetched on skeletons and scored in JS. */
+export function skeletonPattern(token: string): string {
+  const cons = token.replace(/[aeiouy]+/g, " ").replace(/(.)\1+/g, "$1").replace(/\s+/g, "");
+  return `%${cons.split("").join("%")}%`;
+}
+
+/** Trigram Dice coefficient on normalized names — deterministic, no schema
+ *  dependency (pg_trgm would want a migration; this works on every book). */
+export function trigramDice(a: string, b: string): number {
+  const grams = (s: string): Set<string> => {
+    const g = new Set<string>();
+    const p = ` ${s} `;
+    for (let i = 0; i + 3 <= p.length; i++) g.add(p.slice(i, i + 3));
+    return g;
+  };
+  const ga = grams(a);
+  const gb = grams(b);
+  if (ga.size === 0 || gb.size === 0) return 0;
+  let shared = 0;
+  for (const g of ga) if (gb.has(g)) shared++;
+  return (2 * shared) / (ga.size + gb.size);
+}
+
+const FUZZY_POOL_CAP = 400;
+const FUZZY_MIN_SCORE = 0.28;
+const FUZZY_MAX_RESULTS = 8;
+
+/** Near-miss gazetteer names for a normalized query, ranked by trigram Dice.
+ *  The pool is skeleton-prefiltered SQL-side (two probe tokens), scored in
+ *  JS, and NEVER auto-resolves — candidates for the re-ask, not a guess. */
+export async function fuzzyNameCandidates(
+  db: SupabaseClient,
+  normName: string,
+): Promise<{ candidates: { code: string; name: string | null }[]; note: string | null }> {
+  let note: string | null = null;
+  const tokens = normName.split(" ").filter((t) => t.length >= 4 && !NAME_STOP_TOKENS.has(t));
+  if (tokens.length === 0) return { candidates: [], note: null };
+  const probes = [...new Set(tokens.sort((a, b) => b.length - a.length).slice(0, 2).map(skeletonPattern))];
+  const pool = new Map<string, { unlocode: string; name: string | null }>();
+  for (const pat of probes) {
+    const { data, error } = await db
+      .from("ports").select("unlocode, name").ilike("name", pat).limit(FUZZY_POOL_CAP);
+    if (error) throw new Error(`resolvePlace fuzzy pool read: ${error.message}`);
+    if ((data ?? []).length >= FUZZY_POOL_CAP) note = "the near-miss pool truncated at 400 — the list may be incomplete";
+    for (const r of data ?? []) pool.set((r as { unlocode: string }).unlocode, r as never);
+  }
+  const candidates = [...pool.values()]
+    .map((r) => ({ code: r.unlocode, name: r.name, score: trigramDice(normName, String(r.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()) }))
+    // Dice alone lets a shared generic token through ("Bandar Abbas" vs
+    // "Bandar Imam Khomeini" scores on "bandar" alone) — a candidate must
+    // ALSO carry the query's most distinctive token's skeleton (k-h-m-n).
+    .filter((r) => r.score >= FUZZY_MIN_SCORE && skeletonMatches(String(r.name ?? ""), probes[0]))
+    .sort((a, b) => b.score - a.score || a.code.localeCompare(b.code))
+    .slice(0, FUZZY_MAX_RESULTS)
+    .map(({ code, name }) => ({ code, name }));
+  return { candidates, note };
+}
+
+/** Does a candidate name carry the probe skeleton's consonants in order? */
+export function skeletonMatches(name: string, skeletonIlike: string): boolean {
+  const cons = skeletonIlike.replace(/%/g, "");
+  const s = name.toLowerCase();
+  let at = 0;
+  for (const ch of cons) {
+    const i = s.indexOf(ch, at);
+    if (i < 0) return false;
+    at = i + 1;
+  }
+  return true;
 }
 
 /** ports.geo is the PostGIS point string "(lon,lat)". Exported for X46.3's

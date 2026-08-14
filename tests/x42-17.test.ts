@@ -57,7 +57,7 @@ test("X42.17(c): WA-primary shadow — a contact holding a number gets the sugge
 const ACTIONS = [
   "lane_trigger", "lane_status", "orders", "matching_runs", "declared_opens", "vessel_graph", "contact_lookup",
   "reachability", "worker_health", "spend_readout", "outbound_queue", "queue_message", "cancel_message",
-  "cancel_campaign", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
+  "cancel_campaign", "cancel_order", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
   "record_declared_open", "set_candidate_outcome", "attach_note", "estimate_voyage", "render_calc",
   "list_recent_inbound", "read_thread", "search_messages", "sync_source", "resolve_thread", "query_readonly",
   "vessel_position",

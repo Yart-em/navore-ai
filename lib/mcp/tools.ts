@@ -109,6 +109,16 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
     description: "Cancel every pending/approved row of one campaign.",
     params: { campaign: z.string().min(1) },
   },
+  cancel_order: {
+    tenant: true,
+    description:
+      "Cancel an active/heard cargo order (X42.9 lifecycle). Closes the order's open lane intents (the watchdog stops resurrecting its chain) and drops it out of the sweep lifecycle; bought AIS stays bought. " +
+      "A fixed stem refuses — that is a commercial fact. Idempotent; the reason rides the order row.",
+    params: {
+      order_id: z.string().uuid().describe("the cargo order to cancel"),
+      reason: z.string().min(3).describe("why — carried on the row, never anonymous"),
+    },
+  },
   list_queue: {
     tenant: true,
     description: "What is waiting on a human RIGHT NOW (pending_approval / approved / sending).",
