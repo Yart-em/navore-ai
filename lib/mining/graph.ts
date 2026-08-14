@@ -102,7 +102,7 @@ export function logicalSignature(payload: Record<string, unknown>, observedAt: s
 export async function runGraphUpdate(
   tenantId: string,
   dbOverride?: SupabaseClient,
-  opts: { deadlineMs?: number; pageSize?: number } = {},
+  opts: { deadlineMs?: number; pageSize?: number; now?: () => Date } = {},
 ): Promise<GraphStats> {
   const db = dbOverride ?? supabaseAdmin();
   const pageSize = Math.max(opts.pageSize ?? GRAPH_PAGE, 1);
@@ -450,7 +450,10 @@ export async function runGraphUpdate(
     // wall for anything batch-level (a table read, a schema drift). Evidence
     // graphing and the cursor advance are the lane's job; orders are a rider.
     try {
-      await materializeFreshOrders(db, tenantId, rows, msgById, foStats, { roleForSender });
+      // the clock rides opts (tests pin it; production defaults to the real
+      // clock inside materializeFreshOrders) — a fixed fixture date must not
+      // time-bomb the 10-day freshness cutoff
+      await materializeFreshOrders(db, tenantId, rows, msgById, foStats, { roleForSender, ...(opts.now ? { now: opts.now } : {}) });
     } catch (e) {
       stats.errors.push(`fresh-orders pass: ${(e as Error).message.slice(0, 200)}`);
     }

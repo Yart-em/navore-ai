@@ -18,6 +18,8 @@ import { CLASS_PRESET } from "./cargo-funnel";
 import { threeWayTrim } from "./behavior-facts";
 import { intakeAtDraft, draftPlausible, expectedSummerDraftM, cubicFullMt, ladenDraftAtLoadM } from "./cargo-spec";
 import { pool } from "@/lib/concurrency";
+import { knownPorts } from "@/lib/engine/routing";
+import { seaGateVerdict, fmtDay, isoDay, type SeaGateLeg } from "./sea-gate";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
   fixabilityScore, intakeFor, PENDING_OPS,
@@ -77,8 +79,18 @@ export interface LaneOrder {
   load_coords?: { lat: number; lon: number } | null;
   /** the discharge port's coordinates — see CargoRequirement.disch_coords */
   disch_coords?: { lat: number; lon: number } | null;
-  laycan_from: string;
-  laycan_to: string;
+  /** X49.3: NULL when the order's laycan resolves to nothing testable
+   *  ("spot, bss vessel's dates"). The lane then gates on the SYNTHESIZED
+   *  cancelling below — or, when nothing synthesizes either, counts the
+   *  feasibility gate INERT (gates_inert on the run stats) rather than
+   *  passing every hull. */
+  laycan_from: string | null;
+  laycan_to: string | null;
+  /** X49.3: the synthesized cancelling (stamped, with its doctrine basis) —
+   *  set when the window was doctrine-derived, at registration (X42.33o's
+   *  terms.laycan_inferred) or at lane time. A synthesized window never
+   *  looks like a stated one; the gate's verdicts name the source. */
+  laycan_synthesized?: { from: string; to: string; rule: string; note: string } | null;
   needs_geared?: boolean;
   /** X42.9/X42.21(a): the charterer's age ceiling, carried into the funnel's
    *  spec stage. */
@@ -167,8 +179,12 @@ export interface LaneEnv {
    *  discharge ports off the raster — 117 hulls, 10 goldens on run 4a4f32ac).
    *  The enrich phase's route prefetch bought the leg; a miss returns null and
    *  NOTHING is fetched (price never calls a vendor, X44.13b). Absent → the
-   *  grid's throw stands and the loud unresolved decides, as before. */
-  seaRouteCacheNm?: (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => Promise<{ nm: number; basis: string } | null>;
+   *  grid's throw stands and the loud unresolved decides, as before.
+   *  X49.1: the SAME cache-only read serves the sea feasibility gate — the
+   *  origin may be a code-only open port ({unlocode}), and the waypoints
+   *  ride the answer for chokepoint-toll detection when the cache row
+   *  stored them. */
+  seaRouteCacheNm?: (from: { lat: number; lon: number } | { unlocode: string }, to: { lat: number; lon: number } | { unlocode: string }) => Promise<{ nm: number; basis: string; waypoints?: [number, number][] | null } | null>;
   /** discharge-port resolution: free text → UN/LOCODE (matchPortCode, the
    *  vendor's /port endpoint upstream, never a fuzzy guess) */
   resolvePort: (text: string) => string | null;
@@ -309,7 +325,11 @@ export interface LaneResult {
   gear: { required: boolean | null; note: string };
   resweep_dates: string[];
   config: X40Config;
-  stages: { spec: { in: number; out: number }; laycan: { in: number; out: number }; intake?: { in: number; out: number } };
+  stages: { spec: { in: number; out: number }; laycan: { in: number; out: number }; intake?: { in: number; out: number };
+    /** X49.3 — gates that could not cancel (no stated cancelling, no
+     *  synthesized window): counted, never read as "passed". 0 or 1 today
+     *  (the laycan/sea feasibility gate); a number so future gates add. */
+    gates_inert: number };
   verdict?: string;
 }
 
@@ -1087,6 +1107,44 @@ export async function runTonnageLane(
     });
   }
 
+  // ── X49.3 — THE CANCELLING LADDER, before any gate runs ────────────────
+  // "Laycan: spot, bss vessel's dates" left the gate testing ETA against
+  // NOTHING — every hull passed, including one 8 days out. The cancelling
+  // the gates test against, with its SOURCE legible on every verdict:
+  //   stated      — a parseable laycan_to the desk/broker actually said;
+  //   synthesized — the doctrine window (lane-run stamps laycan_synthesized
+  //                 from registration's X42.33o inference or its own
+  //                 lane-time synthesis);
+  //   inert       — neither: the gate CANNOT cancel, and it counts itself
+  //                 (gates_inert on the run stats) rather than passing
+  //                 every hull. The funnel still needs a window to parse,
+  //                 so the inert run gates it on a far sentinel — nothing
+  //                 drops, and the inert count says so.
+  const parseDay = (s: string | null | undefined): number | null => {
+    const ms = s != null ? Date.parse(s) : NaN;
+    return Number.isFinite(ms) ? ms : null;
+  };
+  const statedToMs = parseDay(order.laycan_to);
+  const synthToMs = order.laycan_synthesized ? parseDay(order.laycan_synthesized.to) : null;
+  const cancellingMs = statedToMs ?? synthToMs;
+  const cancellingSource: "stated" | "synthesized" | null =
+    statedToMs != null && order.laycan_synthesized == null ? "stated"
+    : cancellingMs != null ? "synthesized"
+    : null;
+  const gatesInert = cancellingMs == null ? 1 : 0;
+  // date-only cancelling is END-OF-DAY (the funnel's own convention)
+  const cancellingToRaw = statedToMs != null ? order.laycan_to! : order.laycan_synthesized?.to ?? null;
+  const cancellingEndMs = cancellingMs != null
+    ? cancellingMs + ((cancellingToRaw ?? "").trim().length <= 10 ? DAYS : 0)
+    : null;
+  const effLaycanFrom =
+    parseDay(order.laycan_from) != null ? order.laycan_from!
+    : order.laycan_synthesized != null && parseDay(order.laycan_synthesized.from) != null ? order.laycan_synthesized.from
+    : isoDay(now.getTime());
+  const effLaycanTo =
+    cancellingToRaw ??
+    isoDay(now.getTime() + 3650 * DAYS); // the inert sentinel — nothing can fail it; gates_inert is the count, not a pass
+
   // 3. the funnel — derived band, enriched positions (the X2 contract intact:
   //    spec → laycan → breakeven, every drop with stage + reason)
   const funnel = runMatchingFunnel(
@@ -1098,8 +1156,8 @@ export async function runTonnageLane(
       disch_coords: order.disch_coords ?? null,
       laden_nm: ladenNm,
       disch_port: order.disch_port,
-      laycan_from: order.laycan_from,
-      laycan_to: order.laycan_to,
+      laycan_from: effLaycanFrom,
+      laycan_to: effLaycanTo,
       stowage_factor: order.stowage_factor ?? undefined,
       min_dwt: band.min_dwt,
       // X46.1(c): the funnel's size gate reads the PART-LOADER ceiling on a
@@ -1120,8 +1178,10 @@ export async function runTonnageLane(
   const byIdx = new Map(enriched.map((e) => [(e.cand as unknown as { lane_idx: number }).lane_idx, e]));
 
   // 4. per survivor: the well (X40.6) and the fixability (X40.10)
-  const laycanFromMs = Date.parse(order.laycan_from);
-  const laycanToMs = Date.parse(order.laycan_to) + (order.laycan_to.trim().length <= 10 ? DAYS : 0);
+  // X49.3: the EFFECTIVE window (stated → synthesized → inert sentinel), so a
+  // laycan-less order can no longer NaN-poison the well or throw the funnel
+  const laycanFromMs = Date.parse(effLaycanFrom);
+  const laycanToMs = Date.parse(effLaycanTo) + (effLaycanTo.trim().length <= 10 ? DAYS : 0);
   const daysOut = (laycanFromMs - now.getTime()) / DAYS;
   // three regimes, one definition everywhere (the well's): prompt ≤ 5,
   // forward > 7, and the shoulder between them fires NEITHER the forward
@@ -1149,6 +1209,13 @@ export async function runTonnageLane(
   /** X42.33(h): the below-the-fold set — priceable (a free date exists) but
    *  unpriced (no breakeven). Listed, never ranked among the priced. */
   const unpriced: LaneCandidate[] = [];
+  /** X49.1: the sea gate's per-candidate inputs, captured as each candidate
+   *  is built — her free date (the funnel's openFrom) and her free POSITION
+   *  (the X40 likely-open origin: open_coords when the resolution carried
+   *  them, else the open port's code — the same end the enrich prefetch
+   *  buys, so the cache keys match by construction). Keyed by the candidate
+   *  object — namesakes make a name-keyed lookup a different-ship bug. */
+  const seaInputs = new Map<LaneCandidate, { openFromMs: number | null; coords: { lat: number; lon: number } | null; code: string | null; label: string }>();
   for (const s of funnel.survivors) {
     // lane_idx rides the spread — namesakes (LADY ANNA ×7) make a name-keyed
     // lookup a different-ship bug class
@@ -1285,12 +1352,116 @@ export async function runTonnageLane(
       well,
       flags: [...(e?.laneFlags ?? []), ...fixFlags, ...s.flags],
     });
+    // X49.1: the sea gate's inputs for exactly this candidate. openFromMs is
+    // the funnel's own anchor (her free date at the open position — heard,
+    // computed through the discharge, or the idle-now inference); the origin
+    // is the likely-open position the enrichment resolved.
+    {
+      const openMs = e?.cand.open_date ? Date.parse(e.cand.open_date) : now.getTime();
+      const coords = e?.cand.open_coords ?? null;
+      const code = coords == null
+        ? (e?.cand.open_port ??
+           (s.ballast_from_port && !s.ballast_from_port.includes(",") ? s.ballast_from_port : null) ??
+           null)
+        : null;
+      seaInputs.set(candidates[candidates.length - 1], {
+        openFromMs: Number.isFinite(openMs) ? openMs : null,
+        coords,
+        code,
+        label: e?.cand.open_port ?? s.ballast_from_port ?? "her open position",
+      });
+    }
   }
 
   // 4a. X40.5c — the behavioural gate stage runs AFTER the free economics
   //    gate (evidence costs money only on ships that could be approached).
   const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
   const headlines: string[] = [];
+
+  // X49.3 — the gate's own honesty, stated up front: what the cancelling IS
+  // on this run (stated / synthesized / INERT-and-counted)
+  if (order.laycan_synthesized != null && cancellingSource === "synthesized") {
+    headlines.push(`cancelling SYNTHESIZED (X49.3): ${order.laycan_synthesized.from}→${order.laycan_synthesized.to} (rule ${order.laycan_synthesized.rule}) — ${order.laycan_synthesized.note}`);
+  }
+  if (gatesInert > 0) {
+    headlines.push(
+      `feasibility gate INERT (X49.3): the order carries no stated cancelling and no synthesizable window — ` +
+      `every candidate passes the laycan/sea gates UNTESTED; gates_inert=${gatesInert} rides the run stats. ` +
+      `A gate that cannot cancel must say so — register a cancelling or a spot/prompt laycan text and the gate re-arms`,
+    );
+  }
+
+  // ── 4a-sea. X49.1 — THE SEA FEASIBILITY GATE (TIRYANDAFIL, 2026-08-13) ──
+  // For every hull that survived the spec/band gates: the sea distance from
+  // her free position (the X40 likely-open origin — her discharge port when
+  // laden, her fix when idle) to the load port comes from the PERMANENT
+  // sea_route_cache, CACHE-ONLY (price never fetches, X44.13b — the enrich
+  // phase's prefetch buys exactly these legs). ETA = free date + nm/speed +
+  // the funnel's buffer + chokepoint tolls; the verdict tests the cancelling
+  // (stated or X49.3-synthesized — the source rides every verdict). This
+  // REPLACES any great-circle feasibility verdict in the lane pass; the
+  // grid's routeBetween stays the first-line instrument (calibrated ±7%)
+  // and the great-circle fold ordering stays a capture-ordering, untouched.
+  //
+  // The sea-routed ETA is the ONLY ETA that may reach a composed message:
+  // a cache row stamps eta_date with it; a cache miss OMITS the date (named
+  // on the row) — never a great-circle number. The corridor-factor fallback
+  // (assumed, labelled) feeds the VERDICT only. Runs BEFORE the economics
+  // and willingness gates: a hull that cannot make the stem by sea costs no
+  // evidence spend (and the risk gate never drops — X42.33q — so final
+  // membership is unchanged by the ordering).
+  if (env.seaRouteCacheNm) {
+    const polEnd: { lat: number; lon: number } | { unlocode: string } =
+      order.load_coords ? { lat: order.load_coords.lat, lon: order.load_coords.lon } : { unlocode: order.load_port };
+    const polCoords = order.load_coords
+      ?? (() => { const p = knownPorts().find((x) => x.code === order.load_port); return p ? { lat: p.lat, lon: p.lon } : null; })();
+    const seaKept: LaneCandidate[] = [];
+    for (const c of candidates) {
+      const inp = seaInputs.get(c);
+      if (!inp || inp.openFromMs == null || (inp.coords == null && inp.code == null)) {
+        seaKept.push(c); // nothing to time her by — her existing unverifiable flags stand
+        continue;
+      }
+      let leg: SeaGateLeg | null = null;
+      try {
+        leg = await env.seaRouteCacheNm(inp.coords ?? { unlocode: inp.code! }, polEnd);
+      } catch (e2) {
+        c.flags.push(`sea-route cache read failed (${(e2 as Error).message.slice(0, 80)}) — the gate falls to the corridor estimate, named (X49.1)`);
+      }
+      const v = seaGateVerdict({
+        openFromMs: inp.openFromMs,
+        origin: inp.coords, originLabel: inp.label,
+        pol: polCoords, polLabel: order.load_port,
+        leg, speedKn: speed,
+      });
+      // the message surface (X49.1): cache-sourced or ABSENT — never grid,
+      // never great-circle. free_at keeps the first-line value for the
+      // board's internal timing; eta_date is what outreach quotes.
+      c.eta_date = v.source === "sea_cache" ? (v.etaIso ?? undefined) : undefined;
+      c.flags.push(
+        cancellingEndMs != null
+          ? `sea feasibility vs ${cancellingSource} cancelling ${fmtDay(cancellingMs!)} (X49.1): ETA ~${v.etaMs != null ? fmtDay(v.etaMs) : "?"} — ${v.basis}`
+          : `sea feasibility INERT — no cancelling to test against (gates_inert counted on the run stats, X49.3); ${v.basis}`,
+      );
+      if (cancellingEndMs != null && v.etaMs != null && v.etaMs > cancellingEndMs) {
+        dropped.push({
+          name: c.name,
+          stage: "sea_feasibility",
+          reason: `sea ETA ~${fmtDay(v.etaMs)} vs ${cancellingSource} cancelling ${fmtDay(cancellingMs!)} — ${v.basis} — she cannot make the stem (X49.1)`,
+        });
+        continue;
+      }
+      seaKept.push(c);
+    }
+    candidates.length = 0;
+    candidates.push(...seaKept);
+  } else {
+    headlines.push(
+      "SEA FEASIBILITY GATE UNWIRED (X49.1): no sea-route cache hook on the lane env — the first-line grid verdicts stand " +
+      "(calibrated ±7%) and the ETA surface is the grid's; the production lane wires the hook cache-only",
+    );
+  }
+
   const corridorCrossings = order.disch_port && env.zoneFlagsFor ? env.zoneFlagsFor(order.load_port, order.disch_port) : [];
   // X44.11 layer 1: GEOMETRIC recognition — country prefix + coordinates +
   // corridors; tokens are a hint. Areas come from the risk_areas TABLE via
@@ -1756,7 +1927,7 @@ export async function runTonnageLane(
         ? cfg.resweep_offsets_d.map((d) => new Date(laycanFromMs - d * DAYS).toISOString().slice(0, 10))
         : [],
     config: cfg,
-    stages: funnel.stages,
+    stages: { ...funnel.stages, gates_inert: gatesInert },
     verdict: funnel.verdict,
   };
 }

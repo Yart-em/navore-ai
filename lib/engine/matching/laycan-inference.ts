@@ -11,12 +11,22 @@
  * saturated the pool on 2026-08-07.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { PORT_RANGES } from "./ranges";
 
 export interface InferredLaycan {
   from: string; // ISO date
   to: string;   // ISO date
   rule: string; // the doctrine row's term
   note: string; // the label — always names the inference
+}
+
+/** X49.3 — the cancelling the sea gate tests against when the order's
+ *  laycan resolves to nothing testable. Stamped, never stated-looking. */
+export interface SynthesizedCancelling {
+  from: string; // ISO date — the synthesized window's open
+  to: string;   // ISO date — THE CANCELLING (window end)
+  rule: string; // the doctrine term that produced it ("spot", "spot_black_sea", …)
+  note: string; // the label — always names the synthesis and its basis
 }
 
 interface DoctrineRule {
@@ -142,4 +152,85 @@ export async function inferLaycanFromTerms(
     };
   }
   return null;
+}
+
+/* ───────────── X49.3 — the synthesized cancelling ─────────────
+ * "Laycan: spot, bss vessel's dates" left the gate testing ETA against
+ * NOTHING — every hull passed, including one 8 days out (TIRYANDAFIL,
+ * 2026-08-13). When an order's laycan resolves to nothing testable, a
+ * spot/prompt stem SYNTHESIZES its cancelling: now + the trade-custom
+ * window, from the SAME laycan_doctrine table (desk-tunable; the X42.33o
+ * doctrine — a synthesized window never looks like a stated one).
+ *
+ * Per basin/size: the term is a free-text key, so the desk scopes a row by
+ * suffix — `spot_black_sea` (a load port inside the Black Sea range box),
+ * `spot_handysize` (the band's mid class) — no schema change. Lookup order:
+ * basin-scoped, then class-scoped, then the generic trade-custom row.
+ */
+
+/** The load point's basin key from the X2.6 range grammar's boxes — the
+ *  same boxes the desk already curates ("black_sea", "east_med", …). */
+export function basinKeyForPoint(lat: number, lon: number): string | null {
+  for (const r of PORT_RANGES) {
+    if (r.boxes.some((b) => lat >= b.latMin && lat <= b.latMax && lon >= b.lonMin && lon <= b.lonMax)) return r.key;
+  }
+  return null;
+}
+
+/**
+ * Synthesize the cancelling for a laycan-less spot/prompt order. Returns
+ * null when the text carries no spot/prompt term or the doctrine has no
+ * row for it — the caller then counts the gate INERT (gates_inert), never
+ * a silent pass.
+ */
+export async function synthesizeCancelling(
+  db: SupabaseClient,
+  opts: { text: string | null | undefined; basin?: string | null; size_class?: string | null; now?: Date },
+): Promise<SynthesizedCancelling | null> {
+  const t = (opts.text ?? "").toLowerCase();
+  if (!t.trim()) return null;
+  const rules = await loadDoctrine(db);
+  if (!rules.size) return null; // an empty doctrine synthesizes NOTHING — never a fallback constant (the X42.33o doctrine)
+  const now = opts.now ?? new Date();
+
+  let term: "spot" | "prompt" | null = null;
+  if (/\bspot\b/.test(t)) term = "spot";
+  else if (/\bprompt\b|\bppt\b/.test(t)) term = "prompt";
+  if (term == null) return null;
+
+  const scoped = [opts.basin, opts.size_class]
+    .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+    .map((s) => `${term}_${s.trim().toLowerCase()}`);
+  let rule: DoctrineRule | null = null;
+  for (const key of [...scoped, term]) {
+    const r = rules.get(key);
+    if (r) { rule = r; break; }
+  }
+  if (!rule) return null;
+
+  const dayMs = 86_400_000;
+  const w = rule.mode === "day_of_month"
+    ? (() => {
+        // a day_of_month spot/prompt row is a desk editing mistake — read it
+        // as the current month's band (the X42.33o convention)
+        const last = daysInMonth(now.getUTCFullYear(), now.getUTCMonth() + 1);
+        return {
+          from: iso(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), Math.min(rule.days_from, last)))),
+          to: iso(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), Math.min(rule.days_to, last)))),
+        };
+      })()
+    : {
+        from: iso(new Date(now.getTime() + rule.days_from * dayMs)),
+        to: iso(new Date(now.getTime() + rule.days_to * dayMs)),
+      };
+  const scopeNote = rule.term !== term ? ` (scoped row "${rule.term}" — basin/size-tunable)` : "";
+  return {
+    from: w.from,
+    to: w.to,
+    rule: rule.term,
+    note:
+      `laycan ${w.from}–${w.to} SYNTHESIZED from ${term.toUpperCase()}${scopeNote}, rule today+${rule.days_to} ` +
+      `(laycan_doctrine, desk-tunable per basin/size via scoped terms) — basis prompt dates for the stem; ` +
+      `a synthesized window never looks like a stated one (X49.3/X42.33o)`,
+  };
 }

@@ -292,7 +292,7 @@ test("route prefetch idempotency: a cached leg is never re-bought — through th
   const store = new Map<string, { distance_nm: number }>();
   let fetches = 0;
   const db = cacheDb(store);
-  const route = async (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => {
+  const route = async (from: { lat: number; lon: number } | { unlocode: string }, to: { lat: number; lon: number } | { unlocode: string }) => {
     const vr = await vendorSeaRouteNm(db, from, to, {
       fetchImpl: (async () => { fetches++; return vendorEnvelope(2880); }) as typeof fetch,
       apiKey: "k",
@@ -504,8 +504,9 @@ test("wiring pins: cache-only at price, prefetch + drain + loop-back in the enri
   assert.ok(route.indexOf("opts.cacheOnly") < route.indexOf("opts.apiKey ?? process.env.DATALASTIC_API_KEY"),
     "a cache-only miss returns BEFORE any fetch intent");
 
-  // BOTH x40-lane throw sites fall back to the cache read
-  assert.equal(x40.match(/await env\.seaRouteCacheNm\(/g)?.length, 2, "the no-draught employed-passage branch AND the laden branch both read the cache");
+  // BOTH x40-lane throw sites fall back to the cache read (X49.1's sea
+  // feasibility gate is the THIRD call site — the count is a floor now)
+  assert.ok((x40.match(/await env\.seaRouteCacheNm\(/g)?.length ?? 0) >= 2, "the no-draught employed-passage branch AND the laden branch both read the cache");
 
   // price wires the hook CACHE-ONLY
   assert.ok(lane.includes("{ cacheOnly: true }"), "price never fetches (X44.13b)");

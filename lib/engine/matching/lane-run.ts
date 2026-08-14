@@ -263,7 +263,10 @@ export interface RoutePrefetchLeg {
   name: string;
   /** great-circle nm from the load — the cohort's own ordering (the pro-poll sort) */
   nm: number;
-  from: { lat: number; lon: number };
+  /** the fix for employed-passage legs; X49.1 gate legs also route FROM a
+   *  code-only origin (the resolution carried no coords — the vendor places
+   *  the code, the same end the gate's cache ask uses, keys matching) */
+  from: { lat: number; lon: number } | { unlocode: string };
   /** coordinates when the resolution carried them, else the code the vendor
    *  places — the SAME preference the price phase's cache read uses, so the
    *  keys match by construction */
@@ -332,7 +335,7 @@ export async function routePrefetchBudgeted(
   opts: {
     budgetMs: number;
     concurrency?: number;
-    route: (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => Promise<{ nm: number; source: "cache" | "datalastic" } | null>;
+    route: (from: { lat: number; lon: number } | { unlocode: string }, to: { lat: number; lon: number } | { unlocode: string }) => Promise<{ nm: number; source: "cache" | "datalastic" } | null>;
   },
 ): Promise<RoutePrefetchStats> {
   const stats: RoutePrefetchStats = { legs: legs.length, cacheHits: 0, bought: 0, vendorMisses: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
@@ -360,6 +363,54 @@ export async function routePrefetchBudgeted(
   });
   stats.deferredNames = deferredNames;
   return stats;
+}
+
+/** X49.1 — THE GATE'S LEGS ride the same budgeted buy. Today's prefetch buys
+ *  fix→destination for employed-passage hulls (the discharge-ETA fallback);
+ *  the sea feasibility gate's legs are bought HERE too, one per lane-cohort
+ *  hull, from her EXPECTED FREE POSITION to the order's load port:
+ *    laden/employed (destination resolved to a voyage end) → discharge
+ *      destination → POL — the X40 likely-open logic's openCoords origin;
+ *    ballast/idle (nothing declared, waypoint, open marker, unresolved) →
+ *      current fix → POL — she frees where she sits.
+ *  The end preferences mirror the gate's cache asks exactly (resolution
+ *  coords when held, else the code the vendor places; POL by the circle
+ *  center's coordinates), so the keys match by construction. Same
+ *  budgeted/deferred doctrine: the 60 s slice budget, DEFERRED named and
+ *  re-queued, vendor misses named, cache-first idempotency — and the cohort
+ *  is the fold's own set, bounded. */
+export function selectGatePrefetchLegs(
+  cohort: ProPollCohortEntry[],
+  fixes: ReadonlyMap<number, { lat: number; lon: number; destination_text: string | null }>,
+  resolvedDestFor: (text: string) => { code: string | null; lat: number | null; lon: number | null; purpose: string } | null,
+  loadEnd: { lat: number; lon: number },
+  loadCode: string,
+): RoutePrefetchLeg[] {
+  const out: RoutePrefetchLeg[] = [];
+  for (const c of cohort) {
+    const fix = fixes.get(c.imo);
+    if (!fix) continue;
+    const text = fix.destination_text?.trim();
+    const r = text ? resolvedDestFor(text) : null;
+    if (text && r != null && r.code != null && r.purpose === "discharge_or_loading" && !WAYPOINT_PORTS.has(r.code.toLowerCase())) {
+      out.push({
+        imo: c.imo, name: c.name, nm: c.nm,
+        // the resolution's coords when held, else the code the vendor
+        // places — the gate's origin asks the same way
+        from: r.lat != null && r.lon != null ? { lat: r.lat, lon: r.lon } : { unlocode: r.code },
+        to: loadEnd,
+        destCode: loadCode, destText: text, // the error line reads name ("origin" → POL)
+      });
+    } else {
+      out.push({
+        imo: c.imo, name: c.name, nm: c.nm,
+        from: { lat: fix.lat, lon: fix.lon },
+        to: loadEnd,
+        destCode: loadCode, destText: "current fix",
+      });
+    }
+  }
+  return out; // the cohort's own order — the budget spends from the front
 }
 
 /** golden-QA loop 3: is this unresolved destination text the enrich batch's
@@ -429,6 +480,7 @@ import { attachLanes, fireSignatureMineAims, SIGNATURE_MINE_AIM_LIMIT } from "@/
 import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { bunkerQuote } from "@/lib/engine/bunker";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
+import { synthesizeCancelling, basinKeyForPoint } from "@/lib/engine/matching/laycan-inference";
 import { x40Config } from "@/lib/engine/matching/x40-config";
 import { type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured, defaultProvider } from "@/lib/ais/provider";
@@ -702,8 +754,8 @@ export async function runLaneForOrder(
         ...(specClass ? { constants_mt: specClass.constants_mt } : {}),
         open_ceiling: cargoSpec.quantity.max_mt == null,
         dwt_band: explicitBand,
-        laycan_from: co.laycan_from as string,
-        laycan_to: co.laycan_to as string,
+        laycan_from: co.laycan_from as string | null,
+        laycan_to: co.laycan_to as string | null,
         needs_geared: terms.needs_geared === true ? true : undefined,
         max_age_y: (terms.max_age_years as number | null) ?? null,
         // X42.33(i): a ranged load's member set — the funnel prices her
@@ -1470,7 +1522,16 @@ export async function runLaneForOrder(
               resolvedByText.set(t, null); // one bad text never takes the prefetch down
             }
           });
-          const legs = selectRoutePrefetchCohort(cohort, sweptPos, (t) => resolvedByText.get(t) ?? null);
+          const employedLegs = selectRoutePrefetchCohort(cohort, sweptPos, (t) => resolvedByText.get(t) ?? null);
+          // X49.1: the GATE's legs ride the same budgeted buy — from each
+          // cohort hull's expected free position (her discharge destination
+          // when employed, her current fix when ballast/idle) to the order's
+          // load port, so the sea feasibility gate reads them cache-only at
+          // price time. The load end is the circle center's coordinates —
+          // exactly the gate's POL end, keys matching by construction.
+          const gateLegs = selectGatePrefetchLegs(cohort, sweptPos, (t) => resolvedByText.get(t) ?? null,
+            { lat: circleCenter.lat, lon: circleCenter.lon }, order.load_port);
+          const legs = [...employedLegs, ...gateLegs];
           if (legs.length === 0) {
             routePrefetchNote = `route prefetch: nothing to buy — the ${cohort.length}-hull lane cohort carries no resolved voyage-end destination this slice (golden-QA loop 3)`;
             resliceLog.push(routePrefetchNote);
@@ -1485,7 +1546,7 @@ export async function runLaneForOrder(
             // a dead vendor layer is NOT a backlog (the pro-poll doctrine)
             routePrefetchDeferred = rp.not_configured ? 0 : rp.deferred;
             routePrefetchNote =
-              `route prefetch: ${legs.length} employed-passage leg(s) fix→destination (the lane cohort's resolved voyage ends, in the cohort's own order) → ` +
+              `route prefetch: ${employedLegs.length} employed-passage leg(s) fix→destination + ${gateLegs.length} X49.1 gate leg(s) free-position→POL (the lane cohort, in its own order) → ` +
               `${rp.cacheHits} already cached (free), ${rp.bought} BOUGHT into the permanent sea_route_cache, ${rp.vendorMisses} vendor miss(es)` +
               (rp.not_configured
                 ? ` — AIS vendor NOT CONFIGURED: no re-queue (a dead vendor layer answers nothing), named, never hidden`
@@ -1493,7 +1554,7 @@ export async function runLaneForOrder(
                   ? `, ${rp.deferred} DEFERRED (budget ${Math.round(ROUTE_PREFETCH_BUDGET_MS / 1000)} s — never asked, re-queued next slice)` +
                     `${rp.deferredNames.length ? ` — deferred named (first ${rp.deferredNames.length}): ${rp.deferredNames.join(", ")}${rp.deferred > rp.deferredNames.length ? " …" : ""}` : ""}`
                   : "") +
-              ` (golden-QA loop 3)`;
+              ` (golden-QA loop 3 / X49.1)`;
             resliceLog.push(routePrefetchNote);
             resliceLog.push(...rp.errors.slice(0, 5));
           }
@@ -1791,13 +1852,13 @@ export async function runLaneForOrder(
         // Memoized per run on the cache key: hulls sharing an anchorage and a
         // discharge share one read.
         seaRouteCacheNm: (() => {
-          const memo = new Map<string, Promise<{ nm: number; basis: string } | null>>();
-          return (from: { lat: number; lon: number }, to: { lat: number; lon: number } | { unlocode: string }) => {
+          const memo = new Map<string, Promise<{ nm: number; basis: string; waypoints?: [number, number][] | null } | null>>();
+          return (from: { lat: number; lon: number } | { unlocode: string }, to: { lat: number; lon: number } | { unlocode: string }) => {
             const key = routeCacheKey(from, to);
             let p = memo.get(key);
             if (!p) {
               p = vendorSeaRouteNm(db, from, to, { cacheOnly: true })
-                .then((vr) => (vr != null ? { nm: vr.distance_nm, basis: vr.basis } : null));
+                .then((vr) => (vr != null ? { nm: vr.distance_nm, basis: vr.basis, waypoints: vr.waypoints } : null));
               memo.set(key, p);
             }
             return p;
@@ -1984,6 +2045,48 @@ export async function runLaneForOrder(
       // next run. X44.13c's fold never reached the lane input.
       const { laneFleet, note: laneFoldNote } = laneInputFold(fleet, circleCenter);
       if (laneFoldNote) resliceLog.push(laneFoldNote);
+
+      // X49.3 — the cancelling must EXIST before the lane's gates run. A
+      // spot/prompt order whose laycan resolves to nothing testable
+      // ("spot, bss vessel's dates" — the TIRYANDAFIL defect: the gate
+      // tested ETA against NOTHING and every hull passed) SYNTHESIZES its
+      // cancelling from the laycan doctrine (now + the trade-custom window,
+      // per basin/size when the desk scopes a row), stamped
+      // laycan_synthesized so composed messages can say "basis prompt
+      // dates" — never stated-looking. Registration's own X42.33o inference
+      // (stamped on terms.laycan_inferred) is carried as synthesized too.
+      // Neither stated nor synthesizable → the lane counts the gate INERT
+      // (gates_inert on the run stats), never a silent pass.
+      {
+        const laycanOk = Number.isFinite(Date.parse(order.laycan_to ?? ""));
+        const inferredStamp = (terms.laycan_inferred ?? null) as { rule?: string; from?: string; to?: string } | null;
+        if (laycanOk && inferredStamp?.to != null) {
+          order.laycan_synthesized = {
+            from: inferredStamp.from ?? order.laycan_from ?? "",
+            to: inferredStamp.to,
+            rule: inferredStamp.rule ?? "unknown",
+            note: `the registration-time X42.33o inference (rule ${inferredStamp.rule ?? "?"}) carried as the synthesized cancelling — basis prompt dates, never a stated window (X49.3)`,
+          };
+        } else if (!laycanOk) {
+          const synth = await synthesizeCancelling(db, {
+            text: [termsText, terms.laycan_text_from, terms.laycan_text_to]
+              .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+              .join(" "),
+            basin: basinKeyForPoint(circleCenter.lat, circleCenter.lon),
+            size_class: sizeClassFor(Math.round((band.min_dwt + band.max_dwt) / 2)),
+            now: new Date(),
+          });
+          if (synth) {
+            if (!Number.isFinite(Date.parse(order.laycan_from ?? ""))) order.laycan_from = synth.from;
+            order.laycan_to = synth.to;
+            order.laycan_synthesized = synth;
+            resliceLog.push(synth.note);
+          }
+          // nothing synthesizable → order keeps its nulls and the lane
+          // counts gates_inert (X49.3) — named on the run, never silent
+        }
+      }
+
       stamp(`fleet assembled (${fleet.length} rows, ${laneFleet.length} into the lane) — entering the lane`);
       const lane = await runTonnageLane(order, laneFleet, env);
       stamp(`lane returned (${lane.candidates.length} candidates)`);

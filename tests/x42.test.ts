@@ -236,7 +236,7 @@ test("X42.8 in graph-update: cargo_order evidence in the page materializes insid
     mining_cursor: [],
     audit_log: [],
   });
-  const stats = await runGraphUpdate("t-1", db.client as never, { pageSize: 10 });
+  const stats = await runGraphUpdate("t-1", db.client as never, { pageSize: 10, now: () => NOW });
   assert.equal(stats.fresh_orders_written, 1, "the graph pass wrote the heard row — no separate lane, no missed trigger");
   assert.equal(db.tables.cargo_orders.length, 1);
 });
@@ -399,7 +399,7 @@ test("wedge: a fresh-orders failure never blocks graphing — the cursor still a
   }, {
     failInsert: { cargo_orders: () => ({ message: 'invalid input syntax for type date: "05 Septemb"', code: "22007" }) },
   });
-  const stats = await runGraphUpdate("t-1", db.client as never, { pageSize: 10 });
+  const stats = await runGraphUpdate("t-1", db.client as never, { pageSize: 10, now: () => NOW });
   assert.equal(stats.evidence_scanned, 1, "the page was graphed");
   assert.equal(db.tables.mining_cursor.length, 1, "the cursor row was written");
   assert.equal(db.tables.mining_cursor[0].graphed_before, "2026-08-04T10:00:00Z", "…and ADVANCED past the page — the wedge cannot recur");
