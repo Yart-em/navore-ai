@@ -23,6 +23,10 @@ const Body = z.object({
    *  a separate invocation with its own 300 s. Omitted = "start". */
   phase: z.enum(["start", "enrich", "price"]).optional(),
   depth: z.number().int().min(0).max(12).optional(),
+  /** loop-3 residual #1 / X49.4: the per-run answered-empty pro-poll
+   *  exclusion, threaded by the enrich self-chain (never set by a caller —
+   *  a fresh run starts with the empty set) */
+  answered_empty: z.array(z.number().int().positive()).max(2000).optional(),
 });
 
 /**

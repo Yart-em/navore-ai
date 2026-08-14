@@ -177,6 +177,10 @@ export interface ProPollStats {
   asked: number;
   /** fixes written back through the worker's path (asked − answered = vendor misses, named in errors) */
   answered: number;
+  /** asked AND answered, but the answer carried NO draught/destination —
+   *  excluded from this run's remaining slices (loop-3 residual #1 / X49.4);
+   *  counted so the stall is visible, never silent */
+  answered_empty: number;
   /** 32-imo vendor chunks COMPLETED inside the budget — the loop's throughput made visible (golden-QA loop 3) */
   chunks: number;
   /** wall-clock the completed chunks consumed (ms) — the spend against the budget, named */
@@ -188,14 +192,40 @@ export interface ProPollStats {
   not_configured: boolean;
 }
 
+/** golden-QA loop-3 residual #1 / X49.4 — the per-RUN answered-empty
+ *  exclusion, factored pure so the stall fix is pinnable: a hull the
+ *  pro-poll asked THIS run whose answer landed without draught/destination
+ *  leaves the ask set for the run's remaining slices (re-asking her this
+ *  run re-buys the SAME empty answer — the live stall: the same 32 hulls
+ *  re-asked every slice, "668 still unasked" flat). Per-run ONLY — the set
+ *  starts empty at phase "start"; the vendor's answer can change and a
+ *  LATER run re-asks her. The excluded are returned for the count, never
+ *  silently skipped. */
+export function proPollAskSet(
+  cohort: ProPollCohortEntry[],
+  answeredEmpty: ReadonlySet<number>,
+): { ask: ProPollCohortEntry[]; excluded: ProPollCohortEntry[] } {
+  const ask: ProPollCohortEntry[] = [];
+  const excluded: ProPollCohortEntry[] = [];
+  for (const c of cohort) {
+    if (c.missing.length === 0) continue; // field-complete hulls were never the ask set
+    if (answeredEmpty.has(c.imo)) excluded.push(c);
+    else ask.push(c);
+  }
+  return { ask, excluded };
+}
+
 /** The budget driver, statics-doctrine exact: spend from the FRONT of the
  *  prioritized list, stop STARTING work once the deadline passes, and count
  *  the unstarted as DEFERRED — named (bounded at 40), never silently
  *  stopped. `poll` is the seam: production wires runAisBatch (the ais
  *  worker's own pro path — same write path, same freshness stamps); tests
- *  wire a stub. A hull the poll ANSWERS now carries draught/destination/
- *  status on her latest fix, so the next slice's cohort selection drops her
- *  from the ask set — polled once this run, never re-asked.
+ *  wire a stub. A hull the poll answers WITH draught/destination carries
+ *  them on her latest fix, so the next slice's cohort selection drops her
+ *  from the ask set. A hull whose answer landed WITHOUT them (loop-3
+ *  residual #1) stays "missing" on the stored fix forever — the caller's
+ *  per-run answered_empty exclusion (proPollAskSet) is what drops her;
+ *  she is COUNTED here (answered_empty), never silently re-asked.
  *
  *  golden-QA loop 3: the chunks LOOP until the 60 s budget is actually
  *  exhausted — run 4a4f32ac asked ONE chunk a slice ("32 asked, 968
@@ -210,12 +240,12 @@ export async function proPollBudgeted(
   opts: {
     budgetMs: number;
     chunk?: number;
-    poll: (imos: number[]) => Promise<{ fixes: number; errors: string[]; not_configured?: boolean }>;
+    poll: (imos: number[]) => Promise<{ fixes: number; errors: string[]; not_configured?: boolean; answered_empty?: number[] }>;
   },
 ): Promise<ProPollStats> {
   const chunk = opts.chunk ?? PRO_POLL_CHUNK;
   const deadline = Date.now() + opts.budgetMs;
-  const stats: ProPollStats = { asked: 0, answered: 0, chunks: 0, spentMs: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
+  const stats: ProPollStats = { asked: 0, answered: 0, answered_empty: 0, chunks: 0, spentMs: 0, deferred: 0, deferredNames: [], errors: [], not_configured: false };
   let done = 0; // cohort entries whose poll COMPLETED — the deferral cursor
   const t0 = Date.now();
   for (let i = 0; i < ask.length; i += chunk) {
@@ -229,6 +259,7 @@ export async function proPollBudgeted(
     }
     stats.asked += slice.length;
     stats.answered += r.fixes;
+    stats.answered_empty += r.answered_empty?.length ?? 0;
     stats.chunks++;
     stats.errors.push(...r.errors.slice(0, 10));
     done = i + slice.length;
@@ -514,6 +545,18 @@ export interface LaneRunArgs {
   phase?: "start" | "enrich" | "price";
   /** chain-depth runaway guard for the self-chaining enrich phase */
   depth?: number;
+  /** golden-QA loop-3 residual #1 / X49.4 — the per-RUN answered-empty
+   *  exclusion, threaded hop-to-hop exactly like the depth cursor: imos the
+   *  pro-poll asked THIS run whose answer landed WITHOUT draught/
+   *  destination. Their stored fix keeps missing the fields, so without the
+   *  exclusion the nearest-first ask set re-asks the SAME hulls every slice
+   *  while hundreds never get asked (live: "668 still unasked" flat across
+   *  5 slices, one chunk 183 s of vendor contention). Per-run ONLY: a fresh
+   *  RUN (phase "start") carries no set — the vendor's answer can change, a
+   *  later run may re-ask. A watchdog-refired hop loses the set with the
+   *  rest of the dispatch payload: that slice re-asks once, the set
+   *  rebuilds, and the note's count keeps it visible — never silent. */
+  answered_empty?: number[];
 }
 
 /** Status + body, so the HTTP route stays a thin adapter and the in-process
@@ -541,7 +584,7 @@ export async function runLaneForOrder(
    *  dispatch_confirmed_at on the intent; the watchdog refires a
    *  never-confirmed hop at 2 min and reserves the 16-min stall for a
    *  successor that started and died. */
-  const dispatchPhase = async (next: "enrich" | "price", nextDepth: number): Promise<{ dispatched: boolean; detail: string }> => {
+  const dispatchPhase = async (next: "enrich" | "price", nextDepth: number, answeredEmpty?: number[]): Promise<{ dispatched: boolean; detail: string }> => {
     const origin = process.env.APP_ORIGIN ?? args.origin;
     if (!origin) return { dispatched: false, detail: "no origin for the phase dispatch (APP_ORIGIN unset and the caller passed none)" };
     // X44.13: record the handoff BEFORE firing it. The abort below is a coin
@@ -556,7 +599,11 @@ export async function runLaneForOrder(
         const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-ingest-secret": secret },
-          body: JSON.stringify({ tenant_id, cargo_order_id, phase: next, depth: nextDepth, ...(args.freight_idea_usd_mt != null ? { freight_idea_usd_mt: args.freight_idea_usd_mt } : {}), persist: args.persist !== false }),
+          body: JSON.stringify({ tenant_id, cargo_order_id, phase: next, depth: nextDepth, ...(args.freight_idea_usd_mt != null ? { freight_idea_usd_mt: args.freight_idea_usd_mt } : {}), persist: args.persist !== false,
+            // the answered-empty exclusion rides the chain hop exactly like
+            // the depth cursor (loop-3 residual #1 / X49.4) — per-RUN: the
+            // start phase never carries it, a fresh run re-asks
+            ...(answeredEmpty?.length ? { answered_empty: answeredEmpty.slice(0, 2000) } : {}) }),
           signal: AbortSignal.timeout(5_000),
         });
         outcome = { dispatched: true, detail: `http ${res.status}` };
@@ -1443,6 +1490,12 @@ export async function runLaneForOrder(
       // cohort price composes, so the fields exist before the board does.
       let proPollNote: string | null = null;
       let proPollDeferred = 0;
+      // golden-QA loop-3 residual #1 / X49.4: the per-RUN answered-empty
+      // exclusion rides the self-chain exactly like the depth cursor — a
+      // hull asked THIS run whose answer landed without draught/destination
+      // is never re-asked this run (a LATER run may: the answer can change)
+      const answeredEmptyPrior = new Set(args.answered_empty ?? []);
+      let answeredEmptyUnion: number[] | null = answeredEmptyPrior.size ? [...answeredEmptyPrior] : null;
       if (phase === "enrich") {
         if (!persist) {
           // a dry run never mutates the position layer (the statics doctrine)
@@ -1464,11 +1517,14 @@ export async function runLaneForOrder(
             edgeCeilingDwt: band.part_loader_max_dwt ?? band.max_dwt,
             skipImos: ownBookImos,
           });
-          const ask = cohort.filter((c) => c.missing.length > 0);
+          const { ask, excluded: answeredEmptyExcluded } = proPollAskSet(cohort, answeredEmptyPrior);
           if (ask.length === 0) {
-            proPollNote = `pro-poll: the ${cohort.length}-hull lane cohort's latest stored fixes already carry draught + destination — no vendor spend this slice (golden-QA loop 2)`;
+            proPollNote = answeredEmptyExcluded.length
+              ? `pro-poll: the ${cohort.length}-hull lane cohort's remaining missing-fields hulls are ALL answered_empty this run (${answeredEmptyExcluded.length} excluded — asked earlier, the answer carried no draught/destination; loop-3 residual #1 / X49.4) — no vendor spend this slice; a LATER run may re-ask, the vendor's answer can change`
+              : `pro-poll: the ${cohort.length}-hull lane cohort's latest stored fixes already carry draught + destination — no vendor spend this slice (golden-QA loop 2)`;
             resliceLog.push(proPollNote);
           } else {
+            const newlyEmpty: number[] = [];
             const aisProvider = await defaultProvider();
             const pp = await proPollBudgeted(ask, {
               budgetMs: PRO_POLL_BUDGET_MS,
@@ -1477,19 +1533,29 @@ export async function runLaneForOrder(
                 // pro tier and writes through the SAME vessel_positions
                 // upsert the ais worker uses (the vendor's own observed_at
                 // freshness stamps, conditional draught/destination — never
-                // an erase). A hull answered here leaves the next slice's
-                // ask set: polled once this run, never re-asked.
+                // an erase). A hull answered WITH the fields leaves the next
+                // slice's ask set through her stored fix; one answered
+                // WITHOUT them leaves it through the answered_empty set.
                 const st = await runAisBatch(aisProvider, imos.length, { imos, pro: true });
-                return { fixes: st.fixes, errors: st.errors, not_configured: st.not_configured };
+                if (st.answered_empty_imos?.length) newlyEmpty.push(...st.answered_empty_imos);
+                return { fixes: st.fixes, errors: st.errors, not_configured: st.not_configured, answered_empty: st.answered_empty_imos };
               },
             });
+            answeredEmptyUnion = [...new Set([...answeredEmptyPrior, ...newlyEmpty])];
             // a dead vendor layer is NOT a backlog: budget deferrals re-queue
             // (the next slice buys them on a fresh 300 s), but an unconfigured
             // provider answers nothing no matter how often the chain re-fires
             proPollDeferred = pp.not_configured ? 0 : pp.deferred;
             proPollNote =
-              `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the fold's own set), ${ask.length} missing draught/destination nearest-first → ` +
-              `${pp.asked} asked (pro tier, ${pp.chunks}× ${PRO_POLL_CHUNK}-imo slices through the ais worker's batch, ${Math.round(pp.spentMs / 1000)} s of the ${Math.round(PRO_POLL_BUDGET_MS / 1000)} s budget spent), ${pp.answered} answered, ` +
+              `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the fold's own set), ${ask.length} missing draught/destination nearest-first` +
+              (answeredEmptyExcluded.length
+                ? ` (${answeredEmptyExcluded.length} answered_empty EXCLUDED — asked earlier this run, the answer carried no draught/destination; the loop-3 stall fix, X49.4)`
+                : "") +
+              ` → ${pp.asked} asked (pro tier, ${pp.chunks}× ${PRO_POLL_CHUNK}-imo slices through the ais worker's batch, ${Math.round(pp.spentMs / 1000)} s of the ${Math.round(PRO_POLL_BUDGET_MS / 1000)} s budget spent), ${pp.answered} answered` +
+              (pp.answered_empty
+                ? `, ${pp.answered_empty} answered_empty this slice (${answeredEmptyUnion.length} this run — excluded from the remaining slices, never silently re-asked; a later run may re-ask)`
+                : "") +
+              `, ` +
               (pp.not_configured
                 ? `${pp.deferred} unasked — AIS provider NOT CONFIGURED: no re-queue (a dead vendor layer answers nothing), the cohort composes from stored fixes, named, never hidden`
                 : `${pp.deferred} DEFERRED (budget ${Math.round(PRO_POLL_BUDGET_MS / 1000)} s — never asked, re-queued next slice)` +
@@ -1599,7 +1665,9 @@ export async function runLaneForOrder(
         // composes.
         const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred;
         const next: "enrich" | "price" = deferredCount > 0 && depth < 8 ? "enrich" : "price";
-        const handoff = await dispatchPhase(next, next === "enrich" ? depth + 1 : 0);
+        // the answered-empty exclusion rides ONLY the enrich hops — price
+        // never pro-polls, and a fresh RUN starts with the empty set
+        const handoff = await dispatchPhase(next, next === "enrich" ? depth + 1 : 0, next === "enrich" ? (answeredEmptyUnion ?? undefined) : undefined);
         return { status: 202, body: {
           status: "in_progress", phase_completed: `enrich[${depth}]`,
           next_phase: next, dispatch: handoff,

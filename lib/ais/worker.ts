@@ -65,6 +65,13 @@ export interface AisStats {
    *  candidates); claim-derived = the standing union (voyages, survivors,
    *  open-tonnage claimants) */
   subjects: "explicit" | "claim-derived";
+  /** golden-QA loop-3 residual #1 / X49.4 — set ONLY on a pro-tier batch:
+   *  imos the vendor ANSWERED whose fix carries neither draught nor
+   *  destination. The lane's pro-poll excludes them from the run's remaining
+   *  slices (answered_empty) — a hull whose answer landed without the
+   *  pro-carried fields would otherwise stay "missing draught" forever and
+   *  be re-asked every slice while hundreds never get asked. */
+  answered_empty_imos?: number[];
 }
 
 /** X42.35(d): which fleet a batch polls. An explicit set (a pricing run's
@@ -219,6 +226,19 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
     throw e;
   }
   stats.fixes = fixes.length;
+  // golden-QA loop-3 residual #1 (live: "668 still unasked" flat across 5
+  // slices): name the pro-tier answers that landed WITHOUT the pro-carried
+  // fields. Their stored fix keeps lacking draught/destination, so the next
+  // slice's cohort selection would re-ask the SAME hulls forever — the
+  // lane's answered_empty exclusion reads this list. Pro batches only: the
+  // cron's claim-derived path never carries it (200-hull lists in every
+  // audit entry are noise, and basic tier never carries draught at all).
+  if (opts.pro) {
+    const empty = fixes
+      .filter((f) => f.draughtM == null && (f.destinationText == null || f.destinationText.trim() === ""))
+      .map((f) => f.imo);
+    if (empty.length) stats.answered_empty_imos = empty;
+  }
 
   const now = Date.now();
   for (const fix of fixes) {
