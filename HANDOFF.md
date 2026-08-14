@@ -6308,3 +6308,16 @@ Session: eval
 
 Suite 2326 pass / 0 fail / 1 skip, tsc clean, build green at every commit. HEAD: 0cea07e.
 Session: kimi
+
+## 2026-08-13 (later) · [kimi] X49 BUILT end-to-end — isochrone reachability, sea-routed gate, spot synthesis, damage control
+
+**Commits (gates green at each):** `49274fb` X49.1+X49.3 (the feasibility gate routes by SEA per hull: step "4a-sea" in runTonnageLane after the grid laycan stage, origin = the X40 likely-open position, ETA = free_at + sea-nm/speed + chokepoint tolls from CHOKEPOINT_TOLLS (Suez 1 d / Bosphorus 0.5 d / Kerch 0.5 d, firm via cached waypoints else conservative corridor, each crossing named); a spot/no-cancelling order synthesizes the window from laycan_doctrine (basin/size-scoped terms), stamped laycan_synthesized, "basis prompt dates"; a gate that cannot cancel counts gates_inert on the run; message-surface eta_date is cache-sourced only — a cache miss omits the date, never a great-circle; ×1.3 corridor fallback labelled assumed; the enrich prefetch now buys the gate legs too — discharge→POL / fix→POL — in the same budgeted doctrine); `9339d5e` X49.2 (the basin-budget isochrone — lib/ais/isochrone.ts: Dijkstra over the chokepoint graph, edges bought once into sea_route_cache, per-basin circles radius min(remaining×1.1, extent), reach_basins jsonb on the order (0118), commission/sweep/stream/copilot all read the set with the radial fallback named; pinned: a 10-day Tuapse window sweeps red_sea via Suez (toll 486 nm charged) and never reaches the Bay of Bengal); `cc704a5` X49.4 + the pro-poll stall fix (/api/workers/board-reroute: open boards re-verified cache-only against the X49.1 math, contacted-infeasible → the retract-first list, apply stamps enrichment.sea_eta without touching history; pro-poll answered_empty exclusion rides the enrich chain — the same-32-forever stall is dead).
+Also repaired along the way: the x42 time-bomb (fixtures crossed the 10-day fresh-order cutoff at real-time 2026-08-14) — runGraphUpdate threads an optional clock, tests pin it.
+
+**Live X49.4 dry-run (Novo board e86eec78):** 201 candidates rechecked, 0 optimistic, 0 contacted-infeasible — but 189/201 unverified (the gate-leg cache predates the X49.1 prefetch; it warms per-order on the next enrich chains). The Tuapse barley board's retract batch needs its gate legs bought first — named follow-up: re-run that lane's enrich (real vendor spend on a stale order — Artem's call).
+
+**→ Artem, pending migrations (supabase/apply-chunks/, seconds each, idempotent):** 0114 signature_mine_runs.unparsed_phones · 0115 contacts channel-shape fold · 0116 contact_merges audit (unblocks the contact-dedup apply) · 0117 dest_resolve_queue (unblocks the residue loop-back) · 0118 cargo_orders.reach_basins (unblocks the isochrone capture). Consolidated apply-pending.sql regenerated through 0118.
+**After the apply:** the golden QA loop re-runs (≤3) with the sea gate + warmed caches.
+
+Suite 2356 pass / 0 fail / 1 skip, tsc clean, build green. HEAD: cc704a5.
+Session: kimi
