@@ -20,7 +20,7 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 23 read + 13 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 25 read + 14 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
@@ -42,16 +42,23 @@ test("the SOW catalog is complete: 23 read + 13 engine + 2 draft, no send/write/
     "market_density",
     // X44.11 layer 2 — the seat NOMINATES risk areas; the desk confirms once
     "propose_risk_area",
+    // X51.5(a) — the remaining lane stages, askable one at a time by the
+    // resolution loop: the money (via the engine), the contact lanes (X48),
+    // and the final board with its honest counters.
+    "tce_rank", "contact_lanes", "compose_board",
   ].sort();
   assert.deepEqual(names, expected);
   // X42.19(c): sieve_recheck moved read → engine (it drives model batches;
   // the chain gives engine calls their own 240 s hop) — 20+6 became 19+7.
   // X43.2.3: +1 read (reachability_readout) and +4 engine (commission_sweep,
   // ais_repoll, vessel_history_window, run_risk_gate).
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 23); // +board_read (2026-08-09) · +basin_fleet_read (2026-08-11, X44.7: the book of the usual suspects)
+  // X51.5(a): +2 read (contact_lanes, compose_board — the lane's contact
+  // resolution and its final assembly, askable on their own)
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "read").length, 25); // +board_read (2026-08-09) · +basin_fleet_read (2026-08-11, X44.7: the book of the usual suspects)
   // X44.11: +1 engine (propose_risk_area — the seat nominates risk areas)
   // X14.1c: +1 engine (sweep_basin — the basin named, per-circle cost math in the catalog)
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 13);
+  // X51.5(a): +1 engine (tce_rank — the money, through the voyage engine)
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 14);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally
   assert.ok(!names.some((n) => /\bsend\b|\bwrite\b|\bdelete\b|\bconfig\b/.test(n)), names.join(","));

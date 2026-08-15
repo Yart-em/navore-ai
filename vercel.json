@@ -95,6 +95,10 @@
     {
       "path": "/api/workers/bunker-refresh",
       "schedule": "13 */3 * * *"
+    },
+    {
+      "path": "/api/workers/loop-wake",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

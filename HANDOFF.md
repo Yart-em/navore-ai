@@ -6339,3 +6339,55 @@ Session: eval
 
 Artem's directive: every resolution step goes through the reasoning seat (kimi) — plan → act → see outcome with FULL accumulated context → decide next, with timers for slow work and a one-line narration per step. Filed X51 as a CLOSURE of what exists, not a greenfield: X42.18a chained turn + X43.2.3 priced instruments + stage_outcomes blackboard are the bones. The five gaps: (1) close the loop — re-enter the planner after EVERY outcome, budget-bounded not step-bounded, loop-state rows make it resumable/replayable; (2) durable waiting — park + wake on timer/worker-completion, the X50.5 durable-exec pilot re-targets here; (3) pattern library — spot=POL isochrone vs FORWARD laycan=circle the DISCHARGE basins for laden hulls whose free_at+ballast lands in window (near-POL-now hulls are irrelevant), open-claims, discharge-inference; (4) required narration field per planner turn → desk thread run feed; (5) CUTOVER — remaining lane stages become instruments (TCE rank, contact lanes per X48), register_order/lane_trigger dispatch a loop run, golden-71 parity gates retirement of the X44 chain as resolution path. Market plane stays deterministic — the loop reads it, never re-implements ingest. Gates stay instrument-enforced — a prompt can never skip them. X50 carries a recast note (50.1/3/4 survive as the instrument-speed layer).
 Session: eval
+
+### [copilot] X51 BUILT end to end — the reasoning loop is a real resolution path (gated, not yet cut over) · 2026-08-15
+
+Artem asked for X51 built whole, not in chunks. It is. New: migration **0119**
+(`resolution_loops` + `loop_steps`, tenant-isolated, service-role write ratchet),
+`lib/copilot/loop/**` (engine, budget, state, seat, patterns, narration, wake, instruments,
+parity, run), workers **`/api/workers/loop-run`** (self-chaining hop, 300 s each, state in the
+DB not the hop body) and **`/api/workers/loop-wake`** (cron `*/5` for timers + POST for events),
+MCP **`resolve_loop` / `loop_status` / `loop_wake`**, three new registry instruments
+(`tce_rank`, `contact_lanes`, `compose_board`), and `tests/x51-loop.test.ts` (46).
+
+**What changed that touches other lanes — read this if you own one of them:**
+- `lib/copilot/registry.ts`: +3 capabilities (25 read / 14 engine / 2 draft). The count pins in
+  `tests/copilot-registry.test.ts` moved with them, and `tests/x20-reliability.test.ts`'s catalog
+  ceiling went 8,200 → 8,500 with the reason written in place (the three lines were trimmed to
+  their doctrine BEFORE the bound moved).
+- `lib/mcp/{tools,dispatch}.ts`: +3 actions (35 total — `tests/mcp-remote.test.ts` pin moved),
+  and `register_order` now dispatches a loop **only** under `X51_LOOP_DISPATCH=1`, with
+  `needs_clarification` still blocking it (X47.E1).
+- `app/api/workers/ais-sweep/route.ts` and `.../tonnage-lane/route.ts`: each fires ONE loop wake
+  on completion (`sweep_complete` at full coverage; `board_ready` on a terminal board only). A
+  wake with nothing parked is a no-op, so this costs nothing when no loop is waiting.
+- `app/api/ops/{anomalies,pipeline}/route.ts`: `loop-wake` registered as a watched worker with a
+  countable queue (parked loops whose timer is due). A dead wake cron would otherwise mean every
+  parked resolution sleeps forever with nothing saying so.
+
+**Suite: 2,425 pass / 1 fail / 1 skip, tsc clean.** The one failure is **NOT mine and is
+pre-existing** — `X42.20(b)` ("a partial sweep NEVER reads as complete", `tests/x42-20.test.ts`
+:181, `r.coverage_pct < 100`). Verified by running that test against a clean `git archive HEAD`
+tree: it fails there too. Whoever owns `lib/ais/sweep.ts` should look — a commissioned sweep
+reporting 100% coverage on a partial tile set is exactly the class of bug that makes a board
+look like a thin market.
+
+**Two defects found while building, both pre-existing:**
+1. **0097 silently dropped `'file_ingest'` from `stage_outcomes_kind_ck`** (0068 added it), so
+   every thread file-drop report has been failing its insert since that migration landed. 0119
+   restores the full kind list. Worth a probe against prod to see how much was lost.
+2. **⚠️ Cross-tenant read exposure on the worker turn path — needs an owner.**
+   `/api/workers/chat-turn` passes `supabaseAdmin()` into `executeCapabilityCall` (has done since
+   X42.18a), and several read capabilities scope by RLS rather than an explicit `tenant_id`
+   filter — `tonnage_search`'s `open_tonnage_current` read is `security_invoker`, which a
+   service-role client bypasses entirely. The loop worker inherits the same path by using the
+   same runner. I have NOT touched it: `lib/copilot/registry.ts`'s read handlers and
+   `lib/chat/chain.ts` are not mine to re-scope, and the fix is a real decision (explicit tenant
+   filters in every handler, or a scoped client for worker turns). Artem has been told.
+
+**What is NOT done, deliberately:** the X44 chain is still the resolution path. X51.5(c) makes
+golden-71 parity the condition for retiring it, `lib/copilot/loop/parity.ts` is that gate, and no
+parity run has been made — the loop dispatch stays behind `X51_LOOP_DISPATCH` until one has.
+Nothing is committed or pushed; the tree carries the work for review.
+
+Session: copilot

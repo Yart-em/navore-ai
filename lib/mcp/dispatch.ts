@@ -48,6 +48,9 @@ const LANE_PATHS: Record<string, string> = {
   "email-sync": "/api/workers/email-sync",
   "email-repair": "/api/workers/email-repair",
   "extract-thread": "/api/workers/extract-thread",
+  // X51.5(b): the loop is a lane like any other — one hop, self-chaining
+  "loop-run": "/api/workers/loop-run",
+  "loop-wake": "/api/workers/loop-wake",
 };
 
 /** Pacing (X42.17a): sequential tonnage-lane runs, a single drain loop. */
@@ -97,6 +100,66 @@ export async function runMcpAction(ctx: Ctx, action: string, tenantId: string | 
       }
       const fired = await fireWorker(ctx, path, (p.body as Record<string, unknown>) ?? {});
       return { body: { lane, ...fired }, status: fired.dispatched ? 200 : 502 };
+    }
+    /* ── X51.5(b): the resolution loop as a dispatchable thing ── */
+    case "resolve_loop": {
+      const t = needTenant();
+      const { startResolutionLoop } = await import("@/lib/copilot/loop/run");
+      const started = await startResolutionLoop({
+        db,
+        tenant_id: t,
+        cargo_order_id: p.order_id ? String(p.order_id) : null,
+        thread_id: p.thread_id ? String(p.thread_id) : null,
+        goal: p.goal ? String(p.goal) : null,
+        ...(p.seat === "shipowner" || p.seat === "charterer" ? { seat: p.seat as "shipowner" | "charterer" } : {}),
+        ...(p.budget_vendor_calls != null || p.budget_tokens != null
+          ? {
+              budgets: {
+                ...(p.budget_vendor_calls != null ? { vendor_calls: Number(p.budget_vendor_calls) } : {}),
+                ...(p.budget_tokens != null ? { tokens: Number(p.budget_tokens) } : {}),
+              },
+            }
+          : {}),
+      });
+      return {
+        body: {
+          ...started,
+          note:
+            "the loop plans, commissions, sees every outcome with the full context and decides again — watch it with " +
+            "loop_status (one broker line per step). Slow work parks and wakes on its own; a budget ceiling parks for " +
+            "your approval rather than failing the run.",
+        },
+        status: started.dispatched ? 200 : 202,
+      };
+    }
+    case "loop_status": {
+      const t = needTenant();
+      const loopId = p.loop_id ? String(p.loop_id) : null;
+      if (loopId) {
+        const { data: loop, error } = await db.from("resolution_loops").select("*").eq("id", loopId).eq("tenant_id", t).maybeSingle();
+        if (error) throw new Error(`loop_status: ${error.message}`);
+        if (!loop) return { body: { error: `no loop ${loopId} for this desk` }, status: 404 };
+        const { loopFeed } = await import("@/lib/copilot/loop/narration");
+        const feed = await loopFeed(db, loopId);
+        return { body: { loop, feed, note: "the feed IS the run — one line per step, re-runs and errors included (X51.4)" }, status: 200 };
+      }
+      let q = db.from("resolution_loops")
+        .select("id, cargo_order_id, seat, goal, pattern, status, step_n, spent, wake_at, wake_event, parked_reason, exit, exit_note, created_at, updated_at")
+        .eq("tenant_id", t).order("created_at", { ascending: false })
+        .limit(Math.min(Number(p.limit) || 20, 100));
+      if (p.status) q = q.eq("status", String(p.status));
+      if (p.order_id) q = q.eq("cargo_order_id", String(p.order_id));
+      const { data, error } = await q;
+      if (error) throw new Error(`loop_status: ${error.message}`);
+      return { body: { loops: data ?? [] }, status: 200 };
+    }
+    case "loop_wake": {
+      needTenant();
+      const fired = await fireWorker(ctx, "/api/workers/loop-wake", {
+        ...(p.event ? { event: String(p.event) } : {}),
+        ...(p.ref ? { ref: String(p.ref) } : {}),
+      });
+      return { body: { ...fired, note: "wakes every parked loop waiting on this event (or every due timer when no event is named)" }, status: fired.dispatched ? 200 : 502 };
     }
     case "lane_status": {
       let q = db.from("worker_runs").select("worker, started_at, finished_at, ok, rows_claimed, rows_processed, errors").order("started_at", { ascending: false }).limit(30);
@@ -568,7 +631,24 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       if (needsClarification.length) {
         notes.push("port(s) unresolved — the desk should be re-asked with the candidate list (needs_clarification); the order registered with free text, never a guess");
       }
-      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, sweep_commissioned: sweep?.dispatched ?? false, notes, ...(needsClarification.length ? { needs_clarification: needsClarification } : {}) }, status: 200 };
+      // ── X51.5(b): registration dispatches a LOOP RUN ──
+      // Gated, deliberately. X51.5(c) makes golden-71 parity the condition for
+      // the loop REPLACING the X44 chain, so the default is off and the flag
+      // is how the parity run is driven. X47.E1 stays the prerequisite either
+      // way: a registration that did not parse has nothing to resolve, and the
+      // needs_clarification path above is exactly that case.
+      let loopRun: { loop_id: string; dispatched: boolean; detail: string } | null = null;
+      if (process.env.X51_LOOP_DISPATCH === "1" && needsClarification.length === 0) {
+        try {
+          const { startResolutionLoop } = await import("@/lib/copilot/loop/run");
+          const started = await startResolutionLoop({ db, tenant_id: t, cargo_order_id: created.id });
+          loopRun = { loop_id: started.loop_id, dispatched: started.dispatched, detail: started.detail };
+          notes.push(`resolution loop ${started.loop_id.slice(0, 8)} dispatched (X51.5b) — watch it with loop_status`);
+        } catch (e) {
+          notes.push(`resolution loop NOT dispatched (${(e as Error).message.slice(0, 140)}) — the order is registered regardless; resolve_loop starts one by hand`);
+        }
+      }
+      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, sweep_commissioned: sweep?.dispatched ?? false, notes, ...(loopRun ? { loop: loopRun } : {}), ...(needsClarification.length ? { needs_clarification: needsClarification } : {}) }, status: 200 };
     }
     case "match_opens": {
       const t = needTenant();
@@ -1052,7 +1132,7 @@ async function dispatch3(ctx: Ctx, action: string, tenantId: string | null, p: R
             "cancel_campaign", "cancel_order", "list_queue", "register_order", "match_opens", "upsert_contact", "upsert_company",
             "record_declared_open", "set_candidate_outcome", "attach_note", "estimate_voyage", "render_calc",
             "list_recent_inbound", "read_thread", "search_messages", "sync_source", "resolve_thread", "query_readonly",
-            "vessel_position",
+            "vessel_position", "resolve_loop", "loop_status", "loop_wake",
           ],
         },
         status: 400,

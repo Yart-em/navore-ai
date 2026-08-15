@@ -3,6 +3,7 @@ import { secretEquals } from "@/lib/secret-compare";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { runLaneForOrder } from "@/lib/engine/matching/lane-run";
+import { fireLoopWake, WAKE_EVENTS } from "@/lib/copilot/loop/wake";
 
 export const runtime = "nodejs";
 // X44.13(d): 800 s (Fluid compute's ceiling) — the 300 s assumption killed
@@ -58,7 +59,16 @@ export async function POST(req: NextRequest) {
   }
   try {
     const r = await runLaneForOrder(supabaseAdmin(), { ...parsed.data, origin: req.nextUrl.origin });
-    return NextResponse.json(r.body, { status: r.status });
+    // X51.2: a loop parked on this board wakes when the board LANDS. The lane
+    // answers 202 while its phases chain, so only a terminal body fires the
+    // event — a wake on a partial board would hand the seat a half-priced run.
+    const body = r.body as Record<string, unknown>;
+    const stillRunning = r.status === 202 || body?.status === "in_progress" || body?.status === "composing";
+    let loopWake: { dispatched: boolean; detail: string } | null = null;
+    if (!stillRunning) {
+      loopWake = await fireLoopWake(WAKE_EVENTS.board_ready, parsed.data.cargo_order_id);
+    }
+    return NextResponse.json(loopWake ? { ...body, loop_wake: loopWake } : body, { status: r.status });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 });
   }

@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { defaultProvider } from "@/lib/ais/provider";
 import { runAisDiscoverySweep, runCommissionedSweep, runBasinSweep, dueResweeps, type SweepStats } from "@/lib/ais/sweep";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
+import { fireLoopWake, WAKE_EVENTS } from "@/lib/copilot/loop/wake";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -120,13 +121,21 @@ export async function POST(req: NextRequest) {
             : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
         }
       }
+      // X51.2: a loop parked on this circle wakes when the circle is DONE —
+      // not on the next cron tick. The same event mechanism X50.2 uses to
+      // demote hourly crons also un-parks reasoning; a wake with nothing
+      // waiting is a no-op, so this is unconditional and cheap.
+      let loopWake: { dispatched: boolean; detail: string } | null = null;
+      if (result.remaining === 0) {
+        loopWake = await fireLoopWake(WAKE_EVENTS.sweep_complete, order.id);
+      }
       return NextResponse.json({
         status: "ok", mode: "commissioned", kind: result.kind, order_id: result.order_id,
         circle: result.circle, tiles_total: result.tiles_total,
         tiles_swept_total: result.tiles_swept_total, coverage_pct: result.coverage_pct, remaining: result.remaining,
         covered_fresh: result.covered_fresh,
         swept: result.swept, deferred: result.deferred, discovered: result.discovered,
-        notes: result.notes, errors: result.stats.errors, chain, lane_rerun: lane,
+        notes: result.notes, errors: result.stats.errors, chain, lane_rerun: lane, loop_wake: loopWake,
       });
     }
 

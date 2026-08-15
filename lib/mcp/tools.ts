@@ -31,6 +31,40 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
     params: { worker: z.string().optional() },
   },
 
+  /* (a2) X51 — the resolution loop: the reasoning seat as the resolution path */
+  resolve_loop: {
+    tenant: true,
+    description:
+      "Resolve a cargo order through the REASONING LOOP (X51): the seat plans, commissions instruments, sees every outcome with the full accumulated context, and decides again — repeat, add calls, advance, park or compose. " +
+      "Geometry is chosen per laycan shape (spot = the POL isochrone; a forward laycan circles the DISCHARGE basins for laden hulls whose free date lands in the window). Slow work parks on a timer or a worker event and resumes itself. " +
+      "Bounds are budgets, not step counts: a ceiling PARKS the run for your approval, it never fails it. Watch it with loop_status.",
+    params: {
+      order_id: z.string().uuid().optional().describe("the cargo order to resolve"),
+      thread_id: z.string().uuid().optional().describe("an existing desk thread to narrate into; one is created when omitted"),
+      goal: z.string().optional().describe("override the goal line — defaults to the order's own terms"),
+      seat: z.enum(["shipowner", "charterer"]).optional(),
+      budget_vendor_calls: z.number().int().positive().optional().describe("vendor-call ceiling for this run"),
+      budget_tokens: z.number().int().positive().optional(),
+    },
+  },
+  loop_status: {
+    tenant: true,
+    description:
+      "Watch a resolution loop: with loop_id, the run's whole feed — one broker line per step, re-runs and errors included (X51.4) — plus its budgets, spend and park state. Without one, the desk's recent loops.",
+    params: {
+      loop_id: z.string().uuid().optional(),
+      order_id: z.string().uuid().optional(),
+      status: z.enum(["running", "parked", "done", "failed"]).optional(),
+      limit,
+    },
+  },
+  loop_wake: {
+    tenant: true,
+    description:
+      "Wake parked loops: name an event (the worker completion they parked on) to wake those waiting on it, or call bare to run the due-timer sweep. Use `desk_raise` after raising a budget ceiling on a budget-parked run.",
+    params: { event: z.string().optional(), ref: z.string().optional().describe("narrows the event to one subject — an order id, an imo, a batch id") },
+  },
+
   /* (b) typed reads */
   orders: {
     tenant: true,

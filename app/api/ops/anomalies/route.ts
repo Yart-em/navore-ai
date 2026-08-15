@@ -169,6 +169,11 @@ const WORKERS: readonly WorkerReg[] = [
   // dead feed at 2×3h — prices age into the labelled last-known band first
   // (12h), so the alarm watches the heartbeat while the read path names the age.
   { worker: "bunker-refresh",  cron: "13 */3 * * *",    intervalMinutes: 180,   queue: null },
+  // X51.2: the resolution loop's wake dispatcher. Its queue IS countable —
+  // parked loops whose timer is due — and rides /api/ops/pipeline's QUEUES;
+  // here the heartbeat watch is the guard, because a dead wake cron means
+  // every parked resolution sleeps forever with nothing saying so.
+  { worker: "loop-wake",       cron: "*/5 * * * *",     intervalMinutes: 5,     queue: null },
 ] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────

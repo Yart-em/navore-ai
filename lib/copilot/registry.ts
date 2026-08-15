@@ -1694,6 +1694,7 @@ import { ecsa, suez, baltic } from "@/lib/engine/voyage-v2/fixtures";
 import { routeBetween } from "@/lib/engine/routing";
 import { runMatchingFunnel } from "@/lib/engine/matching/funnel";
 import { X43_INSTRUMENTS } from "@/lib/copilot/instruments";
+import { X51_INSTRUMENTS, X51_INSTRUMENT_VOI } from "@/lib/copilot/loop/instruments";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 /** X43.1: the lane WRITES (matching_runs/matching_candidates, sweep log) and
@@ -2462,7 +2463,9 @@ export const CAPABILITY_REGISTRY: Capability[] = [
   // X43.2.3 — the instruments the reasoning seat needs in order to WANT
   // them: instrument granularity is plan granularity (X14.1c).
   ...X43_INSTRUMENTS,
-].map((c) => ({ ...c, voi: VOI[c.name] ?? X43_INSTRUMENT_VOI[c.name] }));
+  // X51.5(a) — the remaining lane stages, askable one at a time by the loop.
+  ...X51_INSTRUMENTS,
+].map((c) => ({ ...c, voi: VOI[c.name] ?? X43_INSTRUMENT_VOI[c.name] ?? X51_INSTRUMENT_VOI[c.name] }));
 
 const byName = new Map(CAPABILITY_REGISTRY.map((c) => [c.name, c]));
 

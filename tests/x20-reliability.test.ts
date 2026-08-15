@@ -74,7 +74,12 @@ test("X20.2: the catalog is compressed — bounded doctrine lines with arg names
   // 8,200: raised from 7,400 on 2026-08-11 — basin_fleet_read's doctrine line
   // (X44.7: the seat cannot ask "who trades this basin" about an instrument
   // it cannot name).
-  assert.ok(t.length < 8200, `${t.length} chars — the planner's largest token block must stay small`);
+  // 8,500: raised from 8,200 on 2026-08-15 — the ~550 extra chars are X51.5(a)'s
+  // three lines (tce_rank, contact_lanes, compose_board). Same reason as every
+  // raise before it: the resolution loop cannot ask for the money, the contact
+  // lanes or the final board unless it can NAME them (X14.1c). The lines were
+  // trimmed to their doctrine before the bound moved, not instead of moving it.
+  assert.ok(t.length < 8500, `${t.length} chars — the planner's largest token block must stay small`);
   assert.ok(t.includes("option_direction?:owners|charterers"), "enum contracts ride the catalog — the exact miss the trace caught");
   assert.ok(/window_days:num 7\.\.365=30/.test(t), "ranges and defaults ride too");
   assert.ok(lines.length >= 25, "every capability still listed");

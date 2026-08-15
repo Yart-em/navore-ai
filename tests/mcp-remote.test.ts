@@ -50,10 +50,12 @@ test("notifications get 202 with no body (never a response frame)", async () => 
   assert.equal(await res.text(), "");
 });
 
-test("tools/list: the full 32-action surface with valid object schemas — the SAME registry as stdio", async () => {
+test("tools/list: the full 35-action surface with valid object schemas — the SAME registry as stdio", async () => {
   const res = await POST(rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" }, SECRET));
   const { tools } = (await res.json()).result;
-  assert.equal(tools.length, 32);
+  // 35: +3 on 2026-08-15 — X51.5(b) resolve_loop / loop_status / loop_wake,
+  // the reasoning loop's dispatch, watch and wake doors.
+  assert.equal(tools.length, 35);
   assert.deepEqual(tools.map((t: { name: string }) => t.name).sort(), Object.keys(MCP_TOOLS).sort(), "one registry, both transports");
   for (const t of tools) {
     assert.equal(t.inputSchema.type, "object", t.name);

@@ -888,6 +888,23 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     kind: "none",
     note: "No claim queue. A monthly refit over trailing estimates vs fixtures; nothing waits for it in a countable sense.",
   },
+  "loop-wake": {
+    kind: "claim",
+    note:
+      "EXACT. X51.2: parked resolution loops whose TIMER is due (status='parked', wake_at <= now) — precisely the " +
+      "dispatcher's own scan, so the depth drains to zero as it runs. Loops parked on an EVENT are deliberately NOT " +
+      "counted: they are waiting on a worker completion, not on this cron, and counting them would show a backlog " +
+      "the cron cannot drain. A depth that stays high means the wake fired and the hop did not — read loop_steps.",
+    counter: (db) =>
+      count(() =>
+        db
+          .from("resolution_loops")
+          .select("id", { count: "exact", head: true })
+          .eq("status", "parked")
+          .not("wake_at", "is", null)
+          .lte("wake_at", new Date().toISOString()),
+      ),
+  },
 };
 
 async function resolveQueue(
