@@ -6391,3 +6391,27 @@ parity run has been made — the loop dispatch stays behind `X51_LOOP_DISPATCH` 
 Nothing is committed or pushed; the tree carries the work for review.
 
 Session: copilot
+
+### [copilot] 0119 APPLIED to prod — and the `file_ingest` loss is confirmed, not theoretical · 2026-08-16
+
+`0119_resolution_loops` is applied and recorded (`supabase_migrations` version
+`20260816085050`). Probe-verified after the apply, not taken from the tool's success flag:
+`resolution_loops` + `loop_steps` exist, RLS enabled with `tenant_isolation` on both, the
+service-role write ratchet holds (`has_table_privilege('authenticated', …, 'INSERT')` = false),
+`loop_steps.narration` is NOT NULL, `unique (loop_id, step_n)` is present, 9 indexes, both table
+comments landed and PostgREST was reloaded.
+
+**The `file_ingest` defect was live.** Before the apply, prod's `stage_outcomes_kind_ck` was
+exactly 0097's eleven-kind list with no `file_ingest` — so every thread file-drop report has
+been failing its insert since 0097 landed (2026-08-08). It is now restored. Worth someone
+counting what was lost: file-drop processing reports between 0097 and today were never
+persisted, and the drop would have surfaced only as a swallowed insert error.
+
+Migration state: 0114-0118 were already applied (2026-08-14); with 0119 in, the whole 0114+ era
+is landed and the pending set is EMPTY. `tools/build-apply-file.sh` still has baseline 0113, so
+`apply-pending.sql` now regenerates as six already-applied (idempotent, harmless) chunks. Moving
+the baseline to 0119 is the tidy follow-up, but it needs the empty-pending-set case handled
+first — `tests/accounts.test.ts` pins `nums.length > 0`, which an all-applied era violates. Left
+for whoever owns that pin rather than loosened in passing.
+
+Session: copilot
