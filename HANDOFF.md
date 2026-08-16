@@ -6448,3 +6448,8 @@ should be compared against a chain board on the same order before anyone trusts 
 as a market fact. Suite 2,431 pass / 1 pre-existing fail / 1 skip, build green.
 
 Session: copilot
+
+### [eval] X51.6 filed — Resolution Seat prompt v3 (Artem-reviewed) + corn-ask acceptance · 2026-08-16
+
+The seat's system prompt is in the SOW as X51.6, three review rounds folded: act-first/ask-by-exception (registration is the SEAT's job — "confirm and register" replies are a failed run by definition), discovery-vs-CP field split (pmx names the band, tolerance never blocks discovery), trade defaults injected as reference blocks (band table, cargo SF table, sellers'-option = covered range), the three candidate PORTRAITS (direct ballasters on the isochrone band / discharge-then-ballast in the discharge basins / near-with-slack marked interim-fixture-risk) with routed-never-great-circle geometry, and time-based spend policy (Datalastic free in money, priced in minutes + concurrency; real money = BetterContact + tokens). Team tasks: reprice INSTRUMENT_PRICES/VOI to time framing; add enrich_contacts instrument + per-run spend meter; band/SF tables as injected blocks. Acceptance = the 2026-08-16 Brazil-corn ask verbatim, zero confirmation round-trips, portraits visible in trace, zero unnamed constants.
+Session: eval
