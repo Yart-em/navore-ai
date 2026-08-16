@@ -603,7 +603,7 @@ export async function runCommissionedSweep(
 
   const swT0 = Date.now();
   const swStamp = (label: string) => console.log(`[sweep] +${((Date.now() - swT0) / 1000).toFixed(1)}s ${label}`);
-  const reach = await ensureReachRadius(db, order);
+  const reach = await ensureReachRadius(db, order, { now });
   swStamp("reach radius ensured");
   notes.push(...reach.notes);
   if (reach.radius_nm == null) return base;
@@ -622,7 +622,7 @@ export async function runCommissionedSweep(
   // (the graph legs are bought once, ever, into the permanent sea_route_cache);
   // a dark vendor, a budget-cut partial field, or a pre-0118 row keeps the
   // legacy radial circle — the fallback is NAMED, never silent.
-  const iso = await ensureReachBasins(db, order, opts.route ? { route: opts.route } : {});
+  const iso = await ensureReachBasins(db, order, { ...(opts.route ? { route: opts.route } : {}), now });
   notes.push(...iso.notes);
   swStamp("reach basins ensured");
   const circleSet: { key: string; lat: number; lon: number; radius_nm: number; basin: string | null }[] =

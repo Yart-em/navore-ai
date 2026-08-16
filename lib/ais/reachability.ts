@@ -98,6 +98,7 @@ export function reachInputsOf(order: { laycan_to?: string | null; load_port?: st
 export async function ensureReachRadius(
   db: { from: (t: string) => unknown },
   order: { id: string; laycan_to?: string | null; load_port?: string | null; reach_radius_nm?: number | null; reach_inputs?: unknown; terms?: unknown },
+  opts: { now?: Date } = {},
 ): Promise<{ radius_nm: number | null; notes: string[]; recomputed: boolean }> {
   const terms = (order.terms ?? {}) as Record<string, unknown>;
   const vesselClass = (terms.vessel_class as string | null) ?? null;
@@ -110,7 +111,10 @@ export async function ensureReachRadius(
   if (!current.laycan_to || !current.load_port) {
     return { radius_nm: null, notes: ["no laycan_to or no load_port on the order — the circle needs both (register resolves ports first, X42.17e)"], recomputed: false };
   }
-  const r = reachabilityRadiusNm({ laycan_to: current.laycan_to, vessel_class: vesselClass });
+  // the caller's clock, not the wall's — a replayed or test run computes the
+  // SAME circle (the x42-20 time-bomb: green when written, red as real time
+  // approached the fixture's laycan)
+  const r = reachabilityRadiusNm({ laycan_to: current.laycan_to, vessel_class: vesselClass, ...(opts.now ? { now: opts.now } : {}) });
   if ("error" in r) return { radius_nm: null, notes: [r.error], recomputed: false };
   const { error } = await (db.from("cargo_orders") as never as {
     update: (v: Record<string, unknown>) => { eq: (c: string, v: string) => Promise<{ error: { message: string } | null }> };

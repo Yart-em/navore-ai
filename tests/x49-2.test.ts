@@ -339,9 +339,10 @@ test("X49.2: no stored set + a dark vendor → the commission tiles the LEGACY r
     id: "o1", tenant_id: "t1", load_port: "RUTUA", laycan_to: "2026-08-22", terms: {},
   }, { kind: "register", now: NOW, route: (async () => null) as IsochroneRouteFn });
   assert.equal(r.basins, null, "no basin set — the radial circle carries the sweep");
-  // the legacy radius is the same budget arithmetic (ensureReachRadius reads
-  // the wall clock, so pin against the same helper, not a frozen number)
-  const expected = reachabilityRadiusNm({ laycan_to: "2026-08-22", vessel_class: null });
+  // the legacy radius is the same budget arithmetic ON THE SAME CLOCK — the
+  // commission now honors the injected now (the x42-20 time-bomb fix), so the
+  // pin computes with it too and stays deterministic forever
+  const expected = reachabilityRadiusNm({ laycan_to: "2026-08-22", vessel_class: null, now: NOW });
   assert.ok(!("error" in expected) && Math.abs(r.circle!.radius_nm - expected.radius_nm) <= 1, "the legacy radius is the same budget D — ballast days × class speed");
   assert.ok(r.notes.some((n) => n.includes("UNAVAILABLE") && n.includes("NAMED radial fallback")), "the degradation names itself");
   assert.ok(r.notes.some((n) => n.includes("capture rides the LEGACY radial circle")), "the commission's own note says which object it tiled");

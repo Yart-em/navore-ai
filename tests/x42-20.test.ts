@@ -170,13 +170,19 @@ test("X42.20(b): the commissioned sweep tiles the order's circle, caps per run, 
     imo: 9666555, mmsi: 271000009, name: "MV JORF", typeText: "Bulk Carrier", dwt: 58000,
     lat: tileSet[0].lat, lon: tileSet[0].lon, draughtM: null, destinationText: null, observedAt: "2026-08-06T09:00:00Z",
   }]);
+  // the pin FORCES partiality via opts.maxTiles: the cap default and the
+  // artifact's land-dropped tile count both move (Jorf Lasfar 500 nm fell to
+  // 113 tiles under a 200 cap on 2026-08-16 and the circle fit one slice) —
+  // the semantic under test is the rate-bounded slice, not the constants
+  const SLICE = 50;
   const r = await runCommissionedSweep(db as never, provider, {
     id: "o1", tenant_id: "t1", load_port: "MAJFL", laycan_to: "2026-08-18", terms: {},
-  }, { kind: "register", now: NOW });
+  }, { kind: "register", now: NOW, maxTiles: SLICE });
   assert.ok(r.circle, "the circle exists (Jorf Lasfar is in the artifact)");
+  assert.ok(r.tiles_total > SLICE, `the fixture forces partiality (tiles_total=${r.tiles_total}, notes: ${r.notes.join(" | ").slice(0, 300)}) — if this fails, shrink SLICE`);
   // X42.33(c): the slice is a RATE bound, never a credit guard — the chain
   // tiles the circle WHOLE, and a partial sweep never reads as complete
-  assert.equal(r.swept.length, Math.min(COMMISSIONED_MAX_TILES_PER_RUN, r.tiles_total - r.covered_fresh.length), "one rate-bounded slice");
+  assert.equal(r.swept.length, Math.min(SLICE, r.tiles_total - r.covered_fresh.length), "one rate-bounded slice");
   assert.equal(r.remaining, r.tiles_total - r.covered_fresh.length - r.swept.length, "the remainder is stated, not hidden");
   assert.ok(r.coverage_pct < 100, "a partial sweep NEVER reads as complete");
   assert.ok(r.notes.some((n) => n.includes("the chain continues")), "the coverage note names the chain");
@@ -191,7 +197,7 @@ test("X42.20(b): the commissioned sweep tiles the order's circle, caps per run, 
     id: "o1", tenant_id: "t1", load_port: "MAJFL", laycan_to: "2026-08-18", terms: {},
     sweep_log: [{ kind: "register", tiles: r.swept }], reach_radius_nm: r.circle!.radius_nm,
     reach_inputs: { laycan_to: "2026-08-18", load_port: "MAJFL", vessel_class: null },
-  }, { kind: "chain", now: NOW });
+  }, { kind: "chain", now: NOW, maxTiles: SLICE });
   assert.ok(r2.swept.length > 0, "the chain keeps tiling");
   assert.ok(!r2.swept.some((k) => r.swept.includes(k)), "the cursor never re-buys a tile");
   assert.equal(r2.tiles_swept_total, r.swept.length + r2.swept.length, "cumulative truth");
