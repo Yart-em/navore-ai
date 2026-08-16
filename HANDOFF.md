@@ -6415,3 +6415,36 @@ first — `tests/accounts.test.ts` pins `nums.length > 0`, which an all-applied 
 for whoever owns that pin rather than loosened in passing.
 
 Session: copilot
+
+### [copilot] The loop is now the DEFAULT resolution path in the UI (Artem, 2026-08-16) · X51.5(b) gate inverted
+
+Artem: resolution in the Navore UI goes through the loop by default. Done. The switch is one env
+var, `X51_LOOP_DEFAULT` (default ON; `=0` reverts everything to the X44 chain without a deploy),
+and it governs BOTH doors so the desk cannot be half-cut-over:
+
+- **Chat (the UI's own path).** `lib/chat/chain.ts`'s PLAN hop now asks `loopEntryVerdict()`
+  BEFORE paying the planner: a tonnage-resolution ask on a thread linked to a cargo order starts
+  a loop and the chain hop ends there. Detection is deterministic and narrow
+  (`lib/copilot/loop/entry.ts`) — estimates, laytime, ownership and drafting asks keep the chain,
+  which answers them in one hop and should.
+- **`register_order`.** Same switch; `needs_clarification` still blocks it (X47.E1 — a
+  registration that did not parse has nothing to resolve).
+
+**The chain is the FALLBACK, not a dead branch.** A loop that cannot be created, or is created
+but not dispatched, falls through to the planner and the turn answers exactly as it did before,
+with the reason in `warnings`. Losing a resolution because the new path was unavailable is the
+one outcome worse than the old path's slowness.
+
+**The UI shows the run.** `components/ThreadView.tsx` renders the marker's `feed` — the broker
+lines, one per step — while running, and renders a PARKED run explicitly ("this resolution parked
+on slow work and resumes itself"). Before this, a parked loop rendered nothing, which reads
+exactly like a dead one.
+
+**What this trades, stated plainly:** X51.5(c) filed golden-71 parity as the CONDITION for the
+loop replacing the chain, and no parity run has been made. So the desk's default resolution path
+is now an unproven-recall path, by direction. `lib/copilot/loop/parity.ts` still exists and still
+runs — it is now a measurement to take rather than a gate that was passed. First real resolutions
+should be compared against a chain board on the same order before anyone trusts a thin loop board
+as a market fact. Suite 2,431 pass / 1 pre-existing fail / 1 skip, build green.
+
+Session: copilot

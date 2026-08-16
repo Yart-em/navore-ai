@@ -19,6 +19,7 @@ import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, loadCountryPorts, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
+import { loopDefaultEnabled } from "@/lib/copilot/loop/entry";
 import { canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
@@ -632,13 +633,13 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         notes.push("port(s) unresolved — the desk should be re-asked with the candidate list (needs_clarification); the order registered with free text, never a guess");
       }
       // ── X51.5(b): registration dispatches a LOOP RUN ──
-      // Gated, deliberately. X51.5(c) makes golden-71 parity the condition for
-      // the loop REPLACING the X44 chain, so the default is off and the flag
-      // is how the parity run is driven. X47.E1 stays the prerequisite either
-      // way: a registration that did not parse has nothing to resolve, and the
-      // needs_clarification path above is exactly that case.
+      // Default ON since 2026-08-16 (Artem: the loop is the desk's resolution
+      // path). `X51_LOOP_DEFAULT=0` reverts registration and the UI alike to
+      // the X44 chain without a deploy. X47.E1 stays the prerequisite: a
+      // registration that did not parse has nothing to resolve, which is
+      // exactly the needs_clarification case above.
       let loopRun: { loop_id: string; dispatched: boolean; detail: string } | null = null;
-      if (process.env.X51_LOOP_DISPATCH === "1" && needsClarification.length === 0) {
+      if (loopDefaultEnabled() && needsClarification.length === 0) {
         try {
           const { startResolutionLoop } = await import("@/lib/copilot/loop/run");
           const started = await startResolutionLoop({ db, tenant_id: t, cargo_order_id: created.id });

@@ -238,7 +238,7 @@ export function ThreadView({
    *  progress" is a property of the THREAD, never of a tab. A reload reads
    *  it here and keeps watching until the reply lands. X42.18: the chained
    *  turn's hop + label ride it. */
-  const [marker, setMarker] = useState<{ status?: string; started_at?: string; finished_at?: string; hop?: string; label?: string; turn_id?: string } | null>(null);
+  const [marker, setMarker] = useState<{ status?: string; started_at?: string; finished_at?: string; hop?: string; label?: string; turn_id?: string; narration?: string; feed?: { step: number; kind: string; line: string; at: string }[] } | null>(null);
   /** X42.18: the running chain's hop trail (history's turn_progress) —
    *  "plan done · matching 2/3 · composing", not silence. */
   const [progress, setProgress] = useState<{ kind: string; created_at: string; summary: string }[]>([]);
@@ -269,7 +269,7 @@ export function ThreadView({
     const pull = async () => {
       try {
         const r = await api<{
-          thread?: { turn_marker?: { status?: string; started_at?: string; finished_at?: string; hop?: string; label?: string; turn_id?: string } | null };
+          thread?: { turn_marker?: { status?: string; started_at?: string; finished_at?: string; hop?: string; label?: string; turn_id?: string; narration?: string; feed?: { step: number; kind: string; line: string; at: string }[] } | null };
           messages: { id: string; role: string; content: string; created_at: string }[];
           truncated?: boolean;
           turn_progress?: { kind: string; created_at: string; summary: string }[] | null;
@@ -458,8 +458,38 @@ export function ThreadView({
             // stale-failure case — named, never a spinner forever
             const running = marker?.status === "running";
             const stale = running && marker?.started_at != null && Date.now() - Date.parse(marker.started_at) > 300_000;
+            // X51.4: a resolution loop narrates one broker line per step, and
+            // the feed IS the run. It rides the same marker, so the desk sees
+            // sentences ("swept the Marmara circle: 214 hulls, 31 in band")
+            // instead of hop labels. Rendered for a PARKED loop too: parking
+            // is correct behaviour on slow work, and a parked run that showed
+            // nothing would read exactly like a dead one.
+            const feed = Array.isArray(marker?.feed) ? marker!.feed! : [];
+            const parked = marker?.status === "parked";
+            if (parked) {
+              return (
+                <div className="note" style={{ marginBottom: 10 }}>
+                  <div>waiting — this resolution parked on slow work and resumes itself; nothing needs to be re-asked</div>
+                  {feed.length > 0 && (
+                    <div style={{ marginTop: 4, opacity: 0.85, fontSize: 12 }}>
+                      {feed.slice(-4).map((f, i) => <div key={`${f.at}-${i}`}>· {f.line}</div>)}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             if (stale) {
               return <div className="note" style={{ marginBottom: 10, color: "var(--ink-err)" }}>the answer may have failed in the background — the memory work is saved; re-ask to retry (a fast re-ask reuses the turn, it does not duplicate it)</div>;
+            }
+            if (running && feed.length > 0) {
+              return (
+                <div className="note" style={{ marginBottom: 10 }}>
+                  <div>{marker?.narration ?? marker?.label} — the board lands here when the run finishes; nothing needs to be resent</div>
+                  <div style={{ marginTop: 4, opacity: 0.75, fontSize: 12 }}>
+                    {feed.slice(-6).map((f, i) => <div key={`${f.at}-${i}`}>· {f.line}</div>)}
+                  </div>
+                </div>
+              );
             }
             if (running) {
               // X42.18: the chained turn speaks per hop — the marker's label

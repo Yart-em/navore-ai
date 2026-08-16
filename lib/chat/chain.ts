@@ -45,6 +45,7 @@ import {
 import { catalogText, getCapability } from "@/lib/copilot/registry";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 import { fallbackRoute } from "@/lib/copilot/fallback-router";
+import { loopEntryVerdict } from "@/lib/copilot/loop/entry";
 import { recordOpsIncident } from "@/lib/ops/incidents";
 import type { ModelUsage } from "@/lib/openrouter";
 
@@ -255,6 +256,48 @@ export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknow
 
       if (prep.sourcingOff) {
         return go({ ...carried, hop: "compose", sourcing_off: true }, "prep done — sourcing off, composing from memory");
+      }
+
+      // ══ X51.5(b): RESOLUTION GOES THROUGH THE LOOP (Artem, 2026-08-16) ══
+      // A tonnage resolution against a linked cargo order is the loop's job
+      // now — the desk's default path. The ask is already persisted by
+      // prepareTurn, so handing off here costs nothing and skips paying a
+      // planner whose plan the loop would immediately re-derive.
+      //
+      // The chain stays the FALLBACK, not a dead branch: if the loop cannot be
+      // started (dispatch down, order gone, table missing), this falls through
+      // to the planner below and the turn answers exactly as it did before.
+      // Losing a resolution because the new path was unavailable is the one
+      // outcome that would be worse than the old path's slowness.
+      const entry = loopEntryVerdict({
+        message: body.user_message,
+        linkedRefs: (prep.thread.linked_refs ?? null) as { cargo_order_id?: string | null } | null,
+      });
+      if (entry.loop) {
+        try {
+          const { startResolutionLoop } = await import("@/lib/copilot/loop/run");
+          const started = await startResolutionLoop({
+            db,
+            tenant_id: body.tenant_id,
+            thread_id: body.thread_id,
+            cargo_order_id: ((prep.thread.linked_refs ?? {}) as { cargo_order_id?: string | null }).cargo_order_id ?? null,
+            desk_id: prep.thread.desk_id ?? null,
+            goal: body.user_message.trim().slice(0, 400),
+          });
+          if (started.dispatched) {
+            // the loop owns the marker from here — it narrates one line per
+            // step (X51.4), which is a better surface than "planning…"
+            return {
+              hop: body.hop, label: `resolution loop ${started.loop_id.slice(0, 8)} dispatched (${started.pattern ?? "geometry pending"})`,
+              next: false,
+              terminal: { ok: true, degraded: false, detail: entry.reason },
+              warnings,
+            };
+          }
+          warnings.push(`the resolution loop was created but not dispatched (${started.detail}) — the wake cron will pick it up; this turn continues on the chain so the desk is not left waiting on a maybe`);
+        } catch (e) {
+          warnings.push(`the resolution loop could not start (${(e as Error).message.slice(0, 160)}) — falling back to the X44 chain for this ask`);
+        }
       }
 
       // X20.2 first: a retry ask NEVER pays the planner — the thread's

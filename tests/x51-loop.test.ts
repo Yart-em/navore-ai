@@ -515,8 +515,10 @@ test("an empty board is a FINDING, not a blank answer", async () => {
 
 /* ══════════════ X51.5(b) — DISPATCH ══════════════ */
 
-test("X51.5b: register_order can dispatch a loop, and the gate is explicit", () => {
-  assert.match(dispatchSrc, /X51_LOOP_DISPATCH === "1"/, "the cutover is flag-gated until parity (X51.5c)");
+test("X51.5b: register_order dispatches a loop by default, with the switch and the prerequisite explicit", () => {
+  // 2026-08-16: the gate inverted — Artem made the loop the desk's resolution
+  // path, so registration dispatches one unless the desk turns it off.
+  assert.match(dispatchSrc, /loopDefaultEnabled\(\)/, "one switch for registration and the UI — the desk cannot be half-cut-over");
   assert.match(dispatchSrc, /startResolutionLoop/);
   assert.match(dispatchSrc, /needsClarification\.length === 0/, "X47.E1 stays the prerequisite — an unparsed registration has nothing to resolve");
   for (const action of ["resolve_loop", "loop_status", "loop_wake"]) {
@@ -538,6 +540,74 @@ test("X51.5b: everything the seat commissions goes through the SAME validated ru
   assert.match(runSrc, /cap\.input\.safeParse/, "the registry's own zod schema validates the seat's args");
   assert.match(runSrc, /argRejectionNote/, "a rejection TEACHES, so the next turn can correct");
   assert.match(runSrc, /unknown capability/);
+});
+
+/* ══════════════ X51.5(b) — THE LOOP AS THE DEFAULT PATH (2026-08-16) ══════════════ */
+
+const entryOf = async (message: string, orderLinked = true) => {
+  const { loopEntryVerdict } = await import("../lib/copilot/loop/entry");
+  return loopEntryVerdict({ message, linkedRefs: orderLinked ? { cargo_order_id: "11111111-1111-4111-8111-111111111111" } : null });
+};
+
+test("default path: a tonnage resolution against a linked order goes to the LOOP", async () => {
+  for (const ask of [
+    "find me vessels for this cargo",
+    "who can lift this stem out of Novorossiysk",
+    "what ships can cover this",
+    "resolve this order",
+    "candidates for this cargo please",
+  ]) {
+    assert.equal((await entryOf(ask)).loop, true, `"${ask}" should resolve through the loop`);
+  }
+});
+
+test("default path: one-shot reads KEEP the chain — a router that guesses is worse than the degrade", async () => {
+  for (const ask of [
+    "estimate this voyage",
+    "who owns MV ALPHA",
+    "calculate laytime on the Tuapse fixture",
+    "draft an email to the owners",
+    "what's the market doing in the Black Sea",
+  ]) {
+    assert.equal((await entryOf(ask)).loop, false, `"${ask}" is not a resolution — the chain answers it in a hop`);
+  }
+});
+
+test("default path: no linked cargo order means no loop — it would have nothing to resolve", async () => {
+  const v = await entryOf("find me vessels for this cargo", false);
+  assert.equal(v.loop, false);
+  assert.match(v.reason, /not linked to a cargo order/);
+});
+
+test("default path: X51_LOOP_DEFAULT=0 reverts EVERY ask to the chain, without a deploy", async () => {
+  const prev = process.env.X51_LOOP_DEFAULT;
+  process.env.X51_LOOP_DEFAULT = "0";
+  try {
+    const v = await entryOf("find me vessels for this cargo");
+    assert.equal(v.loop, false);
+    assert.match(v.reason, /X51_LOOP_DEFAULT=0/);
+  } finally {
+    if (prev === undefined) delete process.env.X51_LOOP_DEFAULT; else process.env.X51_LOOP_DEFAULT = prev;
+  }
+});
+
+test("default path: the chain is the FALLBACK, not a dead branch", () => {
+  const chainSrc = readFileSync(new URL("../lib/chat/chain.ts", import.meta.url), "utf8");
+  assert.match(chainSrc, /loopEntryVerdict\(\{/, "the plan hop asks whether this ask is a resolution");
+  assert.ok(chainSrc.indexOf("loopEntryVerdict({") < chainSrc.indexOf("const attempt = body.plan_attempts + 1"),
+    "the handoff happens BEFORE the planner is paid for a plan the loop would re-derive");
+  assert.match(chainSrc, /falling back to the X44 chain for this ask/, "a loop that cannot start does not lose the turn");
+  assert.match(chainSrc, /was created but not dispatched/, "an undispatched loop continues on the chain rather than leaving the desk on a maybe");
+  // registration uses the SAME switch, so the desk cannot be half-cut-over
+  assert.match(dispatchSrc, /loopDefaultEnabled\(\) && needsClarification\.length === 0/);
+});
+
+test("X51.4: the UI renders the run feed, and a PARKED run does not look like a dead one", () => {
+  const ui = readFileSync(new URL("../components/ThreadView.tsx", import.meta.url), "utf8");
+  assert.match(ui, /marker\?\.status === "parked"/, "parked is rendered — parking is correct behaviour on slow work");
+  assert.match(ui, /this resolution parked on slow work and resumes itself/);
+  assert.match(ui, /feed\.slice\(-6\)/, "the running feed shows the broker lines");
+  assert.match(ui, /feed\?: \{ step: number; kind: string; line: string; at: string \}\[\]/, "the marker's feed is typed on the client");
 });
 
 /* ══════════════ X51.5(c) — THE PARITY GATE ══════════════ */
