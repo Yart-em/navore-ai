@@ -182,6 +182,8 @@ export async function saveProgress(
     wake_event?: string | null;
     wake_ref?: string | null;
     parked_reason?: string | null;
+    /** set when the loop REGISTERS its own order mid-run (X51.6 act-first) */
+    cargo_order_id?: string | null;
     exit?: string | null;
     exit_note?: string | null;
   },
@@ -285,11 +287,38 @@ export async function resumeState(db: SupabaseClient, loop: LoopRecord): Promise
     };
   });
 
+  // X51.6: the ORDER block is re-read every hop, never carried. A loop that
+  // registered its own order at step 3 must see that order at step 4 — the
+  // whole act-first rule is worthless if the seat cannot tell that it worked.
+  let order: Record<string, unknown> | null = null;
+  if (loop.cargo_order_id) {
+    const { data } = await db
+      .from("cargo_orders")
+      .select("id, stem_qty, tolerance, sf, laycan_from, laycan_to, load_port, disch_port, terms, reach_radius_nm, status")
+      .eq("id", loop.cargo_order_id).eq("tenant_id", loop.tenant_id).maybeSingle();
+    order = (data as Record<string, unknown> | null) ?? null;
+  }
+  if (!order) {
+    // registered mid-run? the loop row may not carry the id yet — the
+    // register_order outcome does, and it is the seat's own evidence
+    const reg = [...outcomes].reverse().find((o) => o.capability === "register_order" && !o.error);
+    const regId = (reg?.payload as { id?: string } | null)?.id;
+    if (regId) {
+      const { data } = await db
+        .from("cargo_orders")
+        .select("id, stem_qty, tolerance, sf, laycan_from, laycan_to, load_port, disch_port, terms, reach_radius_nm, status")
+        .eq("id", regId).eq("tenant_id", loop.tenant_id).maybeSingle();
+      order = (data as Record<string, unknown> | null) ?? null;
+      if (order) await saveProgress(db, loop.id, { cargo_order_id: regId });
+    }
+  }
+
   return {
     loop_id: loop.id,
     seat: loop.seat,
     goal: loop.goal,
     pattern: loop.pattern,
+    order,
     step_n: Math.max(maxStep, loop.step_n),
     budgets: loop.budgets,
     spent: {

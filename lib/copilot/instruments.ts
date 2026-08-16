@@ -17,16 +17,24 @@ import { groupKeysForImos } from "@/lib/companies/groups";
 import { walkAreaPresence } from "@/lib/ais/history";
 import { readReachBasins } from "@/lib/ais/isochrone";
 
-/** X43.2.1 — the priced catalog: what another pass actually costs. */
+/**
+ * X43.2.1 — the priced catalog: what another pass actually costs.
+ *
+ * X51.6 reframed the unit. Datalastic is FREE IN MONEY: its price is minutes
+ * and a concurrency ceiling, and the desk's scarce resource before the laycan
+ * is time. Real money is BetterContact enrichment and tokens. Pricing an AIS
+ * sweep in dollars taught the seat to hoard the wrong thing — and the thing it
+ * should hoard is the hour it does not have.
+ */
 export const INSTRUMENT_PRICES: Record<string, string> = {
-  commission_sweep: "~1 vendor call per tile; a monitoring circle is tens of tiles, a census hundreds",
-  sweep_basin: "~1 vendor call per point; monitoring = 1 point per circle, census = every tile of every circle (a circle's points ≈ the vessel records returned, capped 500/call — a dense basin census is hundreds of calls)",
-  board_read: "free — a database read of the lane's persisted board",
-  reachability_readout: "free — geometry already held",
-  ais_repoll: "1 vendor call per hull",
-  vessel_history_window: "~1 credit per vessel-day, one-month cap per request (X23.5): a 12-month check is ~12 calls per vessel",
-  run_risk_gate: "the history window's price across the shortlist — the most expensive instrument in the flow (X43.4b.2); the X44.11 ledger caps it (covered months are never re-bought)",
-  propose_risk_area: "free — a proposed risk_areas row for desk review; the gate may run against it labelled",
+  commission_sweep: "free in money; PRICED IN MINUTES — ~1 vendor call per tile against a concurrency ceiling. A monitoring circle is tens of tiles (minutes), a census hundreds (the better part of an hour). A census you did not need is an hour you do not have.",
+  sweep_basin: "free in money; PRICED IN MINUTES — ~1 call per point. Monitoring = 1 point per circle (seconds); census = every tile of every circle; a circle's points ≈ the vessel records returned, capped 500/call, so a dense basin census is hundreds of calls and a long wait.",
+  board_read: "free, instant — a database read of the lane's persisted board. Aim the slow calls with this one.",
+  reachability_readout: "free, instant — geometry already held. Read BEFORE buying any geography.",
+  ais_repoll: "free in money; ~1 call per hull against the concurrency ceiling — seconds for a shortlist, minutes for a basin. Cheap enough that a stale fix deciding a board is the expensive option.",
+  vessel_history_window: "free in money; THE SLOWEST INSTRUMENT — months × vessels, one-month cap per request (X23.5). A 12-month check is ~12 calls for ONE hull. Fires last, on the post-behavioural shortlist only.",
+  run_risk_gate: "the history walk's minutes across the shortlist — the slowest thing in the flow (X43.4b.2). The X44.11 ledger caps it: a month already covered is never re-walked.",
+  propose_risk_area: "free, instant — a proposed risk_areas row for desk review; the gate may run against it labelled.",
 };
 
 async function orderRow(ctx: CapabilityContext, orderId: string) {

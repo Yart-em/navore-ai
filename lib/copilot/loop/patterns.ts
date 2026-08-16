@@ -42,7 +42,9 @@ export const PATTERNS: CandidatePattern[] = [
     key: "spot",
     title: "spot / prompt dates — the POL isochrone",
     when:
-      "the cancelling is inside ~10 days. The question is physical: who can BE at the load port in time.",
+      "the time remaining to the cancelling (in the ORDER block, computed from her own dates) is on the order of the " +
+      "sea-time a ballaster needs to reach the range. The question is physical: who can BE at the load port in time. " +
+      "Judge it against the trade's own voyage lengths, never against a fixed number of days.",
     geometry:
       "the X49 budget isochrone around the POL — sea-routed reach through chokepoints with their time tolls, " +
       "NOT a great-circle radius. Ballast-ready hulls inside the working ring rank first; laden hulls count only " +
@@ -65,8 +67,9 @@ export const PATTERNS: CandidatePattern[] = [
     key: "forward_laycan",
     title: "forward laycan — circle the DISCHARGE basins, not the POL",
     when:
-      "the laycan opens more than ~10 days out (a mid-September stem asked in mid-August). This is the pattern the " +
-      "old chain never had.",
+      "the window opens far enough out that a hull sitting at the POL today will have fixed something else before it " +
+      "opens — read the time remaining off the ORDER block and compare it to a typical voyage on this trade. This is " +
+      "the pattern the old chain never had.",
     geometry:
       "hulls near the POL NOW ARE IRRELEVANT — they will not wait, and a board built from them is a board of ships " +
       "that will be fixed elsewhere before the laycan opens. The candidates are hulls currently LADEN whose " +
@@ -158,7 +161,14 @@ export function patternLibraryText(): string {
   ).join("\n\n");
 }
 
-/** X51.3 — the laycan shape that makes `forward_laycan` the right geometry. */
+/**
+ * The code-side OPENING SUGGESTION only (see `suggestPattern`) — never a rule
+ * the seat is told to obey. X51.6 repeals hardcoded thresholds in the prompt:
+ * the seat weights the portraits from the time remaining in the ORDER block,
+ * against the trade's own voyage lengths. This number exists so that the first
+ * geometry is right before the seat has read anything, and so that a wrong
+ * default is VISIBLE on the loop row instead of implicit in a prompt.
+ */
 export const FORWARD_LAYCAN_DAYS = 10;
 
 export interface LaycanShape {

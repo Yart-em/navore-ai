@@ -20,7 +20,7 @@ test("every template capability exists in the registry, and engineRuns matches t
   }
 });
 
-test("the SOW catalog is complete: 25 read + 14 engine + 2 draft, no send/write/config tool", () => {
+test("the SOW catalog is complete: 25 read + 16 engine + 2 draft, no send/write/config tool", () => {
   const names = capabilityNames().sort();
   const expected = [
     "tonnage_search", "cargo_search", "port_call_history", "vessel_lookup", "market_read", "timing_verdict",
@@ -46,6 +46,9 @@ test("the SOW catalog is complete: 25 read + 14 engine + 2 draft, no send/write/
     // resolution loop: the money (via the engine), the contact lanes (X48),
     // and the final board with its honest counters.
     "tce_rank", "contact_lanes", "compose_board",
+    // X51.6 — the seat ACTS: it registers the order itself rather than handing
+    // the desk a to-do, and buys contacts (the loop's only real-money call).
+    "register_order", "enrich_contacts",
   ].sort();
   assert.deepEqual(names, expected);
   // X42.19(c): sieve_recheck moved read → engine (it drives model batches;
@@ -58,7 +61,9 @@ test("the SOW catalog is complete: 25 read + 14 engine + 2 draft, no send/write/
   // X44.11: +1 engine (propose_risk_area — the seat nominates risk areas)
   // X14.1c: +1 engine (sweep_basin — the basin named, per-circle cost math in the catalog)
   // X51.5(a): +1 engine (tce_rank — the money, through the voyage engine)
-  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 14);
+  // X51.6: +2 engine (register_order — act first, ask by exception; and
+  // enrich_contacts — the only instrument in the loop that spends real money)
+  assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "engine").length, 16);
   assert.equal(CAPABILITY_REGISTRY.filter((c) => c.class === "draft").length, 2);
   // there is no send tool, no write tool, no config tool — structurally
   assert.ok(!names.some((n) => /\bsend\b|\bwrite\b|\bdelete\b|\bconfig\b/.test(n)), names.join(","));

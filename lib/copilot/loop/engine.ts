@@ -47,6 +47,10 @@ export interface LoopPlanInput {
   budgets: LoopBudgets;
   spent: LoopSpent;
   now: Date;
+  /** X51.6 THE ORDER block — the row itself, so the seat computes its timing
+   *  from the order's own dates rather than from a threshold in the prompt.
+   *  Null before registration, which is itself the instruction to register. */
+  order?: Record<string, unknown> | null;
   /** set on the first turn after a wake — "you parked for X, it has landed" */
   wokeFrom?: string | null;
 }
@@ -62,6 +66,8 @@ export interface LoopState {
   deadline_at: string;
   outcomes: LoopOutcome[];
   narrations: string[];
+  /** the order row, re-read per hop (registration mid-run fills it) */
+  order?: Record<string, unknown> | null;
   wokeFrom?: string | null;
 }
 
@@ -232,6 +238,7 @@ export async function runLoop(state: LoopState, ports: LoopEnginePorts): Promise
         seat: cur.seat, goal: cur.goal, pattern: cur.pattern,
         outcomes: cur.outcomes, narrations: cur.narrations,
         step_n: cur.step_n, budgets: cur.budgets, spent: cur.spent, now: now(),
+        order: cur.order ?? null,
         wokeFrom: cur.wokeFrom ?? null,
       });
       turn = planned.turn;

@@ -619,6 +619,157 @@ test("X51.2/51.4: the desk keeps polling while a run is PARKED — a wake must r
   assert.match(ui, /setTimeout\(pull, 4000\)/);
 });
 
+/* ══════════════ X51.6 — THE RESOLUTION SEAT PROMPT v3 (2026-08-16) ══════════════ */
+
+/** The 2026-08-16 field case, verbatim — the acceptance this item is written against. */
+const CORN_ASK =
+  "1/ pmx Brz corn, POL 1sp/1sb Sts/Tub/Pgua/Sfco sellers optn, POD BIK Iran, 2H Sept, 8k pwwd shex";
+
+test("X51.6 acceptance: the corn ask is taken by the loop — it does NOT need a registered order first", async () => {
+  const { loopEntryVerdict } = await import("../lib/copilot/loop/entry");
+  const v = loopEntryVerdict({ message: CORN_ASK, linkedRefs: null });
+  assert.equal(v.loop, true, "the pasted order IS the ask — 'confirm and register' is a failed run by definition");
+  assert.match(v.reason, /registers it itself/);
+});
+
+test("X51.6: order-detection is conservative — chatter does not register an order", async () => {
+  const { looksLikeAnOrder } = await import("../lib/copilot/loop/entry");
+  assert.equal(looksLikeAnOrder(CORN_ASK), true);
+  for (const notAnOrder of [
+    "what's the market doing on panamaxes",
+    "any corn moving out of Brazil these days",
+    "2H Sept is looking tight",
+    "thanks, noted",
+  ]) {
+    assert.equal(looksLikeAnOrder(notAnOrder), false, `"${notAnOrder}" must not trigger a registration`);
+  }
+});
+
+test("X51.6: the band table resolves the size word — pmx is not a question", async () => {
+  const { bandFor } = await import("../lib/copilot/loop/reference");
+  const pmx = bandFor("pmx");
+  assert.ok(pmx, "pmx must resolve — it is the discovery filter for the corn ask");
+  assert.equal(pmx!.label, "panamax");
+  assert.ok(pmx!.min_dwt >= 60_000 && pmx!.max_dwt <= 85_000);
+  assert.equal(bandFor("smx")!.label, "supramax");
+  assert.equal(bandFor("kmx")!.label, "kamsarmax");
+  assert.equal(bandFor("not-a-band"), null, "an unknown word resolves to nothing rather than a guess");
+});
+
+test("X51.6: the stowage table resolves the cargo — corn stows ~48-50", async () => {
+  const { stowageFor } = await import("../lib/copilot/loop/reference");
+  const corn = stowageFor("Brz corn");
+  assert.ok(corn);
+  assert.ok(corn!.row.sf_min >= 48 && corn!.row.sf_max <= 50, "corn ~48-50 cuft/mt (X51.6)");
+  assert.ok(corn!.sf >= 48 && corn!.sf <= 50);
+  // longest-match: "sunflower meal" must not resolve as "sunflower seed"
+  assert.equal(stowageFor("sunflower meal")!.row.label, "sunflower / soya meal");
+  assert.equal(stowageFor("unobtainium"), null);
+});
+
+test("X51.6: the seat prompt carries act-first, the field split, the portraits and the spend policy", async () => {
+  const { loopSystemPrompt, RESOLUTION_SEAT_PROMPT_VERSION } = await import("../lib/copilot/loop/seat");
+  const p = loopSystemPrompt("charterer", "resolve the corn stem");
+  assert.match(RESOLUTION_SEAT_PROMPT_VERSION, /^v3-x51\.6-/);
+  assert.match(p, /ACT FIRST, ASK BY EXCEPTION/);
+  assert.match(p, /Never hand the desk a to-do/);
+  assert.match(p, /DISCOVERY fields[\s\S]{0,400}CP-ECONOMICS fields/, "the two-way field split");
+  assert.match(p, /never block discovery/);
+  assert.match(p, /DIRECT BALLASTERS[\s\S]{0,900}DISCHARGE-THEN-BALLAST[\s\S]{0,900}NEAR WITH SLACK/, "the three portraits, in order");
+  assert.match(p, /interim-fixture risk/);
+  assert.match(p, /portrait-3 hulls found idle today are NOISE/i);
+  assert.match(p, /sellers'\/buyers' option of ports is a RANGE/);
+  assert.match(p, /Datalastic is free in money/);
+  assert.match(p, /never fired speculatively/);
+  assert.match(p, /Draft is ECONOMICS, not a gate/);
+  assert.match(p, /fetch by TYPE, never by name/);
+  assert.match(p, /ONE approach per group per order/);
+  // the reference blocks are INJECTED, not described
+  assert.match(p, /pmx \/ panamax → panamax/);
+  assert.match(p, /corn \/ maize → 48–50/);
+});
+
+test("X51.6: the ORDER block computes the time remaining — no threshold is hardcoded in the text", async () => {
+  const { orderBlockText, loopSystemPrompt } = await import("../lib/copilot/loop/seat");
+  const now = new Date("2026-08-16T09:00:00Z");
+  const block = orderBlockText(
+    { laycan_from: "2026-09-16", laycan_to: "2026-09-30", stem_qty: 66000, load_port: "BRSSZ", disch_port: "IRBIK", terms: { cargo: "corn" } },
+    now,
+  );
+  assert.match(block, /TODAY: 2026-08-16/);
+  assert.match(block, /31 day\(s\) to the window opening, 45 to the cancelling/);
+  assert.match(block, /a far window makes hulls idle at the load port today NOISE/);
+  // X51.6: "no hardcoded thresholds — all timing derives from the order's own
+  // dates". The prompt must not tell the seat that a laycan is far at N days;
+  // the ORDER block above supplies the number and the trade supplies the
+  // comparison. (X42.4's "last date + 3 days" is a stated position-validity
+  // doctrine with a rule id, not a laycan threshold — it stays.)
+  const p = loopSystemPrompt("charterer", "x");
+  const dayThresholds = (p.match(/\b\d+\s*days?\b/g) ?? []).filter((m) => !/3 days/.test(m));
+  assert.deepEqual(dayThresholds, [], `the prompt still hardcodes a laycan threshold: ${dayThresholds.join(", ")}`);
+});
+
+test("X51.6: with NO order registered, the block tells the seat to register — not to ask", async () => {
+  const { orderBlockText } = await import("../lib/copilot/loop/seat");
+  const block = orderBlockText(null, new Date("2026-08-16T09:00:00Z"));
+  assert.match(block, /NO ORDER IS REGISTERED YET/);
+  assert.match(block, /register it yourself/);
+  assert.match(block, /Do not ask the desk to confirm before you search/);
+});
+
+test("X51.6 team task 2: register_order and enrich_contacts exist as instruments", () => {
+  const reg = getCapability("register_order");
+  assert.ok(reg, "the seat cannot act first on an instrument it does not have");
+  assert.match(reg!.description, /act first/i);
+  assert.equal(reg!.freshnessHours, 0, "registering twice is a new order, never a reused outcome");
+  const enrich = getCapability("enrich_contacts");
+  assert.ok(enrich);
+  assert.match(enrich!.description, /REAL MONEY/);
+  assert.match(enrich!.description, /PARK/, "async → wake, never a block");
+  assert.equal(enrich!.voi?.cost, "priced", "the one instrument in the loop that spends actual money");
+});
+
+test("X51.6: register_order is an ADAPTER over the MCP action — no second registration path", () => {
+  const src = readFileSync(new URL("../lib/copilot/loop/instruments.ts", import.meta.url), "utf8");
+  const block = src.slice(src.indexOf("const register_order"), src.indexOf("const enrich_contacts"));
+  assert.match(block, /runMcpAction/, "port resolution, laycan inference, the reach circle and the sweep all live there");
+  assert.ok(!/matchPortCode|inferLaycan|ensureReachRadius/.test(block), "a second registration path would drift from the first");
+});
+
+test("X51.6 team task 1: prices are TIME-framed, and the throughput budget survives the reframing", async () => {
+  const { INSTRUMENT_PRICES } = await import("../lib/copilot/instruments");
+  assert.match(INSTRUMENT_PRICES.commission_sweep, /free in money/i);
+  assert.match(INSTRUMENT_PRICES.commission_sweep, /MINUTES/);
+  assert.match(INSTRUMENT_PRICES.vessel_history_window, /SLOWEST/);
+  assert.match(INSTRUMENT_PRICES.board_read, /instant/);
+  // THE REGRESSION GUARD: repricing AIS to "free in money" must not stop the
+  // vendor-throughput budget from counting it. The budget and the money tag
+  // answer different questions and must not share a source.
+  assert.ok(vendorCallEstimate({ capability: "commission_sweep", args: { mode: "census" }, why: "", est_price: "" }) > 100);
+  assert.ok(vendorCallEstimate({ capability: "vessel_history_window", args: { months: 12 }, why: "", est_price: "" }) === 12);
+  assert.ok(vendorCallEstimate({ capability: "enrich_contacts", args: { company_ids: ["a", "b", "c"] }, why: "", est_price: "" }) === 3);
+});
+
+test("X51.6 team task 2: the spend meter is a dashboard, time first", async () => {
+  const { spendMeter } = await import("../lib/copilot/loop/budget");
+  const m = spendMeter(
+    { tokens: 600_000, vendor_calls: 400, wall_clock_ms: 6 * 3600_000 },
+    { tokens: 41_000, vendor_calls: 12, started_at: "2026-08-16T09:00:00.000Z" },
+    new Date("2026-08-16T09:30:00.000Z"),
+  );
+  assert.match(m, /vendor throughput: 12\/400/);
+  assert.match(m, /priced in MINUTES/);
+  assert.match(m, /wall clock: 30 min of 360 min/);
+  assert.match(m, /tokens: 41,000\/600,000/);
+  assert.match(m, /PARKS this run for the desk's approval; it never fails it/);
+  // time is listed before money — the scarce resource leads the dashboard
+  const lines = m.split("\n");
+  assert.ok(
+    lines.findIndex((l) => l.includes("vendor throughput")) < lines.findIndex((l) => l.trim().startsWith("· tokens")),
+    "the throughput line must come before the token line",
+  );
+});
+
 /* ══════════════ X51.5(c) — THE PARITY GATE ══════════════ */
 
 const golden = [{ imo: 1, name: "ALPHA" }, { imo: 2, name: "BETA" }, { imo: 3, name: "GAMMA" }];

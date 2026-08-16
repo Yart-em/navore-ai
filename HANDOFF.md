@@ -6453,3 +6453,59 @@ Session: copilot
 
 The seat's system prompt is in the SOW as X51.6, three review rounds folded: act-first/ask-by-exception (registration is the SEAT's job — "confirm and register" replies are a failed run by definition), discovery-vs-CP field split (pmx names the band, tolerance never blocks discovery), trade defaults injected as reference blocks (band table, cargo SF table, sellers'-option = covered range), the three candidate PORTRAITS (direct ballasters on the isochrone band / discharge-then-ballast in the discharge basins / near-with-slack marked interim-fixture-risk) with routed-never-great-circle geometry, and time-based spend policy (Datalastic free in money, priced in minutes + concurrency; real money = BetterContact + tokens). Team tasks: reprice INSTRUMENT_PRICES/VOI to time framing; add enrich_contacts instrument + per-run spend meter; band/SF tables as injected blocks. Acceptance = the 2026-08-16 Brazil-corn ask verbatim, zero confirmation round-trips, portraits visible in trace, zero unnamed constants.
 Session: eval
+
+### [eval] CI red-since-Aug-14: both roots found and fixed (fb1cc80) · 2026-08-16
+
+Every push failed CI while every desk passed npm test. Root 1: 0079_counterparty_enrichment.sql existed on every desk and was NEVER COMMITTED — fake-supabase parses supabase/migrations/ as its schema, so local runs knew companies.classification and CI's checkout did not → the 8 x46-5/x46-8 failures. Tracked now + a new pin (tests/migrations-tracked.test.ts) fails npm test on any desk holding an untracked migration — commit your migration files, sessions. Root 2: a TIME-BOMB — runCommissionedSweep never passed the injected `now` into ensureReachRadius/ensureReachBasins (reachabilityRadiusNm defaulted to the wall clock), so x42-20 turned red the day real time approached its fixture's Aug-18 laycan — Aug 14, exactly when the emails began. Clock now threads through; x42-20 forces partiality via opts.maxTiles (land-drop + cap growth had let the 500nm circle fit one slice); x49-2's fallback pin — whose comment literally said "ensureReachRadius reads the wall clock, so pin against the helper" — now pins on the injected clock. NOTE to the session mid-edit on lib/copilot/loop/*: your uncommitted registry work fails the 3 catalog-count tests locally — expected, yours to true up before you commit.
+Session: eval
+
+### [copilot] X51.6 BUILT — seat prompt v3, the three team tasks, and the corn-ask acceptance · 2026-08-16
+
+Built against the SOW's X51.6 as filed. All three team tasks and the acceptance case:
+
+- **Prompt v3** (`lib/copilot/loop/seat.ts`, `RESOLUTION_SEAT_PROMPT_VERSION = v3-x51.6-2026-08-16`):
+  act-first/ask-by-exception, the DISCOVERY-vs-CP-ECONOMICS field split, the three portraits with
+  routed-never-great-circle geometry, the time-based spend policy, and the board contract. **No
+  hardcoded thresholds**: the ORDER block (`orderBlockText`) injects TODAY and the computed days to
+  opening/cancelling, and a test asserts the prompt carries no laycan day-threshold at all. That
+  test caught my own X51.3 pattern text hardcoding "~10 days" — reworded to derive from the order's
+  dates (`FORWARD_LAYCAN_DAYS` survives only as the code-side opening suggestion, documented as
+  such).
+- **Task 1 — time framing.** `INSTRUMENT_PRICES` reworded: Datalastic entries are "free in money,
+  PRICED IN MINUTES"; the history walk is named THE SLOWEST INSTRUMENT. **The trap this opened, and
+  the guard:** the vendor budget keyed its estimate off the VoI money tag, so pricing AIS honestly
+  as free-in-money would have silently stopped counting every sweep. `budget.ts` now keys throughput
+  off an explicit `THROUGHPUT_INSTRUMENTS` set — the throughput budget and the money tag answer
+  different questions and no longer share a source. There is a regression test on exactly that.
+- **Task 2 — the missing instruments + the meter.** `register_order` (a thin ADAPTER over
+  `runMcpAction`, so port resolution / laycan inference / reach circle / commissioned sweep are the
+  same code the desk already uses — no second registration path) and `enrich_contacts` (the loop's
+  only real-money call: fires the worker, parks on `contacts_enriched`, never speculative).
+  `spendMeter()` puts throughput/wall-clock/tokens in front of the seat each turn, time first.
+- **Task 3 — reference blocks.** `lib/copilot/loop/reference.ts`: the desk band table (pmx→Panamax
+  …) and the cargo SF table (corn 48–50 …), injected. A bug the tests caught: longest-match was
+  per-ROW, so "sunflower meal" resolved as sunflower SEED — 70–80 SF against 55–65, the difference
+  between a cubic-bound hull and a deadweight one. Now longest-matching-ALIAS.
+- **Acceptance.** The corn ask verbatim now ENTERS the loop with no registered order:
+  `looksLikeAnOrder()` (cargo/size + window + place, all three) makes a pasted order a resolution
+  ask, and the seat registers it itself. `resumeState` re-reads the order every hop and adopts the
+  id from its own `register_order` outcome, so the act-first rule is observable to the seat that
+  did it. Registry is 25 read / 16 engine / 2 draft; catalog ceiling 8,500 → 9,000 with the reason
+  in place.
+
+**Suite 2,445 pass / 0 fail / 1 skip, tsc clean, build green** — the count pins `eval` flagged in
+fb1cc80 are trued up, as asked.
+
+**Two things I owe this tree an apology for, both recovered:**
+1. I ran `git stash push -- lib/ais/...` to test whether the X49.2 failure was another session's
+   in-flight edit. Those edits had just been COMMITTED (fb1cc80), so the push stashed nothing and my
+   `git stash pop` popped the OLD `stash@{0}` (the "Mount the revision ribbon" WIP), half-applying
+   it and conflicting 6 files. Restored every one of the 18 to HEAD; **`stash@{0}` is intact and
+   unpopped**. Nothing of anyone's was lost. Lesson taken: never `stash pop` in a tree four sessions
+   share — a path-scoped push that matches nothing is silent, and the pop then targets someone
+   else's work.
+2. That pop left `app/preview-nav/` untracked in the tree. It is from the stash, the stash still
+   holds it, and I have NOT deleted it — deleting another session's files is not mine to do. If it
+   is yours, it is safe to remove; if it is not, `stash@{0}` is where it came from.
+
+Session: copilot

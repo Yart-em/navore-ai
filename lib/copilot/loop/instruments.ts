@@ -29,10 +29,19 @@ import { runMode, price } from "@/lib/engine/voyage-v2/engine";
 import { getDistanceProvider } from "@/lib/engine/distance-provider";
 import { attachLanes } from "@/lib/engine/matching/lanes";
 
+/**
+ * X51.6 team task 1 — prices are TIME and MONEY, and the desk's scarce
+ * resource is usually the first one. "Datalastic is free in money — its price
+ * is minutes and a concurrency ceiling; real money is BetterContact and
+ * tokens." A catalog that prices everything in dollars teaches the seat to
+ * hoard the wrong thing.
+ */
 export const LOOP_INSTRUMENT_PRICES: Record<string, string> = {
-  tce_rank: "free — the engine runs locally; no vendor call, no LLM call",
-  contact_lanes: "free — a database read of the contact graph; the enrich PROPOSAL is priced only if the desk accepts it",
-  compose_board: "free — assembly over facts already bought",
+  tce_rank: "free, ~1 s — the engine runs locally: no vendor call, no LLM call",
+  contact_lanes: "free, ~1 s — a database read of the contact graph",
+  compose_board: "free, instant — assembly over facts already bought",
+  register_order: "free, ~2-5 s — port resolution + the reach circle; it also COMMISSIONS the first sweep, whose minutes are the sweep's",
+  enrich_contacts: "REAL MONEY (BetterContact, per contact) + minutes — async, so park on `contacts_enriched` rather than waiting",
 };
 
 interface OrderRow {
@@ -384,10 +393,148 @@ const compose_board: Capability = {
   },
 };
 
-export const X51_INSTRUMENTS: Capability[] = [tce_rank, contact_lanes, compose_board];
+/* ── register_order (X51.6: ACT FIRST) ───────────────────────────────── */
+
+/**
+ * The seat registers the order ITSELF. X51.6's acceptance makes the
+ * alternative a defined failure: "the pasted 'matching engine ran but could
+ * not produce a candidate list — register first' reply class is a FAILED run
+ * by definition." A seat that can resolve but cannot register hands the desk
+ * a to-do and calls it an answer.
+ *
+ * A THIN ADAPTER over the MCP action, deliberately: port resolution against
+ * both the routing artifact and the ports table, stem/tolerance derivation,
+ * X42.33(o) laycan inference, the reach circle and the commissioned sweep all
+ * live there and are tested there. A second registration path would drift from
+ * the first, and the half that drifts is the one that writes a wrong order.
+ */
+const register_order: Capability = {
+  name: "register_order",
+  class: "engine",
+  freshnessHours: 0, // registering twice is a new order, never a reused outcome
+  description:
+    "REGISTER the cargo order from the desk's own terms text — do this yourself rather than asking the desk to confirm " +
+    "(X51.6: act first, ask by exception). Resolves ports against the artifact + ports table, derives stem/tolerance, " +
+    "infers the laycan from the message date, computes the reach circle and commissions the first sweep. An unresolved " +
+    "port stays null and NAMED, never guessed. Costs seconds; no vendor money.",
+  input: z.object({
+    terms_text: z.string().min(3).describe("the verbatim terms line, as the desk wrote it"),
+    cargo: z.string().nullish(),
+    qty_mt: z.number().positive().nullish(),
+    qty_max_mt: z.number().positive().nullish(),
+    load_text: z.string().nullish(),
+    disch_text: z.string().nullish(),
+    laycan_from: z.string().nullish(),
+    laycan_to: z.string().nullish(),
+    vessel_class: z.string().nullish().describe("the band word from the ask — 'pmx', 'smx' (the band table resolves it)"),
+    dwt_min: z.number().positive().nullish(),
+    dwt_max: z.number().positive().nullish(),
+    sf_cft: z.number().positive().nullish().describe("stowage factor; from the cargo table when the order does not state one — NAMED as assumed"),
+    gear_required: z.boolean().nullish(),
+    comm_total_pct: z.number().nullish(),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as Record<string, unknown>;
+    const origin = process.env.APP_ORIGIN;
+    const secret = process.env.INGEST_WEBHOOK_SECRET;
+    if (!origin || !secret) {
+      return {
+        summary: "registration NOT attempted — APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured, so the order could not commission its own circle",
+        payload: { registered: false },
+        evidence_refs: [],
+        gaps: ["the order was not registered; without it there is nothing for the sweep or the lane to key on"],
+      };
+    }
+    const { runMcpAction } = await import("@/lib/mcp/dispatch");
+    const { supabaseAdmin } = await import("@/lib/supabase-admin");
+    // the registration WRITES (order row, reach circle, sweep dispatch), so it
+    // runs on the module-owned admin handle like the lane does (X43.1) — the
+    // tenant is passed explicitly, never inferred
+    const r = await runMcpAction({ db: supabaseAdmin(), origin, secret }, "register_order", ctx.tenantId, {
+      ...Object.fromEntries(Object.entries(a).filter(([, v]) => v != null)),
+    });
+    const body = (r.body ?? {}) as Record<string, unknown>;
+    if (r.status >= 400 || body.error) {
+      return {
+        summary: `registration FAILED: ${String(body.error ?? `http ${r.status}`)}`,
+        payload: { registered: false, ...body },
+        evidence_refs: [],
+        gaps: [`the order was not registered (${String(body.error ?? r.status)}) — resolve the refusal before searching, a board with no order behind it cannot be priced`],
+      };
+    }
+    const clarify = Array.isArray(body.needs_clarification) ? (body.needs_clarification as unknown[]) : [];
+    const notes = Array.isArray(body.notes) ? (body.notes as string[]) : [];
+    return {
+      summary:
+        `order ${String(body.id).slice(0, 8)} registered — ${String(body.load_port ?? "load UNRESOLVED")}→${String(body.disch_port ?? "disch UNRESOLVED")}` +
+        `${body.reach_radius_nm != null ? `, reach ${body.reach_radius_nm} nm` : ""}` +
+        `${body.sweep_commissioned ? ", sweep commissioned" : ""}`,
+      payload: { registered: true, ...body },
+      evidence_refs: [String(body.id ?? "")],
+      gaps: [
+        ...notes,
+        ...(clarify.length
+          ? [`${clarify.length} port(s) did not resolve — the order carries the free text, NOT a guessed code; state the ambiguity on the board and keep searching the range you can resolve`]
+          : []),
+      ],
+    };
+  },
+};
+
+/* ── enrich_contacts (X51.6 team task 2: real money, async → wake) ────── */
+
+const enrich_contacts: Capability = {
+  name: "enrich_contacts",
+  class: "engine",
+  freshnessHours: 24,
+  description:
+    "BUY contacts for companies the desk owns no lane to (BetterContact). This is REAL MONEY, unlike the AIS instruments " +
+    "— fire it only on companies already on the board, never speculatively. Async: it runs in the background, so PARK " +
+    "on the `contacts_enriched` event rather than waiting.",
+  input: z.object({
+    company_ids: z.array(z.string().uuid()).min(1).max(25),
+    why: z.string().min(10).describe("which hulls on the board this unblocks — an enrichment with no board behind it is speculative spend"),
+  }),
+  handler: async (args, ctx): Promise<CapabilityResult> => {
+    const a = args as { company_ids: string[]; why: string };
+    const origin = process.env.APP_ORIGIN;
+    const secret = process.env.INGEST_WEBHOOK_SECRET;
+    if (!origin || !secret) {
+      return {
+        summary: "enrichment NOT commissioned — APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured",
+        payload: { dispatched: false, company_ids: a.company_ids },
+        evidence_refs: a.company_ids,
+        gaps: ["no enrichment was bought; the hulls with no lane stay unreachable and must be shown that way"],
+      };
+    }
+    const { fireWorker } = await import("@/lib/ops/dispatch");
+    const fired = await fireWorker(origin, secret, "/api/workers/enrich-contacts", {
+      tenant_id: ctx.tenantId, company_ids: a.company_ids, dry_cargo: true,
+    });
+    return {
+      summary:
+        `enrichment ${fired.dispatched ? "commissioned" : "FAILED"} for ${a.company_ids.length} compan${a.company_ids.length === 1 ? "y" : "ies"} ` +
+        `(${fired.detail}) — REAL MONEY spent; results land asynchronously`,
+      payload: {
+        dispatched: fired.dispatched, detail: fired.detail, company_ids: a.company_ids, why: a.why,
+        wake_event: "contacts_enriched",
+        price: LOOP_INSTRUMENT_PRICES.enrich_contacts,
+      },
+      evidence_refs: a.company_ids,
+      gaps: fired.dispatched
+        ? ["the enrichment runs in the background — PARK on `contacts_enriched` and re-read the lanes when it lands; do not block on it and do not re-fire it"]
+        : [`the enrichment was not commissioned (${fired.detail}) — the hulls stay unreachable and the board must say so`],
+    };
+  },
+};
+
+export const X51_INSTRUMENTS: Capability[] = [tce_rank, contact_lanes, compose_board, register_order, enrich_contacts];
 
 export const X51_INSTRUMENT_VOI: Record<string, { cost: "free" | "cheap" | "priced"; produces: string[]; impact: "high" | "medium" | "low" }> = {
   tce_rank: { cost: "free", produces: ["be_freight_usd_mt", "tce_usd_day", "voyage_days"], impact: "high" },
   contact_lanes: { cost: "free", produces: ["lane_status", "named_human", "contact_ids", "enrich_proposal"], impact: "high" },
   compose_board: { cost: "free", produces: ["board", "counters"], impact: "high" },
+  register_order: { cost: "free", produces: ["order_id", "load_port", "disch_port", "reach_radius_nm"], impact: "high" },
+  // the only instrument in the loop that spends the desk's actual money
+  enrich_contacts: { cost: "priced", produces: ["contacts", "channels"], impact: "high" },
 };

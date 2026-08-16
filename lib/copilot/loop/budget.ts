@@ -33,7 +33,27 @@ export const COMPOSE_RESERVE_TOKENS = 25_000;
  */
 export const LOOP_RUNAWAY_STEPS = 200;
 
-const priced = new Map(CAPABILITY_REGISTRY.map((c) => [c.name, c.voi?.cost ?? "free"]));
+/**
+ * The instruments that consume VENDOR THROUGHPUT — the minutes-and-concurrency
+ * resource, not the money one.
+ *
+ * This list is EXPLICIT rather than derived from the VoI `cost` tag, and that
+ * is the point: X51.6 reprices the AIS instruments as "free in money, priced
+ * in minutes", so a budget keyed on the money tag would have silently stopped
+ * counting every sweep the moment the catalog told the truth about dollars.
+ * The throughput budget and the money tag answer different questions and must
+ * not share a source.
+ */
+const THROUGHPUT_INSTRUMENTS = new Set([
+  "commission_sweep", "sweep_basin", "ais_repoll", "vessel_history_window", "run_risk_gate", "enrich_contacts",
+]);
+
+const moneyCost = new Map(CAPABILITY_REGISTRY.map((c) => [c.name, c.voi?.cost ?? "free"]));
+
+/** X51.6: the instruments that spend the desk's actual money, named. */
+export function costsRealMoney(capability: string): boolean {
+  return capability === "enrich_contacts" && moneyCost.get(capability) === "priced";
+}
 
 /**
  * What a call will cost in VENDOR CALLS, before it runs. Estimates are
@@ -42,13 +62,12 @@ const priced = new Map(CAPABILITY_REGISTRY.map((c) => [c.name, c.voi?.cost ?? "f
  * 429 storm happened without anything stopping it.
  */
 export function vendorCallEstimate(call: LoopCall): number {
-  // NOTE: run_matching is `free` here and that is deliberate — the lane it
-  // starts has its OWN vendor budget (X44.13b binds price inside the lane,
+  // NOTE: run_matching is not counted here and that is deliberate — the lane
+  // it starts has its OWN vendor budget (X44.13b binds price inside the lane,
   // never at the call site). Double-counting it would make the loop park at a
   // ceiling for spend it does not control; the lane's ledger is the truth for
   // lane spend, and this budget covers what the LOOP buys directly.
-  const cost = priced.get(call.capability);
-  if (cost !== "priced" && cost !== "cheap") return 0;
+  if (!THROUGHPUT_INSTRUMENTS.has(call.capability)) return 0;
   const a = call.args ?? {};
   switch (call.capability) {
     case "ais_repoll":
@@ -63,9 +82,29 @@ export function vendorCallEstimate(call: LoopCall): number {
       return a.mode === "census" ? 200 : 40;
     case "sweep_basin":
       return a.mode === "census" ? 200 : 1;
+    case "enrich_contacts":
+      return Array.isArray(a.company_ids) ? a.company_ids.length : 1;
     default:
       return 1;
   }
+}
+
+/**
+ * X51.6 team task 2 — THE SPEND METER, in the seat's own terms.
+ *
+ * "Reason against prices" needs a dashboard or it is an instruction to
+ * imagine. Time first, because time is what runs out before a laycan.
+ */
+export function spendMeter(budgets: LoopBudgets, spent: LoopSpent, now: Date): string {
+  const elapsedMin = Math.round((now.getTime() - Date.parse(spent.started_at)) / 60_000);
+  const wallMin = Math.round(budgets.wall_clock_ms / 60_000);
+  return [
+    "SPEND METER (time is the scarce one; money is BetterContact and your tokens):",
+    `  · vendor throughput: ${spent.vendor_calls}/${budgets.vendor_calls} calls — free in money, priced in MINUTES against a concurrency ceiling`,
+    `  · wall clock: ${elapsedMin} min of ${wallMin} min (parked waits count)`,
+    `  · tokens: ${spent.tokens.toLocaleString()}/${budgets.tokens.toLocaleString()} — real money`,
+    "  Hitting a ceiling PARKS this run for the desk's approval; it never fails it. Price the next step against these.",
+  ].join("\n");
 }
 
 export type BudgetVerdictKind = "ok" | "tokens" | "vendor_calls" | "wall_clock" | "deadline" | "runaway";

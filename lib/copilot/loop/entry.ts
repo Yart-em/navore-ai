@@ -72,19 +72,50 @@ export function loopEntryVerdict(args: {
   if (!loopDefaultEnabled()) {
     return { loop: false, reason: "X51_LOOP_DEFAULT=0 — the desk has reverted resolution to the X44 chain" };
   }
-  const orderId = args.linkedRefs?.cargo_order_id ?? null;
-  if (!orderId) {
-    return { loop: false, reason: "the thread is not linked to a cargo order — a resolution loop would have nothing to resolve against" };
-  }
   const text = args.message.trim();
   if (NOT_RESOLUTION.some((r) => r.test(text))) {
     return { loop: false, reason: "the ask reads as a one-shot read (estimate / laytime / ownership / drafting), which the chain answers in a hop" };
   }
-  if (!RESOLUTION_PHRASES.some((r) => r.test(text))) {
-    return { loop: false, reason: "the ask does not read as a tonnage resolution — the chain keeps it" };
+  const orderId = args.linkedRefs?.cargo_order_id ?? null;
+  if (orderId) {
+    if (!RESOLUTION_PHRASES.some((r) => r.test(text))) {
+      return { loop: false, reason: "the ask does not read as a tonnage resolution — the chain keeps it" };
+    }
+    return {
+      loop: true,
+      reason: `a tonnage resolution against order ${orderId.slice(0, 8)} — resolved through the reasoning loop (X51), the desk's default path`,
+    };
   }
-  return {
-    loop: true,
-    reason: `a tonnage resolution against order ${orderId.slice(0, 8)} — resolved through the reasoning loop (X51), the desk's default path`,
-  };
+  // X51.6 ACT FIRST: an ORDER PASTED INTO CHAT is a resolution ask whose order
+  // does not exist yet. The old rule ("no linked order, no loop") is exactly
+  // what produced the corn-ask failure — the desk pasted a live order and got
+  // "confirm and register" back. The loop takes it and registers it ITSELF.
+  if (looksLikeAnOrder(text)) {
+    return {
+      loop: true,
+      reason: "the ask IS an order — the loop registers it itself and resolves it (X51.6 act-first; a 'confirm and register' reply is a failed run by definition)",
+    };
+  }
+  return { loop: false, reason: "the thread is not linked to a cargo order and the ask does not carry one — the chain keeps it" };
+}
+
+/**
+ * Does this text carry a cargo order? Deliberately conservative: it must show
+ * a CARGO/SIZE signal AND a WINDOW signal AND a PLACE signal, because the cost
+ * of a false positive is a registered order nobody asked for. The corn ask —
+ * "1/ pmx Brz corn, POL 1sp/1sb Sts/Tub/Pgua/Sfco sellers optn, POD BIK Iran,
+ * 2H Sept, 8k pwwd shex" — clears all three.
+ */
+export function looksLikeAnOrder(text: string): boolean {
+  const t = text.toLowerCase();
+  const sizeOrCargo =
+    /\b(pmx|panamax|kmx|kamsarmax|smx|supra(?:max)?|umx|ultra(?:max)?|hmax|handymax|handy(?:size)?|cape(?:size)?|coaster)\b/.test(t) ||
+    /\b(corn|maize|wheat|barley|soya|soybeans?|sunflower|rapeseed|canola|fertili[sz]er|urea|clinker|cement|coal|iron ore|bauxite|scrap|hms|sugar|salt|grain)\b/.test(t);
+  const window =
+    /\b(1h|2h|first half|second half|early|mid|end)\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/.test(t) ||
+    /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*\d{1,2}\s*[-–/]\s*\d{1,2}/.test(t) ||
+    /\blaycan\b|\bspot\b|\bprompt\b/.test(t) ||
+    /\b\d{1,2}\s*[-–/]\s*\d{1,2}\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)/.test(t);
+  const place = /\bpol\b|\bpod\b|\bload\b|\bdisch(?:arge)?\b|\bfrom\b.*\bto\b|\b1sp\b|\b1sb\b/.test(t);
+  return sizeOrCargo && window && place;
 }
