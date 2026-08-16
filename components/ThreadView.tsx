@@ -286,6 +286,14 @@ export function ThreadView({
         // STOPS the poll — the honesty line renders, the fetching ends.
         if (m?.status === "running" && m.started_at && Date.now() - Date.parse(m.started_at) <= 300_000) {
           timer = setTimeout(pull, 4000);
+        } else if (m?.status === "parked") {
+          // X51.2: a parked resolution is ALIVE — it wakes on its own timer or
+          // on a worker completion, minutes or hours later. The 4 s cadence is
+          // for a turn that is working; this one is for a run that is waiting,
+          // and stopping the poll here (as the running-only rule did) froze the
+          // feed at the park: every step after the wake landed in the database
+          // and none of it reached the desk until they navigated away and back.
+          timer = setTimeout(pull, 30_000);
         } else if (m != null) {
           // the worker resolved: the accepted cards are superseded by the
           // persisted rows now in history (5b — the 202's promise fulfilled,

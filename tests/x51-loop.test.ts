@@ -610,6 +610,15 @@ test("X51.4: the UI renders the run feed, and a PARKED run does not look like a 
   assert.match(ui, /feed\?: \{ step: number; kind: string; line: string; at: string \}\[\]/, "the marker's feed is typed on the client");
 });
 
+test("X51.2/51.4: the desk keeps polling while a run is PARKED — a wake must reach the screen", () => {
+  const ui = readFileSync(new URL("../components/ThreadView.tsx", import.meta.url), "utf8");
+  assert.match(ui, /m\?\.status === "parked"[\s\S]{0,600}setTimeout\(pull, 30_000\)/,
+    "a parked run wakes on its own; without a slow poll the feed freezes at the park and every step " +
+    "after the wake reaches the database but never the desk");
+  // and the running cadence is unchanged — a working turn still updates fast
+  assert.match(ui, /setTimeout\(pull, 4000\)/);
+});
+
 /* ══════════════ X51.5(c) — THE PARITY GATE ══════════════ */
 
 const golden = [{ imo: 1, name: "ALPHA" }, { imo: 2, name: "BETA" }, { imo: 3, name: "GAMMA" }];
