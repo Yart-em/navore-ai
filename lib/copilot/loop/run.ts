@@ -272,10 +272,46 @@ export async function runLoopHop(
     }
     case "failed": {
       await saveProgress(db, loopId, { status: "failed", exit: "failed", exit_note: result.exitNote.slice(0, 1000) });
+      // A FAILURE MUST LAND IN THE THREAD. The chain has always done this
+      // (failVisibly appends an assistant message); the loop only wrote the
+      // marker, and the client renders nothing for a failed marker — so three
+      // real runs died with `assistant_msgs_after = 0` and the desk saw an
+      // empty thread. A run that fails silently is worse than one that fails.
+      if (loop.thread_id) {
+        await appendMessage(db, {
+          tenant_id: loop.tenant_id, thread_id: loop.thread_id, role: "assistant",
+          content: failureMessage(result.exitNote, result.state.step_n),
+          outcome_ids: [],
+        }).catch((e) => console.warn(`loop failure message not persisted: ${(e as Error).message}`));
+      }
       await closeFeed(db, loop, { status: "failed", narration: `the run failed: ${result.exitNote}` });
       return { loop_id: loopId, exit: "failed", note: result.exitNote, steps, next_fired: false };
     }
   }
+}
+
+/**
+ * The failure, rendered for the desk — in the desk's terms, not the stack's.
+ *
+ * The raw note is an ops string ("backbone ladder exhausted — attempt 1
+ * (moonshotai/kimi-k3): OpenRouter 402: {\"error\":{\"message\":\"Insufficient
+ * credits…"). A broker reading that in their thread learns nothing they can
+ * act on, so the classes we can recognise are named with their remedy and the
+ * raw note rides underneath for whoever is on call.
+ */
+export function failureMessage(exitNote: string, stepN: number): string {
+  const credits = /402|insufficient credits|add more using/i.test(exitNote);
+  const timeout = /abort|timed out|timeout|deadline/i.test(exitNote);
+  const headline = credits
+    ? "**This resolution could not run: the model provider is out of credits.** Nothing was searched and nothing was bought — the run stopped at its first thinking step. Top up the OpenRouter balance and re-ask; the order and everything already gathered are untouched."
+    : timeout
+      ? "**This resolution timed out before it could think.** No geography was bought. Re-ask — a retry re-uses whatever was already gathered rather than re-buying it."
+      : "**This resolution failed.** Everything gathered before the failure is persisted and citable, so a re-ask continues from there rather than starting over.";
+  return [
+    headline,
+    "",
+    `_Failed at step ${stepN}. Technical detail: ${exitNote.slice(0, 400)}_`,
+  ].join("\n");
 }
 
 /**

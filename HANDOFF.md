@@ -6509,3 +6509,34 @@ fb1cc80 are trued up, as asked.
    is yours, it is safe to remove; if it is not, `stash@{0}` is where it came from.
 
 Session: copilot
+
+### [copilot] "nothing happens in the UI" — the cause is OpenRouter credits; the SILENCE was mine · 2026-08-18
+
+Artem reported every prompt in the UI doing nothing. Two separate things, and only the second is
+ours:
+
+**1. The cause: OpenRouter is out of credits (HTTP 402).** Every model call fails, on both paths —
+`chat-turn` errors with "acting_for unresolved — inference failed: OpenRouter 402" and `loop-run`
+with "planner turn failed at step 1: backbone ladder exhausted — attempt 1 (moonshotai/kimi-k3):
+OpenRouter 402: Insufficient credits". Nothing in the product can think until the balance is topped
+up. `worker_runs` has been recording it plainly since 12:27 UTC today.
+
+**2. Why it looked like NOTHING rather than an error — my defect.** Three failed loops in prod, and
+every one has `assistant_msgs_after = 0`: the run failed visibly in `resolution_loops`/`loop_steps`
+and left the thread completely empty. Two holes, both now closed:
+  - `runLoopHop`'s `failed` branch wrote the marker and never appended a message. The X44 chain has
+    always done this (`failVisibly`); I did not carry it over. It now appends, with the failure
+    CLASSIFIED for a broker rather than dumped as a stack string — a 402 reads "the model provider
+    is out of credits, nothing was searched and nothing was bought, top up and re-ask", with the
+    raw note underneath for whoever is on call.
+  - `ThreadView` rendered nothing at all for `status: "failed"` (it handled running / parked /
+    stale only), so even the marker was invisible. It renders now.
+
+Note the third failed loop is from 2026-08-16 with "The operation was aborted due to timeout" — so
+a failed loop has been silent since the day it shipped, and the credits outage is simply what made
+it visible. The lesson is the older one: a path that cannot fail loudly will eventually fail
+silently, and the chain already knew that.
+
+Suite 2,446 pass / 0 fail / 1 skip, tsc clean, build green.
+
+Session: copilot

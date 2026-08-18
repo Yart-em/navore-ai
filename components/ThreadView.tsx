@@ -486,6 +486,23 @@ export function ThreadView({
                 </div>
               );
             }
+            if (marker?.status === "failed") {
+              // A failed marker used to render NOTHING — the run died in the
+              // database and the thread stayed empty, which reads as "the app
+              // ignored me". The reply itself is persisted as a message; this
+              // is the banner above it so the failure is visible even before
+              // the history re-read lands.
+              return (
+                <div className="note" style={{ marginBottom: 10, color: "var(--ink-err)" }}>
+                  <div>{marker?.narration ?? "this run failed — the work already gathered is saved; re-ask to continue from it"}</div>
+                  {feed.length > 0 && (
+                    <div style={{ marginTop: 4, opacity: 0.75, fontSize: 12 }}>
+                      {feed.slice(-4).map((f, i) => <div key={`${f.at}-${i}`}>· {f.line}</div>)}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             if (stale) {
               return <div className="note" style={{ marginBottom: 10, color: "var(--ink-err)" }}>the answer may have failed in the background — the memory work is saved; re-ask to retry (a fast re-ask reuses the turn, it does not duplicate it)</div>;
             }

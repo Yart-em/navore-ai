@@ -505,6 +505,30 @@ test("the board is DELIVERED to the thread, not left on a progress surface", asy
   assert.match(runSrc, /appendMessage\(db, \{/, "the board lands in the thread as a message");
 });
 
+test("a FAILED run lands in the thread — three live runs died with an empty thread (2026-08-18)", async () => {
+  const { failureMessage } = await import("../lib/copilot/loop/run");
+  // the exact live note: OpenRouter had no credits, the seat could not think,
+  // and the desk saw nothing at all because nothing was ever appended
+  const credits = failureMessage(
+    'planner turn failed at step 1: backbone ladder exhausted — attempt 1 (moonshotai/kimi-k3): OpenRouter 402: {"error":{"message":"Insufficient credits.',
+    1,
+  );
+  assert.match(credits, /out of credits/);
+  assert.match(credits, /Nothing was searched and nothing was bought/);
+  assert.match(credits, /Top up the OpenRouter balance/);
+  assert.match(credits, /step 1/);
+  const timeout = failureMessage("planner turn failed at step 1: The operation was aborted due to timeout", 1);
+  assert.match(timeout, /timed out/);
+  assert.match(timeout, /No geography was bought/);
+  const unknown = failureMessage("something nobody has seen before", 4);
+  assert.match(unknown, /persisted and citable/);
+  // the wiring: the failed branch appends, it does not only write a marker
+  assert.match(runSrc, /case "failed": \{[\s\S]{0,700}appendMessage\(db, \{/, "the failure must land in the thread");
+  assert.match(runSrc, /A FAILURE MUST LAND IN THE THREAD/);
+  const ui = readFileSync(new URL("../components/ThreadView.tsx", import.meta.url), "utf8");
+  assert.match(ui, /marker\?\.status === "failed"/, "and the client must render a failed marker rather than nothing");
+});
+
 test("an empty board is a FINDING, not a blank answer", async () => {
   const { renderBoardMessage } = await import("../lib/copilot/loop/run");
   const md = renderBoardMessage({ candidate_set: [], counters: {} },
