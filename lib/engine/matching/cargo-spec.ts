@@ -184,8 +184,17 @@ export function intakeAtDraft(args: {
   fresh_water?: boolean;
   /** overrides the class default when the caller knows better */
   constants_mt?: number;
+  /** X52.9.1 (X47.B.16): what the summer_draft_m value IS. The registry's one
+   *  draft column holds the AIS-OBSERVED max draught today (0124's
+   *  vessel_draught_observed view says so under the honest name) — pass
+   *  "ais_observed" and every priced basis carries the ASSUMED marker until a
+   *  registry summer draft lands. Absent keeps the legacy basis verbatim. */
+  draft_source?: "registry" | "ais_observed";
 }): IntakeRead {
   const { dwt, summer_draft_m, allowed_draft_m } = args;
+  const assumedMarks = args.draft_source === "ais_observed"
+    ? " (her marks are the AIS-OBSERVED max draught — ASSUMED as the summer marks until a registry summer draft lands, X47.B.16)"
+    : "";
   if (dwt == null || !(dwt > 0)) {
     return { intake_mt: null, dwt_at_draft_mt: null, constants_mt: 0, data_suspect: false, basis: "no deadweight on file — intake cannot be computed (unsized, named)" };
   }
@@ -202,7 +211,7 @@ export function intakeAtDraft(args: {
     const intake = Math.round(dwt - constants);
     return {
       intake_mt: intake, dwt_at_draft_mt: Math.round(dwt), constants_mt: constants, data_suspect: suspect,
-      basis: `allowed ${allowed_draft_m} m ≥ her ${summer_draft_m} m marks — she loads full: ${dwt.toLocaleString()} dwt − ${constants} t constants (${cls.cls}) = ${intake.toLocaleString()} mt intake`,
+      basis: `allowed ${allowed_draft_m} m ≥ her ${summer_draft_m} m marks — she loads full: ${dwt.toLocaleString()} dwt − ${constants} t constants (${cls.cls}) = ${intake.toLocaleString()} mt intake` + assumedMarks,
     };
   }
   const ratio = allowed_draft_m / summer_draft_m;
@@ -214,7 +223,7 @@ export function intakeAtDraft(args: {
     basis:
       `${dwt.toLocaleString()} dwt × (${allowed_draft_m} / ${summer_draft_m} m)${args.fresh_water === true ? " × 0.975 FW" : ""} ` +
       `= ${Math.round(dwtAtDraft).toLocaleString()} dwt at draft − ${constants} t constants (${cls.cls}) = ${intake.toLocaleString()} mt intake ` +
-      "(linear-immersion approximation, ASSUMED — a trim/stability book would refine it)",
+      "(linear-immersion approximation, ASSUMED — a trim/stability book would refine it)" + assumedMarks,
   };
 }
 

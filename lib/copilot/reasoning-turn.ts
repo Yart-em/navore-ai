@@ -18,7 +18,7 @@ import { getCapability, catalogText } from "@/lib/copilot/registry";
 import { executeCapabilityCall, type ExecuteCallEnv, type ExecutedCall as RunnerCall , argRejectionNote } from "@/lib/copilot/runner";
 import { makeReasonPort, produceBehaviorVerdicts } from "@/lib/copilot/reasoning-seat";
 import {
-  runReasoningLoop, resolveSeat, applyVerdictAuthority, dropForgedVerdicts,
+  runReasoningLoop, resolveSeatWithDeskDefault, readDeskDefaultSeat, applyVerdictAuthority, dropForgedVerdicts,
   type AdditionalCall, type ExecutedCall as LoopCall, type LoopResult, type Seat,
   type BehaviorVerdict, type ForgedDrop,
 } from "@/lib/copilot/reasoning-loop";
@@ -87,11 +87,17 @@ export async function runReasoningTurn(args: {
 }): Promise<ReasoningTurnResult | null> {
   if (!isMatchingTurn(args.results)) return null;
 
-  const seatRes = resolveSeat({
-    cargo_order_id: args.linkedRefs?.cargo_order_id ?? null,
-    vessel_imo: args.linkedRefs?.vessel_imo ?? null,
-    text: args.userMessage,
-  });
+  // X52.9.6: the desk's DECLARED default seat (desks.default_seat / market_role,
+  // 0126) is read FIRST — it wins over any per-thread inference; a null default
+  // keeps resolveSeat's per-thread inference exactly as it was.
+  const seatRes = resolveSeatWithDeskDefault(
+    {
+      cargo_order_id: args.linkedRefs?.cargo_order_id ?? null,
+      vessel_imo: args.linkedRefs?.vessel_imo ?? null,
+      text: args.userMessage,
+    },
+    await readDeskDefaultSeat(args.db, args.env.deskId),
+  );
   // X21.5 stage 1 — the operational end-goal, stated and persisted so the
   // desk can correct it. The user's own words are the goal until the seat
   // restates them; inventing a goal here would be the model's first

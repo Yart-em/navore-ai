@@ -480,6 +480,29 @@ export async function runEnrichmentPipeline(
     if (!ps) continue;
     if (ps.status === "error") stats.errors.push(`people search ${co.name}: ${ps.note}`);
     stats.model_calls += ps.model_calls;
+    // X52.9.5 (X47.C.23): the producer's raw output lands in its OWN staging
+    // table with per-person provenance — never parked in/around `leads` (the
+    // SaaS-signups table, 0073). This is STAGING, not the book: the
+    // confirmation gates below remain the only way into contacts. A staging
+    // failure is NAMED in stats.errors, never thrown into the lane.
+    if (ps.people.length > 0) {
+      const { error: stageErr } = await db.from("people_search_results").insert(
+        ps.people.map((p) => ({
+          tenant_id: tenantId,
+          company_id: co.id,
+          company_name: co.name,
+          domain: co.domain ?? null,
+          person: p,
+          provenance: {
+            producer: "people_search",
+            via: "enrich-pipeline (X42.16)",
+            source_url: p.source_url,
+            search_note: ps.note,
+          },
+        })),
+      );
+      if (stageErr) stats.errors.push(`people_search_results staging ${co.name}: ${stageErr.message}`);
+    }
     const kept: typeof ps.people = [];
     for (const p of ps.people) {
       const email = p.email?.trim().toLowerCase() ?? null;

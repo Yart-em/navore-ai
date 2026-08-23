@@ -18,8 +18,10 @@
  *   nodes = the POL + chokepoints (the X49.1 CHOKEPOINT_TOLLS set —
  *           Bosphorus, Kerch, Suez — extended with the zero-toll topology
  *           straits the basins hang off: Gibraltar, Otranto, Sicily,
- *           Hormuz) + basin anchors (the named sea areas, the repo's own
- *           basin vocabulary: black_sea, east_med, …);
+ *           Hormuz, and the X52.9.4 Americas gates Florida, Yucatán,
+ *           Panama) + basin anchors (the named sea areas, the repo's own
+ *           basin vocabulary: black_sea, east_med, …, and the X52.9.4
+ *           Americas: us_gulf, us_east, n_brazil, w_s_america);
  *   edges = sea legs bought ONCE via vendorSeaRouteNm (the permanent
  *           sea_route_cache — a port-pair is bought once, ever; the buy
  *           belongs to this registration/commission path, which MAY spend
@@ -81,6 +83,12 @@ export const ISOCHRONE_CHOKEPOINTS: IsoChokepoint[] = [
   { key: "otranto", label: "Otranto strait (the Adriatic's gate)", lat: 40.20, lon: 19.00 },
   { key: "sicily", label: "Tunis / Sicily channel (East/West Med divider)", lat: 37.30, lon: 11.00 },
   { key: "hormuz", label: "Hormuz strait (the Gulf's gate)", lat: 26.55, lon: 56.30 },
+  // X52.9.4: the Americas gates — ZERO-toll topology straits, the same kind
+  // as gibraltar/otranto/sicily/hormuz. The X49.1 tolled set
+  // (bosphorus/kerch/suez) is unchanged in kind.
+  { key: "florida", label: "Strait of Florida (US East ↔ US Gulf gate)", lat: 24.50, lon: -81.50 },
+  { key: "yucatan", label: "Yucatán channel (the Gulf ↔ Caribbean gate)", lat: 21.80, lon: -85.90 },
+  { key: "panama", label: "Panama canal (Caribbean ↔ Pacific gate)", lat: 9.35, lon: -79.90 },
 ];
 
 /** The basin anchors — the named sea areas the desk sweeps, in the repo's
@@ -104,6 +112,13 @@ export const ISOCHRONE_BASINS: IsoBasin[] = [
   { key: "baltic", label: "Baltic", lat: 57.00, lon: 19.50, extentNm: 420 },
   { key: "w_africa", label: "West Africa", lat: 12.50, lon: -17.50, extentNm: 600 },
   { key: "bay_of_bengal", label: "Bay of Bengal", lat: 15.00, lon: 88.00, extentNm: 550 },
+  // X52.9.4: the Americas — the basin gap that kept Americas-load boards
+  // unsound. US Gulf, US East, N Brazil, and W Coast S.A. (the Pacific
+  // side, reachable only through Panama from the Atlantic graph).
+  { key: "us_gulf", label: "US Gulf", lat: 27.50, lon: -90.00, extentNm: 450 },
+  { key: "us_east", label: "US East Coast", lat: 34.00, lon: -73.00, extentNm: 500 },
+  { key: "n_brazil", label: "North Brazil", lat: -1.00, lon: -44.00, extentNm: 550 },
+  { key: "w_s_america", label: "West Coast South America", lat: -12.00, lon: -77.50, extentNm: 600 },
 ];
 
 /** The static corridor edges (node keys). Each is ONE cached vendor route,
@@ -132,18 +147,31 @@ export const ISOCHRONE_STATIC_EDGES: [string, string][] = [
   ["arabian_sea", "hormuz"],
   ["hormuz", "gulf"],
   ["arabian_sea", "bay_of_bengal"],
+  // X52.9.4: the Americas corridors — the transatlantic legs and the
+  // in-Americas chain, same shape as the existing corridors (each is ONE
+  // cached vendor route, bought once EVER; tolls unchanged in kind — the
+  // new gates are zero-toll topology straits).
+  ["gibraltar", "us_east"],
+  ["us_east", "florida"],
+  ["florida", "us_gulf"],
+  ["us_gulf", "yucatan"],
+  ["yucatan", "n_brazil"],
+  ["n_brazil", "w_africa"],
+  ["yucatan", "panama"],
+  ["panama", "w_s_america"],
 ];
 
 /** The POL's spokes: every chokepoint + the N nearest basin anchors (the
  *  home waters — the honest direct distance, so the home basin never pays
- *  a corridor detour). 7 + 2 = 9 cached routes per POL, bought once, ever. */
+ *  a corridor detour). 10 + 2 = 12 cached routes per POL, bought once, ever. */
 export const ISOCHRONE_POL_BASIN_SPOKES = 2;
 
 /** The buy budget per walk: a hard cap on NEW vendor legs in one pass
- *  (≥ the whole graph's 30 legs, so a first-ever pass completes) plus a
+ *  (≥ the whole graph's 41 legs — 29 corridors + 10 chokepoint spokes + 2
+ *  basin spokes — so a first-ever pass completes) plus a
  *  wall-clock bound. A cut pass persists complete:false and the NEXT
  *  commission finishes the field — the cache makes the walk resumable. */
-export const ISOCHRONE_MAX_BUYS = 32;
+export const ISOCHRONE_MAX_BUYS = 48;
 export const ISOCHRONE_BUDGET_MS = 25_000;
 
 /* ── the persisted shape (cargo_orders.reach_basins, 0118) ──────────── */

@@ -124,6 +124,10 @@ export function toCandidate(
     built_year: registry?.built_year ?? undefined,
     // the registry's only draft column is summer_draft_m (0054); draft_m is
     // the legacy name. Either drives the river-cap check; neither is guessed.
+    // X52.9.1 (X47.B.16): every value in summer_draft_m is the AIS-OBSERVED
+    // max draught, not a registry summer draft — 0124's vessel_draught_observed
+    // view exposes it under the honest name (draught_max_observed_m), and the
+    // estimate intake flags a basis priced on it ASSUMED.
     draft_m: registry?.summer_draft_m ?? registry?.draft_m ?? undefined,
     geared: registry?.geared ?? undefined,
     grain_fitted: registry?.grain_fitted ?? undefined,

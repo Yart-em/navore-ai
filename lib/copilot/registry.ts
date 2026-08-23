@@ -105,6 +105,13 @@ import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
 import { resolveRegion } from "@/lib/market-cells";
 
+/** X42.4 doctrine, applied to the interim declared_opens table (X42.6, no
+ *  migration of its own — X52.9.2): a declared open is a position claim for
+ *  its WINDOW; it expires 3 days after the window's last date (0085's
+ *  valid_until = max(end) + 3d rule, the same arithmetic). Named in ONE
+ *  place so the read plane and the tests share it. */
+export const DECLARED_OPEN_GRACE_MS = 3 * 86_400_000;
+
 const tonnage_search: Capability = {
   name: "tonnage_search",
   class: "read",
@@ -194,6 +201,12 @@ const tonnage_search: Capability = {
     // delegated to the client — X52.3 scoped ctx.db on every path, and the
     // filter still stays. Every column read is defensive and a shape change
     // surfaces as a named gap, never a silent empty.
+    //
+    // X52.9.2: the ABSORPTION of declared_opens into the evidence lane is
+    // COMMISSIONED (a migration + lane replay), deliberately not built in
+    // this rollup — until it lands, this read plane carries the X42.4
+    // validity window itself, and a row PAST its window reads as
+    // stale/expired NAMED per row in the gaps, never silently absent.
     if (a.vessel_class) {
       gaps.push(`declared desk opens carry no vessel_class column — excluded from this class-filtered read rather than claimed as matching "${a.vessel_class}"`);
     } else {
@@ -206,13 +219,18 @@ const tonnage_search: Capability = {
         gaps.push(`declared_opens read failed (${declErr.message}) — the desk's declared positions are absent from this read, named not silent`);
       } else {
         const nowMs = Date.now();
-        let expired = 0;
+        const expiredRows: string[] = [];
         for (const row of declared ?? []) {
           const r = row as Record<string, unknown>;
           const openPort = (r.open_port ?? r.open_area ?? null) as string | null;
           const endIso = (r.open_date_to ?? r.open_to ?? null) as string | null;
           const endMs = endIso ? Date.parse(endIso) : NaN;
-          if (Number.isFinite(endMs) && endMs + 3 * 86_400_000 <= nowMs) { expired++; continue; } // X42.4
+          // X42.4: past the validity window (last date + 3d) the row is
+          // stale/expired — out of the live list, NAMED per row below
+          if (Number.isFinite(endMs) && endMs + DECLARED_OPEN_GRACE_MS <= nowMs) {
+            expiredRows.push(`${(r.vessel_name as string | null) ?? "?"} (open window ended ${endIso})`);
+            continue;
+          }
           if (a.dwt_max && Number(r.dwt) > a.dwt_max) continue;
           if (a.dwt_min && Number(r.dwt) < a.dwt_min) continue;
           if (rangePorts && !(openPort && rangePorts.includes(String(openPort).toUpperCase()))) continue;
@@ -224,7 +242,12 @@ const tonnage_search: Capability = {
             heard_at: r.heard_at ?? null,
           });
         }
-        if (expired > 0) gaps.push(`${expired} declared open(s) past the X42.4 window (last date + 3d) excluded`);
+        if (expiredRows.length > 0) {
+          gaps.push(
+            `${expiredRows.length} declared open(s) past the X42.4 window (last date + 3d) read as stale/expired, off the live list: ` +
+            `${expiredRows.slice(0, 10).join("; ")}${expiredRows.length > 10 ? `; … +${expiredRows.length - 10} more` : ""}`,
+          );
+        }
       }
     }
 

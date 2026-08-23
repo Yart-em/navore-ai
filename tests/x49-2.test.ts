@@ -24,7 +24,9 @@
  *   red_sea  1,790 + 486 = 2,276 → remaining   316 → radius 348 (via SUEZ — the acceptance)
  *   arabian_sea / gulf / n_europe / baltic / w_africa / bay_of_bengal:
  *   budget exhausted (3,392–5,376 all-in vs 2,592) — China/Bangladesh-class
- *   far basins never enter.
+ *   far basins never enter. (The X52.9.4 Americas basins — us_gulf, us_east,
+ *   n_brazil, w_s_america — sit in the same excluded set from Tuapse; their
+ *   anchors and corridor legs are pinned in tests/x52-9.test.ts.)
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -97,6 +99,19 @@ const LEG_NM: Record<string, { nm: number; wp?: [number, number][] }> = {
   "arabian_sea|hormuz": { nm: 700 },
   "hormuz|gulf": { nm: 250 },
   "arabian_sea|bay_of_bengal": { nm: 1550 },
+  // X52.9.4: the Americas — the POL's spokes to the three new gates (out of
+  // the Black Sea, so Bosphorus rides the waypoints) and the new corridors
+  "pol|florida": { nm: 5600, wp: [[TUAPSE.lon, TUAPSE.lat], BOSPORUS_WP, [-81.50, 24.50]] },
+  "pol|yucatan": { nm: 6250, wp: [[TUAPSE.lon, TUAPSE.lat], BOSPORUS_WP, [-85.90, 21.80]] },
+  "pol|panama": { nm: 7600, wp: [[TUAPSE.lon, TUAPSE.lat], BOSPORUS_WP, [-79.90, 9.35]] },
+  "gibraltar|us_east": { nm: 3350 },
+  "us_east|florida": { nm: 850 },
+  "florida|us_gulf": { nm: 700 },
+  "us_gulf|yucatan": { nm: 650 },
+  "yucatan|n_brazil": { nm: 2750 },
+  "n_brazil|w_africa": { nm: 1900 },
+  "yucatan|panama": { nm: 1150 },
+  "panama|w_s_america": { nm: 1550 },
 };
 
 function nodeOf(p: { lat: number; lon: number }): string {
@@ -159,7 +174,7 @@ test("X49.2 acceptance: a 10-day-window Tuapse order sweeps THROUGH Suez into th
   assert.equal(doc!.budget_nm, D);
   assert.equal(doc!.speed_kn, SPEED);
   assert.equal(doc!.load_slack_days, REACH_OPS_BUFFER_DAYS);
-  assert.equal(doc!.legs.bought, ISOCHRONE_STATIC_EDGES.length + ISOCHRONE_CHOKEPOINTS.length + ISOCHRONE_POL_BASIN_SPOKES, "30 legs, each bought ONCE (cached forever after)");
+  assert.equal(doc!.legs.bought, ISOCHRONE_STATIC_EDGES.length + ISOCHRONE_CHOKEPOINTS.length + ISOCHRONE_POL_BASIN_SPOKES, "every graph leg (corridors + chokepoint spokes + basin spokes), each bought ONCE (cached forever after)");
   assert.deepEqual(doc!.legs.failed, []);
 
   // the swept set, in doctrine order — the budget's own reach

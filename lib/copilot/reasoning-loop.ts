@@ -19,6 +19,7 @@
  * The loop mechanics are pure functions over injected `reason`/`execute`
  * ports, so the whole contract is testable without a live model.
  */
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 /** X21.7 — the turn's token ceiling; the loop bounds itself by spending it. */
 export const TASK_TOKEN_BUDGET = 300_000;
@@ -74,6 +75,42 @@ export function resolveSeat(ask: { cargo_order_id?: string | null; vessel_imo?: 
     return { seat: "charterer", inferred: true, basis: "both a cargo and a vessel are named — defaulting to the cargo seat, stated as an inference the desk can correct", needsClarification: true };
   }
   return { seat: "charterer", inferred: true, basis: "no explicit side in the ask — defaulting to the cargo seat, stated as an inference the desk can correct", needsClarification: false };
+}
+
+/**
+ * X52.9.6 — the desk's DECLARED default seat (0126: desks.default_seat,
+ * falling back to desks.market_role). An explicit desk default wins over ANY
+ * per-thread inference; null (no desk on the session, no default declared,
+ * an unreadable row) keeps today's inference EXACTLY. A read failure
+ * degrades to inference, never blocks the turn.
+ */
+export async function readDeskDefaultSeat(
+  db: SupabaseClient,
+  deskId: string | null | undefined,
+): Promise<Seat | null> {
+  if (!deskId) return null;
+  const { data, error } = await db
+    .from("desks")
+    .select("market_role, default_seat")
+    .eq("id", deskId)
+    .maybeSingle();
+  if (error || !data) return null;
+  const seat = ((data.default_seat as string | null) ?? (data.market_role as string | null)) ?? null;
+  return seat === "shipowner" || seat === "charterer" ? seat : null;
+}
+
+/** resolveSeat with the desk default applied: the declared default wins. */
+export function resolveSeatWithDeskDefault(
+  ask: { cargo_order_id?: string | null; vessel_imo?: number | null; text?: string | null },
+  deskDefault: Seat | null,
+): SeatResolution {
+  if (deskDefault == null) return resolveSeat(ask);
+  return {
+    seat: deskDefault,
+    inferred: false,
+    basis: `the desk's declared default seat (desks.default_seat / market_role = ${deskDefault}, 0126) — an explicit desk default wins over any inferred seat (X52.9.6)`,
+    needsClarification: false,
+  };
 }
 
 /** X43.3.4 — the schema-forced verdict. `waiting` is X43.4b.3's loop state. */

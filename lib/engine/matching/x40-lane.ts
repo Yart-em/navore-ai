@@ -515,14 +515,22 @@ export async function runTonnageLane(
       } else {
         // 1. a usable mark: hers when plausible, else the class curve's, said
         let marks = row.draft_m ?? null;
+        // X52.9.1 (X47.B.16): the registry's one draft column is the
+        // AIS-OBSERVED max draught (0124's vessel_draught_observed view gives
+        // it the honest name) — a basis priced on it says ASSUMED until a
+        // registry summer draft lands. The class-curve estimate carries its
+        // own ASSUMED flag above and is NOT the observed value.
+        let marksAisObserved = marks != null;
         if (marks != null && !draftPlausible(row.dwt, marks)) {
           const est = expectedSummerDraftM(row.dwt);
           flags.push(`her recorded marks are NOT a plausible pair (${row.dwt.toLocaleString()} dwt on ${marks} m — corrupt statics usually read SHALLOW and would pass unexamined); intake priced on the class curve's ${est} m instead, ASSUMED and named (X44.2)`);
           marks = est;
+          marksAisObserved = false;
         } else if (marks == null) {
           const est = expectedSummerDraftM(row.dwt);
           flags.push(`summer_draft_m missing — intake priced on the class curve's expected ${est} m, ASSUMED and named; the statics stage fills the real figure and retires this assumption (X44.2: draft is an economics input, never a disqualifier)`);
           marks = est;
+          marksAisObserved = false;
         }
         if (marks == null) {
           flags.push("no usable mark even from the class curve — intake economics unverifiable, named");
@@ -534,6 +542,7 @@ export async function runTonnageLane(
             const ik = intakeAtDraft({
               dwt: row.dwt, summer_draft_m: marks,
               allowed_draft_m: maxD, fresh_water: leg === "load" ? order.load_fresh_water === true : false,
+              ...(marksAisObserved ? { draft_source: "ais_observed" as const } : {}),
             });
             if (leg === "load" && ik.intake_mt != null) loadIntakeAtLimit = ik.intake_mt;
             if (ik.intake_mt == null) {

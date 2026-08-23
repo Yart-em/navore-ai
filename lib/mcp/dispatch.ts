@@ -12,6 +12,7 @@ import { getRawObject } from "@/lib/r2";
 import { extractText, extractThreadNow } from "@/lib/pipeline/extract";
 import { attachCompany, bookFirstLookup } from "@/lib/discovery/book-first";
 import { ensureReachRadius, portCoordsAny } from "@/lib/ais/reachability";
+import { ensureReachBasins } from "@/lib/ais/isochrone";
 import { deriveStemTolerance, parseOptionDirection } from "@/lib/engine/matching/stem";
 import { inferLaycanFromTerms } from "@/lib/engine/matching/laycan-inference";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
@@ -602,6 +603,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       if (q.sf_cft != null) notes.push(`SF ${q.sf_cft} cft stated — the band's cubic edge uses it verbatim (X42.33m-i)`);
       if (inferredLaycan) notes.push(inferredLaycan.note);
       let radius: number | null = null;
+      let basinsN: number | null = null;
       let sweep: { dispatched: boolean; detail: string } | null = null;
       try {
         const reach = await ensureReachRadius(db, {
@@ -614,6 +616,18 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         });
         radius = reach.radius_nm;
         notes.push(...reach.notes);
+        // X52.9.4(a) (the X49 follow-through): EVERY new order's basin set is
+        // computed AT REGISTRATION, not only when a commissioned sweep happens
+        // to reach it. The graph's corridor legs ride the permanent
+        // sea_route_cache (bought once ever — the buy belongs to this path);
+        // a dark vendor degrades to the legacy radial circle, NAMED by
+        // ensureReachBasins itself. Never blocks registration.
+        const basins = await ensureReachBasins(db, {
+          id: created.id, laycan_to: q.laycan_to ?? inferredLaycan?.to ?? null, load_port: load.code,
+          terms: { vessel_class: q.vessel_class ?? null },
+        });
+        notes.push(...basins.notes);
+        basinsN = basins.basins?.length ?? null;
         if (radius != null) {
           sweep = await fireWorker(ctx, "/api/workers/ais-sweep", { order_id: created.id, kind: "register" });
           if (!sweep.dispatched) notes.push(`commissioned sweep failed to dispatch: ${sweep.detail} — the order row carries its circle; the cron's due-scan picks the sweep up`);
@@ -649,7 +663,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           notes.push(`resolution loop NOT dispatched (${(e as Error).message.slice(0, 140)}) — the order is registered regardless; resolve_loop starts one by hand`);
         }
       }
-      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, sweep_commissioned: sweep?.dispatched ?? false, notes, ...(loopRun ? { loop: loopRun } : {}), ...(needsClarification.length ? { needs_clarification: needsClarification } : {}) }, status: 200 };
+      return { body: { id: created.id, status: "active", load_port: load.code, disch_port: disch.code, reach_radius_nm: radius, reach_basins: basinsN, sweep_commissioned: sweep?.dispatched ?? false, notes, ...(loopRun ? { loop: loopRun } : {}), ...(needsClarification.length ? { needs_clarification: needsClarification } : {}) }, status: 200 };
     }
     case "match_opens": {
       const t = needTenant();
