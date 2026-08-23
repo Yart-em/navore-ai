@@ -24,6 +24,8 @@ import {
   detectFlowStall,
   detectKeyGrantLost,
   detectReceiptsFlowing,
+  detectPartitionRunway,
+  PARTITIONED_TABLES,
   foldIncidents,
   OPS_DETECTORS,
   type OpsDetector,
@@ -257,6 +259,10 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   // X52.1: the receipt ledger watched for absence — sends with no receipts
   // over 48 h is the dead-leg signature, not a quiet desk
   "receipts_flowing",
+  // X52.5: the monthly partition series ending < 120 days out — the
+  // verify-applied 90-day runway warning, on a clock (tab-only: the fix is
+  // one migration at human pace)
+  "partition_runway",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -717,6 +723,30 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     }
   } catch (e) {
     miss("receipts_flowing", (e as Error).message);
+  }
+
+  // ── partition_runway (X52.5): the monthly series end vs the 120-day floor ──
+  // The verify-applied.sql 90-day warning as a detector: partition_runway()
+  // (0121) reads the catalogs; every partitioned parent gets an input row —
+  // one ABSENT from the probe's result is reported with lastMonth null (the
+  // no-partitions class), never silently skipped.
+  try {
+    const { data: runwayRows, error: runwayErr } = await db.rpc("partition_runway");
+    if (runwayErr) {
+      miss("partition_runway", `partition_runway() call failed: ${runwayErr.message}`);
+    } else {
+      const byTable = new Map(
+        ((runwayRows ?? []) as { parent_table: string; last_partition_month: string }[])
+          .map((r) => [r.parent_table, r.last_partition_month]),
+      );
+      events.push(...detectPartitionRunway(
+        PARTITIONED_TABLES.map((table) => ({ table, lastMonth: byTable.get(table) ?? null })),
+        now,
+      ));
+      determined.add("partition_runway");
+    }
+  } catch (e) {
+    miss("partition_runway", (e as Error).message);
   }
 
   // ── ingest_silence, per connected account ─────────────────────────────────

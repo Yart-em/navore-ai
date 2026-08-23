@@ -357,3 +357,18 @@ export const EXTRACT_STARVED_MAX_CLAIMED = 2;
  * days (2026-08-04 → 2026-08-23) with 566 sends reading as "fine".
  */
 export const RECEIPTS_FLOWING_WINDOW_HOURS = 48;
+
+// ──────────────────────────── partition_runway (X52.5) ───────────────────────────
+
+/**
+ * The monthly partition series must reach at least this far past today — the
+ * SOW's floor ("lands in ops_incidents when < 120 days remain"). verify-
+ * applied.sql carries the same check as a 90-day warning; the detector runs
+ * the tighter bound so the extension migration is always a calm, planned
+ * paste instead of an unplanned window on the hottest tables (rows landing
+ * in the default partition must be moved out before a real partition can
+ * attach over their range).
+ */
+export const PARTITION_RUNWAY_MIN_DAYS = 120;
+/** Inside one month the maintenance window is imminent — severity 3. */
+export const PARTITION_RUNWAY_SEVERE_DAYS = 30;

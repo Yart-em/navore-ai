@@ -99,6 +99,7 @@ import {
 import { LIVE_EXTRACT_LAG_MINUTES, LIVE_EXTRACT_LIVE_WINDOW_HOURS, LIVE_EXTRACT_SEVERE_MINUTES } from "./thresholds";
 import { EXTRACT_STARVED_MIN_HELD, EXTRACT_STARVED_SEVERE_HELD, EXTRACT_STARVED_RUNS, EXTRACT_STARVED_MAX_CLAIMED } from "./thresholds";
 import { RECEIPTS_FLOWING_WINDOW_HOURS } from "./thresholds";
+import { PARTITION_RUNWAY_MIN_DAYS, PARTITION_RUNWAY_SEVERE_DAYS } from "./thresholds";
 
 /**
  * Every detector the cockpit can emit — ONE list, with the type derived from
@@ -130,6 +131,7 @@ export const OPS_DETECTORS = [
   "live_extract_lag",           // implemented — oldest unextracted live inbound past the 1 h SLA (X42.24b, tab-only)
   "extract_starved_by_mining",  // implemented — hundreds held + consecutive claimed-≈0 runs (X42.25b)
   "receipts_flowing",           // implemented — sends > 0 with the receipt ledger at 0 over 48 h (X52.1)
+  "partition_runway",           // implemented — monthly partition series ends < 120 days out (X52.5)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -1551,4 +1553,96 @@ export function detectReceiptsFlowing(input: ReceiptsFlowingInput, now: Date): O
     facts: { sends: input.sends, receipts: input.receipts, window_hours: RECEIPTS_FLOWING_WINDOW_HOURS },
     sourceRefs: { tables: ["outreach_log", "message_receipts"] },
   })];
+}
+
+// ═══════════════════════════ partition_runway (X52.5) ═══════════════════
+
+/**
+ * The five partitioned parents the runway is owed for — 0001's four plus
+ * 0010's chat_messages. The route builds one detector input per name here, so
+ * a table whose monthly partitions are ALL missing still produces a row
+ * (lastMonth null) instead of vanishing from the probe's result set — the
+ * verify-applied.sql third-check class, folded into the same detector.
+ */
+export const PARTITIONED_TABLES = ["messages", "evidence", "audit_log", "chat_messages", "vessel_positions"] as const;
+
+export interface PartitionRunwayRow {
+  /** The partitioned parent (one of PARTITIONED_TABLES). */
+  table: string;
+  /**
+   * First day (YYYY-MM-DD) of the table's LAST monthly partition, as
+   * partition_runway() reports it — the same convention as verify-applied.sql
+   * (`to_date(max(…'YYYY_MM'))`, conservative by one month: the 2028_08
+   * partition covers through 2028-09-01 but counts as 2028-08-01). Null when
+   * the table has no monthly partitions at all.
+   */
+  lastMonth: string | null;
+}
+
+/**
+ * X52.5 — the partition series ends 2027-08 today; past the end every row
+ * lands SILENTLY in the default partition and re-attaching a real partition
+ * over its range means moving those rows out first — an unplanned maintenance
+ * window on the hottest tables. The check existed in verify-applied.sql as a
+ * 90-day warning nobody read on a clock; this is that check folded into the
+ * detection cycle with the SOW's 120-day floor.
+ *
+ * One event per TABLE (the condition is per parent and persists across
+ * cycles; the fold key carries it). Tab-only, never the paging set: this
+ * fires months before the cliff by design, and the fix is one migration at
+ * human pace. Severity 3 only inside the last month or when no monthly
+ * partition exists at all — the unambiguous states.
+ */
+export function detectPartitionRunway(rows: PartitionRunwayRow[], now: Date): OpsEvent[] {
+  const out: OpsEvent[] = [];
+  const nowMs = now.getTime();
+
+  for (const r of rows) {
+    const lastMs = r.lastMonth === null ? null : Date.parse(`${r.lastMonth}T00:00:00.000Z`);
+    if (lastMs === null || !Number.isFinite(lastMs)) {
+      out.push(opsEvent({
+        detector: "partition_runway",
+        subject: r.table,
+        kind: "operational",
+        severity: 3,
+        title: `${r.table} has NO monthly partitions`,
+        note:
+          `partition_runway() returned no monthly partition for ${r.table} — either the 0001/0010 DO blocks never ran on this database ` +
+          `(every INSERT now fails at runtime with "no partition of relation found for row") or the partition names drifted off the ` +
+          `<table>_YYYY_MM convention the probe matches. verify-applied.sql's third check is the same condition as a paste-time warning.`,
+        observedAt: now.toISOString(),
+        facts: { table: r.table, last_partition_month: null, runway_days: null, min_days: PARTITION_RUNWAY_MIN_DAYS },
+        sourceRefs: { function: "partition_runway", table: r.table },
+      }));
+      continue;
+    }
+
+    const runwayDays = Math.floor((lastMs - nowMs) / DAY_MS_);
+    if (runwayDays >= PARTITION_RUNWAY_MIN_DAYS) continue;
+
+    const severity: 1 | 2 | 3 = runwayDays < PARTITION_RUNWAY_SEVERE_DAYS ? 3 : 2;
+    out.push(opsEvent({
+      detector: "partition_runway",
+      subject: r.table,
+      kind: "operational",
+      severity,
+      title: `${r.table} partitions end ${r.lastMonth} — ${runwayDays} days of runway (floor ${PARTITION_RUNWAY_MIN_DAYS})`,
+      note:
+        `The monthly partition series on ${r.table} ends ${r.lastMonth}; past it, rows land silently in the default partition and ` +
+        `re-attaching a real partition over their range means moving them out first — an unplanned maintenance window. ` +
+        `Extend the series (0121's pattern: create-table-if-not-exists partition-of, one DO block) while the runway is still comfortable. ` +
+        (severity === 3
+          ? `Under ${PARTITION_RUNWAY_SEVERE_DAYS} days: the window is imminent — schedule the extension this week.`
+          : `This fires ${PARTITION_RUNWAY_MIN_DAYS} days ahead of the cliff on purpose; it does not page because the fix is a calm, planned paste.`),
+      observedAt: now.toISOString(),
+      facts: {
+        table: r.table,
+        last_partition_month: r.lastMonth,
+        runway_days: runwayDays,
+        min_days: PARTITION_RUNWAY_MIN_DAYS,
+      },
+      sourceRefs: { function: "partition_runway", table: r.table },
+    }));
+  }
+  return out;
 }

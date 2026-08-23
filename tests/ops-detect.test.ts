@@ -575,6 +575,8 @@ test("thresholds: pinned — changing one of these is a decision, not a refactor
   assert.equal(TH.RELEASE_LAG_SEVERE_ROWS, 100);
   assert.equal(TH.OPS_PAGE_MIN_SEVERITY, 2);
   assert.equal(TH.RECEIPTS_FLOWING_WINDOW_HOURS, 48);
+  assert.equal(TH.PARTITION_RUNWAY_MIN_DAYS, 120);
+  assert.equal(TH.PARTITION_RUNWAY_SEVERE_DAYS, 30);
 });
 
 test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22.3's key_grant_lost, so an unbuilt detector is visible rather than missing", () => {
@@ -604,6 +606,10 @@ test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22
     // X52.1: sends > 0 with message_receipts at 0 over 48 h — the empty-table
     // class that sat silent for nineteen days. Tab-only, not the paging set.
     "receipts_flowing",
+    // X52.5: the monthly partition series ends < 120 days out — the
+    // verify-applied runway warning on a clock. Tab-only: it fires months
+    // before the cliff; the fix is one migration at human pace.
+    "partition_runway",
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });
