@@ -635,8 +635,10 @@ export interface CommissionedResult {
   /** X49.2: the basin circles this commission tiles when the order carries a
    *  complete isochrone set (null = the legacy radial circle, the named
    *  fallback). tiles counts this pass's tile set per basin, after the
-   *  overlap drop — the union is the coverage truth. */
-  basins: { basin: string; radius_nm: number; tiles: number }[] | null;
+   *  overlap drop — the union is the coverage truth. X50.1: a basin whose
+   *  standing board is WARM carries warm:true and tiles:0 — the board
+   *  carries the basin, the commission buys it nothing. */
+  basins: { basin: string; radius_nm: number; tiles: number; warm?: boolean }[] | null;
   tiles_total: number;
   /** X42.33(c): cumulative truth — tiles swept across ALL this circle's
    *  slices (the cursor), and the coverage headline. A partial sweep NEVER
@@ -692,7 +694,13 @@ export async function runCommissionedSweep(
     /** X49.2: the isochrone walk's route seam — production defaults to
      *  vendorSeaRouteNm (cache-first, buys allowed on THIS path); the tests
      *  drive fixtures through it */
-    route?: IsochroneRouteFn },
+    route?: IsochroneRouteFn;
+    /** X50.1: basin keys whose STANDING BOARD is warm (the lane's board
+     *  consult — positions inside the POSITION_SLA_MS). Their circles are
+     *  never tiled: zero vendor buys for warm water, the board carries the
+     *  basin's rows into the fleet assembly directly. Named on the notes
+     *  and the ledger; the coverage % reads the COLD water only. */
+    warmBasins?: string[] },
 ): Promise<CommissionedResult> {
   const now = opts.now ?? new Date();
   const stats = emptySweepStats();
@@ -742,11 +750,24 @@ export async function runCommissionedSweep(
     notes.push(`capture rides the LEGACY radial circle (${Math.round(circle.radius_nm).toLocaleString()} nm from ${order.load_port}) — no complete reach_basins set (named fallback, X49.2)`);
   }
 
+  // X50.1: a basin whose standing board is WARM is never re-tiled — the
+  // board carries the basin's rows into the lane's fleet assembly directly,
+  // so the commission buys ZERO tiles for it. Dropped BEFORE tiling: the
+  // coverage % below reads the COLD water only, and the warm circles are
+  // named on the notes and the ledger, never silently absent. (X50.3's
+  // per-tile fresh-skip stays the backstop for cold basins' warm tiles.)
+  const warmSet = new Set((opts.warmBasins ?? []).filter((k): k is string => typeof k === "string" && k.length > 0));
+  const warmCircles = circleSet.filter((c) => c.basin != null && warmSet.has(c.basin));
+  const coldCircleSet = circleSet.filter((c) => !(c.basin != null && warmSet.has(c.basin)));
+  if (warmCircles.length) {
+    notes.push(`X50.1: ${warmCircles.length} basin circle(s) ride their WARM standing boards — positions inside the ${POSITION_SLA_MS / 3600_000} h SLA, ZERO tiles bought for them here (${warmCircles.map((c) => `${c.basin} ${c.radius_nm} nm`).join("; ")}); the commission tiles only the cold water and the coverage % reads it`);
+  }
+
   const tiles: SweepAnchor[] = [];
   const basinTileCount = new Map<string, number>();
   let overlapDropped = 0;
   const acceptedCircles: { lat: number; lon: number; radius_nm: number }[] = [];
-  for (const c of circleSet) {
+  for (const c of coldCircleSet) {
     const cTiles = circleTiles(c);
     for (const t of cTiles) {
       // the union accounting (X49.2): a tile whose center an EARLIER circle
@@ -762,7 +783,7 @@ export async function runCommissionedSweep(
     notes.push(`${overlapDropped} tile(s) dropped as basin-circle overlap — the water is swept with the earlier circle and counted once (the union, X49.2)`);
   }
   if (iso.basins) {
-    base.basins = iso.basins.map((b) => ({ basin: b.basin, radius_nm: b.radius_nm, tiles: basinTileCount.get(b.basin) ?? 0 }));
+    base.basins = iso.basins.map((b) => ({ basin: b.basin, radius_nm: b.radius_nm, tiles: basinTileCount.get(b.basin) ?? 0, ...(warmSet.has(b.basin) ? { warm: true } : {}) }));
   }
   swStamp(`order capture set tiled (${tiles.length} tiles across ${circleSet.length} circle(s) after land-drop${overlapDropped ? `, ${overlapDropped} overlap-dropped` : ""})`);
   base.tiles_total = tiles.length;
@@ -826,7 +847,7 @@ export async function runCommissionedSweep(
   if (base.remaining > 0) {
     notes.push(`coverage ${base.coverage_pct}% (${unionCount}/${tiles.length} tiles) — ${base.remaining} remain; the chain continues (X42.33c: a partial sweep NEVER reads as complete)`);
   } else {
-    notes.push(`coverage ${base.coverage_pct}% — the WHOLE ${iso.basins ? "basin capture set" : "reachability circle"} is tiled (${unionCount}/${tiles.length}; X42.33c)`);
+    notes.push(`coverage ${base.coverage_pct}% — the WHOLE ${iso.basins ? "basin capture set" : "reachability circle"} is tiled (${unionCount}/${tiles.length}; X42.33c)${warmCircles.length ? ` — the COLD water, that is; ${warmCircles.length} warm basin(s) rode the board and were never tiled (X50.1)` : ""}`);
   }
 
   // the ledger on the order row — register + T-5/T-2 all land here; the
@@ -842,6 +863,9 @@ export async function runCommissionedSweep(
     // legacy radial circle (the named fallback)
     capture: iso.basins ? "basins" as const : "radius" as const,
     basin_count: iso.basins?.length ?? 0,
+    // X50.1: which basins rode their warm standing board — zero tiles bought
+    // for them by this commission, the board carried their rows
+    warm_basins: warmCircles.map((c) => c.basin as string),
   };
   const { error } = await db.from("cargo_orders")
     .update({ sweep_log: [...priorLog, entry] })

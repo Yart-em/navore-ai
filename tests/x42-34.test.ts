@@ -186,6 +186,10 @@ test("X42.34 S1 / X44.5: the circle read is SQL-filtered, DEDUPED, and PAGED pas
   // (the basin union when the order carries the isochrone, the one legacy
   // radial box otherwise); the exact membership test is the per-row union
   assert.ok(laneRouteSrc.includes("captureBoxes = captureCircles.map((c) => circleToBox("), "the box is still the SQL predicate — one per capture circle (X49.2)");
+  // X50.1: the box SCAN runs over cold circles only — a warm basin's
+  // standing board rides instead of a re-scan; the merge stays one path
+  assert.ok(laneRouteSrc.includes("for (const { box } of coldCircles)"), "X50.1: the box scan runs over COLD circles only — warm basins ride the standing board");
+  assert.ok(laneRouteSrc.includes("boardCaptureRows(board, captureCircles)"), "X50.1: the warm board's rows join the SAME merge (the capture-union test and latest-per-hull) — the golden-recall discipline is structural");
   assert.ok(laneRouteSrc.includes("inCaptureSet(captureCircles,"), "the exact circle test still runs per row — the capture union (X49.2)");
   assert.ok(laneRouteSrc.includes("greatCircleNm([circleCenter.lat"), "the load-port-relative measures (fold, anchors) stay POL-centred");
 
@@ -281,7 +285,7 @@ test("sweep slices are TIME-budgeted — a tile cap is not a time cap (the dense
   assert.ok(/const failed = new Set\(\[\.\.\.stats\.failed_anchors, \.\.\.stats\.deferred_anchors\]\)/.test(sweepSrc),
     "deferred tiles are NOT coverage — the chain re-buys them");
   const runSrc2 = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8");
-  assert.ok(runSrc2.includes("budgetMs: 90_000 });"), "the lane's inline slice holds 90 s");
+  assert.ok(runSrc2.includes("budgetMs: 90_000"), "the lane's inline slice holds 90 s (X50.1 adds the warm-basin consult to the same call — the budget stands)");
   const workerSrc = readFileSync(new URL("../app/api/workers/ais-sweep/route.ts", import.meta.url), "utf8");
   assert.ok(workerSrc.includes("budgetMs: 240_000"), "the worker's slices hold 240 s of their own 300");
 });

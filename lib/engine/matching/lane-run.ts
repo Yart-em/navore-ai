@@ -19,7 +19,8 @@ import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
 import { vendorSeaRouteNm, routeCacheKey } from "@/lib/ais/sea-route";
-import { runCommissionedSweep } from "@/lib/ais/sweep";
+import { runCommissionedSweep, POSITION_SLA_MS } from "@/lib/ais/sweep";
+import { readBasinBoard, boardCaptureRows, type BasinBoard } from "@/lib/ais/basin-board";
 
 /** X44.5(a) — the inline discovery slice. Smaller than the worker's 200: this
  *  invocation must also resolve, enrich and price inside 300 s. At 6-pooled
@@ -769,6 +770,34 @@ export function destQueueDrainOutcome(
   return { cleared, asked };
 }
 
+/** X42.34 S3's band filter, extracted pure so it is pinnable — and so the
+ *  X50.1 board ride is pinned AGAINST it: rows a warm basin's board serves
+ *  answer to the SAME band judgment as swept rows (the board is the input,
+ *  never the verdict). Mutates the two maps exactly like the inline loop
+ *  always did: out-of-band and unsized hulls are DELETED from both.
+ *  X46.1(c): on a capped stem an over-band hull up to the part-loader
+ *  ceiling is KEPT as the EDGE cohort behind the widen-ask. */
+export function applyBandFilter(
+  vendorRows: Map<number, unknown>,
+  sweptPos: Map<number, unknown>,
+  registryByImo: Map<number, { name: string; dwt: number | null }>,
+  band: { min_dwt: number; max_dwt: number; part_loader_max_dwt?: number | null },
+): { bandDropped: string[]; unsizedHulls: string[]; edgeKept: string[] } {
+  const bandDropped: string[] = [];
+  const unsizedHulls: string[] = [];
+  const edgeKept: string[] = [];
+  const edgeCeiling = band.part_loader_max_dwt ?? band.max_dwt;
+  for (const imo of [...vendorRows.keys()]) {
+    const reg = registryByImo.get(imo);
+    const dwt = reg?.dwt ?? null;
+    const label = `${reg?.name ?? `IMO ${imo}`} (${dwt ?? "no dwt"})`;
+    if (dwt == null) { unsizedHulls.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
+    if (dwt < band.min_dwt || dwt > edgeCeiling) { bandDropped.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
+    if (dwt > band.max_dwt) edgeKept.push(label); // over the cohort cap, inside the part-loader ceiling — kept, counted, named
+  }
+  return { bandDropped, unsizedHulls, edgeKept };
+}
+
 /** Stage timing. A run that dies at the platform ceiling writes NOTHING —
  *  no matching_run, no worker_runs — so the only way to learn WHERE it died is
  *  to say so as it goes. Two 504s were spent guessing; this is cheaper. */
@@ -1355,6 +1384,37 @@ export async function runLaneForOrder(
           ? `capture rides ${captureCircles.length} basin circle(s) — the X49.2 isochrone (${captureCircles.map((c) => `${c.basin} ${c.radius_nm} nm`).join(", ")}); the legacy radius is the fallback, not the sweep`
           : `capture rides the LEGACY radial circle (${Math.round(circleRadius).toLocaleString()} nm from the load) — no complete reach_basins on the order (named fallback, X49.2; the commission computes the set on its next slice)`);
       }
+      // ── X50.1: THE BASIN-BOARD CONSULT — the market plane, read BEFORE any
+      // re-derivation. Per basin circle (the X49.2 reach_basins set), the
+      // standing board answers what is warm and order-independent there:
+      // membership, positions, statics, dest resolutions, contacts — each
+      // layer with its freshness stated. A WARM basin (the book has members
+      // and the newest member fix is inside the X50.3 position SLA) RIDES
+      // the board: the commission buys ZERO tiles for it and the circle read
+      // below joins the book's rows directly instead of re-scanning the box.
+      // A COLD basin falls back to today's commission path exactly — named,
+      // with the staleness that made it cold. THE BOARD IS THE INPUT, NEVER
+      // THE VERDICT: every order-specific gate below (type, statics, band,
+      // draft, sea-ETA vs cancelling, behavioral) judges board-served rows
+      // exactly like swept ones.
+      const basinBoards = new Map<string, BasinBoard>();
+      for (const c of captureCircles) {
+        if (c.basin == null || basinBoards.has(c.basin)) continue;
+        try {
+          basinBoards.set(c.basin, await readBasinBoard(db as never, c.basin, { tenantId: tenant_id }));
+        } catch (e) {
+          resliceLog.push(`X50.1: the board read for ${c.basin} FAILED (${(e as Error).message.slice(0, 120)}) — the basin is treated COLD and rides the commission path (named, never silent; warmth is never fabricated off a blind read)`);
+        }
+      }
+      const warmBoards = [...basinBoards.values()].filter((b) => b.warm);
+      if (basinBoards.size) {
+        resliceLog.push(
+          `X50.1 board consult: ${warmBoards.length} warm / ${basinBoards.size - warmBoards.length} cold — ` +
+          [...basinBoards.values()].map((b) => b.warm
+            ? `${b.basin_key} WARM (${b.counters.members} members, ${b.counters.positioned} positioned, ${b.counters.sized} sized, ${b.counters.with_contacts} with contacts; newest fix ${((b.layers.positions.age_ms ?? 0) / 3600_000).toFixed(1)} h, ${b.layers.positions.fresh_within_sla}/${b.layers.positions.positioned} inside the ${POSITION_SLA_MS / 3600_000} h SLA)`
+            : `${b.basin_key} COLD (${b.cold_reason})`).join("; "),
+        );
+      }
       {
         // ── step 1: FRESH VENDOR DISCOVERY, inline ──────────────────────────
         // The same engine the worker runs (tiles, cursor, sweep_log, stub +
@@ -1372,8 +1432,11 @@ export async function runLaneForOrder(
             reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null,
             reach_basins: (co as Record<string, unknown>).reach_basins ?? null, // X49.2: the commission rides the basin set
             status: "active",
-          } as never, { kind: "lane-inline", maxTiles: LANE_INLINE_TILES, budgetMs: 90_000 });
-          resliceLog.push(`S1 fresh discovery (X44.5a): ${sweepRes.swept.length} tile(s) bought THIS RUN (${sweepRes.discovered} vessel(s) surfaced), coverage now ${sweepRes.coverage_pct}%${sweepRes.remaining > 0 ? ` — ${sweepRes.remaining} tile(s) remain for the chain` : " — the circle is fully tiled"}; the vendor discovers, the database resolves`);
+          } as never, { kind: "lane-inline", maxTiles: LANE_INLINE_TILES, budgetMs: 90_000,
+            // X50.1: warm basins ride their standing boards — the commission
+            // tiles only the cold water (zero vendor buys for warm basins)
+            warmBasins: warmBoards.map((b) => b.basin_key) });
+          resliceLog.push(`S1 fresh discovery (X44.5a): ${sweepRes.swept.length} tile(s) bought THIS RUN (${sweepRes.discovered} vessel(s) surfaced), coverage now ${sweepRes.coverage_pct}%${sweepRes.remaining > 0 ? ` — ${sweepRes.remaining} tile(s) remain for the chain` : " — the circle is fully tiled"}${warmBoards.length ? `; ${warmBoards.length} warm basin(s) rode the board and were never tiled (X50.1)` : ""}; the vendor discovers, the database resolves`);
           if (sweepRes.stats.errors.length) resliceLog.push(...sweepRes.stats.errors.slice(0, 3).map((e) => `S1 sweep: ${e}`));
           co.sweep_log = [...(Array.isArray(co.sweep_log) ? (co.sweep_log as unknown[]) : []), { coverage_pct: sweepRes.coverage_pct, tiles: sweepRes.swept }];
           stamp(`S1 fresh vendor sweep done (${sweepRes.swept.length} tiles, ${sweepRes.discovered} vessels)`);
@@ -1412,6 +1475,20 @@ export async function runLaneForOrder(
         // stays the SQL predicate (a superset of its circle); the exact
         // great-circle membership test runs per row below (inCaptureSet).
         const captureBoxes = captureCircles.map((c) => circleToBox(c.lat, c.lon, c.radius_nm));
+        // X50.1: the box SCAN runs over COLD circles only — a basin whose
+        // standing board is warm is never re-scanned here; the book's rows
+        // join posRows below and answer to the SAME capture-union test and
+        // the SAME latest-per-hull merge. A cold basin (or the legacy
+        // radial circle) rides the box read exactly as today — named.
+        const coldCircles = captureCircles
+          .map((c, i) => ({ c, box: captureBoxes[i] }))
+          .filter(({ c }) => {
+            const b = c.basin != null ? basinBoards.get(c.basin) : undefined;
+            return !(b != null && b.warm);
+          });
+        if (coldCircles.length < captureCircles.length) {
+          resliceLog.push(`X50.1: ${captureCircles.length - coldCircles.length} warm basin circle(s) skip the box scan — their boards' rows ride directly; the box read carries ${coldCircles.length} cold circle(s) (${coldCircles.map(({ c }) => c.basin ?? "legacy radial").join(", ") || "none — every capture basin is warm"})`);
+        }
         // ONE call, deduped in SQL (0099). The paged read fixed the truncation
         // but shipped 20,740 rows over 21 round-trips to do it, and that pushed
         // the run past the 300 s platform ceiling — the 14:20 run claimed its
@@ -1446,7 +1523,7 @@ export async function runLaneForOrder(
         // PAGE, with a bound the sea can't plausibly reach; hitting the bound
         // is a loud truncation, never a quiet fact about the sea.
         const CIRCLE_READ_HARD_CAP = 100_000;
-        for (const box of captureBoxes) {
+        for (const { box } of coldCircles) { // X50.1: warm basins never pay the scan — their boards ride below
         for (let from = 0; from < CIRCLE_READ_HARD_CAP; from += 1_000) {
           const { data: pageData, error: posErr } = await db.rpc("circle_positions", {
             p_since: P_SINCE,
@@ -1463,7 +1540,20 @@ export async function runLaneForOrder(
           }
         }
         }
-        resliceLog.push(`circle read: ${posRows.length} hull(s) with a fix in ${captureBoxes.length > 1 ? `the ${captureBoxes.length} capture boxes (the X49.2 basin union)` : "the box"} over ${CIRCLE_READ_WINDOW_H / 24} d (latest-per-hull in SQL, paged past the server row cap; fix ages ride the rows, fresh ≤96 h)`);
+        resliceLog.push(coldCircles.length === 0 && warmBoards.length > 0
+          ? `circle read: ZERO box scans — every capture basin is WARM and rides its standing board (X50.1); the merge below consumes the boards' rows over the ${CIRCLE_READ_WINDOW_H / 24} d window`
+          : `circle read: ${posRows.length} hull(s) with a fix in ${coldCircles.length > 1 ? `the ${coldCircles.length} capture boxes (the X49.2 basin union${warmBoards.length ? ` — cold circles only; ${warmBoards.length} warm basin(s) ride the board, X50.1` : ""})` : "the box"} over ${CIRCLE_READ_WINDOW_H / 24} d (latest-per-hull in SQL, paged past the server row cap; fix ages ride the rows, fresh ≤96 h)`);
+        // X50.1: THE WARM BOARDS RIDE — the book's positioned members, inside
+        // this order's capture set, in the circle_positions row shape. They
+        // join posRows BEFORE the merge so the one merge path (capture-union
+        // test + latest-per-hull) judges box rows and board rows identically —
+        // the golden-recall discipline is structural: the board serves the
+        // same hulls the circle read would, through the same code.
+        for (const board of warmBoards) {
+          const rows = boardCaptureRows(board, captureCircles);
+          posRows.push(...rows);
+          resliceLog.push(`X50.1: ${board.basin_key} rides its WARM board — ${rows.length} of ${board.counters.positioned} positioned member(s) inside this order's capture set join the assembly (zero box scans, zero sweep buys for the basin); staleness paid: newest fix ${((board.layers.positions.age_ms ?? 0) / 3600_000).toFixed(1)} h, ${board.layers.positions.fresh_within_sla}/${board.layers.positions.positioned} member fix(es) inside the ${POSITION_SLA_MS / 3600_000} h SLA`);
+        }
         for (const p of posRows) {
           const imo = p.imo as number | null;
           if (imo == null || p.lat == null || p.lon == null) continue;
@@ -2023,18 +2113,10 @@ export async function runLaneForOrder(
       // ceiling can still take the stem as a part cargo, so she is KEPT and
       // ranks as the EDGE cohort behind the widen-ask (X44.12a). The live Novo
       // run dropped 10,852 hulls here, the 32–40k part-loaders among them.
-      const bandDropped: string[] = [];
-      const unsizedHulls: string[] = [];
-      const edgeKept: string[] = [];
+      // X50.1: board-served rows run through the SAME filter (applyBandFilter
+      // is the extracted seam) — the board is the input, never the verdict.
       const edgeCeiling = band.part_loader_max_dwt ?? band.max_dwt;
-      for (const imo of [...vendorRows.keys()]) {
-        const reg = registryByImo.get(imo);
-        const dwt = reg?.dwt ?? null;
-        const label = `${reg?.name ?? `IMO ${imo}`} (${dwt ?? "no dwt"})`;
-        if (dwt == null) { unsizedHulls.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
-        if (dwt < band.min_dwt || dwt > edgeCeiling) { bandDropped.push(label); vendorRows.delete(imo); sweptPos.delete(imo); continue; }
-        if (dwt > band.max_dwt) edgeKept.push(label); // over the cohort cap, inside the part-loader ceiling — kept, counted, named
-      }
+      const { bandDropped, unsizedHulls, edgeKept } = applyBandFilter(vendorRows, sweptPos, registryByImo, band);
       if (edgeKept.length) resliceLog.push(`band ${band.min_dwt.toLocaleString()}–${band.max_dwt.toLocaleString()}: ${edgeKept.length} over-band part-loader(s) KEPT as the EDGE cohort behind the widen-ask (X46.1c — the cohort split applies to capped stems too; admission ceiling ${edgeCeiling.toLocaleString()} dwt) — ${edgeKept.slice(0, 5).join(", ")}${edgeKept.length > 5 ? " …" : ""}`);
       if (bandDropped.length) resliceLog.push(`band ${band.min_dwt.toLocaleString()}–${band.max_dwt.toLocaleString()}: ${bandDropped.length} out-of-band dropped (S3)${edgeCeiling !== band.max_dwt ? ` (beyond the ${edgeCeiling.toLocaleString()} dwt part-loader ceiling, X46.1c)` : ""} — ${bandDropped.slice(0, 5).join(", ")}${bandDropped.length > 5 ? " …" : ""}`);
       if (unsizedHulls.length) resliceLog.push(`${unsizedHulls.length} hull(s) unsized even after vessel_info — vendor misses, named (S3): ${unsizedHulls.slice(0, 5).join(", ")}${unsizedHulls.length > 5 ? " …" : ""}`);

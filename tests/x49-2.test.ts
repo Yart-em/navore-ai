@@ -434,6 +434,7 @@ test("X49.2 wiring: the graph reuses the X49.1 toll doctrine; the commission, th
   // the lane: the capture set drives the boxes and the per-row membership; dest-capture binds into the union
   assert.ok(lane.includes("orderCaptureCircles({"), "the lane reads the capture set");
   assert.ok(lane.includes("captureBoxes = captureCircles.map((c) => circleToBox("), "one SQL box per capture circle");
+  assert.ok(lane.includes("for (const { box } of coldCircles)"), "X50.1: the box scan runs over COLD circles only — a warm basin's standing board rides instead");
   assert.ok(lane.includes("inCaptureSet(captureCircles,"), "the per-row union membership test");
   assert.ok(lane.includes("reach_basins"), "the order read carries the set");
   // the stream + the worker route + the seat
