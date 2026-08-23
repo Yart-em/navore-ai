@@ -15,23 +15,69 @@
 export const VENDOR_MAX_CONCURRENCY = 8; // the START — the pool adapts within [2, 12]
 export const VENDOR_CEIL = 12;
 export const VENDOR_FLOOR = 2;
+/** X50.4: the rate gate under the concurrency gate. The vendor's hard ceiling
+ *  is 600 req/min PER KEY (cross-process — this pool is per-invocation, so the
+ *  honest structural bound here is start-spacing, and the 429 cooldown is the
+ *  cross-process signal). 100 ms between starts = 10 rps, the 600/min shape. */
+export const VENDOR_MIN_INTERVAL_MS = 100;
+/** Post-429 cooldown: Retry-After honored when the vendor sends it, else an
+ *  exponential 1 s → 30 s cap. A cooldown holds NEW STARTS — the storm class
+ *  (895 statics 429s on run cd6147f1, chunks degrading to 183 s) dies here. */
+export const VENDOR_COOLDOWN_BASE_MS = 1_000;
+export const VENDOR_COOLDOWN_CAP_MS = 30_000;
 
 let limit = VENDOR_MAX_CONCURRENCY;
 let inFlight = 0;
 let successStreak = 0;
 let rateLimitedCount = 0;
+let nextStartAt = 0;       // the rate gate: starts are spaced, never bursty
+let cooldownUntil = 0;     // the 429 gate: new starts hold until it lapses
+let cooldownMs = VENDOR_COOLDOWN_BASE_MS;
 const waiters: (() => void)[] = [];
 
-/** How saturated the pool is right now — the ops heartbeat's window. */
-export function vendorPoolSnapshot(): { limit: number; start: number; inFlight: number; waiting: number; totalRateLimited: number } {
-  return { limit, start: VENDOR_MAX_CONCURRENCY, inFlight, waiting: waiters.length, totalRateLimited: rateLimitedCount };
+/** test seam — the suite cannot afford real back-off sleeps */
+let sleepImpl: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms));
+export function __setPoolSleepForTests(fn: typeof sleepImpl | null): void {
+  sleepImpl = fn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
 }
 
-/** A 429 was SEEN: multiplicative back-off on the first signal. */
-export function vendorRateLimited(): void {
+/** How saturated the pool is right now — the ops heartbeat's window. */
+export function vendorPoolSnapshot(): { limit: number; start: number; inFlight: number; waiting: number; totalRateLimited: number; cooldownMs: number } {
+  return { limit, start: VENDOR_MAX_CONCURRENCY, inFlight, waiting: waiters.length, totalRateLimited: rateLimitedCount, cooldownMs: Math.max(0, cooldownUntil - Date.now()) };
+}
+
+/** Retry-After (seconds or HTTP-date) / RateLimit-Reset (epoch s), in ms. */
+export function retryAfterMs(headers: Headers): number | null {
+  const ra = headers.get("retry-after");
+  if (ra) {
+    const secs = Number(ra);
+    if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+    const when = Date.parse(ra);
+    if (Number.isFinite(when)) return Math.max(0, when - Date.now());
+  }
+  const reset = headers.get("ratelimit-reset") ?? headers.get("x-ratelimit-reset");
+  if (reset) {
+    const epoch = Number(reset);
+    if (Number.isFinite(epoch)) return Math.max(0, epoch * 1000 - Date.now());
+  }
+  return null;
+}
+
+/** A 429 was SEEN: multiplicative back-off on the first signal + the cooldown
+ *  gate (the vendor's own timing when it says one, else exponential). */
+export function vendorRateLimited(headers?: Headers): void {
   rateLimitedCount++;
   limit = Math.max(VENDOR_FLOOR, Math.floor(limit / 2));
   successStreak = 0;
+  const honored = headers ? retryAfterMs(headers) : null;
+  const hold = honored ?? cooldownMs;
+  cooldownUntil = Math.max(cooldownUntil, Date.now() + hold);
+  if (honored == null) cooldownMs = Math.min(VENDOR_COOLDOWN_CAP_MS, cooldownMs * 2);
+}
+
+/** The gates' combined hold — exported for the pins. */
+export function poolHoldMs(): number {
+  return Math.max(0, Math.max(nextStartAt, cooldownUntil) - Date.now());
 }
 
 /** fetch() through the pool. The caller's AbortSignal/timeout rides init —
@@ -56,12 +102,23 @@ export async function vendorFetch(url: string | URL | Request, init?: RequestIni
       signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
+  // X50.4: the RATE gate under the concurrency gate — spaced starts plus the
+  // 429 cooldown. The caller's deadline still rules: an abort during the hold
+  // rejects, the call never starts (the X46.1e rule extends to the gates).
+  const hold = poolHoldMs();
+  if (hold > 0) {
+    if (signal?.aborted) throw new Error("vendor pool: caller's deadline fired while rate-held — the call never starts (X46.1e)");
+    await sleepImpl(hold);
+    if (signal?.aborted) throw new Error("vendor pool: caller's deadline fired while rate-held — the call never starts (X46.1e)");
+  }
+  nextStartAt = Math.max(Date.now(), nextStartAt) + VENDOR_MIN_INTERVAL_MS;
   inFlight++;
   try {
     const res = await fetch(url, init);
-    if (res.status === 429) vendorRateLimited();
+    if (res.status === 429) vendorRateLimited(res.headers);
     else if (res.ok) {
       successStreak++;
+      cooldownMs = VENDOR_COOLDOWN_BASE_MS; // a healthy answer resets the back-off width
       if (successStreak >= 20 && limit < VENDOR_CEIL) { limit++; successStreak = 0; }
     }
     return res;
