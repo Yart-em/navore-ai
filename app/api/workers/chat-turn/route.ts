@@ -18,9 +18,13 @@ export const maxDuration = 300;
  * the chain completes (the closed-tab contract of 2026-07-29, kept).
  *
  * Auth: server-to-server only (x-ingest-secret). tenant_id arrives from the
- * AUTHENTICATED ask at the proxy (or from the previous hop, same trust), so
- * it is trusted input; the turn store's explicit tenant filters (store.ts)
- * are the isolation boundary here — the RLS client stays at the proxy edge.
+ * AUTHENTICATED ask at the proxy (or from the previous hop, same trust) and
+ * prepareTurn re-binds it to the thread's row before anything runs. The
+ * control plane writes carry explicit tenant filters (store.ts), and since
+ * X52.3 capability execution runs on a client RLS-scoped to the turn's
+ * tenant (lib/tenant-db.ts) — the service role no longer serves a turn's
+ * reads, so RLS and the security_invoker views filter as they do at the
+ * proxy edge.
  * X12.6: the "chat-turn" heartbeat lives here, one worker_runs row PER HOP —
  * intermediate hops write rows_failed NULL (excluded from the degrade rate,
  * the inspection-turn convention); only the terminal hop writes 0/1, so the

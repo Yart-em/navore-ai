@@ -23,6 +23,7 @@ import { getCapability } from "@/lib/copilot/registry";
 import { executeCapabilityCall, argRejectionNote, type ExecuteCallEnv } from "@/lib/copilot/runner";
 import { fireWorker } from "@/lib/ops/dispatch";
 import { appendMessage } from "@/lib/chat/store";
+import { tenantScopedDb } from "@/lib/tenant-db";
 import { runLoop, type LoopEnginePorts, type LoopRunResult, type LoopState, type PersistedStep } from "@/lib/copilot/loop/engine";
 import { makeLoopPlanPort } from "@/lib/copilot/loop/seat";
 import { appendStep, createLoop, loadLoop, LoopStepCollision, parkLoop, resumeState, saveProgress } from "@/lib/copilot/loop/state";
@@ -171,6 +172,10 @@ export async function runLoopHop(
     planPort?: LoopEnginePorts["plan"];
     /** test seam — skip the self re-fire */
     fireNext?: (loopId: string) => Promise<{ dispatched: boolean; detail: string }>;
+    /** X52.3 — the scoped-client constructor for capability execution.
+     *  Default: tenantScopedDb. The route passes it explicitly so the
+     *  construction lives at the edge. */
+    capabilityDb?: (tenantId: string) => SupabaseClient;
   },
 ): Promise<HopResult> {
   const now = opts?.now ?? (() => new Date());
@@ -186,7 +191,15 @@ export async function runLoopHop(
   }
 
   const state = await resumeState(db, loop);
-  const env = await buildExecuteEnv(db, loop, now());
+  /* X52.3: what the seat COMMISSIONS runs on a client RLS-scoped to the loop's
+   * tenant — taken from the loop ROW loaded above (server-side truth), never
+   * from a hop body. The loop's own ledger (resolution_loops / loop_steps) and
+   * narration stay on the passed db: 0119 makes those writes service-only, and
+   * they carry the loop row's tenant explicitly. */
+  const env = await buildExecuteEnv(
+    (opts?.capabilityDb ?? tenantScopedDb)(loop.tenant_id),
+    loop, now(),
+  );
   const narrator = makeNarrator(db, loop, { deadline_at: loop.deadline_at, now });
 
   let collided = false;

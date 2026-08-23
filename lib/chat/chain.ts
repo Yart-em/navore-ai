@@ -47,6 +47,7 @@ import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 import { fallbackRoute } from "@/lib/copilot/fallback-router";
 import { loopEntryVerdict } from "@/lib/copilot/loop/entry";
 import { recordOpsIncident } from "@/lib/ops/incidents";
+import { tenantScopedDb } from "@/lib/tenant-db";
 import type { ModelUsage } from "@/lib/openrouter";
 
 /** The chain's total wall-clock budget (Artem: "minutes are fine; silence is not"). */
@@ -210,7 +211,12 @@ async function failVisibly(
 
 /* ── the hop machine ── */
 
-export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknown): Promise<ChainHopResult> {
+export interface ChainDeps {
+  /** X52.3 test seam — the scoped-client constructor. Default: tenantScopedDb. */
+  scopedDb?: (tenantId: string) => SupabaseClient;
+}
+
+export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknown, deps?: ChainDeps): Promise<ChainHopResult> {
   const body = ChainHopBody.parse(raw);
   const warnings: string[] = [];
   const hopIndex = body.hop_index + 1;
@@ -423,8 +429,21 @@ export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknow
       }, { existingMessageId: body.message_id!, skipSeatInference: true });
       warnings.push(...prep.warnings.splice(0));
 
+      /* X52.3: capability execution runs on a client RLS-scoped to the turn's
+       * tenant. The registry's reads — and the security_invoker views behind
+       * them (`open_tonnage_current` among them) — assume exactly this client
+       * ("Reads in this registry stay on the RLS-scoped client"); the service
+       * role bypasses RLS, which was the cross-tenant read hole. The CONTROL
+       * plane (markers, the outcome ledger, the context pack) keeps the passed
+       * db: those writes carry explicit tenant filters, and the loop tables
+       * are service-only by design (0119). `body.tenant_id` is not trusted
+       * blind — the prepareTurn above binds it to the thread's row, and a
+       * mismatch has already thrown. Built lazily so a fully-resumed slice
+       * never pays the construction. */
+      let scopedDb: SupabaseClient | null = null;
+      const capabilityDb = () => (scopedDb ??= (deps?.scopedDb ?? tenantScopedDb)(body.tenant_id));
       const callEnv = {
-        db, tenantId: body.tenant_id, threadId: body.thread_id, deskId: prep.thread.desk_id ?? null,
+        tenantId: body.tenant_id, threadId: body.thread_id, deskId: prep.thread.desk_id ?? null,
         threadIsPrivate: (prep.thread as { private?: boolean }).private ?? false,
         linkedRefs: (prep.thread.linked_refs ?? null) as never,
         now, planModelId: body.plan_model_id, turnId,
@@ -451,7 +470,7 @@ export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknow
           });
           continue;
         }
-        sliceResults.push(await executeCapabilityCall(callEnv, call));
+        sliceResults.push(await executeCapabilityCall({ db: capabilityDb(), ...callEnv }, call));
       }
       const accum = [...body.accum, ...sliceResults] as never[];
       const nextIndex = from + slice.length;

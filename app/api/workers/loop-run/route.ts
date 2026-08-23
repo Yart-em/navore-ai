@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { tenantScopedDb } from "@/lib/tenant-db";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { runLoopHop, LOOP_HOP_MS, type HopResult } from "@/lib/copilot/loop/run";
 
@@ -25,8 +26,12 @@ export const maxDuration = 300;
 const Body = z.object({ loop_id: z.string().uuid() });
 
 async function hop(loopId: string): Promise<HopResult> {
+  // X52.3: the loop's state ledger runs on the service client (0119 makes
+  // those writes service-only); everything the seat commissions runs on a
+  // client RLS-scoped to the loop's tenant — constructed HERE, at the edge,
+  // so the engine never holds an unscoped capability client.
   const db = supabaseAdmin();
-  return runLoopHop(db, loopId, { hopDeadlineAt: Date.now() + LOOP_HOP_MS });
+  return runLoopHop(db, loopId, { hopDeadlineAt: Date.now() + LOOP_HOP_MS, capabilityDb: tenantScopedDb });
 }
 
 export async function POST(req: NextRequest) {

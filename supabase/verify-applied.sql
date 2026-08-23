@@ -279,3 +279,18 @@ select 'platform_operators is reachable by a tenant JWT' as problem, priv as obj
 from (values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) as p(priv)
 where to_regclass('public.platform_operators') is not null
   and has_table_privilege('authenticated', 'public.platform_operators', p.priv);
+
+-- ---------------------------------------------------------------------------
+-- X52.3 (0120): the three SECURITY DEFINER functions the 2026-08-23 advisors
+-- flagged must not be executable by anon/authenticated — has_function_privilege
+-- reports the EFFECTIVE privilege, so the PUBLIC grant they would otherwise
+-- inherit is covered by the same check.
+-- ---------------------------------------------------------------------------
+select 'X52.3: definer function still executable by anon/authenticated (re-run 0120)' as problem,
+       n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' as object
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname in ('audit_log_chain', 'map_outbound_release_stuck', 'rls_auto_enable')
+  and (has_function_privilege('anon', p.oid, 'EXECUTE')
+       or has_function_privilege('authenticated', p.oid, 'EXECUTE'));

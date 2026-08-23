@@ -189,10 +189,11 @@ const tonnage_search: Capability = {
     // X42.6 interim until evidence-derived opens reach parity). X42.4
     // validity: last date + 3 days; an unparseable end is the
     // volatility-decay class, never expired early. tenant_id is filtered
-    // EXPLICITLY — on the worker path ctx.db is service-role and the table
-    // has no RLS safety net here. The table is hand-loaded (no migration),
-    // so every column read is defensive and a shape change surfaces as a
-    // named gap, never a silent empty.
+    // EXPLICITLY as defense in depth: the table is hand-loaded (no migration)
+    // and has no RLS safety net of its own, so the filter does not get
+    // delegated to the client — X52.3 scoped ctx.db on every path, and the
+    // filter still stays. Every column read is defensive and a shape change
+    // surfaces as a named gap, never a silent empty.
     if (a.vessel_class) {
       gaps.push(`declared desk opens carry no vessel_class column — excluded from this class-filtered read rather than claimed as matching "${a.vessel_class}"`);
     } else {
