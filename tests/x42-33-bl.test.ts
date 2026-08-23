@@ -15,7 +15,9 @@ test("X42.33(l): the vendor pool never exceeds the named ceiling, and drains the
   let inFlight = 0;
   let peak = 0;
   let calls = 0;
+  const starts: number[] = [];
   globalThis.fetch = (async () => {
+    starts.push(Date.now());
     inFlight++;
     peak = Math.max(peak, inFlight);
     calls++;
@@ -27,7 +29,11 @@ test("X42.33(l): the vendor pool never exceeds the named ceiling, and drains the
     await Promise.all(Array.from({ length: 20 }, () => vendorFetch("https://api.datalastic.com/api/v0/stat?api-key=x")));
     assert.equal(calls, 20);
     assert.ok(peak <= vendorPoolSnapshot().limit, `peak ${peak} ≤ the adaptive limit — unlimited credits ≠ unlimited simultaneous calls`);
-    assert.ok(peak >= VENDOR_MAX_CONCURRENCY - 1, "and the pool actually saturates (no hidden serialization)");
+    // X50.4: starts are SPACED by the rate gate (the 600/min shape) — the
+    // saturation pin of the pure-concurrency era would fail now BY DESIGN;
+    // what replaces it: every call lands AND the starts honor the interval.
+    const gaps = starts.slice(1).map((t, i) => t - starts[i]);
+    assert.ok(gaps.every((g) => g >= 90), `starts spaced ≥ ~100 ms (got ${gaps.slice(0, 5).join(",")}ms…) — the 429-storm class dies at the gate`);
     const snap = vendorPoolSnapshot();
     assert.equal(snap.inFlight, 0);
     assert.equal(snap.waiting, 0, "drained clean");

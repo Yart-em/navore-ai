@@ -102,16 +102,20 @@ export async function vendorFetch(url: string | URL | Request, init?: RequestIni
       signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
-  // X50.4: the RATE gate under the concurrency gate — spaced starts plus the
-  // 429 cooldown. The caller's deadline still rules: an abort during the hold
-  // rejects, the call never starts (the X46.1e rule extends to the gates).
-  const hold = poolHoldMs();
+  // X50.4: the RATE gate under the concurrency gate — SLOT TICKETS, not a
+  // shared hold: each caller takes its own start slot synchronously, so 19
+  // callers waking from one cooldown start 100 ms APART (x42-33-bl measured
+  // the naive version bursting to peak 19 the moment the hold lapsed). The
+  // caller's deadline still rules: an abort while waiting rejects, the call
+  // never starts (the X46.1e rule extends to the gates).
+  const mySlot = Math.max(Date.now(), nextStartAt, cooldownUntil);
+  nextStartAt = mySlot + VENDOR_MIN_INTERVAL_MS;
+  const hold = mySlot - Date.now();
   if (hold > 0) {
     if (signal?.aborted) throw new Error("vendor pool: caller's deadline fired while rate-held — the call never starts (X46.1e)");
     await sleepImpl(hold);
     if (signal?.aborted) throw new Error("vendor pool: caller's deadline fired while rate-held — the call never starts (X46.1e)");
   }
-  nextStartAt = Math.max(Date.now(), nextStartAt) + VENDOR_MIN_INTERVAL_MS;
   inFlight++;
   try {
     const res = await fetch(url, init);
