@@ -98,6 +98,7 @@ import {
 } from "./thresholds";
 import { LIVE_EXTRACT_LAG_MINUTES, LIVE_EXTRACT_LIVE_WINDOW_HOURS, LIVE_EXTRACT_SEVERE_MINUTES } from "./thresholds";
 import { EXTRACT_STARVED_MIN_HELD, EXTRACT_STARVED_SEVERE_HELD, EXTRACT_STARVED_RUNS, EXTRACT_STARVED_MAX_CLAIMED } from "./thresholds";
+import { RECEIPTS_FLOWING_WINDOW_HOURS } from "./thresholds";
 
 /**
  * Every detector the cockpit can emit — ONE list, with the type derived from
@@ -128,6 +129,7 @@ export const OPS_DETECTORS = [
   "pool_identity",              // implemented — own-pool identity completeness below the X42.22 target (tab-only, data quality)
   "live_extract_lag",           // implemented — oldest unextracted live inbound past the 1 h SLA (X42.24b, tab-only)
   "extract_starved_by_mining",  // implemented — hundreds held + consecutive claimed-≈0 runs (X42.25b)
+  "receipts_flowing",           // implemented — sends > 0 with the receipt ledger at 0 over 48 h (X52.1)
 ] as const;
 
 export type OpsDetector = (typeof OPS_DETECTORS)[number];
@@ -1507,5 +1509,46 @@ export function detectExtractStarved(input: ExtractStarvedInput, now: Date): Ops
     observedAt: now.toISOString(),
     facts: { held_now: input.held_now, recent_claimed: recent.join(", ") },
     sourceRefs: { tables: ["messages", "worker_runs"] },
+  })];
+}
+
+// ═══════════════════ receipts_flowing (X52.1) ═══════════════════
+
+export interface ReceiptsFlowingInput {
+  /** outreach_log rows with sent_at inside the window. */
+  sends: number;
+  /** message_receipts rows with received_at inside the same window. */
+  receipts: number;
+}
+
+/**
+ * X52.1 — worker_dry one level up. The 2026-08-23 audit found
+ * `message_receipts` at ZERO rows nineteen days after the chain (arm →
+ * provider event → webhook → row) shipped, with 566 sends in outreach_log:
+ * every consumer read the empty table and nothing watched for the absence.
+ * Fires when sends > 0 and receipts = 0 over the window; quiet when nothing
+ * was sent (silence is correct there) and quiet the moment ANY receipt
+ * lands. Severity 2 — one solid observation of a state that cannot be a
+ * quiet desk (opens lag sends by minutes-to-hours, not days); tab-only, not
+ * the paging set — the fix runs at human pace, not pager pace.
+ */
+export function detectReceiptsFlowing(input: ReceiptsFlowingInput, now: Date): OpsEvent[] {
+  if (input.sends <= 0) return [];  // nothing sent — an empty ledger is correct
+  if (input.receipts > 0) return []; // the chain is alive
+  return [opsEvent({
+    detector: "receipts_flowing",
+    subject: "message_receipts",
+    kind: "operational",
+    severity: 2,
+    title: `${input.sends} send(s) in ${RECEIPTS_FLOWING_WINDOW_HOURS} h and not one delivery receipt`,
+    note:
+      `${input.sends} outreach send(s) went out in the last ${RECEIPTS_FLOWING_WINDOW_HOURS} h and message_receipts gained no row at all. ` +
+      `Opens and deliveries lag sends by minutes-to-hours, so a zero here is a broken leg — arming (tracking_options on the send), ` +
+      `the provider's email_tracking webhook, the ingest split, or the receipts handler's ledger write — not a desk nobody reads. ` +
+      `This exact state sat silent for nineteen days before the 2026-08-23 audit (X52.1); probe the chain with a tracked send and ` +
+      `check the tracking webhook's deliveries at the provider.`,
+    observedAt: now.toISOString(),
+    facts: { sends: input.sends, receipts: input.receipts, window_hours: RECEIPTS_FLOWING_WINDOW_HOURS },
+    sourceRefs: { tables: ["outreach_log", "message_receipts"] },
   })];
 }

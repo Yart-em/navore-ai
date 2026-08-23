@@ -15,6 +15,9 @@ import { normalizeChannelIds } from "@/lib/contacts/channels";
 
 export interface CommsModel {
   honesty: string;
+  /** X52.1: non-null when the data carries sends from the window receipts
+   *  never measured — the strip's emptiness there is history, disclosed. */
+  receipts_disclosure: string | null;
   queue: Record<string, unknown>[];
   deliverability: Record<string, unknown>[];
   companies: Record<string, unknown>[];
@@ -25,6 +28,12 @@ export const COMMS_HONESTY =
   "Chat read/delivered describes everything sent from the connected account. " +
   "An open is a pixel fetch, not a human; no open is never evidence of no read. " +
   "Rows marked tracked:false are recorded, not tracked.";
+
+/** X52.1: the receipt ledger's first row can only exist from the 2026-08-23
+ *  fix forward (the webhook dropped every event on a tracking_id-only join;
+ *  nothing is backfilled — receipts are append-only). Sends before it are
+ *  unmeasured, and that absence is disclosed, never read as "not opened". */
+export const RECEIPTS_MEASURED_FROM = "2026-08-23T00:00:00.000Z";
 
 /** Bounty M4: PostgREST `.in()` rides the GET request line — 500 uuids is a
  *  19.5 KB URL and a 414 at the gateway, for exactly the largest tenants.
@@ -315,5 +324,11 @@ export async function assembleComms(db: SupabaseClient, now: string): Promise<Co
     person: (contacts ?? []).find((c) => c.id === q.contact_id)?.name ?? null,
   }));
 
-  return { honesty: COMMS_HONESTY, queue, deliverability, companies: companiesOut };
+  // X52.1: receipts are append-only from the fix forward — the unmeasured
+  // window is disclosed, not reconstructed.
+  const receiptsDisclosure = outreach.some((o) => o.status === "sent" && o.sent_at != null && o.sent_at < RECEIPTS_MEASURED_FROM)
+    ? `Delivery and open receipts were not recorded before ${RECEIPTS_MEASURED_FROM.slice(0, 10)} (X52.1): sends before that date show no receipt data, and its absence is not evidence of no read.`
+    : null;
+
+  return { honesty: COMMS_HONESTY, receipts_disclosure: receiptsDisclosure, queue, deliverability, companies: companiesOut };
 }

@@ -49,14 +49,40 @@ export async function handleTracking(
   /*
    * The join (X25.2.3): mail receipts on meta->>tracking_id, chat receipts on
    * meta->>provider_message_id — different ids from different controllers.
+   *
+   * X52.1 — the label is READ. Every tracked send arms
+   * `tracking_options.label = outreach_log.id` (lib/outreach/send.ts) and
+   * Unipile echoes it back verbatim on every mail event. Until this fix the
+   * handler joined mail on the provider-namespaced tracking_id ALONE: any
+   * event whose id failed to byte-match the stored meta key was dropped as
+   * "not a message we sent" — 200, no row, no trace — and the ledger sat at
+   * zero for nineteen days (the 2026-08-07 repair re-routed 235 real receipt
+   * events through here; not one landed). The label is the correlation
+   * handle we chose at send time, so it resolves FIRST; the tracking_id join
+   * stays as the fallback for label-less events. The label must look like a
+   * uuid before it touches the id column — a junk value there is a 400 from
+   * PostgREST, which must not become a 500 retry storm.
    */
-  const joinColumn = RECEIPT_JOIN[ev.source];
-  const { data: outreach, error: readErr } = await db
-    .from("outreach_log")
-    .select("id, tenant_id, counterparty_id, meta")
-    .eq(joinColumn, ev.joinId)
-    .maybeSingle();
-  if (readErr) return NextResponse.json({ error: "lookup failed" }, { status: 500 });
+  let outreach: Record<string, unknown> | null = null;
+  if (ev.source === "email" && ev.label && OUTREACH_ID_RE.test(ev.label)) {
+    const { data: byLabel, error: labelErr } = await db
+      .from("outreach_log")
+      .select("id, tenant_id, counterparty_id, meta")
+      .eq("id", ev.label)
+      .maybeSingle();
+    if (labelErr) return NextResponse.json({ error: "lookup failed" }, { status: 500 });
+    outreach = byLabel;
+  }
+  if (!outreach) {
+    const joinColumn = RECEIPT_JOIN[ev.source];
+    const { data: byJoin, error: readErr } = await db
+      .from("outreach_log")
+      .select("id, tenant_id, counterparty_id, meta")
+      .eq(joinColumn, ev.joinId)
+      .maybeSingle();
+    if (readErr) return NextResponse.json({ error: "lookup failed" }, { status: 500 });
+    outreach = byJoin;
+  }
 
   let tenantId: string | null = (outreach?.tenant_id as string | undefined) ?? null;
   let messageId: string | null = null;
@@ -189,3 +215,8 @@ export const RECEIPT_JOIN: Record<ReceiptEvent["source"], string> = {
   email: "meta->>tracking_id",
   messaging: "meta->>provider_message_id",
 };
+
+/** X52.1: `tracking_options.label` is the outreach_log.id — a uuid. Anything
+ *  else never reaches the id column (a 400 there would 500 into a retry
+ *  storm); a non-uuid label just falls through to the tracking_id join. */
+const OUTREACH_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

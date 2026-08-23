@@ -574,6 +574,7 @@ test("thresholds: pinned — changing one of these is a decision, not a refactor
   assert.equal(TH.RELEASE_LAG_SEVERE_MINUTES, 180);
   assert.equal(TH.RELEASE_LAG_SEVERE_ROWS, 100);
   assert.equal(TH.OPS_PAGE_MIN_SEVERITY, 2);
+  assert.equal(TH.RECEIPTS_FLOWING_WINDOW_HOURS, 48);
 });
 
 test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22.3's key_grant_lost, so an unbuilt detector is visible rather than missing", () => {
@@ -600,6 +601,9 @@ test("OPS_DETECTORS names all ten of X11.4 plus X12.6's copilot_degraded and X22
     // X42.25(b): the mining→extraction deadlock, loud — hundreds held plus
     // consecutive claimed-≈0 runs.
     "extract_starved_by_mining",
+    // X52.1: sends > 0 with message_receipts at 0 over 48 h — the empty-table
+    // class that sat silent for nineteen days. Tab-only, not the paging set.
+    "receipts_flowing",
   ]);
   assert.deepEqual([...PAGING_DETECTORS].sort(), ["canary_red", "quarantine_spike", "release_lag", "worker_silent"]);
 });

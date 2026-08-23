@@ -345,3 +345,15 @@ export const EXTRACT_STARVED_SEVERE_HELD = 1000;
 export const EXTRACT_STARVED_RUNS = 2;
 /** "Claimed ≈ nothing" — the 2026-08-07 deadlock reported claimed: 2. */
 export const EXTRACT_STARVED_MAX_CLAIMED = 2;
+
+// ──────────────────────────── receipts_flowing (X52.1) ───────────────────────────
+
+/**
+ * Sends counted over this window with the receipt ledger at ZERO is a dead
+ * pipeline leg, never a quiet desk: sends go out on the hourly cron and
+ * opens/deliveries lag by minutes-to-hours, so 48 h of sends without one
+ * receipt means arm → provider → webhook → row is broken somewhere. This is
+ * the detector whose absence let `message_receipts` sit empty for nineteen
+ * days (2026-08-04 → 2026-08-23) with 566 sends reading as "fine".
+ */
+export const RECEIPTS_FLOWING_WINDOW_HOURS = 48;

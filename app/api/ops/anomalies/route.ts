@@ -23,6 +23,7 @@ import {
   detectCanaryRed,
   detectFlowStall,
   detectKeyGrantLost,
+  detectReceiptsFlowing,
   foldIncidents,
   OPS_DETECTORS,
   type OpsDetector,
@@ -38,7 +39,7 @@ import {
   type CopilotDegradedInput,
   type FlowStallInput,
 } from "@/lib/ops/detect";
-import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS, LIVE_EXTRACT_LIVE_WINDOW_HOURS } from "@/lib/ops/thresholds";
+import { OPS_PAGE_MIN_SEVERITY, INGEST_SILENCE_MIN_BASELINE_HOURS, COPILOT_DEGRADED_BASELINE_DAYS, LIVE_EXTRACT_LIVE_WINDOW_HOURS, RECEIPTS_FLOWING_WINDOW_HOURS } from "@/lib/ops/thresholds";
 import { keyHealthSnapshot } from "@/lib/vendors/keys";
 
 export const runtime = "nodejs";
@@ -253,6 +254,9 @@ const WIRED_DETECTORS: readonly OpsDetector[] = [
   "live_extract_lag",
   // X42.25(b): the mining→extraction deadlock, loud
   "extract_starved_by_mining",
+  // X52.1: the receipt ledger watched for absence — sends with no receipts
+  // over 48 h is the dead-leg signature, not a quiet desk
+  "receipts_flowing",
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -694,6 +698,25 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
         `no exactly-countable claim queue in v1 for: ${exempt.join(", ")} — these workers are EXEMPT from ` +
         `worker_dry, which is not the same as clean. A queue depth guessed too low mutes the detector forever`);
     }
+  }
+
+  // ── receipts_flowing (X52.1): sends > 0 with the receipt ledger at 0 ──────
+  // Two exact head-counts over the window — the detector a 2026-08-23 audit
+  // showed missing: the table sat at zero for nineteen days of sends.
+  try {
+    const receiptsSince = new Date(now.getTime() - RECEIPTS_FLOWING_WINDOW_HOURS * HOUR_MS).toISOString();
+    const [sendsRes, receiptsRes] = await Promise.all([
+      db.from("outreach_log").select("id", { count: "exact", head: true }).not("sent_at", "is", null).gte("sent_at", receiptsSince),
+      db.from("message_receipts").select("id", { count: "exact", head: true }).gte("received_at", receiptsSince),
+    ]);
+    if (sendsRes.error || receiptsRes.error) {
+      miss("receipts_flowing", `count read failed: ${(sendsRes.error ?? receiptsRes.error)!.message}`);
+    } else {
+      events.push(...detectReceiptsFlowing({ sends: sendsRes.count ?? 0, receipts: receiptsRes.count ?? 0 }, now));
+      determined.add("receipts_flowing");
+    }
+  } catch (e) {
+    miss("receipts_flowing", (e as Error).message);
   }
 
   // ── ingest_silence, per connected account ─────────────────────────────────
