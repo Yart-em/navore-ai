@@ -11,7 +11,7 @@ import { isConfigured, currentSession, supabaseBrowser } from "@/lib/ui/client";
  * artifact cards.
  */
 
-export type ViewKey = "threads" | "inbox" | "tonnage" | "updates" | "negotiation" | "precision";
+export type ViewKey = "threads" | "inbox" | "orders" | "tonnage" | "updates" | "negotiation" | "precision";
 
 export interface ThreadSummary {
   id: string;
@@ -100,6 +100,11 @@ export function Shell({
               <Icon name="inbox" /> Inbox
               {unreadCount ? <span className="count">{unreadCount}</span> : null}
             </button>
+            <button className={`nav-item${view === "orders" ? " on" : ""}`} aria-current={view === "orders" ? "page" : undefined} onClick={() => onView("orders")}>
+              {/* X53: what the inbox brought, without a chat turn. briefcase =
+                  cargo business; the thread kind icons don't collide with it. */}
+              <Icon name="brief" /> Orders
+            </button>
             <button className={`nav-item${view === "tonnage" ? " on" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>
               <Icon name="ship" /> Tonnage board
             </button>
@@ -152,6 +157,7 @@ export function Shell({
         <nav className="mobile-nav" aria-label="Views" style={{ padding: "10px 16px 0" }}>
           <button className={`chip${view === "threads" ? " copper" : ""}`} aria-current={view === "threads" ? "page" : undefined} onClick={() => onView("threads")}>Threads</button>
           <button className={`chip${view === "inbox" ? " copper" : ""}`} aria-current={view === "inbox" ? "page" : undefined} onClick={() => onView("inbox")}>Inbox</button>
+          <button className={`chip${view === "orders" ? " copper" : ""}`} aria-current={view === "orders" ? "page" : undefined} onClick={() => onView("orders")}>Orders</button>
           <button className={`chip${view === "tonnage" ? " copper" : ""}`} aria-current={view === "tonnage" ? "page" : undefined} onClick={() => onView("tonnage")}>Tonnage</button>
           <button className={`chip${view === "negotiation" ? " copper" : ""}`} aria-current={view === "negotiation" ? "page" : undefined} onClick={() => onView("negotiation")}>Counter</button>
           {/* The rail is display:none below 900px, so anything missing here is
