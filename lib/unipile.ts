@@ -87,13 +87,28 @@ export function resolveLidToPhone(lid: string, attendees: unknown): string | nul
   return null;
 }
 
-export function normalizeUnipileEvent(event: Record<string, unknown>): NormalizedEvent {
-  // X30.4.5c — the LIVE messaging webhook is FLAT (copilot repro 2026-08-05,
-  // 84/84 live rows sender-null): `message` is the TEXT STRING (or an id-less
-  // object), while the sender (an OBJECT), message_id, chat_id, is_sender and
-  // timestamp all ride the top level. The old `message ?? data ?? event` read
-  // made msg a STRING and every field read undefined. When message is not an
-  // id-bearing object, the EVENT is the message container.
+/**
+ * The message container of a Unipile event — the one object the normalizer
+ * reads sender/thread/date from. Exported for the X52.4 thread-ref repair:
+ * the repair reads RFC822 headers off the SAME container the ingest rule
+ * reads provider thread ids from, so the two can never disagree about which
+ * object in a raw is the message.
+ *
+ * X30.4.5c — the LIVE messaging webhook is FLAT (copilot repro 2026-08-05,
+ * 84/84 live rows sender-null): `message` is the TEXT STRING (or an id-less
+ * object), while the sender (an OBJECT), message_id, chat_id, is_sender and
+ * timestamp all ride the top level. The old `message ?? data ?? event` read
+ * made msg a STRING and every field read undefined. When message is not an
+ * id-bearing object, the EVENT is the message container.
+ *
+ * X42.28(b): the live EMAIL webhook wraps the mail object one key down —
+ * production rows arrived sender/thread NULL in both (all 228 live-window
+ * rows; the documented flat shape reads fine, the wrapped one nulls exactly
+ * those two fields). When the container has NO sender and NO thread signal,
+ * descend one level through the known wrapper keys — a wrapped mail yields
+ * its from_attendee/thread, never a null row.
+ */
+export function unipileMessageContainer(event: Record<string, unknown>): Record<string, unknown> {
   const rawMsg = event.message ?? event.data;
   let msg = (
     rawMsg && typeof rawMsg === "object" &&
@@ -102,12 +117,6 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
       : event
   ) as Record<string, unknown>;
 
-  // X42.28(b): the live EMAIL webhook wraps the mail object one key down —
-  // production rows arrived sender/thread NULL in both (all 228 live-window
-  // rows; the documented flat shape reads fine, the wrapped one nulls exactly
-  // those two fields). When the container has NO sender and NO thread signal,
-  // descend one level through the known wrapper keys — a wrapped mail yields
-  // its from_attendee/thread, never a null row.
   const hasContent = (c: Record<string, unknown>) =>
     c.from_attendee != null || c.from != null || c.sender_id != null || c.sender != null ||
     c.chat_id != null || c.thread_id != null || c.conversation_id != null;
@@ -129,6 +138,11 @@ export function normalizeUnipileEvent(event: Record<string, unknown>): Normalize
     }
     if (found) msg = found;
   }
+  return msg;
+}
+
+export function normalizeUnipileEvent(event: Record<string, unknown>): NormalizedEvent {
+  const msg = unipileMessageContainer(event);
 
   const explicitId = msg.id ?? msg.message_id ?? event.id ?? event.event_id;
   // Fix (review #12): NEVER randomUUID here — a payload without an id would
