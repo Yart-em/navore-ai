@@ -5,6 +5,7 @@ import { Shell, type ThreadSummary, type ViewKey } from "@/components/Shell";
 import { ThreadView, type Turn } from "@/components/ThreadView";
 import { InboxView } from "@/components/InboxView";
 import { OrdersView } from "@/components/OrdersView";
+import { VesselsView } from "@/components/VesselsView";
 import { TonnageView } from "@/components/TonnageView";
 import { UpdatesView } from "@/components/UpdatesView";
 import { NegotiationView } from "@/components/NegotiationView";
@@ -395,6 +396,7 @@ export default function App() {
           /> : null}
         {view === "inbox" ? <InboxView onFlag={onFlag} /> : null}
         {view === "orders" ? <OrdersView onFlag={onFlag} /> : null}
+        {view === "vessels" ? <VesselsView onFlag={onFlag} /> : null}
         {view === "tonnage" ? <TonnageView onFlag={onFlag} /> : null}
         {view === "updates" ? <UpdatesView onFlag={onFlag} onCountChanged={() => setCountNonce((n) => n + 1)} /> : null}
         {view === "negotiation" ? <NegotiationView onFlag={onFlag} seats={seats} /> : null}

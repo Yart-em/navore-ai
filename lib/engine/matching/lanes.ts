@@ -54,7 +54,9 @@ export interface LaneInfo {
   note?: string;
 }
 
-const ACCESS_ORDER: Record<string, number> = { direct_owner: 0, via_broker: 1, registry_only: 2 };
+/** X30/X32 lane-kind precedence — exported for the X54 catalog, which derives
+ *  a hull's lane kind by exactly this order (never a second copy). */
+export const ACCESS_ORDER: Record<string, number> = { direct_owner: 0, via_broker: 1, registry_only: 2 };
 
 /** X42.33(e): a contact is SENDABLE when its channel_ids carry at least one
  *  reachable channel (wa/tel/email with an entry). A bare company link or a
