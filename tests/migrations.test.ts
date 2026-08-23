@@ -350,3 +350,67 @@ test("post-0006 migrations are idempotent (the apply-file era)", () => {
   }
   assert.deepEqual(problems, []);
 });
+
+/**
+ * The auth_rls_initplan gate (X52.8): from 0123 on, a `create policy` that
+ * calls current_tenant_id() / auth.* BARE makes RLS re-evaluate the call per
+ * row — 32 tables carried that shape at the 2026-08-23 advisor parse. The fix
+ * is mechanical — `(select current_tenant_id())` plans once per query — and
+ * this lint is the ratchet that keeps the unwrapped form from regrowing.
+ * Historical migrations keep their shape (0123 re-creates the hot tables'
+ * policies; the rest age out on their own pass) — the rule bites NEW policy
+ * statements only.
+ */
+const INITPLAN_GATE = 123;
+
+function initplanProblems(file: string, code: string): string[] {
+  const problems: string[] = [];
+  if (Number(file.slice(0, 4)) < INITPLAN_GATE) return problems;
+  for (const m of code.matchAll(/create\s+policy\s+\w+\s+on\s+\w+[\s\S]*?;/gi)) {
+    const stmt = m[0];
+    for (const call of stmt.matchAll(/\b(?:current_tenant_id|auth\.uid|auth\.role|auth\.jwt)\s*\(\s*\)/gi)) {
+      // wrapped = the call immediately follows `(select` — anything else is per-row
+      const before = stmt.slice(Math.max(0, (call.index ?? 0) - 9), call.index);
+      if (!/\(\s*select\s*$/i.test(before)) {
+        problems.push(
+          `${file}: unwrapped ${call[0]} in a create policy — write (select ${call[0]}) so RLS plans it once per query, not per row (auth_rls_initplan)`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+test("create policy wraps auth/current_tenant_id calls in (select …) from 0123 on (auth_rls_initplan, X52.8)", () => {
+  const problems = contents.flatMap(({ file, code }) => initplanProblems(file, code));
+  assert.deepEqual(problems, []);
+});
+
+test("the initplan lint actually bites — a bad policy shape fails it, the wrapped shape passes, history is gated out", () => {
+  const bad = initplanProblems(
+    "9999_synthetic.sql",
+    "create policy tenant_isolation on companies using (tenant_id = current_tenant_id());",
+  );
+  assert.equal(bad.length, 1, "the exact pre-0123 shape must trip the lint");
+  assert.match(bad[0], /\(select current_tenant_id\(\)\)/, "the message names the fix");
+  assert.deepEqual(
+    initplanProblems(
+      "9999_synthetic.sql",
+      "create policy tenant_isolation on companies using (tenant_id = (select current_tenant_id()));",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    initplanProblems(
+      "9999_synthetic.sql",
+      "create policy read_all on vessels for select using ((select auth.role()) = 'authenticated');",
+    ),
+    [],
+    "the wrapped auth.* form passes too",
+  );
+  assert.deepEqual(
+    initplanProblems("0001_phase1_schema.sql", "create policy p on t using (tenant_id = current_tenant_id());"),
+    [],
+    "pre-0123 migrations are history — the ratchet is forward-only",
+  );
+});
