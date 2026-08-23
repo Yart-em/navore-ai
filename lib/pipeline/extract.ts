@@ -13,6 +13,7 @@ import { BATCH_GROUP_SIZE, BATCH_TEXT_CAP, EXTRACTION_GROUP_SIZE, extractEnvelop
 import { domainKill, subjectKill } from "@/lib/mining/cascade";
 import { judgeCounterparty, suppress } from "@/lib/mining/mine";
 import { verifyPortClaim } from "@/lib/engine/matching/port-verify";
+import { resolveDestinations } from "@/lib/pipeline/dest-resolve";
 import { pool } from "@/lib/concurrency";
 
 /**
@@ -612,6 +613,10 @@ export interface BatchStats {
   fragments_rejected?: number;
   /** X42.27(a): own-origin cargo_order facts never land (the echo corpus). */
   own_origin_orders_skipped?: number;
+  /** X50.3: destination/open/position texts resolved AT INGEST through the
+   *  X46.3 waterfall (off the lane's critical path; the permanent
+   *  dest_resolutions cache makes a re-ingest free). */
+  dests_resolved?: number;
   errors: string[];
 }
 
@@ -741,6 +746,9 @@ async function processMessage(
   // X42.12(a): the LLM's signature/body channel harvest, collected per chunk.
   const harvestedChannels: z.infer<typeof ExtractionResult>["contact_channels"] = [];
   const actionable = triage.labels.filter((l) => l in ACTIONABLE_LABELS);
+  // X50.3: the envelope-marked destination/open/position texts of facts that
+  // LANDED this pass — resolved at ingest below (off the lane's critical path).
+  const destTexts: string[] = [];
   // X42.27(a): ONE pass per chunk — the model assigns fact_type; triage only
   // decided WHETHER extraction runs. The deterministic band validates the
   // verdicts (minimum-viable-order; own-origin never writes cargo_orders)
@@ -840,6 +848,14 @@ async function processMessage(
       } else {
         stats.evidence_written++;
         evidenceCount++;
+        // X50.3: the fact LANDED carrying place texts — the destination
+        // (disch_port, any type), the open position (open_tonnage's
+        // load_port), and the forward position claim (eta_port, X42.2) ride
+        // the ingest-time dest resolution below. Post-verification values,
+        // so an already-verified code resolves at waterfall rung 1 for free.
+        if (fact.disch_port?.trim()) destTexts.push(fact.disch_port.trim());
+        if (factType === "open_tonnage" && fact.load_port?.trim()) destTexts.push(fact.load_port.trim());
+        if (fact.eta_port?.trim()) destTexts.push(fact.eta_port.trim());
         // X42.11(a): alias creation rides the same write — a vessel named
         // in extraction feeds the X35 lane, never an optional enrichment.
         if (VESSEL_FACT_TYPES.has(factType)) {
@@ -849,6 +865,24 @@ async function processMessage(
           }
         }
       }
+    }
+  }
+
+  // X50.3 — destination resolution moved to INGEST time: the circular
+  // arrives → its destination/open/position text resolves NOW, through the
+  // X46.3 orchestrator (the deterministic waterfall first — artifact/range/
+  // open-marker/gazetteer — and the batched model call ONLY for the residue,
+  // in X46.3's fixed order). The permanent, shared dest_resolutions cache
+  // makes a re-ingest free (the cache-hit path) and turns the lane-time pass
+  // (X46.3, enrich phase) into a cache read. Never claim-fatal: a failure
+  // here is named, and the lane-time pass re-resolves what ingest missed.
+  if (destTexts.length) {
+    try {
+      const destRes = await resolveDestinations(db, destTexts, { tenantId: message.tenant_id });
+      const resolved = [...destRes.byText.values()].filter((r) => r.resolved_by !== "unresolved").length;
+      stats.dests_resolved = (stats.dests_resolved ?? 0) + resolved;
+    } catch (e) {
+      stats.errors.push(`dest-resolution at ingest ${message.id}: ${(e as Error).message.slice(0, 150)} — named, not fatal; the X46.3 lane-time pass re-resolves what ingest missed (X50.3)`);
     }
   }
 

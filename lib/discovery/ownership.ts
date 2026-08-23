@@ -136,8 +136,15 @@ export interface OwnershipSyncStats {
   aliases_written: number;
   operators_synced: number;
   stubs_created: number;
+  /** X50.3: already-known hulls the vendor call was NOT spent on — a
+   *  vessel_ownership row inside the ownership TTL is the bought answer. */
+  already_fresh: number;
   errors: string[];
 }
+
+/** X50.3 — ownership is never re-bought: the 30-day ownership volatility
+ *  class (X21.1 — the directory TTL's own class) bounds a re-check. */
+export const OWNERSHIP_FRESH_MS = 30 * 86_400_000;
 
 /**
  * Fetch + persist ownership for a set of IMOs: upsert into vessel_ownership,
@@ -146,13 +153,43 @@ export interface OwnershipSyncStats {
  * registry-name↔AIS-name divergence in vessel_aliases (the resolver's lane).
  * Per-IMO failures are named errors, never skips.
  *
+ * X50.3 staleness rule: an IMO whose vessel_ownership row was fetched within
+ * OWNERSHIP_FRESH_MS is SKIPPED (counted already_fresh) — the stored row IS
+ * the bought answer; only a missing or stale record spends the vendor call.
+ * A freshness read that fails fails OPEN (the sync proceeds as before, the
+ * degradation named) — a dark read must never silently spend, never block.
+ *
  * The caller's db MUST be able to write (service role): the rows are shared
  * reference data, not tenant-scoped — use syncOwnershipLive from request
  * paths that only hold an RLS-scoped client.
  */
 export async function syncOwnership(db: SupabaseClient, imos: number[]): Promise<OwnershipSyncStats> {
-  const stats: OwnershipSyncStats = { fetched: 0, stored: 0, not_covered: 0, not_covered_detail: [], aliases_written: 0, operators_synced: 0, stubs_created: 0, errors: [] };
-  for (const imo of [...new Set(imos)]) {
+  const stats: OwnershipSyncStats = { fetched: 0, stored: 0, not_covered: 0, not_covered_detail: [], aliases_written: 0, operators_synced: 0, stubs_created: 0, already_fresh: 0, errors: [] };
+  const unique = [...new Set(imos)];
+  // X50.3: what the book already knows, and when it was bought
+  const knownFreshAt = new Map<number, string>();
+  try {
+    for (let i = 0; i < unique.length; i += 200) {
+      const { data, error } = await db
+        .from("vessel_ownership")
+        .select("imo, fetched_at")
+        .in("imo", unique.slice(i, i + 200));
+      if (error) throw new Error(error.message);
+      for (const r of data ?? []) {
+        const row = r as { imo: number; fetched_at: string | null };
+        if (row.fetched_at) knownFreshAt.set(row.imo, row.fetched_at);
+      }
+    }
+  } catch (e) {
+    stats.errors.push(`ownership freshness read: ${(e as Error).message.slice(0, 120)} — proceeding WITHOUT the never-re-buy guard this run (fail-open, named; X50.3)`);
+    knownFreshAt.clear();
+  }
+  for (const imo of unique) {
+    const freshAt = knownFreshAt.get(imo);
+    if (freshAt && Date.now() - Date.parse(freshAt) <= OWNERSHIP_FRESH_MS) {
+      stats.already_fresh++; // bought once, ever — a fresh record is the answer
+      continue;
+    }
     let rec: OwnershipRecord | null;
     let reason: string | undefined;
     try {

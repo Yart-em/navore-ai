@@ -58,6 +58,7 @@ export async function POST(req: NextRequest) {
         basin: result.basin, sweep_mode: result.mode, resolved: result.resolved, matched: result.matched,
         refusal: result.refusal, circles: result.circles,
         swept: result.swept, deferred: result.deferred, discovered: result.discovered,
+        tiles_fresh_skipped: result.stats.tiles_fresh_skipped,
         notes: result.notes, errors: result.stats.errors,
       });
     }
@@ -135,6 +136,7 @@ export async function POST(req: NextRequest) {
         tiles_swept_total: result.tiles_swept_total, coverage_pct: result.coverage_pct, remaining: result.remaining,
         covered_fresh: result.covered_fresh,
         swept: result.swept, deferred: result.deferred, discovered: result.discovered,
+        tiles_fresh_skipped: result.stats.tiles_fresh_skipped,
         notes: result.notes, errors: result.stats.errors, chain, lane_rerun: lane, loop_wake: loopWake,
       });
     }

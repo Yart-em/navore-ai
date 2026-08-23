@@ -49,6 +49,92 @@ export interface SweepGeometryRow {
 /** Credit budget guard (X14.1): ANCHOR tiles per run, rotating by day. */
 export const SWEEP_MAX_AREAS_PER_RUN = 3;
 
+/**
+ * X50.3 — delta work only: STALENESS is the unit of spend. A tile whose
+ * newest fix is younger than the position SLA is already covered by fresh
+ * data — re-buying it from the vendor purchases what the book already holds.
+ * A basin surfaced 2 h ago re-sweeps ONLY tiles whose newest fix is older
+ * than this (~3 h, the ais cadence's own freshness horizon).
+ */
+export const POSITION_SLA_MS = 3 * 3600_000;
+
+/**
+ * X50.3 — the tiler's freshness partition. One boxed read of
+ * `vessel_positions` (observed_at >= now − SLA) over the candidate set's
+ * bounding box — SQL box + cutoff are ROW-REDUCTION ONLY; the exact
+ * predicates re-run in memory (the circle-read doctrine: the store's filter
+ * is a superset, never the truth). A tile with ANY fresh fix inside its
+ * anchor disk is FRESH — skipped by the caller, counted as
+ * `tiles_fresh_skipped`, never a silent skip. A tile with no fresh fix —
+ * never swept, or swept before the SLA — is DUE (X44.5a: a never-swept tile
+ * is always due). A read FAILURE fails OPEN: everything due, the degradation
+ * named on the note — a dark freshness read must never starve coverage, and
+ * a truncated read fails the same way (spend, never starvation).
+ */
+export async function partitionTilesByFixFreshness(
+  db: ReturnType<typeof supabaseAdmin>,
+  tiles: SweepAnchor[],
+  now: Date,
+): Promise<{ due: SweepAnchor[]; fresh: string[]; note: string | null }> {
+  if (!tiles.length) return { due: [], fresh: [], note: null };
+  const cutoffMs = now.getTime() - POSITION_SLA_MS;
+  // the candidate set's bounding box, padded by the anchor disk
+  let latMin = 90, latMax = -90, lonMin = 180, lonMax = -180;
+  for (const t of tiles) {
+    const pad = t.radiusNm / 60;
+    const cosLat = Math.max(0.087, Math.abs(Math.cos((t.lat * Math.PI) / 180)));
+    const lonPad = t.radiusNm / (60 * cosLat);
+    latMin = Math.min(latMin, t.lat - pad); latMax = Math.max(latMax, t.lat + pad);
+    lonMin = Math.min(lonMin, t.lon - lonPad); lonMax = Math.max(lonMax, t.lon + lonPad);
+  }
+  const fixes: { lat: number; lon: number; observed_at: string }[] = [];
+  let note: string | null = null;
+  try {
+    const PAGE = 1000, MAX_PAGES = 20; // a 20k-fresh-fix ceiling bounds the read
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const { data, error } = await db
+        .from("vessel_positions")
+        .select("lat, lon, observed_at")
+        .gte("lat", latMin).lte("lat", latMax)
+        .gte("lon", lonMin).lte("lon", lonMax)
+        .gte("observed_at", new Date(cutoffMs).toISOString())
+        .range(page * PAGE, page * PAGE + PAGE - 1);
+      if (error) throw new Error(error.message);
+      const rows = (data ?? []) as { lat: number; lon: number; observed_at: string }[];
+      fixes.push(...rows);
+      if (rows.length < PAGE) break;
+      if (page === MAX_PAGES - 1) {
+        note = `X50.3: the freshness read truncated at ${MAX_PAGES * PAGE} fresh fixes — tiles past the ceiling read as DUE and are re-bought (fail-open: spend, never starvation)`;
+      }
+    }
+  } catch (e) {
+    return {
+      due: tiles, fresh: [],
+      note: `X50.3: the freshness read FAILED (${(e as Error).message.slice(0, 120)}) — every candidate tile reads as DUE this run (fail-open: a dark freshness read never starves coverage)`,
+    };
+  }
+  const freshKeys = new Set<string>();
+  for (const f of fixes) {
+    const lat = Number(f.lat), lon = Number(f.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const at = Date.parse(f.observed_at);
+    if (!Number.isFinite(at) || at < cutoffMs) continue; // the exact cutoff, in memory — the store's gte is only row-reduction
+    for (const tile of tiles) {
+      if (freshKeys.has(tile.key)) continue;
+      // the cheap box reject before the great-circle test
+      if (Math.abs(lat - tile.lat) > tile.radiusNm / 60) continue;
+      const cosLat = Math.max(0.087, Math.abs(Math.cos((tile.lat * Math.PI) / 180)));
+      if (Math.abs(lon - tile.lon) > tile.radiusNm / (60 * cosLat)) continue;
+      if (greatCircleNm([tile.lat, tile.lon], [lat, lon]) <= tile.radiusNm) freshKeys.add(tile.key);
+    }
+  }
+  return {
+    due: tiles.filter((t) => !freshKeys.has(t.key)),
+    fresh: tiles.filter((t) => freshKeys.has(t.key)).map((t) => t.key),
+    note,
+  };
+}
+
 /** X42.20(f): one doctrine circle → ≤50 nm tiles. The hex tiler covers the
  *  circle's bounding box and the great-circle filter keeps what the circle
  *  actually covers — the mechanism, never the driver. */
@@ -226,6 +312,11 @@ export interface SweepStats {
   deferred_anchors: string[];
   errors: string[];
   budget_cap: number;
+  /** X50.3: tiles the tiler SKIPPED because their newest fix is inside the
+   *  POSITION_SLA_MS window — counted, never a silent skip (the gates_inert
+   *  doctrine). They are NOT swept and NOT newly covered — they were already
+   *  covered by fresh data, and the coverage math reads them via the union. */
+  tiles_fresh_skipped: number;
   /** doctrine rows driving this run (0 = the table drives nothing — named) */
   geometry_rows?: number;
   /** X42.33(b): statics-on-sight — discovered hulls the registry couldn't
@@ -242,6 +333,7 @@ export function emptySweepStats(): SweepStats {
     basins_swept: [], basins_skipped_budget: [], vessels_discovered: 0,
     stubs_inserted: 0, stubs_updated: 0, positions_upserted: 0, skipped_mmsi_only: 0,
     filtered_out_type: 0, vendor_filters: [], failed_anchors: [], deferred_anchors: [], errors: [], budget_cap: SWEEP_MAX_AREAS_PER_RUN,
+    tiles_fresh_skipped: 0,
   };
 }
 
@@ -494,11 +586,26 @@ export async function runAisDiscoverySweep(
   const { sweep, skipped } = anchorsForRun(anchors, SWEEP_MAX_AREAS_PER_RUN, now);
   stats.basins_skipped_budget = skipped;
 
-  await sweepAnchors(provider, sweep, db, stats, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams });
+  // X50.3: the SLA check rides the tiler — a slice tile whose newest fix is
+  // inside POSITION_SLA_MS is skipped (counted, named), never re-bought. The
+  // freed slot is NOT backfilled out of rotation: every tile cycles by day,
+  // and the run's spend stays proportional to what is STALE.
+  const freshPart = await partitionTilesByFixFreshness(db, sweep, now);
+  stats.tiles_fresh_skipped += freshPart.fresh.length;
+  if (freshPart.note) stats.errors.push(freshPart.note);
+  if (freshPart.fresh.length) {
+    stats.errors.push(
+      `X50.3: ${freshPart.fresh.length} of ${sweep.length} slice tile(s) fresh-skipped — their newest fix is inside the ${POSITION_SLA_MS / 3600_000} h position SLA, so the standing sweep does not re-buy them: ${freshPart.fresh.join(", ")}`,
+    );
+  }
+  const dueSweep = sweep.filter((a) => !freshPart.fresh.includes(a.key));
+
+  await sweepAnchors(provider, dueSweep, db, stats, { smallTonnageOnly: opts.smallTonnageOnly, vendorParams });
 
   // stamp the doctrine: a row whose tiles were swept is FRESH — the
-  // order-commissioned sweep (X42.20b) never re-buys fresh coverage
-  const sweptRowKeys = [...new Set(sweep.map((a) => a.key.split("#")[0]))];
+  // order-commissioned sweep (X42.20b) never re-buys fresh coverage.
+  // X50.3: a fresh-SKIPPED tile's row is not stamped — nothing was swept.
+  const sweptRowKeys = [...new Set(dueSweep.map((a) => a.key.split("#")[0]))];
   if (sweptRowKeys.length) {
     const { error } = await db.from("sweep_geometry").update({ last_swept_at: now.toISOString() }).in("key", sweptRowKeys);
     if (error) stats.errors.push(`last_swept_at stamp: ${error.message}`);
@@ -673,7 +780,20 @@ export async function runCommissionedSweep(
     const tilesOf = (e as { tiles?: unknown }).tiles;
     if (Array.isArray(tilesOf)) for (const k of tilesOf) sweptKeys.add(String(k));
   }
-  const remaining = needed.filter((a) => !sweptKeys.has(a.key));
+  const uncursored = needed.filter((a) => !sweptKeys.has(a.key));
+  // X50.3 — staleness is the unit of spend: a tile whose newest fix is inside
+  // the POSITION_SLA_MS window is already covered by fresh data — skipped,
+  // COUNTED (tiles_fresh_skipped), and read as coverage through the union;
+  // never bought, and never cursored (a still-fresh tile skips again for free
+  // next slice; a stale one is bought then). A basin surfaced 2 h ago pays
+  // ZERO vendor sweep calls for the tiles the SLA covers.
+  const freshPart = await partitionTilesByFixFreshness(db, uncursored, now);
+  stats.tiles_fresh_skipped += freshPart.fresh.length;
+  if (freshPart.note) notes.push(freshPart.note);
+  if (freshPart.fresh.length) {
+    notes.push(`X50.3: ${freshPart.fresh.length} tile(s) fresh-skipped — position data newer than the ${POSITION_SLA_MS / 3600_000} h SLA already covers them (counted, never re-bought; coverage reads the union): ${freshPart.fresh.slice(0, 5).join(", ")}${freshPart.fresh.length > 5 ? ` +${freshPart.fresh.length - 5} more` : ""}`);
+  }
+  const remaining = freshPart.due;
   const cap = opts.maxTiles ?? COMMISSIONED_TILES_PER_SLICE;
   const slice = remaining.slice(0, cap);
   base.deferred = remaining.slice(cap).map((a) => a.key);
@@ -695,7 +815,10 @@ export async function runCommissionedSweep(
   // X46.1(h): coverage is a UNION count, clamped at 100 — covered_fresh and
   // the cursor overlap (a tile freshly covered by the standing sweep can sit
   // in sweptKeys too), and the naive sum reported 105.3%
-  const unionCount = new Set([...covered, ...sweptKeys, ...base.swept]).size;
+  // X50.3: fresh-skipped tiles join the union as COVERAGE (they were already
+  // covered by fresh data) — never as newly swept: tiles_swept_total above
+  // counts only what the vendor actually tiled.
+  const unionCount = new Set([...covered, ...freshPart.fresh, ...sweptKeys, ...base.swept]).size;
   const rawPct = tiles.length > 0 ? ((covered.length + sweptTotal) / tiles.length) * 100 : 100;
   base.coverage_pct = tiles.length > 0 ? Math.min(100, Math.round((unionCount / tiles.length) * 1000) / 10) : 100;
   if (rawPct > 100) notes.push(`coverage clamped: naive ${Math.round(rawPct * 10) / 10}% double-counted re-tiled tiles — the union is the truth (${unionCount}/${tiles.length}, X46.1h)`);
@@ -713,6 +836,8 @@ export async function runCommissionedSweep(
     tiles: base.swept, covered_fresh: covered.length, deferred: base.deferred.length,
     tiles_swept_total: sweptTotal, coverage_pct: base.coverage_pct, remaining: base.remaining,
     discovered: stats.vessels_discovered, radius_nm: circle.radius_nm,
+    // X50.3: what staleness was paid — tiles the SLA covered instead of the vendor
+    fresh_skipped: freshPart.fresh.length,
     // X49.2: which capture object this slice tiled — the basin set or the
     // legacy radial circle (the named fallback)
     capture: iso.basins ? "basins" as const : "radius" as const,
@@ -877,10 +1002,29 @@ export async function runBasinSweep(
     return base;
   }
 
-  await sweepAnchors(provider, anchors, db, stats, opts.budgetMs != null ? { budgetMs: opts.budgetMs } : {});
+  // X50.3 — staleness is the unit of spend: a basin surfaced 2 h ago
+  // re-sweeps ONLY points whose newest fix is older than the position SLA.
+  // Fresh-skipped points are counted (tiles_fresh_skipped) and named, never
+  // silently skipped, and they are NOT stamped swept (nothing was bought).
+  const freshPart = await partitionTilesByFixFreshness(db, anchors, now);
+  stats.tiles_fresh_skipped += freshPart.fresh.length;
+  if (freshPart.note) notes.push(freshPart.note);
+  const freshSet = new Set(freshPart.fresh);
+  const due = anchors.filter((a) => !freshSet.has(a.key));
+  if (freshPart.fresh.length) {
+    // the per-circle cost math answers what THIS call buys — the due set
+    for (const c of base.circles) c.points_this_call = due.filter((a) => a.basin === c.key).length;
+    notes.push(`X50.3: ${freshPart.fresh.length} point(s) fresh-skipped — their newest fix is inside the ${POSITION_SLA_MS / 3600_000} h position SLA (counted, never re-bought): ${freshPart.fresh.slice(0, 5).join(", ")}${freshPart.fresh.length > 5 ? ` +${freshPart.fresh.length - 5} more` : ""}`);
+  }
+  if (!due.length) {
+    notes.push(`X50.3: every resolved point is inside the position SLA — zero vendor calls; the basin's own fixes are fresher than ${POSITION_SLA_MS / 3600_000} h`);
+    return base;
+  }
+
+  await sweepAnchors(provider, due, db, stats, opts.budgetMs != null ? { budgetMs: opts.budgetMs } : {});
   const failed = new Set([...stats.failed_anchors, ...stats.deferred_anchors]);
-  base.swept = anchors.filter((a) => !failed.has(a.key)).map((a) => a.key);
-  base.deferred = anchors.filter((a) => failed.has(a.key)).map((a) => a.key);
+  base.swept = due.filter((a) => !failed.has(a.key)).map((a) => a.key);
+  base.deferred = due.filter((a) => failed.has(a.key)).map((a) => a.key);
   base.discovered = stats.vessels_discovered;
   if (base.deferred.length) {
     notes.push(`${base.deferred.length} point(s) failed at the vendor or deferred past the budget — NOT coverage (a failed call is not an empty sea); re-fire the basin sweep to buy them`);
