@@ -3,10 +3,15 @@ import { appendAuditLog } from "@/lib/audit";
 import { resolveCell, resolveRegion, dwtToClass, laneKey, type CellMaps } from "@/lib/market-cells";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { cargoKey } from "@/lib/market/identity";
+import type { IdentityVerdict } from "@/lib/pipeline/tonnage-identity";
 
 /**
  * Zone 3: entity resolution → common-root dedup → noisy-OR corroboration.
- * Fully deterministic — NO LLM (SOW F3/F4). Review fixes baked in:
+ * Deterministic first — NO LLM in the resolution/dedup/corroboration passes
+ * (SOW F3/F4). The single modeled exception is X52.2's circular-context
+ * verification rung (pass 1c, X47.D.30): capped per run, it adjudicates only
+ * what the deterministic pass parked below the merge bar, and — same as every
+ * pass here — never links a name below 0.9. Review fixes baked in:
  *   - #8  σ computed per (unit, currency) partition — never mixed units
  *   - #15 exact-name link requires DWT corroboration (±10%); without it the
  *         match is capped at 0.85 → human merge queue, never auto-linked
@@ -62,6 +67,11 @@ export function aliasMergeDecision({ registry_match, stated_dwt }: AliasMergeInp
 }
 const WINDOW_DAYS = 14;
 export const TIER_WEIGHT: Record<number, number> = { 0: 0.4, 1: 1.0, 2: 0.7 };
+
+/** X52.2: circular-context verification subjects per run — the quarter-hourly
+ *  cadence drains a fresh backlog; a single tick never spends unbounded model
+ *  calls. The HISTORICAL cohort is the tonnage-identity worker's one-off pass. */
+export const RESOLVE_VERIFY_CAP = 25;
 
 interface EvidenceRow {
   id: string;
@@ -183,6 +193,14 @@ export interface ResolveStats {
   outliers_quarantined: number;
   /** Rows skipped because no identity key exists (cargo stems missing route/laycan — counted, never silent). */
   skipped_no_key: number;
+  /** X52.2: open_tonnage subjects the circular-context verification rung linked this run. */
+  verify_resolved: number;
+  /** X52.2: subjects the rung judged and refused, or that had no local candidate. */
+  verify_declined: number;
+  /** X52.2: subjects past the per-run cap — the quarter-hourly cadence drains them. */
+  verify_deferred: number;
+  /** X52.2: the verification rung's model spend (every other pass here spends nothing). */
+  model_calls: number;
   warnings: string[];
   errors: string[];
 }
@@ -231,7 +249,7 @@ async function updateChecked(
 
 export async function runResolveBatch(): Promise<ResolveStats> {
   const db = supabaseAdmin();
-  const stats: ResolveStats = { resolved_imo: 0, merge_queue: 0, cells_resolved: 0, lane_cells: 0, facets_upserted: 0, outliers_quarantined: 0, skipped_no_key: 0, warnings: [], errors: [] };
+  const stats: ResolveStats = { resolved_imo: 0, merge_queue: 0, cells_resolved: 0, lane_cells: 0, facets_upserted: 0, outliers_quarantined: 0, skipped_no_key: 0, verify_resolved: 0, verify_declined: 0, verify_deferred: 0, model_calls: 0, warnings: [], errors: [] };
 
   const since = new Date(Date.now() - WINDOW_DAYS * 86400_000).toISOString();
   const { data: rows, error } = await db
@@ -263,22 +281,34 @@ export async function runResolveBatch(): Promise<ResolveStats> {
   // past the first page (the whole merge queue fills with false unknowns).
   const PAGE = 1000;
   const aliasByName = new Map<string, { imo: number | null; confidence: number }>();
+  // X52.2: the verification rung reads ALL of a name's alias rows (a curated
+  // conflict is adjudicated, never collapsed last-write-wins) — the lane's
+  // collapsed maps stay for the deterministic pass, the multi-maps feed 1c.
+  const aliasLinksByName = new Map<string, { imo: number | null; confidence: number; find_attempted_at: string | null }[]>();
   for (let from = 0; ; from += PAGE) {
     // ordered pagination — range without order is unspecified, and this worker
     // writes the table it pages (round-2: a shifted boundary = false unknown)
-    const { data: aliases, error: aErr } = await db.from("vessel_aliases").select("alias, imo, confidence").order("alias").range(from, from + PAGE - 1);
+    const { data: aliases, error: aErr } = await db.from("vessel_aliases").select("alias, imo, confidence, find_attempted_at").order("alias").range(from, from + PAGE - 1);
     if (aErr) {
       stats.errors.push(`vessel_aliases page ${from}: ${aErr.message}`);
       break;
     }
-    for (const a of aliases ?? []) aliasByName.set(normalizeName(a.alias), { imo: a.imo, confidence: a.confidence });
+    for (const a of aliases ?? []) {
+      const key = normalizeName(a.alias);
+      aliasByName.set(key, { imo: a.imo, confidence: a.confidence });
+      const links = aliasLinksByName.get(key) ?? [];
+      links.push({ imo: a.imo, confidence: a.confidence, find_attempted_at: (a.find_attempted_at as string | null) ?? null });
+      aliasLinksByName.set(key, links);
+    }
     if ((aliases ?? []).length < PAGE) break;
   }
 
-  const registryByName = new Map<string, { imo: number; name: string; dwt: number | null; vessel_class: string | null }>();
-  const vesselByImo = new Map<number, { imo: number; name: string; dwt: number | null; vessel_class: string | null }>();
+  type RegistryVessel = { imo: number; name: string; dwt: number | null; vessel_class: string | null; built_year: number | null; flag: string | null };
+  const registryByName = new Map<string, RegistryVessel>();
+  const vesselByImo = new Map<number, RegistryVessel>();
+  const hullsByName = new Map<string, RegistryVessel[]>(); // X52.2: every same-name hull, the rung-2/3 shortlist
   for (let from = 0; ; from += PAGE) {
-    const { data: registry, error: rErr } = await db.from("vessels").select("imo, name, dwt, vessel_class").order("imo").range(from, from + PAGE - 1);
+    const { data: registry, error: rErr } = await db.from("vessels").select("imo, name, dwt, vessel_class, built_year, flag").order("imo").range(from, from + PAGE - 1);
     if (rErr) {
       stats.errors.push(`vessels page ${from}: ${rErr.message}`);
       break;
@@ -286,6 +316,10 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     for (const v of registry ?? []) {
       registryByName.set(normalizeName(v.name), v);
       vesselByImo.set(v.imo, v);
+      const key = normalizeName(v.name);
+      const hulls = hullsByName.get(key) ?? [];
+      hulls.push(v);
+      hullsByName.set(key, hulls);
     }
     if ((registry ?? []).length < PAGE) break;
   }
@@ -311,6 +345,7 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       );
       if (outcome === "failed") continue; // do not claim a queue entry we failed to write
       aliasByName.set(subject, { imo: null, confidence: NO_MATCH_CONFIDENCE });
+      aliasLinksByName.set(subject, [{ imo: null, confidence: NO_MATCH_CONFIDENCE, find_attempted_at: null }]);
       stats.merge_queue++;
       continue;
     }
@@ -327,6 +362,7 @@ export async function runResolveBatch(): Promise<ResolveStats> {
     );
     if (outcome === "failed") continue;
     aliasByName.set(subject, { imo: match.imo, confidence });
+    aliasLinksByName.set(subject, [{ imo: match.imo, confidence, find_attempted_at: null }]);
     if (confidence < MERGE_CONFIDENCE) stats.merge_queue++;
   }
 
@@ -340,6 +376,62 @@ export async function runResolveBatch(): Promise<ResolveStats> {
       if (!ok) continue;
       r.imo = match.imo;
       stats.resolved_imo++;
+    }
+  }
+
+  // ---------- 1c. X52.2 — the circular-context verification rung (X47.D.30) ----------
+  // What the deterministic pass parked below the bar — a name-only registry
+  // match (0.85), a pending alias the vendor lane hasn't climbed, several
+  // same-name hulls the band could not separate — is judged HERE, in the same
+  // pass that writes the facets, so a NEW open_tonnage circular reaches the
+  // matcher identified rather than waiting on a later sweep. The IMO is
+  // assigned AFTER verification, never on similarity alone, never below the
+  // 0.9 bar; the ladder lives in lib/pipeline/tonnage-identity.ts (a dynamic
+  // import, the fleet-sync precedent — a static one closes a resolve ⇄
+  // tonnage-identity module cycle over MERGE_CONFIDENCE). Capped per run; the
+  // cadence drains the rest.
+  const verifyRows = unresolved.filter((r) => r.imo == null && r.fact_type === "open_tonnage" && typeof r.payload?.subject === "string" && r.payload.subject);
+  if (verifyRows.length > 0) {
+    const bySubject = new Map<string, EvidenceRow[]>();
+    for (const r of verifyRows) {
+      const key = normalizeName(String(r.payload.subject));
+      const list = bySubject.get(key) ?? [];
+      list.push(r);
+      bySubject.set(key, list);
+    }
+    // biggest groups first — one verification stamps every circular of the name
+    const bySize = [...bySubject.entries()].sort((a, b) => b[1].length - a[1].length);
+    const { resolveTonnageIdentity, applyTonnageIdentity } = await import("@/lib/pipeline/tonnage-identity");
+    const planes = { aliasesByName: aliasLinksByName, hullsByName, hullByImo: vesselByImo };
+    let attempted = 0;
+    for (const [subject, members] of bySize) {
+      if (attempted >= RESOLVE_VERIFY_CAP) {
+        stats.verify_deferred += bySize.length - attempted;
+        break;
+      }
+      attempted++;
+      const context = members.slice(0, 5).map((r) => JSON.stringify(r.payload ?? {}).slice(0, 400)).join("\n");
+      let verdict: IdentityVerdict;
+      try {
+        verdict = await resolveTonnageIdentity(planes, {
+          subject: String(members[0].payload.subject),
+          statedDwt: statedDwt(unresolved, subject) ?? null,
+          context,
+          tenantId: members[0].tenant_id,
+        });
+      } catch (e) {
+        // a model outage is not a verdict — nothing is written, the next tick retries
+        stats.errors.push(`verify "${subject}": ${(e as Error).message.slice(0, 200)}`);
+        continue;
+      }
+      stats.model_calls += verdict.modelCalls;
+      if (verdict.imo == null) { stats.verify_declined++; continue; }
+      const applied = await applyTonnageIdentity(db, { alias: subject, evidenceIds: members.map((r) => r.id), verdict, dryRun: false });
+      for (const e of applied.errors) stats.errors.push(`verify "${subject}": ${e}`);
+      if (applied.errors.length > 0) continue; // a failed write keys no facet — the rows stay null and retry next tick
+      for (const r of members) r.imo = verdict.imo; // in-memory too: the facet pass below keys them imo:<imo> now
+      stats.verify_resolved++;
+      stats.resolved_imo += members.length;
     }
   }
 
