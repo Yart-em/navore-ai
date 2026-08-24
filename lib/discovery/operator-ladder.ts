@@ -1,8 +1,14 @@
 /**
  * X40.12's stages 0a/0b/0c — the operator-resolution ladder, in order:
  *
- *   0a REGISTRY — the ownership add-on on every candidate (cheap, structured).
- *      Registry silence is NOT the conclusion, it is the start of stage 0.
+ *   0  LEDGER (X55.8 / X47.D.25) — vessel_ownership + vessel_contacts,
+ *      TTL-checked (X50.3's OWNERSHIP_FRESH_MS). A fresh row IS the bought
+ *      answer: provenance `ledger`, zero vendor spend. A stale/absent row
+ *      proceeds to the paid rungs. X16.0's "mailbox xref FIRST" is the older
+ *      text and LOST — the mailbox stays a sort tiebreaker, never a rung.
+ *   0a REGISTRY — the ownership add-on on every candidate the ledger has not
+ *      already answered (cheap, structured). Registry silence is NOT the
+ *      conclusion, it is the start of stage 0.
  *   0b OPERATOR — a vessel-keyed web query, and RE-ASK BEFORE DARK: shape 1
  *      (commercial-oriented), then shape 2 (yard/registry-oriented) — a null
  *      from one prompt shape is not an answer (measured 4 Aug: shape 1
@@ -19,7 +25,7 @@
  * (source_tier web_resolution, as_of) — an operator resolved today is free
  * tomorrow.
  */
-import { fetchOwnership } from "./ownership";
+import { fetchOwnership, OWNERSHIP_FRESH_MS } from "./ownership";
 import { perplexitySearch } from "./operator-resolve";
 import { chatJson, MODELS } from "@/lib/openrouter";
 import { z } from "zod";
@@ -88,7 +94,10 @@ const OPERATOR_SCHEMA = {
 } as const;
 
 export interface LadderOutcome {
-  status: "registry" | "web_shape1" | "web_shape2" | "spv_pierced" | "unresolved";
+  status: "ledger" | "registry" | "web_shape1" | "web_shape2" | "spv_pierced" | "unresolved";
+  /** X55.8: the rung-0 answer wears provenance `ledger`; every other rung's
+   *  status already names its source, so they carry null. */
+  provenance: "ledger" | null;
   operator: { name: string; domain: string | null; company_imo: number | null } | null;
   spv: { name: string } | null;
   /** X42.15(c): the OTHER role slots the vendor record carried (0a only) —
@@ -101,6 +110,10 @@ export interface LadderOutcome {
     ism_manager_imo: number | null;
     ism_manager_country: string | null;
   } | null;
+  /** X55.8 rung 0 — set only when THE LEDGER answered: the row's freshness
+   *  named (fetched_at + age against the TTL) and the desk's known-contact
+   *  edges on the hull (null when the caller carries no tenant context). */
+  ledger?: { fetched_at: string; age_days: number; contacts_known: number | null } | null;
   domain_rejected: string | null;
   notes: string[];
   model_calls: number;
@@ -121,16 +134,89 @@ const SHAPES = [
   },
 ];
 
+/* ── rung 0: THE LEDGER (X55.8 / X47.D.25) ── */
+
+export interface LedgerLookupResult {
+  /** fresh = the vessel_ownership row sits inside OWNERSHIP_FRESH_MS — the
+   *  bought answer (X50.3's rule: the stored row IS the answer; only a
+   *  missing or stale record ever spends the vendor call). */
+  state: "fresh" | "stale" | "absent";
+  fetched_at: string | null;
+  age_days: number | null;
+  operator: { name: string; domain: string | null; company_imo: number | null } | null;
+  /** the row's own source stamp (datalastic_ownership_addon | operator_ladder) */
+  source: string | null;
+  /** positive-sign vessel_contacts edges on the hull — null when the caller
+   *  carries no tenant context (the count is named, never guessed) */
+  contacts_known: number | null;
+}
+
+export type LedgerLookup = (imo: number, tenantId: string | null) => Promise<LedgerLookupResult>;
+
+/**
+ * The live ledger read (the default rung 0). Domain/company-IMO pair with the
+ * slot the name actually came from — a registry commercial_manager never
+ * wears the web slot's domain (HIGHLAND-A: both parties are real).
+ *
+ * The service-role import lives here (the syncOwnershipLive pattern):
+ * vessel_ownership is shared reference data and the ladder's caller may hold
+ * only an RLS-scoped client.
+ */
+export async function readLedgerLive(imo: number, tenantId: string | null): Promise<LedgerLookupResult> {
+  const { supabaseAdmin } = await import("@/lib/supabase-admin");
+  const db = supabaseAdmin();
+  const { data: row, error } = await db
+    .from("vessel_ownership")
+    .select("commercial_manager, commercial_manager_imo, web_listed_operator, web_listed_operator_imo, web_listed_operator_domain, operator, operator_imo, source, fetched_at")
+    .eq("imo", imo)
+    .maybeSingle();
+  if (error) throw new Error(`vessel_ownership ledger read: ${error.message}`);
+  let contactsKnown: number | null = null;
+  if (tenantId) {
+    const { count, error: cErr } = await db
+      .from("vessel_contacts")
+      .select("id", { count: "exact", head: true })
+      .eq("tenant_id", tenantId)
+      .eq("imo", imo)
+      .gt("sign", 0);
+    if (cErr) throw new Error(`vessel_contacts ledger read: ${cErr.message}`);
+    contactsKnown = count ?? 0;
+  }
+  if (!row) return { state: "absent", fetched_at: null, age_days: null, operator: null, source: null, contacts_known: contactsKnown };
+  const fetchedAt = (row.fetched_at as string | null) ?? null;
+  const ageMs = fetchedAt ? Date.now() - Date.parse(fetchedAt) : Infinity;
+  const cm = row.commercial_manager as string | null;
+  const web = row.web_listed_operator as string | null;
+  const op = row.operator as string | null;
+  const name = cm ?? web ?? op;
+  return {
+    state: ageMs <= OWNERSHIP_FRESH_MS ? "fresh" : "stale",
+    fetched_at: fetchedAt,
+    age_days: Number.isFinite(ageMs) ? Math.floor(ageMs / 86_400_000) : null,
+    operator: name
+      ? {
+          name,
+          domain: name === web ? ((row.web_listed_operator_domain as string | null) ?? null) : null,
+          company_imo: (name === cm ? row.commercial_manager_imo : name === web ? row.web_listed_operator_imo : row.operator_imo) as number | null,
+        }
+      : null,
+    source: (row.source as string | null) ?? null,
+    contacts_known: contactsKnown,
+  };
+}
+
 /**
  * The ladder for one hull. `search` and `chat` are injectable — the whole
  * decision path is testable without a vendor or a model.
  */
 export async function resolveOperatorLadder(
-  input: { imo: number | null; vesselName: string; registryHint?: string | null },
+  input: { imo: number | null; vesselName: string; registryHint?: string | null; tenantId?: string | null },
   opts: {
     search?: typeof perplexitySearch;
     chat?: typeof chatJson;
     fetchOwnershipImpl?: typeof fetchOwnership;
+    /** X55.8 rung 0 — injectable; the default reads the live ledger */
+    ledgerLookup?: LedgerLookup;
   } = {},
 ): Promise<LadderOutcome> {
   const notes: string[] = [];
@@ -138,9 +224,61 @@ export async function resolveOperatorLadder(
   const search = opts.search ?? perplexitySearch;
   const chat = opts.chat ?? chatJson;
   const ownership = opts.fetchOwnershipImpl ?? fetchOwnership;
+  const ledger = opts.ledgerLookup ?? readLedgerLive;
 
-  // 0a — the registry add-on, on every candidate
+  // 0 — THE LEDGER (X55.8): what the book already holds, TTL-checked. A fresh
+  // row answers with ZERO vendor spend; a stale/absent one proceeds to the
+  // paid rungs. The read fails OPEN and named, never silently (X50.3's rule
+  // for a dark freshness read).
+  let registryAnswered = false;
   if (input.imo != null) {
+    try {
+      const led = await ledger(input.imo, input.tenantId ?? null);
+      const ttlDays = OWNERSHIP_FRESH_MS / 86_400_000;
+      if (led.state === "fresh") {
+        const freshness = `fetched ${led.age_days ?? "?"}d ago, inside the ${ttlDays}d TTL`;
+        if (led.operator && !isSpvShape({ company_name: led.operator.name, vessel_name: input.vesselName, has_domain: !!led.operator.domain })) {
+          notes.push(`rung 0 ledger: ${led.operator.name} (${freshness}${led.contacts_known != null ? `; ${led.contacts_known} known contact edge(s) on the hull` : ""}) — provenance ledger, ZERO vendor spend (X55.8)`);
+          return {
+            status: "ledger",
+            provenance: "ledger",
+            operator: led.operator,
+            spv: null,
+            slots: null,
+            ledger: { fetched_at: led.fetched_at!, age_days: led.age_days ?? 0, contacts_known: led.contacts_known },
+            domain_rejected: null,
+            notes,
+            model_calls: modelCalls,
+          };
+        }
+        // a fresh row with no usable operator is STILL the bought answer —
+        // 0a's paid call would return this same row inside the TTL
+        registryAnswered = true;
+        if (led.operator) {
+          // the ledger holds only the SPV shell (NEW VICTORY's class): pierce
+          // it straight from the book — the shell is known, the paid re-ask
+          // would say nothing new
+          notes.push(`rung 0 ledger (${freshness}) holds only the SPV shell (${led.operator.name}) — piercing from the book, the paid registry re-ask skipped (X55.8)`);
+          const pierced = await pierceSpv(led.operator.name, input, { search, chat, notes });
+          modelCalls += pierced.model_calls;
+          if (pierced.operator) return { ...pierced, model_calls: modelCalls, provenance: null, notes: [...notes] };
+          notes.push("0c pierce found no manager behind the ledger's shell — the web shapes take over");
+        } else {
+          notes.push(`rung 0 ledger: fresh row (${freshness}) carries NO operator — the registry's bought answer is silence; 0a's re-ask skipped, the web shapes take over (X55.8)`);
+        }
+      } else if (led.state === "stale") {
+        notes.push(`rung 0 ledger: the vessel_ownership row is STALE (${led.age_days ?? "?"}d old, past the ${ttlDays}d TTL) — the paid rungs re-verify (X55.8)`);
+      } else {
+        notes.push("rung 0 ledger: no vessel_ownership row — the book knows nothing; the ladder starts priced (X55.8)");
+      }
+    } catch (e) {
+      notes.push(`rung 0 ledger read failed (${(e as Error).message.slice(0, 120)}) — proceeding WITHOUT the ledger guard this run (fail-open, named; X50.3's rule for a dark read)`);
+    }
+  }
+
+  // 0a — the registry add-on, on every candidate the ledger has not already
+  // answered (a fresh row inside the TTL IS the bought answer)
+  if (input.imo != null && !registryAnswered) {
     try {
       const r = await ownership(input.imo);
       const rec = r.record;
@@ -162,6 +300,7 @@ export async function resolveOperatorLadder(
           modelCalls += dom.model_calls;
           return {
             status: "registry",
+            provenance: null,
             operator: { name: operatorName, domain: dom.domain, company_imo: rec.commercial_manager_imo ?? null },
             spv: null,
             // X42.15(c): the vendor's OTHER role slots ride the outcome —
@@ -175,14 +314,14 @@ export async function resolveOperatorLadder(
               ism_manager_country: ((rec.technical_manager_country ?? rec.operator_country) as string | null) ?? null,
             },
             domain_rejected: null,
-            notes: [`0a registry: ${operatorName} (structured, IMO-keyed)`, ...dom.notes],
+            notes: [...notes, `0a registry: ${operatorName} (structured, IMO-keyed)`, ...dom.notes],
             model_calls: modelCalls,
           };
         }
         notes.push(`0a registry returned an SPV shape (${operatorName}) — routing to 0c, never to Lead Finder`);
         const pierced = await pierceSpv(operatorName, input, { search, chat, notes });
         modelCalls += pierced.model_calls;
-        if (pierced.operator) return { ...pierced, model_calls: modelCalls, notes: [...notes] };
+        if (pierced.operator) return { ...pierced, model_calls: modelCalls, provenance: null, notes: [...notes] };
         notes.push("0c pierce found no manager — the hull stays with its shell recorded");
       } else {
         notes.push(`0a registry silent (${r.reason ?? "no record"}) — the START of stage 0, not its conclusion`);
@@ -203,15 +342,15 @@ export async function resolveOperatorLadder(
         notes.push(`${shape.key} returned an SPV shape (${out.operator.name}) — piercing, never Lead-Finding`);
         const pierced = await pierceSpv(out.operator.name, input, { search, chat, notes });
         modelCalls += pierced.model_calls;
-        if (pierced.operator) return { ...pierced, model_calls: modelCalls, notes };
+        if (pierced.operator) return { ...pierced, model_calls: modelCalls, provenance: null, notes };
         notes.push("0c pierce found no manager behind the shell");
-        return { status: shape.key, operator: out.operator, spv: { name: out.operator.name }, domain_rejected: out.domain_rejected, notes, model_calls: modelCalls };
+        return { status: shape.key, provenance: null, operator: out.operator, spv: { name: out.operator.name }, domain_rejected: out.domain_rejected, notes, model_calls: modelCalls };
       }
-      return { status: shape.key, operator: out.operator, spv: null, domain_rejected: out.domain_rejected, notes, model_calls: modelCalls };
+      return { status: shape.key, provenance: null, operator: out.operator, spv: null, domain_rejected: out.domain_rejected, notes, model_calls: modelCalls };
     }
   }
 
-  return { status: "unresolved", operator: null, spv: null, domain_rejected: null, notes, model_calls: modelCalls };
+  return { status: "unresolved", provenance: null, operator: null, spv: null, domain_rejected: null, notes, model_calls: modelCalls };
 }
 
 const DOMAIN_SCHEMA = {

@@ -32,12 +32,14 @@ const Body = z.object({
 const LADDER_POOL = 8;
 
 /**
- * POST /api/workers/operator-ladder — X40.12 stages 0a/0b/0c: registry
- * add-on first on every hull; a vessel-keyed web query where the registry is
- * silent (re-ask with a second prompt shape before dark); the SPV shape
- * pierced to its manager. Every resolution writes BACK to vessel_ownership
- * with X39.2 provenance (source_tier web_resolution, as_of) — an operator
- * resolved today is free tomorrow. Aggregator domains are rejected in code.
+ * POST /api/workers/operator-ladder — rung 0 = THE LEDGER (X55.8): a fresh
+ * vessel_ownership row (X50.3's TTL) answers with zero vendor spend, then
+ * X40.12 stages 0a/0b/0c: registry add-on on every hull the ledger has not
+ * answered; a vessel-keyed web query where the registry is silent (re-ask
+ * with a second prompt shape before dark); the SPV shape pierced to its
+ * manager. Every resolution writes BACK to vessel_ownership with X39.2
+ * provenance (source_tier web_resolution, as_of) — an operator resolved
+ * today is free tomorrow. Aggregator domains are rejected in code.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -59,12 +61,21 @@ export async function POST(req: NextRequest) {
       let writebacks = 0;
       let modelCalls = 0;
       let bookFirstLinks = 0;
+      let ledgerHits = 0;
 
       const outcome = await pool(parsed.data.hulls, LADDER_POOL, async (hull) => {
         const o = await resolveOperatorLadder(
-          { imo: hull.imo, vesselName: hull.vessel_name, registryHint: hull.registry_hint ?? null },
+          { imo: hull.imo, vesselName: hull.vessel_name, registryHint: hull.registry_hint ?? null, tenantId: parsed.data.tenant_id },
         );
         modelCalls += o.model_calls;
+        // X55.8 rung 0: a LEDGER answer is already in the book — writing it
+        // back would refresh fetched_at and make the TTL self-perpetuating
+        // (the row would never go stale, the vendor never re-asked). The
+        // outcome rides to the candidates below; the write-back is skipped.
+        if (o.status === "ledger") {
+          ledgerHits++;
+          return { imo: hull.imo, vessel_name: hull.vessel_name, ...o };
+        }
         // the write-back: an operator resolved today is free tomorrow (X39.2
         // provenance — tier + as_of, never a bare name). Three rules:
         //   - a WEB resolution never wears the registry's tier (0061 reserves
@@ -232,13 +243,13 @@ export async function POST(req: NextRequest) {
         errors.push(ladderHeadline);
       }
 
-      const out = { outcomes, writebacks, book_first_links: bookFirstLinks, model_calls: modelCalls, errors, ...(ladderHeadline ? { headline: ladderHeadline } : {}), ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}) };
+      const out = { outcomes, writebacks, ledger_hits: ledgerHits, book_first_links: bookFirstLinks, model_calls: modelCalls, errors, ...(ladderHeadline ? { headline: ladderHeadline } : {}), ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}) };
       result = out;
       await appendAuditLog(db, "worker:operator-ladder", {
         tenant_id: parsed.data.tenant_id,
         hulls: parsed.data.hulls.length,
         resolved: outcomes.filter((o) => (o as { status?: string }).status !== "unresolved" && (o as { status?: string }).status !== "error").length,
-        writebacks, model_calls: modelCalls,
+        writebacks, ledger_hits: ledgerHits, model_calls: modelCalls,
         ...(parsed.data.run_id ? { run_id: parsed.data.run_id, candidates_updated: candidatesUpdated } : {}),
       });
       return NextResponse.json(out);
