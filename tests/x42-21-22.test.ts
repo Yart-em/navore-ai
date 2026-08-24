@@ -15,6 +15,9 @@ import { fakeSupabase } from "./fake-supabase";
 const resolveSrc = readFileSync(new URL("../lib/pipeline/resolve.ts", import.meta.url), "utf8");
 const findSrc = readFileSync(new URL("../lib/pipeline/vessel-find.ts", import.meta.url), "utf8");
 const dispatchSrc = readFileSync(new URL("../lib/mcp/dispatch.ts", import.meta.url), "utf8");
+// X55.7: the X42.21(d) validity ladder moved into the ONE shared module every
+// declared_opens reader consumes — these pins follow the rule to its home.
+const declaredOpensSrc = readFileSync(new URL("../lib/vessels/declared-opens.ts", import.meta.url), "utf8");
 const laneRouteSrc = readFileSync(new URL("../lib/engine/matching/lane-run.ts", import.meta.url), "utf8")
   // X43.1: the lane orchestration moved out of the Next route into this
   // engine module so chat executes the same path in-process; the route is
@@ -126,10 +129,11 @@ test("X42.21(c): proximity respects the coastal bound", () => {
 });
 
 test("X42.21(d): the validity ladder — declared end + 3d, else heard + 10d, never default-valid", () => {
-  assert.ok(dispatchSrc.includes("open_dates"), "the free-text date field is read");
-  assert.ok(dispatchSrc.includes("+ 10d decay (X42.21d)"), "the fallback is message_ts + the class's decay");
-  assert.ok(dispatchSrc.includes("heard + 10 * 86_400_000"), "heard_at + 10 days, computed");
-  assert.ok(dispatchSrc.includes("undated positions do not match"), "undated is invalid, not valid");
+  assert.ok(declaredOpensSrc.includes("open_dates"), "the free-text date field is read");
+  assert.ok(declaredOpensSrc.includes("+ 10d decay (X42.21d)"), "the fallback is message_ts + the class's decay");
+  assert.ok(declaredOpensSrc.includes("DECLARED_OPEN_HEARD_DECAY_MS = 10 * 86_400_000"), "heard_at + 10 days, computed (the named constant)");
+  assert.ok(declaredOpensSrc.includes("undated positions do not match"), "undated is invalid, not valid");
+  assert.ok(dispatchSrc.includes("declaredOpenValidity"), "match_opens consumes the one shared rule (X55.7) — no inline copy left to fork");
 });
 
 /* ── X42.21(f) + the position verb ── */

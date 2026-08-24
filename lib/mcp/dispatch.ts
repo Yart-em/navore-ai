@@ -25,6 +25,7 @@ import { groupFamilyOf } from "@/lib/companies/groups";
 import { waOutboundEnabled } from "@/lib/outreach/send";
 import { loopDefaultEnabled } from "@/lib/copilot/loop/entry";
 import { canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
+import { declaredOpenValidity } from "@/lib/vessels/declared-opens";
 import { appendAuditLog } from "@/lib/audit";
 import type { supabaseAdmin } from "@/lib/supabase-admin";
 
@@ -240,14 +241,22 @@ export async function runMcpAction(ctx: Ctx, action: string, tenantId: string | 
       const { data, error } = await db.from("declared_opens").select("*").eq("tenant_id", t).limit(Math.min(Number(p.limit) || 100, 300));
       if (error) throw new Error(`declared_opens: ${error.message}`);
       const rows = data ?? [];
-      if (!p.valid_only) return { body: { opens: rows }, status: 200 };
+      // X55.7: the X42.3/4 validity window is the DEFAULT on every reader of
+      // this table — declared end + 3d, else heard_at + 10d decay, the ONE
+      // shared rule (lib/vessels/declared-opens; match_opens' rules ported
+      // per X55.6.1). Every row carries its per-row verdict; the window
+      // filters by default; include_expired returns the expired history with
+      // valid_now=false — named, never silently absent. valid_only stays
+      // accepted: it is the default now.
       const now = Date.now();
-      const valid = rows.filter((r) => {
-        const end = Date.parse(String((r as Record<string, unknown>).open_date_to ?? (r as Record<string, unknown>).open_to ?? ""));
-        if (!Number.isFinite(end)) return true; // no parseable end — the volatility-decay class, never expired early
-        return end + 3 * 86_400_000 > now; // X42.4: last date + 3 days
+      const verdicted = rows.map((r) => {
+        const v = declaredOpenValidity(r as Record<string, unknown>, now);
+        return { ...r, valid_now: v.valid, valid_basis: v.basis };
       });
-      return { body: { opens: valid, filtered: rows.length - valid.length }, status: 200 };
+      const valid = verdicted.filter((r) => r.valid_now);
+      const filtered = verdicted.length - valid.length;
+      if (p.include_expired) return { body: { opens: verdicted, filtered }, status: 200 };
+      return { body: { opens: valid, filtered }, status: 200 };
     }
     case "vessel_graph": {
       const t = needTenant();
@@ -838,22 +847,11 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         const band = dwt && oDwt ? Math.abs(oDwt - dwt) / dwt <= 0.15 : null;
         // X42.21(d): parseable end → X42.4 (last date + 3d); unparseable or
         // absent → heard_at + the X42.5 10-day actionable decay — never
-        // default-valid ("END JUNE" heard in June is dead by August)
-        const endRaw = String(row.open_date_to ?? row.open_to ?? row.open_dates ?? "");
-        const end = Date.parse(endRaw);
-        const heard = Date.parse(String(row.heard_at ?? ""));
-        let valid: boolean;
-        let validBasis: string;
-        if (Number.isFinite(end)) {
-          valid = end + 3 * 86_400_000 > now;
-          validBasis = `declared end ${endRaw} + 3d (X42.4)`;
-        } else if (Number.isFinite(heard)) {
-          valid = heard + 10 * 86_400_000 > now;
-          validBasis = `no parseable open date — heard ${String(row.heard_at).slice(0, 10)} + 10d decay (X42.21d)`;
-        } else {
-          valid = false;
-          validBasis = "no parseable open date AND no heard_at — undated positions do not match (X42.21d)";
-        }
+        // default-valid ("END JUNE" heard in June is dead by August).
+        // X55.7: the ladder itself lives in ONE shared module
+        // (lib/vessels/declared-opens) — this action was its reference
+        // implementation and is now a consumer, so the rule cannot fork.
+        const { valid, basis: validBasis } = declaredOpenValidity(row, now);
         const openText = `${row.open_port ?? ""} ${row.open_area ?? ""}`.trim();
         const openTarget = openText ? geoTargetOf(openText, countryPorts) : null;
         const area = loadTarget ? areaMatch(loadTarget, openTarget) : (openTarget ? { match: true, basis: "no load side given — area not gated" } : { match: false, basis: "no position — area unverifiable, excluded (X42.21c)" });

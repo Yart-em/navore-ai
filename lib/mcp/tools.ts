@@ -78,8 +78,9 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
   },
   declared_opens: {
     tenant: true,
-    description: "Declared vessel opens. valid_only applies the X42.4 volatility window (last date + 3 days).",
-    params: { valid_only: z.boolean().optional(), limit },
+    description:
+      "Declared vessel opens. The X42.4/X42.21d validity window (declared end + 3d, else heard + 10d decay — X55.7's one shared rule) applies by DEFAULT and each row carries its verdict; include_expired returns the expired history too. valid_only is accepted but now redundant.",
+    params: { valid_only: z.boolean().optional(), include_expired: z.boolean().optional(), limit },
   },
   vessel_graph: {
     tenant: true,

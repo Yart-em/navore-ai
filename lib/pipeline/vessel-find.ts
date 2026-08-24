@@ -8,6 +8,7 @@ import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { perplexitySearch } from "@/lib/discovery/operator-resolve";
 import { pool, mergeMetrics, type PoolMetrics } from "@/lib/concurrency";
+import { declaredOpenValidity } from "@/lib/vessels/declared-opens";
 import { z } from "zod";
 
 /**
@@ -812,14 +813,23 @@ async function processClaimedAlias(
       try {
         const { data: openRows, error: openErr } = await db
           .from("declared_opens")
-          .select("vessel_name, dwt")
+          .select("vessel_name, dwt, open_date_to, heard_at")
           .ilike("vessel_name", alias)
           .limit(1);
         if (openErr) throw openErr;
-        const d = (openRows ?? [])[0]?.dwt;
-        if (typeof d === "number" && d > 0) {
-          statedDwt = d;
-          notes.push(`band hint from declared_opens (X42.6 interim): ${d}`);
+        const openRow = (openRows ?? [])[0] as Record<string, unknown> | undefined;
+        const d = openRow?.dwt;
+        if (openRow && typeof d === "number" && d > 0) {
+          // X55.7: the X42.3/4 validity window rides the hint read too (the
+          // ONE shared rule) — an expired declared open says nothing about
+          // her band TODAY, and a stale band is how the wrong hull wins.
+          const v = declaredOpenValidity(openRow, Date.now());
+          if (v.valid) {
+            statedDwt = d;
+            notes.push(`band hint from declared_opens (X42.6 interim): ${d}`);
+          } else {
+            notes.push(`declared_opens dwt hint ignored — the row is past its validity window (${v.basis})`);
+          }
         }
       } catch {
         // X42.6's interim table — its absence is a note, never a failure.

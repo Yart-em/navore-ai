@@ -105,13 +105,16 @@ import { willingnessRiskVerdict, isUaCreditPort, UA_CREDIT_PORTS } from "@/lib/e
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
 import { resolveRegion } from "@/lib/market-cells";
+import { declaredOpenValidity } from "@/lib/vessels/declared-opens";
 
-/** X42.4 doctrine, applied to the interim declared_opens table (X42.6, no
- *  migration of its own — X52.9.2): a declared open is a position claim for
- *  its WINDOW; it expires 3 days after the window's last date (0085's
- *  valid_until = max(end) + 3d rule, the same arithmetic). Named in ONE
- *  place so the read plane and the tests share it. */
-export const DECLARED_OPEN_GRACE_MS = 3 * 86_400_000;
+/** X42.4 doctrine, applied to declared_opens (the X42.6 interim table — its
+ *  migration is 0127, X55.7): a declared open is a position claim for its
+ *  WINDOW; it expires 3 days after the window's last date (0085's
+ *  valid_until = max(end) + 3d rule, the same arithmetic), else decays as
+ *  heard_at + 10d (X42.21d). The rule itself lives in ONE module —
+ *  lib/vessels/declared-opens — so no reader can fork it (X55.7); this
+ *  re-export keeps the read plane's historic import path for the constant. */
+export { DECLARED_OPEN_GRACE_MS } from "@/lib/vessels/declared-opens";
 
 const tonnage_search: Capability = {
   name: "tonnage_search",
@@ -194,20 +197,21 @@ const tonnage_search: Capability = {
 
     // X42.18(d) — the desk's DECLARED opens join the read plane alongside
     // evidence-derived own positions (the 266 hand-loaded positions; the
-    // X42.6 interim until evidence-derived opens reach parity). X42.4
-    // validity: last date + 3 days; an unparseable end is the
-    // volatility-decay class, never expired early. tenant_id is filtered
-    // EXPLICITLY as defense in depth: the table is hand-loaded (no migration)
-    // and has no RLS safety net of its own, so the filter does not get
-    // delegated to the client — X52.3 scoped ctx.db on every path, and the
-    // filter still stays. Every column read is defensive and a shape change
-    // surfaces as a named gap, never a silent empty.
+    // X42.6 interim until evidence-derived opens reach parity). tenant_id is
+    // filtered EXPLICITLY as defense in depth: the table predates its
+    // migration (0127, X55.7 — RLS lands there) and the worker path is
+    // service-role, which bypasses RLS, so the filter is never delegated to
+    // the client. Every column read is defensive and a shape change surfaces
+    // as a named gap, never a silent empty.
     //
     // X52.9.2: the ABSORPTION of declared_opens into the evidence lane is
-    // COMMISSIONED (a migration + lane replay), deliberately not built in
-    // this rollup — until it lands, this read plane carries the X42.4
-    // validity window itself, and a row PAST its window reads as
-    // stale/expired NAMED per row in the gaps, never silently absent.
+    // COMMISSIONED (a migration + lane replay), deliberately not built —
+    // X55.7 gates it on the MEASURED parity pair (declared_opens_parity on
+    // the open-tonnage read; X42.18's own condition), never an assumption.
+    // Until it lands, this read plane carries the validity window itself —
+    // the ONE shared rule (lib/vessels/declared-opens, X55.7) — and a row
+    // PAST its window reads as stale/expired NAMED per row in the gaps,
+    // never silently absent.
     if (a.vessel_class) {
       gaps.push(`declared desk opens carry no vessel_class column — excluded from this class-filtered read rather than claimed as matching "${a.vessel_class}"`);
     } else {
@@ -225,11 +229,12 @@ const tonnage_search: Capability = {
           const r = row as Record<string, unknown>;
           const openPort = (r.open_port ?? r.open_area ?? null) as string | null;
           const endIso = (r.open_date_to ?? r.open_to ?? null) as string | null;
-          const endMs = endIso ? Date.parse(endIso) : NaN;
-          // X42.4: past the validity window (last date + 3d) the row is
-          // stale/expired — out of the live list, NAMED per row below
-          if (Number.isFinite(endMs) && endMs + DECLARED_OPEN_GRACE_MS <= nowMs) {
-            expiredRows.push(`${(r.vessel_name as string | null) ?? "?"} (open window ended ${endIso})`);
+          // X55.7: the ONE shared validity rule (declared end + 3d, else
+          // heard + 10d decay) — past its window the row is stale/expired,
+          // out of the live list, NAMED per row below with the rule's basis
+          const verdict = declaredOpenValidity(r, nowMs);
+          if (!verdict.valid) {
+            expiredRows.push(`${(r.vessel_name as string | null) ?? "?"} (${verdict.basis})`);
             continue;
           }
           if (a.dwt_max && Number(r.dwt) > a.dwt_max) continue;
@@ -241,11 +246,15 @@ const tonnage_search: Capability = {
             open_port: openPort,
             open_date: r.open_date_from ?? null, open_date_to: endIso,
             heard_at: r.heard_at ?? null,
+            // X55.7 item 3: the validity verdict rides EVERY declared row —
+            // the loop reaches this read through executeCapabilityCall, so
+            // the heard-opens candidate source carries its verdict per row
+            valid_now: true, valid_basis: verdict.basis,
           });
         }
         if (expiredRows.length > 0) {
           gaps.push(
-            `${expiredRows.length} declared open(s) past the X42.4 window (last date + 3d) read as stale/expired, off the live list: ` +
+            `${expiredRows.length} declared open(s) past the X42.4/X42.21d validity window (declared end + 3d, else heard + 10d decay) read as stale/expired, off the live list: ` +
             `${expiredRows.slice(0, 10).join("; ")}${expiredRows.length > 10 ? `; … +${expiredRows.length - 10} more` : ""}`,
           );
         }

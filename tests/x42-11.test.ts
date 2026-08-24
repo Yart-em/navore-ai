@@ -213,7 +213,7 @@ test("X42.11(b): the band hint reads the alias row first, evidence payloads seco
         { id: "ev-2", payload: { subject: "mv beta", dwt: 42000 } },
         { id: "ev-3", payload: { subject: "mv gamma" } }, // no dwt anywhere in evidence
       ],
-      declared_opens: [{ vessel_name: "mv gamma", dwt: 38000 }],
+      declared_opens: [{ vessel_name: "mv gamma", dwt: 38000, open_date_from: "2026-08-01", open_date_to: "2099-01-01" }], // X55.7: the hint read applies the validity window — the fixture's open is inside it
       vessels: [],
     });
     await runVesselFind(50, db.client as never);
