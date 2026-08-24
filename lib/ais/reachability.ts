@@ -98,7 +98,7 @@ export function reachInputsOf(order: { laycan_to?: string | null; load_port?: st
 export async function ensureReachRadius(
   db: { from: (t: string) => unknown },
   order: { id: string; laycan_to?: string | null; load_port?: string | null; reach_radius_nm?: number | null; reach_inputs?: unknown; terms?: unknown },
-  opts: { now?: Date } = {},
+  opts: { now?: Date; persist?: boolean } = {},
 ): Promise<{ radius_nm: number | null; notes: string[]; recomputed: boolean }> {
   const terms = (order.terms ?? {}) as Record<string, unknown>;
   const vesselClass = (terms.vessel_class as string | null) ?? null;
@@ -116,6 +116,9 @@ export async function ensureReachRadius(
   // approached the fixture's laycan)
   const r = reachabilityRadiusNm({ laycan_to: current.laycan_to, vessel_class: vesselClass, ...(opts.now ? { now: opts.now } : {}) });
   if ("error" in r) return { radius_nm: null, notes: [r.error], recomputed: false };
+  // X55.5: the one-off backfill's DRY RUN reports the circle it WOULD stamp
+  // and writes nothing (persist:false) — an apply is an explicit choice.
+  if (opts.persist === false) return { radius_nm: r.radius_nm, notes: [...r.notes, "dry-run: the circle computed but NOTHING was persisted (persist:false)"], recomputed: true };
   const { error } = await (db.from("cargo_orders") as never as {
     update: (v: Record<string, unknown>) => { eq: (c: string, v: string) => Promise<{ error: { message: string } | null }> };
   }).update({ reach_radius_nm: r.radius_nm, reach_inputs: current }).eq("id", order.id);

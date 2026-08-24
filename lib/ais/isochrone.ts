@@ -451,13 +451,16 @@ export async function computeReachBasins(opts: {
  * basin set when missing, stale, or incomplete. The legacy reach_radius_nm
  * keeps being written by ensureReachRadius right beside this — it is the
  * named radial fallback for a dark vendor, and the pre-0118 orders' only
- * circle.
+ * circle. X55.5: the persisted DOC rides the return (the lane entry ensure
+ * updates its in-memory order copy from it — a budget-cut field persists
+ * complete:false and consumers REFUSE it, so only the doc says which), and
+ * `persist:false` computes-without-writing for the backfill's dry run.
  */
 export async function ensureReachBasins(
   db: { from: (t: string) => unknown },
   order: { id: string; laycan_to?: string | null; load_port?: string | null; reach_basins?: unknown; terms?: unknown },
-  opts: { route?: IsochroneRouteFn; budgetMs?: number; maxBuys?: number; now?: Date } = {},
-): Promise<{ basins: ReachBasinEntry[] | null; source: "isochrone" | "radial_fallback" | "unavailable"; notes: string[]; recomputed: boolean }> {
+  opts: { route?: IsochroneRouteFn; budgetMs?: number; maxBuys?: number; now?: Date; persist?: boolean } = {},
+): Promise<{ basins: ReachBasinEntry[] | null; doc: ReachBasinsDoc | null; source: "isochrone" | "radial_fallback" | "unavailable"; notes: string[]; recomputed: boolean }> {
   const terms = (order.terms ?? {}) as Record<string, unknown>;
   const vesselClass = (terms.vessel_class as string | null) ?? null;
   const laycanTo = order.laycan_to ?? null;
@@ -467,14 +470,14 @@ export async function ensureReachBasins(
     stored != null &&
     stored.inputs.laycan_to === laycanTo && stored.inputs.load_port === loadPort && stored.inputs.vessel_class === vesselClass;
   if (stored && inputsMatch && stored.complete && stored.basins.length > 0) {
-    return { basins: stored.basins, source: "isochrone", notes: [], recomputed: false };
+    return { basins: stored.basins, doc: stored, source: "isochrone", notes: [], recomputed: false };
   }
   if (!laycanTo || !loadPort) {
-    return { basins: null, source: "unavailable", notes: ["reach isochrone: no laycan_to or no load_port — the budget needs a cancelling and the graph a POL (same inputs as the radius)"], recomputed: false };
+    return { basins: null, doc: null, source: "unavailable", notes: ["reach isochrone: no laycan_to or no load_port — the budget needs a cancelling and the graph a POL (same inputs as the radius)"], recomputed: false };
   }
   const pol = await portCoordsAny(db as never, loadPort); // X42.27(c): the artifact, then the gazetteer — never a guessed POL
   if (!pol) {
-    return { basins: null, source: "unavailable", notes: [`reach isochrone: load_port ${loadPort} has no coordinates — no graph walk, never a guessed POL`], recomputed: false };
+    return { basins: null, doc: null, source: "unavailable", notes: [`reach isochrone: load_port ${loadPort} has no coordinates — no graph walk, never a guessed POL`], recomputed: false };
   }
   const route: IsochroneRouteFn = opts.route ?? (async (from, to) => {
     const vr = await vendorSeaRouteNm(db as never as SupabaseClient, from as SeaRouteEnd, to as SeaRouteEnd);
@@ -484,14 +487,20 @@ export async function ensureReachBasins(
     pol: { ...pol, label: loadPort }, laycan_to: laycanTo, vessel_class: vesselClass,
     route, now: opts.now, budgetMs: opts.budgetMs, maxBuys: opts.maxBuys,
   });
-  if (doc == null) return { basins: null, source: "radial_fallback", notes, recomputed: false };
+  if (doc == null) return { basins: null, doc: null, source: "radial_fallback", notes, recomputed: false };
+  // X55.5: the one-off backfill's DRY RUN computes the full field (the vendor
+  // legs it rode stay in the permanent sea_route_cache either way) but writes
+  // NOTHING to the order — the report names what an apply would stamp.
+  if (opts.persist === false) {
+    return { basins: doc.basins, doc, source: "isochrone", notes: [...notes, "dry-run: the basin set computed but NOTHING was persisted (persist:false)"], recomputed: true };
+  }
   const { error } = await (db.from("cargo_orders") as never as {
     update: (v: Record<string, unknown>) => { eq: (c: string, v: string) => Promise<{ error: { message: string } | null }> };
   }).update({ reach_basins: doc }).eq("id", order.id);
-  if (error) return { basins: null, source: "unavailable", notes: [...notes, `reach_basins write failed: ${error.message}`], recomputed: false };
+  if (error) return { basins: null, doc: null, source: "unavailable", notes: [...notes, `reach_basins write failed: ${error.message}`], recomputed: false };
   if (stored && !inputsMatch) notes.push("reach isochrone recomputed — the order's dates or ports changed since the stored set");
   else if (stored && !stored.complete) notes.push("reach isochrone completed — the prior pass was budget-cut; the cache finished the field");
-  return { basins: doc.basins, source: "isochrone", notes, recomputed: true };
+  return { basins: doc.basins, doc, source: "isochrone", notes, recomputed: true };
 }
 
 /* ── the consumers' reads ────────────────────────────────────────────── */

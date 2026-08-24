@@ -820,7 +820,7 @@ function laneTrail(db: unknown, orderId: string, t0: number, label: string) {
     appendAuditLog(db as never, "lane:stage", { cargo_order_id: orderId, plus_s, stage: label }),
   ).catch(() => { /* the trail never blocks the phase */ });
 }
-import { portCoordsAny } from "@/lib/ais/reachability";
+import { portCoordsAny, ensureReachRadius } from "@/lib/ais/reachability";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { resolveDestinations, resolveDestinationDeterministic, cachedDestResolution, normalizeDestText, type DestResolution } from "@/lib/pipeline/dest-resolve";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
@@ -829,7 +829,7 @@ import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea"
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { circleToBox } from "@/lib/ais/stream";
-import { inCaptureSet, orderCaptureCircles } from "@/lib/ais/isochrone";
+import { ensureReachBasins, inCaptureSet, orderCaptureCircles, type IsochroneRouteFn, type ReachBasinsDoc } from "@/lib/ais/isochrone";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -902,6 +902,77 @@ export interface LaneRunArgs {
 export interface LaneRunResult {
   status: number;
   body: Record<string, unknown>;
+}
+
+/* ── X55.5: ENSURE-GEOMETRY-ON-ENTRY ─────────────────────────────────────
+ * Basins are the control flow (X49.2 wins; the radius is demoted to the
+ * named fallback). The lane's OLD entry precondition — a hard refusal when
+ * reach_radius_nm was null (the X42.34 radius-keystone doctrine) — lost and
+ * was struck in the X55.0 pass; the live damage was 482/495 orders unable
+ * to enter the lane at all. The lane NEVER refuses entry for missing
+ * geometry now: an order carrying neither reach_basins nor reach_radius_nm
+ * computes its circle HERE, on entry. */
+
+/**
+ * The entry ensure. Basins FIRST (the X49.2 isochrone over the chokepoint
+ * graph, its legs riding the permanent sea_route_cache); when the vendor
+ * answers NO leg (dark or unconfigured) the legacy radial circle stands via
+ * ensureReachRadius — NAMED in the returned notes either way. Both ensures
+ * are freshness/inputs-keyed: a stored complete basin set whose inputs
+ * (cancelling, load port, class) still match is NEVER recomputed — zero
+ * route calls, zero writes (the ensure functions' own rule).
+ *
+ * `cancelling` is the lane's EFFECTIVE cancelling: the row's laycan_to when
+ * parseable, else the X49.3 synthesized window the caller derived for a
+ * spot/prompt stem. When it is null no budget can exist — the ensure
+ * answers "unavailable", the notes say why, and the lane still enters (the
+ * sea gate reports gates_inert, X49.3's own semantics).
+ *
+ * The result carries the geometry for the caller's IN-MEMORY order copy:
+ * the persisted basins doc when the isochrone stands (a budget-cut field
+ * persists complete:false and consumers refuse it — the doc, not the entry
+ * list, says which), else the radius the fallback ensured.
+ */
+export async function ensureEntryGeometry(
+  db: { from: (t: string) => unknown },
+  order: {
+    id: string;
+    load_port?: string | null;
+    reach_basins?: unknown;
+    reach_radius_nm?: number | null;
+    reach_inputs?: unknown;
+    terms?: unknown;
+  },
+  opts: { cancelling: string | null; route?: IsochroneRouteFn; now?: Date },
+): Promise<{
+  reach_basins: ReachBasinsDoc | unknown;
+  reach_radius_nm: number | null;
+  source: "isochrone" | "radial_fallback" | "unavailable";
+  recomputed: boolean;
+  notes: string[];
+}> {
+  const notes: string[] = [];
+  const iso = await ensureReachBasins(db, {
+    id: order.id, laycan_to: opts.cancelling, load_port: order.load_port ?? null,
+    reach_basins: order.reach_basins, terms: order.terms,
+  }, { ...(opts.route ? { route: opts.route } : {}), ...(opts.now ? { now: opts.now } : {}) });
+  notes.push(...iso.notes);
+  if (iso.source === "isochrone") {
+    return { reach_basins: iso.doc ?? order.reach_basins ?? null, reach_radius_nm: order.reach_radius_nm ?? null, source: "isochrone", recomputed: iso.recomputed, notes };
+  }
+  if (iso.source === "radial_fallback") {
+    // the vendor answered NO graph leg — the legacy radial circle stands
+    // beside, computed here and NAMED (X49.2's own fallback doctrine)
+    const rr = await ensureReachRadius(db, {
+      id: order.id, laycan_to: opts.cancelling, load_port: order.load_port ?? null,
+      reach_radius_nm: order.reach_radius_nm ?? null, reach_inputs: order.reach_inputs ?? null, terms: order.terms,
+    }, { ...(opts.now ? { now: opts.now } : {}) });
+    notes.push(...rr.notes.map((n) => `the NAMED radial fallback: ${n}`));
+    return { reach_basins: order.reach_basins ?? null, reach_radius_nm: rr.radius_nm ?? order.reach_radius_nm ?? null, source: "radial_fallback", recomputed: rr.recomputed, notes };
+  }
+  // unavailable: no cancelling, no load port, no POL coordinates, or the
+  // write failed — the notes name which; the lane enters regardless
+  return { reach_basins: order.reach_basins ?? null, reach_radius_nm: order.reach_radius_nm ?? null, source: "unavailable", recomputed: false, notes };
 }
 
 export async function runLaneForOrder(
@@ -1022,7 +1093,7 @@ export async function runLaneForOrder(
       // ---- the order
       const { data: co, error: coErr } = await db
         .from("cargo_orders")
-        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, reach_basins, sweep_log")
+        .select("id, stem_qty, tolerance, option_direction, sf, laycan_from, laycan_to, load_port, disch_port, terms, load_lat, load_lon, disch_lat, disch_lon, reach_radius_nm, reach_inputs, reach_basins, sweep_log")
         .eq("id", cargo_order_id)
         .eq("tenant_id", tenant_id)
         .maybeSingle();
@@ -1343,14 +1414,86 @@ export async function runLaneForOrder(
       const vendorRows = new Map<number, FindCandidate>();
       const sweptPos = new Map<number, { lat: number; lon: number; draught_m: number | null; destination_text: string | null; observed_at: string }>();
       let circleNote: string | null = null;
-      if (co.load_lat == null || co.load_lon == null || co.reach_radius_nm == null) {
-        if (releaseClaim) await releaseClaim(); // X44.13(e): the live leak — 10 minutes of blocked re-triggers on a run that never ran
+      // ── X55.5: ENSURE-GEOMETRY-ON-ENTRY ────────────────────────────────
+      // Basins are the control flow (X49.2 wins; the radius is demoted to the
+      // named fallback). The X42.34 radius-first hard refusal that stood here
+      // LOST — struck in the X55.0 pass — and while it stood it kept 482/495
+      // live orders out of the lane. The lane NEVER refuses entry for missing
+      // geometry now: the circle computes on entry, below.
+      // (a) the POL's own coordinates, healed onto the row when the port
+      //     resolves (the artifact, then the gazetteer — X42.27c; never a
+      //     guessed POL). Rows predating the 0090 column write carry nulls.
+      if (co.load_port && (co.load_lat == null || co.load_lon == null)) {
+        try {
+          const pol = await portCoordsAny(db, co.load_port as string);
+          if (pol) {
+            co.load_lat = pol.lat; co.load_lon = pol.lon;
+            order.load_coords = { lat: pol.lat, lon: pol.lon };
+            const { error: healErr } = await db.from("cargo_orders").update({ load_lat: pol.lat, load_lon: pol.lon }).eq("id", co.id as string);
+            resliceLog.push(`entry geometry: load port ${co.load_port} coordinates healed onto the order (${pol.lat}, ${pol.lon}) — the row predated the registration-time write${healErr ? `; the PERSIST failed (${healErr.message}) — the run rides the resolved point regardless (named)` : ""} (X55.5)`);
+          }
+        } catch (e) {
+          resliceLog.push(`entry geometry: the load-coords heal failed (${(e as Error).message.slice(0, 120)}) — named; the run continues on what the order carries`);
+        }
+      }
+      // The ONLY refusal left: no load port AND no coordinates — nothing to
+      // hang a circle on, and a POL is never guessed (X47.E1: an order that
+      // never parsed has nothing to resolve). A missing ORDER FACT, not
+      // missing geometry — the geometry itself computes on entry below.
+      if (co.load_port == null && (co.load_lat == null || co.load_lon == null)) {
+        if (releaseClaim) await releaseClaim(); // X44.13(e): a run that never started never consumed the window
         return { status: 400, body: {
-          error: "the order has no reachability circle (load_lat/load_lon/reach_radius_nm) — X42.34 is radius-first: the circle IS the control flow. Re-register the order (registration computes it) or run the ais-sweep order mode first",
+          error: "the order carries no load port and no load coordinates — nothing to hang a circle on (X47.E1: an order that never parsed has nothing to resolve; re-register with a resolved load port). X55.5: the lane NEVER refuses for missing GEOMETRY — basins/radius compute on entry",
         } };
       }
       const circleCenter = { lat: co.load_lat as number, lon: co.load_lon as number };
-      const circleRadius = co.reach_radius_nm as number;
+      // (b) the cancelling the reach budget tests against: the row's
+      //     laycan_to, else the X49.3 SYNTHESIZED window for a spot/prompt
+      //     stem — pulled to entry so the geometry can stand (the lane-time
+      //     synthesis below still stamps the order for the sea gate; when
+      //     nothing synthesizes either, the lane still enters and the gate
+      //     reports gates_inert — X49.3's own semantics).
+      let entryCancelling: string | null = Number.isFinite(Date.parse((co.laycan_to as string | null) ?? "")) ? co.laycan_to as string : null;
+      if (entryCancelling == null) {
+        try {
+          const entrySynth = await synthesizeCancelling(db, {
+            text: [termsText, terms.laycan_text_from, terms.laycan_text_to]
+              .filter((x): x is string => typeof x === "string" && x.trim() !== "")
+              .join(" "),
+            basin: Number.isFinite(circleCenter.lat) ? basinKeyForPoint(circleCenter.lat, circleCenter.lon) : null,
+            size_class: sizeClassFor(Math.round((band.min_dwt + band.max_dwt) / 2)),
+          });
+          if (entrySynth) {
+            entryCancelling = entrySynth.to;
+            resliceLog.push(`entry geometry reads the SYNTHESIZED cancelling ${entrySynth.to} (rule ${entrySynth.rule}) — a spot/prompt stem's window exists before the gates need it (X49.3, pulled to entry by X55.5; the lane-time stamp below still labels it for the sea gate)`);
+          }
+        } catch (e) {
+          resliceLog.push(`entry cancelling synthesis failed (${(e as Error).message.slice(0, 120)}) — the geometry ensure runs on the stated laycan alone (named)`);
+        }
+      }
+      // (c) the geometry itself — basins FIRST (the vendor-cached chokepoint
+      //     graph), the legacy radial circle the NAMED fallback when the
+      //     vendor is dark. A stored complete basin set whose inputs still
+      //     match is NEVER recomputed (the ensure functions' own
+      //     freshness/inputs key — zero route calls, zero writes).
+      let circleRadius = (co.reach_radius_nm as number | null) ?? null;
+      try {
+        const geo = await ensureEntryGeometry(db, {
+          id: co.id as string, load_port: (co.load_port as string | null) ?? null,
+          reach_basins: co.reach_basins, reach_radius_nm: circleRadius,
+          reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null, terms: co.terms,
+        }, { cancelling: entryCancelling });
+        for (const n of geo.notes) resliceLog.push(`entry geometry: ${n}`);
+        co.reach_basins = geo.reach_basins as typeof co.reach_basins;
+        if (geo.reach_radius_nm != null) { circleRadius = geo.reach_radius_nm; co.reach_radius_nm = geo.reach_radius_nm; }
+        if (geo.recomputed) {
+          resliceLog.push(geo.source === "isochrone"
+            ? "entry geometry: the order carried no usable basin set — the isochrone was computed ON ENTRY and persisted (X55.5: basins are the control flow, X49.2)"
+            : "entry geometry: the isochrone could not stand — the RADIAL circle stands as the named fallback, ensured on entry (X49.2/X55.5)");
+        }
+      } catch (e) {
+        resliceLog.push(`entry geometry ensure failed (${(e as Error).message.slice(0, 120)}) — the lane still enters on what the order carries (named, never silent; X55.5)`);
+      }
       // golden-QA loop 4: a chained price slice ALWAYS carries its run_id.
       // The watchdog's refire payload has only the depth cursor — a
       // resurrected slice ≥ 1 lands here with no run_id and must ADOPT the
@@ -1383,12 +1526,17 @@ export async function runLaneForOrder(
         load_lat: co.load_lat as number, load_lon: co.load_lon as number,
         reach_radius_nm: co.reach_radius_nm as number,
         reach_basins: (co as Record<string, unknown>).reach_basins,
-      }) ?? [{ ...circleCenter, radius_nm: circleRadius, basin: null }];
+      }) ?? (circleRadius != null
+        ? [{ ...circleCenter, radius_nm: circleRadius, basin: null }]
+        : []); // X55.5: no cancelling at all → NO circle is invented — capture is EMPTY, named below, and the sea gate reports gates_inert (X49.3)
       {
         const basinsNamed = captureCircles.filter((c) => c.basin != null);
-        resliceLog.push(basinsNamed.length === captureCircles.length && basinsNamed.length > 0
-          ? `capture rides ${captureCircles.length} basin circle(s) — the X49.2 isochrone (${captureCircles.map((c) => `${c.basin} ${c.radius_nm} nm`).join(", ")}); the legacy radius is the fallback, not the sweep`
-          : `capture rides the LEGACY radial circle (${Math.round(circleRadius).toLocaleString()} nm from the load) — no complete reach_basins on the order (named fallback, X49.2; the commission computes the set on its next slice)`);
+        resliceLog.push(
+          captureCircles.length === 0
+            ? "capture is EMPTY this run — no reachability geometry could stand on entry (no cancelling: nothing stated, nothing synthesized); the lane STILL composes, the sea gate reports gates_inert (X49.3), nothing is swept and nothing is invented (X55.5)"
+            : basinsNamed.length === captureCircles.length && basinsNamed.length > 0
+            ? `capture rides ${captureCircles.length} basin circle(s) — the X49.2 isochrone (${captureCircles.map((c) => `${c.basin} ${c.radius_nm} nm`).join(", ")}); the legacy radius is the fallback, not the sweep`
+            : `capture rides the LEGACY radial circle (${Math.round(captureCircles[0].radius_nm).toLocaleString()} nm from the load) — no complete reach_basins on the order (named fallback, X49.2; the commission computes the set on its next slice)`);
       }
       // ── X50.1: THE BASIN-BOARD CONSULT — the market plane, read BEFORE any
       // re-derivation. Per basin circle (the X49.2 reach_basins set), the
@@ -1433,7 +1581,12 @@ export async function runLaneForOrder(
           const provider = await defaultProvider();
           const sweepRes = await runCommissionedSweep(db, provider, {
             id: co.id as string, tenant_id, load_port: co.load_port as string,
-            laycan_from: co.laycan_from as string, laycan_to: co.laycan_to as string,
+            laycan_from: co.laycan_from as string,
+            // X55.5: the entry-synthesized cancelling threads into the
+            // commission — a spot order's sweep budgets against the SAME
+            // window the entry geometry just stood up (else the sweep's own
+            // ensures see a null cancelling and no-op).
+            laycan_to: ((co.laycan_to as string | null) ?? entryCancelling) as string,
             terms: co.terms, sweep_log: co.sweep_log, reach_radius_nm: co.reach_radius_nm as number,
             reach_inputs: (co as Record<string, unknown>).reach_inputs ?? null,
             reach_basins: (co as Record<string, unknown>).reach_basins ?? null, // X49.2: the commission rides the basin set
