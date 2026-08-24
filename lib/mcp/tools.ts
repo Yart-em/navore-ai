@@ -190,7 +190,9 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
   },
   match_opens: {
     tenant: true,
-    description: "Screen declared opens against a spec: dwt band ±15%, open-area text, X42.4 validity.",
+    description:
+      "Screen open tonnage against a spec: dwt band ±15%, geographic open-area gate (port/range/country, 250nm coastal), X42.4 validity. " +
+      "X55.6: a thin read over declared opens ∪ released market tonnage — the tonnage_search planes — no matching lane of its own.",
     params: { dwt: z.number().positive().optional(), load_text: z.string().optional().describe("load area/port text to match against open area") },
   },
 

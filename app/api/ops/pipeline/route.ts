@@ -129,6 +129,16 @@ const UNSCHEDULED_WORKERS: { worker: string; reason: string }[] = [
       "depth below still counts pending aliases — it drains on demand, not on a clock.",
   },
   {
+    worker: "mine-mailbox",
+    reason:
+      "Cron REMOVED deliberately (X55.6, Artem 2026-08-24): the hourly sweep was redundant with email-sync " +
+      "since X42.29. The residual duties (the per-row mined_at marker, suppression writes, contact/vCard " +
+      "materialization, company linking) are an EVENT-FIRED step of the email-sync cascade now — a sync run " +
+      "that lands new mail fires this route with {tenant_id}, a zero-ingest run fires nothing (X42.35 " +
+      "fire-on-work). The route stays the manual/on-demand door; its heartbeats below are the event-fired " +
+      "runs, not a removed cron still being invoked.",
+  },
+  {
     worker: "client-profile",
     reason:
       "GET handler is gated on CRON_SECRET like every other cron worker, but there is no vercel.json entry — " +
@@ -716,10 +726,12 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
   "mine-mailbox": {
     kind: "none",
     note:
-      "No global claim queue. The X34.1 mining pass advances a PER-TENANT watermark (mining_cursor.mined_before): " +
-      "its backlog is inbound history newer than that cursor, which is per-tenant state, not a count this tab can " +
-      "honestly total. X38: the lane pools RAW_SCAN_POOL=16 (raw reads) + JUDGE_POOL=16 (cascade judgments); " +
-      "p50/p95 latency and observed concurrency ride the heartbeat stats (R8 — a lane at concurrency 1 is the anomaly to watch).",
+      "No global claim queue. The X34.1 mining pass claims per-row (messages.mined_at is null, X42.10): " +
+      "its backlog is unmined inbound history PER TENANT, not a count this tab can honestly total. " +
+      "X55.6: the cron is DEAD — the lane is event-fired by email-sync on new mail ({tenant_id}-scoped) " +
+      "plus this route on demand. X38: the lane pools RAW_SCAN_POOL=16 (raw reads) + JUDGE_POOL=16 " +
+      "(cascade judgments); p50/p95 latency and observed concurrency ride the heartbeat stats (R8 — a " +
+      "lane at concurrency 1 is the anomaly to watch).",
   },
   "counterparty-resolve": {
     kind: "claim",

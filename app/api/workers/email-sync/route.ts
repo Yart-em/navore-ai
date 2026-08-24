@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { secretEquals } from "@/lib/secret-compare";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { runEmailSync, type SyncStats } from "@/lib/email/sync";
+import { runEmailSync, miningTenantsAfterSync, type SyncStats } from "@/lib/email/sync";
+import { fireWorker } from "@/lib/ops/dispatch";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -86,6 +87,26 @@ async function respond(req: NextRequest, accountIds: string[] | null) {
         : { dispatched: false, detail: (e as Error).message.slice(0, 120) };
     }
   }
+  // X55.6: the mining residual duties (mined_at marker, suppression writes,
+  // contact materialization) are THIS cascade's event-fired step now — the
+  // hourly mine-mailbox cron is dead. New mail landed → that tenant's mining
+  // fires (tenant-scoped, the 5 s dispatch doctrine); zero ingest → no fire.
+  // The mining run's own extract parity fire (X42.25c) chains on from there.
+  const miningTenants = miningTenantsAfterSync(runs);
+  let miningFired: { tenant_id: string; dispatched: boolean; detail: string }[] | null = null;
+  if (miningTenants.length) {
+    const origin = process.env.APP_ORIGIN ?? req.nextUrl.origin;
+    const secret = process.env.INGEST_WEBHOOK_SECRET;
+    miningFired = [];
+    for (const tenant_id of miningTenants) {
+      if (!secret) {
+        miningFired.push({ tenant_id, dispatched: false, detail: "INGEST_WEBHOOK_SECRET unset — the mining step could not be dispatched (named, never silent)" });
+        continue;
+      }
+      const fired = await fireWorker(origin, secret, "/api/workers/mine-mailbox", { tenant_id });
+      miningFired.push({ tenant_id, ...fired });
+    }
+  }
   return NextResponse.json({
     status: "ok",
     accounts: runs.map((r) => ({
@@ -93,6 +114,7 @@ async function respond(req: NextRequest, accountIds: string[] | null) {
       items_seen: r.items_seen, ingested: r.ingested, duplicates: r.duplicates, unassigned: r.unassigned,
       hot_fired: r.hot_fired, page_cap_hits: r.page_cap_hits, errors: r.errors.slice(0, 5),
     })),
+    ...(miningFired ? { mining_fired: miningFired } : {}),
     ...(remaining.length ? { remaining_accounts: remaining.length, chained } : {}),
   });
 }

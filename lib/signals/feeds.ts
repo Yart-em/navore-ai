@@ -15,7 +15,10 @@ export interface FeedResult {
   as_of: string;
 }
 
-/** w/w cell-level delta from our own published snapshots (latest vs ~7d back). */
+/** w/w cell-level delta from our own published snapshots (latest vs ~7d back).
+ *  X55.6: legacy plane, repoint pending — the w/w delta needs a DATED per-cell
+ *  level series; signals_models is the current fit only (upsert per cell,
+ *  history lives in audit), and no released-plane level series exists yet. */
 export async function cellTrendFeeds(): Promise<FeedResult[]> {
   const db = supabaseAdmin();
   const { data } = await db

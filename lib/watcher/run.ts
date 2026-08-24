@@ -219,6 +219,9 @@ async function detectAndPersist(db: ReturnType<typeof supabaseAdmin>, baseNow: D
     next.port_context = Math.max(next.port_context, row.id);
   }
 
+  // X55.6: legacy plane, repoint pending — cell-move detection needs the dated
+  // published trail per cell (a new row vs its 12-snapshot trail);
+  // signals_models is the current fit only (upsert, no history to diff).
   const { data: snaps, error: snapErr } = await db
     .from("market_index_snapshots").select("id, market_cell_id, computed_at, level, n_contributors, is_published, grain")
     .gt("id", cursors.market_index_snapshots).eq("is_published", true)

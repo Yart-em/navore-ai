@@ -42,6 +42,11 @@ export async function runBacktestEval(): Promise<EvalStats> {
 
   for (const p of open ?? []) {
     // realized level for the cell: latest published snapshot after prediction
+    // X55.6: legacy plane, repoint pending — "realized AFTER predicted_at"
+    // needs a dated per-cell level series; signals_models is the current fit
+    // only (upsert, no history), and the open predictions were made against
+    // this plane's levels, so a mixed-source evaluation would grade one
+    // plane's forecast by another plane's answer.
     const { data: snap } = await db
       .from("market_index_snapshots")
       .select("level")

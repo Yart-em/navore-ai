@@ -12,6 +12,16 @@ import { appendAuditLog } from "@/lib/audit";
  *   - #6  loud warning when zero cells aggregate (market_cell_id pipeline)
  *   - class-grain snapshots write vessel_class explicitly (no arbitrary cell)
  *
+ * X55.6: this plane (market_observations / market_index_snapshots) is on
+ * LIFE-SUPPORT. The 2026-07-26 pivot made the identified `market_*` released
+ * plane + `signals_models` the model; the level-reading consumers were
+ * repointed there (registry market_read / timing_verdict level /
+ * run_cargo_matching / signals_impact). What still reads here — the dated
+ * series consumers (timing_verdict momentum, cellTrendFeeds, backtest's
+ * realized level, the watcher's cell-move trail) — carries a "repoint
+ * pending" comment naming what's missing. This worker and its cron retire
+ * with the LAST consumer, and the plane grows NO new consumers until then.
+ *
  * Starvation, round two (#4): the #9 cursor only advanced for rows that were
  * published or explicitly dropped. `skipped_no_class` rows kept anonymized_at
  * NULL, so they stayed candidates forever. Once vessels-without-a-class

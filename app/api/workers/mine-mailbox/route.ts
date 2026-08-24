@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { secretEquals } from "@/lib/secret-compare";
-import { runMiningAllTenants, type MineStats } from "@/lib/mining/mine";
+import { runMining, runMiningAllTenants, type MineStats } from "@/lib/mining/mine";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
 
 export const runtime = "nodejs";
@@ -79,12 +79,20 @@ async function fireExtractForActiveTenants(
 }
 
 /**
- * /api/workers/mine-mailbox — the X34.1 historical-mining cron: the X28
+ * /api/workers/mine-mailbox — the X34.1 historical-mining lane: the X28
  * cascade (email) and the X27 two-day rule (chat), per ACTIVE tenant, the
  * longest-waiting first (X42.25a). Stage counts with reasons land on the
  * heartbeat; the unread-media gap (X27.4) is a counter, never a silent skip.
  * X42.25(c): tenants with new work get their extract fired in the same run —
  * the pipeline no longer depends on a hand-fired cascade.
+ *
+ * X55.6: the hourly cron is DEAD — the lane is redundant with email-sync
+ * since X42.29 as a scheduled sweep. The residual duties above are now
+ * EVENT-FIRED: email-sync calls this route with { tenant_id } for each
+ * tenant that landed new mail (the X42.35 fire-on-work pattern), and this
+ * route stays the manual/on-demand door (UNSCHEDULED_WORKERS, the X55.2
+ * vessel-find precedent). A scoped call mines that one tenant; an unscoped
+ * call keeps the all-active-tenants rotation.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -92,9 +100,12 @@ export async function POST(req: NextRequest) {
   if (secretEquals(req.headers.get("x-ingest-secret") ?? "", secret) === false) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  const body = (await req.json().catch(() => ({}))) as { tenants?: number };
+  const body = (await req.json().catch(() => ({}))) as { tenants?: number; tenant_id?: string };
   try {
-    const runs = await withHeartbeat("mine-mailbox", () => runMiningAllTenants(body.tenants ?? 10), miningMap);
+    const runs = await withHeartbeat("mine-mailbox", () =>
+      body.tenant_id
+        ? runMining(body.tenant_id).then((r) => [r]) // X55.6: the event-fired scope — one mailbox's drain, never the plane
+        : runMiningAllTenants(body.tenants ?? 10), miningMap);
     const extractFired = await fireExtractForActiveTenants(req, runs);
     return NextResponse.json({ status: "ok", ...summarize(runs), extract_fired: extractFired });
   } catch (e) {
@@ -102,7 +113,7 @@ export async function POST(req: NextRequest) {
   }
 }
 
-/** Vercel Cron calls GET with Authorization: Bearer $CRON_SECRET. */
+/** On-demand all-tenants drain (ex-Vercel-Cron shape; X55.6 removed the schedule — see UNSCHEDULED_WORKERS). */
 export async function GET(req: NextRequest) {
   const cronSecret = process.env.CRON_SECRET;
   if (!cronSecret) return NextResponse.json({ error: "CRON_SECRET not configured" }, { status: 500 });

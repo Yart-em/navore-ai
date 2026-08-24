@@ -13,6 +13,13 @@ const anonymizeMap = (s: AnonymizeStats) => ({ claimed: s.candidates, processed:
 /**
  * /api/workers/anonymize — the only door to the shared market plane.
  * POST: manual (x-ingest-secret). GET: Vercel Cron (Authorization bearer).
+ *
+ * X55.6: the shared plane this feeds (market_observations /
+ * market_index_snapshots) is on LIFE-SUPPORT — the level-reading consumers
+ * moved to signals_models / the released `market_*` plane; the dated-series
+ * consumers still here are named "repoint pending" at their call sites. This
+ * cron and the anonymizer retire with the LAST consumer — do NOT switch the
+ * plane off early, and add NO new consumers to it.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;

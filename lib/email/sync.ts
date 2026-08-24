@@ -51,6 +51,18 @@ export interface SyncStats {
   errors: string[];
 }
 
+/**
+ * X55.6 — mine-mailbox's hourly cron is DEAD; its residual duties (the
+ * mined_at marker, suppression writes, contact materialization) ride this
+ * cascade as an EVENT-FIRED step: a sync run that LANDED new mail fires the
+ * mining pass for that tenant, a zero-ingest run fires nothing (the X42.35
+ * fire-on-work doctrine). Pure decision, exported for the pin: the set of
+ * tenants whose runs ingested at least one new message.
+ */
+export function miningTenantsAfterSync(runs: Pick<SyncStats, "tenant_id" | "ingested">[]): string[] {
+  return [...new Set(runs.filter((r) => r.ingested > 0 && r.tenant_id).map((r) => r.tenant_id))];
+}
+
 interface Folder { id: string; name: string; role: string | null }
 
 /** The fetch seam — tests inject; production hits Unipile. */

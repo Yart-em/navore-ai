@@ -137,10 +137,16 @@ const WORKERS: readonly WorkerReg[] = [
   { worker: "news-refresh",    cron: "41 */12 * * *",    intervalMinutes: 720,   queue: null },
   { worker: "outreach-send",   cron: "7 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "release",         cron: "13 * * * *",      intervalMinutes: 60,    queue: "release_overdue" },
-  // A3: the historical-mining cascade (:09) and the vessel⇄contact graph +
-  // access-ledger publish (:29). Both advance per-tenant watermarks — the
-  // queue is per-tenant state, so worker_dry's heartbeat watch is the guard.
-  { worker: "mine-mailbox",    cron: "9 * * * *",       intervalMinutes: 60,    queue: null },
+  // A3: the vessel⇄contact graph + access-ledger publish (:29) advances a
+  // per-tenant watermark — the queue is per-tenant state, so worker_dry's
+  // heartbeat watch is the guard.
+  // X55.6: mine-mailbox is DELIBERATELY absent — its hourly cron is dead
+  // (redundant with email-sync since X42.29). The mining residual duties are
+  // an EVENT-FIRED step of the email-sync cascade now (new mail → the tenant's
+  // mining fires; zero ingest → no fire) and the route stays the on-demand
+  // door. A registry entry here would watch a scheduler that never calls —
+  // the pipeline tab's UNSCHEDULED_WORKERS names the gap instead (the X55.2
+  // vessel-find precedent).
   { worker: "graph-update",    cron: "*/15 * * * *",    intervalMinutes: 15,    queue: null },
   // X35's vessel-find is DELIBERATELY absent (X55.2, Artem 2026-08-23): identity
   // resolution went demand-driven — the cron is dead, the ladder survives as the
@@ -168,7 +174,7 @@ const WORKERS: readonly WorkerReg[] = [
   // X46.9: the signature-mining pass — nightly off-peak over the mined-but-
   // never-signature-read backlog (mine_signature_at null). Its queue IS
   // countable and rides /api/ops/pipeline's QUEUES; here the heartbeat watch
-  // is the guard (parity with mine-mailbox).
+  // is the guard (the pre-X55.6 parity shape mine-mailbox carried).
   { worker: "signature-mine",  cron: "41 2 * * *",      intervalMinutes: 1440,  queue: null },
   // X46.4: the bulugo hub-price poll. A silent refresh does NOT read as a
   // dead feed at 2×3h — prices age into the labelled last-known band first

@@ -779,7 +779,7 @@ const market_read: Capability = {
   class: "read",
   freshnessHours: 6,
   description:
-    "cell level + basis for a lane or class: the latest published level with its note VERBATIM (the note field is the basis sentence — quote it, never paraphrase confidence upward), " +
+    "cell level + basis for a lane or class: the fitted signals_models level with its note VERBATIM (the note field is the basis sentence — quote it, never paraphrase confidence upward), " +
     "plus cargo/tonnage pressure on the lane. Out-of-coverage is an answer, not an error.",
   input: z.object({
     vessel_class: z.string().nullish(),
@@ -802,14 +802,15 @@ const market_read: Capability = {
         gaps: [`no market cell for ${cls}${load && disch ? ` ${load}→${disch}` : ""} — coverage is stated, not interpolated`],
       };
     }
-    const { data: snap, error: snapErr } = await ctx.db.from("market_index_snapshots")
-      .select("level, computed_at, n_contributors")
+    // X55.6: the level read is REPOINTED off the legacy anonymized plane
+    // (market_index_snapshots, life-support) onto `signals_models` — the
+    // monthly partial-pool fit per cell (level, sigma, basis, note), the same
+    // source /api/signals/verdict and /api/signals/impact already read.
+    const { data: model, error: modelErr } = await ctx.db.from("signals_models")
+      .select("level_usd_mt, sigma, basis, note, fitted_at, n_fixtures, n_quotes")
       .eq("market_cell_id", cell.cellId)
-      .eq("is_published", true)
-      .order("computed_at", { ascending: false })
-      .limit(1)
       .maybeSingle();
-    qErr("market_index_snapshots", snapErr);
+    qErr("signals_models", modelErr);
 
     // pressure: released cargoes vs tonnage on the lane's load region.
     // A null region must NEVER match another null — unresolvable port text
@@ -832,17 +833,21 @@ const market_read: Capability = {
       gaps.push("lane not resolvable to a region — pressure is withheld, not computed over the unresolvable tail");
     }
 
-    if (!snap) gaps.push(`no published level yet for this cell — pressure is shown, the level is absent (never interpolated)`);
+    if (!model) gaps.push(`no fitted level yet for this cell (signals_models, the monthly fit) — pressure is shown, the level is absent (never interpolated)`);
     return {
       summary: [
-        snap
-          ? `${cls} ${loadRegion ?? ""}${dischRegion ? `→${dischRegion}` : ""}: level ${snap.level} (${snap.n_contributors} contributors, ${snap.computed_at.slice(0, 10)})`
-          : `${cls} ${loadRegion ?? ""}: no published level`,
+        model
+          ? `${cls} ${loadRegion ?? ""}${dischRegion ? `→${dischRegion}` : ""}: level ${model.level_usd_mt} (fitted ${model.basis}, n=${(model.n_fixtures as number) + (model.n_quotes as number)}, ${String(model.fitted_at).slice(0, 10)}) — ${model.note}`
+          : `${cls} ${loadRegion ?? ""}: no fitted level`,
         pressure ? `pressure ${pressure.note}` : "pressure withheld (lane unresolved)",
       ].join("; "),
       payload: {
         covered: true, cell_id: cell.cellId, vessel_class: cls, load_region: loadRegion, disch_region: dischRegion,
-        level: snap?.level ?? null, level_at: snap?.computed_at ?? null, n_contributors: snap?.n_contributors ?? 0,
+        level: model?.level_usd_mt ?? null, level_at: model?.fitted_at ?? null,
+        level_basis: (model?.basis as string | undefined) ?? null,
+        // the note field is the basis sentence — quote it verbatim, never paraphrase confidence upward
+        level_note: (model?.note as string | undefined) ?? null,
+        n_observations: model ? (model.n_fixtures as number) + (model.n_quotes as number) : 0,
         pressure,
       },
       evidence_refs: [],
@@ -878,7 +883,17 @@ const timing_verdict: Capability = {
       };
     }
     const gaps: string[] = [];
+    // X55.6: the LEVEL slot is repointed onto signals_models (the monthly
+    // partial-pool fit) — mirroring /api/signals/verdict's own split.
+    const { data: model, error: modelErr } = await ctx.db.from("signals_models")
+      .select("level_usd_mt, sigma, basis, note, fitted_at")
+      .eq("market_cell_id", cell.cellId)
+      .maybeSingle();
+    qErr("signals_models", modelErr);
     // momentum over recent published snapshots (τ default 96h, mirroring the route)
+    // X55.6: legacy plane, repoint pending — momentum needs a DATED per-cell
+    // level series; signals_models is the current fit only (upsert, history
+    // lives in audit) and no released-plane level series exists yet.
     const { data: snaps, error: snapsErr } = await ctx.db.from("market_index_snapshots")
       .select("level, computed_at")
       .eq("market_cell_id", cell.cellId)
@@ -891,7 +906,6 @@ const timing_verdict: Capability = {
       ctx.now,
       96,
     );
-    const latest = (snaps ?? [])[0] as { level?: number; computed_at?: string } | undefined;
 
     const loadRegion = a.load_port ? resolveRegion(a.load_port) : null;
     const dischRegion = a.disch_port ? resolveRegion(a.disch_port) : null;
@@ -949,10 +963,10 @@ const timing_verdict: Capability = {
       {
         cell_id: String(cell.cellId),
         level: {
-          value: (latest?.level as number) ?? null,
-          sigma: null,
-          basis: latest ? "cell" : "none",
-          note: latest ? `latest published level (${String(latest.computed_at).slice(0, 10)})` : "no published level for this cell yet — direction only",
+          value: (model?.level_usd_mt as number | null) ?? null,
+          sigma: (model?.sigma as number | null) ?? null,
+          basis: model ? ((model.basis as "cell" | "basin" | "none") ?? "cell") : "none",
+          note: model ? (model.note as string) ?? `fitted level (${String(model.fitted_at).slice(0, 10)})` : "no fitted level for this cell yet (signals_models) — direction only",
         },
         momentum: momentum.slope_pct_week != null ? momentum : null,
         nego_lead: negoLead,
@@ -2161,18 +2175,18 @@ const run_cargo_matching: Capability = {
       const cell = resolveCell(maps, cls, s.load_port, s.disch_port);
       if (!cell) continue;
       if (!levelByCell.has(cell.cellId)) {
-        const { data: snap, error: snapErr } = await ctx.db.from("market_index_snapshots")
-          .select("level")
+        // X55.6: repointed off the legacy anonymized plane (market_index_snapshots,
+        // life-support) onto signals_models — the monthly partial-pool fit per
+        // cell, the same level the verdict and impact routes read.
+        const { data: model, error: modelErr } = await ctx.db.from("signals_models")
+          .select("level_usd_mt")
           .eq("market_cell_id", cell.cellId)
-          .eq("is_published", true)
-          .order("computed_at", { ascending: false })
-          .limit(1)
           .maybeSingle();
-        qErr("market_index_snapshots", snapErr);
-        if (snap?.level != null) levelByCell.set(cell.cellId, snap.level as number);
+        qErr("signals_models", modelErr);
+        if (model?.level_usd_mt != null) levelByCell.set(cell.cellId, model.level_usd_mt as number);
       }
       const lv = levelByCell.get(cell.cellId);
-      if (lv != null) s.cell_rate = { value: lv, note: `pooled cell level (${cell.grain})` };
+      if (lv != null) s.cell_rate = { value: lv, note: `pooled cell level (${cell.grain}, signals_models fit)` };
     }
     const funnel = runCargoFunnel(vessel, stems, { now: ctx.now });
     const gaps: string[] = [];
@@ -2313,18 +2327,21 @@ const signals_impact: Capability = {
     // deltas from the feeds (shared with the signals fit worker)
     const feeds = await cellTrendFeeds();
     const deltas = feedsToDeltas(feeds);
-    // the pooled level: latest published snapshot for the cell when numeric
+    // the pooled level: the cell's fitted model (X55.6: repointed off the
+    // legacy anonymized snapshots onto signals_models — exactly the
+    // /api/signals/impact route's own read; readers never fit on the fly)
     const numericCell = /^\d+$/.test(cellId) ? Number(cellId) : null;
     let estimatePool: PooledEstimate;
     if (numericCell != null) {
-      const { data: snap, error } = await ctx.db.from("market_index_snapshots")
-        .select("level, computed_at").eq("market_cell_id", numericCell).eq("is_published", true)
-        .order("computed_at", { ascending: false }).limit(1).maybeSingle();
-      qErr("market_index_snapshots", error);
+      const { data: model, error } = await ctx.db.from("signals_models")
+        .select("level_usd_mt, sigma, basis, note, fitted_at, n_fixtures").eq("market_cell_id", numericCell).maybeSingle();
+      qErr("signals_models", error);
       estimatePool = {
-        cell_id: cellId, basin_id: "", level: (snap?.level as number) ?? null, sigma: null,
-        n_cell: 0, n_basin: 0, basis: snap ? "cell" : "none",
-        note: snap ? `latest published level (${String(snap.computed_at).slice(0, 10)})` : "no published level for this cell",
+        cell_id: cellId, basin_id: "", level: (model?.level_usd_mt as number | null) ?? null,
+        sigma: (model?.sigma as number | null) ?? null,
+        n_cell: (model?.n_fixtures as number) ?? 0, n_basin: 0,
+        basis: (model?.basis as "cell" | "basin" | "none" | undefined) ?? "none",
+        note: model ? ((model.note as string) ?? `fitted level (${String(model.fitted_at).slice(0, 10)})`) : "no fitted level for this cell (signals_models)",
       };
     } else {
       estimatePool = { cell_id: cellId, basin_id: "", level: null, sigma: null, n_cell: 0, n_basin: 0, basis: "none", note: "no cell resolution at this layer — impact is qualitative per line" };

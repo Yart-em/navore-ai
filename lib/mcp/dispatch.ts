@@ -833,8 +833,25 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       const t = needTenant();
       const dwt = Number(p.dwt) || null;
       const loadText = String(p.load_text ?? "").trim();
+      // X55.6 (X47.E0/E4 — ONE lane per job): this action is no longer a
+      // matching lane of its own. It is a THIN READ composing the same two
+      // planes the real read instrument (registry tonnage_search) reads:
+      // the desk's declared opens under the ONE shared validity rule
+      // (lib/vessels/declared-opens, X55.7) ∪ the RELEASED market tonnage
+      // plane (the release lane's is_released IS that plane's gate, X47.E3 —
+      // the same treatment tonnage_search gives it). What stays own here is
+      // ONLY the desk-screening contract the instrument does not cover: the
+      // dwt band ±15% around a point and the GEOGRAPHIC open-area gate below
+      // (tonnage_search takes absolute dwt_min/max and range-grammar areas
+      // only). No validity arithmetic and no data plane of its own survives.
       const { data: opens, error } = await db.from("declared_opens").select("*").eq("tenant_id", t).limit(300);
       if (error) throw new Error(`match_opens: ${error.message}`);
+      const { data: market, error: mktErr } = await db.from("market_tonnage")
+        .select("imo, vessel_name, vessel_class, dwt, open_port, open_date, last_cargo, corroboration_n, released_at")
+        .eq("is_released", true)
+        .order("open_date", { ascending: true, nullsFirst: false })
+        .limit(300);
+      if (mktErr) throw new Error(`match_opens market plane: ${mktErr.message}`);
       // X42.21(c): the area gate is GEOGRAPHIC now — artifact codes, the X2.6
       // range grammar, country sets from the ports table, a 250 nm coastal
       // rule. A null position FAILS the gate named (it used to PASS — the
@@ -851,8 +868,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         return { body: { error: `load_text "${loadText}" resolves to no port/range/country — the gate refuses to guess (name a port, a range in the grammar, or a country)` }, status: 400 };
       }
       const now = Date.now();
-      const scored = (opens ?? []).map((r) => {
-        const row = r as Record<string, unknown>;
+      const screen = (row: Record<string, unknown>, source: "declared" | "market") => {
         const oDwt = Number(row.dwt) || null;
         const band = dwt && oDwt ? Math.abs(oDwt - dwt) / dwt <= 0.15 : null;
         // X42.21(d): parseable end → X42.4 (last date + 3d); unparseable or
@@ -861,13 +877,22 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         // X55.7: the ladder itself lives in ONE shared module
         // (lib/vessels/declared-opens) — this action was its reference
         // implementation and is now a consumer, so the rule cannot fork.
+        // X55.6: the ONE rule rides BOTH planes — a market row's open_date is
+        // its window end, its released_at the heard stamp.
         const { valid, basis: validBasis } = declaredOpenValidity(row, now);
         const openText = `${row.open_port ?? ""} ${row.open_area ?? ""}`.trim();
         const openTarget = openText ? geoTargetOf(openText, countryPorts, gaz) : null;
         const area = loadTarget ? areaMatch(loadTarget, openTarget) : (openTarget ? { match: true, basis: "no load side given — area not gated" } : { match: false, basis: "no position — area unverifiable, excluded (X42.21c)" });
-        return { ...row, band_ok: band, valid_now: valid, valid_basis: validBasis, area_match: loadTarget ? area.match : null, area_basis: area.basis };
-      }).filter((r) => r.valid_now && [r.band_ok, r.area_match].every((v) => v !== false));
-      return { body: { matches: scored, basis: "band ±15% + GEOGRAPHIC area gate (artifact/range/country/250nm; null position fails named) + validity (X42.4 declared-end+3d, else heard+10d decay)" }, status: 200 };
+        return { ...row, source, band_ok: band, valid_now: valid, valid_basis: validBasis, area_match: loadTarget ? area.match : null, area_basis: area.basis };
+      };
+      const scored = [
+        ...(opens ?? []).map((r) => screen(r as Record<string, unknown>, "declared")),
+        ...(market ?? []).map((r) => {
+          const m = r as Record<string, unknown>;
+          return screen({ ...m, open_date_to: m.open_date ?? null, heard_at: m.released_at ?? null }, "market");
+        }),
+      ].filter((r) => r.valid_now && [r.band_ok, r.area_match].every((v) => v !== false));
+      return { body: { matches: scored, basis: "THIN READ (X55.6): declared_opens ∪ released market_tonnage — the tonnage_search planes — screened by band ±15% + GEOGRAPHIC area gate (artifact/range/country/250nm; null position fails named) + the ONE shared validity rule (X42.4 end+3d, else heard/released+10d decay)" }, status: 200 };
     }
 
     /* ── (f) DESK WRITES ── */
