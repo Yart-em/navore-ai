@@ -3,6 +3,7 @@ import { vesselKey } from "@/lib/market/identity";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
 import { resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode, toCandidate } from "@/lib/engine/matching/candidates";
+import { loadGazetteer, type GazetteerIndex } from "@/lib/engine/matching/gazetteer";
 import { resolveDestinations } from "@/lib/pipeline/dest-resolve";
 import type { OpenTonnageRow } from "@/lib/engine/matching/candidates";
 import type { TonnageCandidate } from "@/lib/engine/matching/funnel";
@@ -194,6 +195,17 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     return false;
   };
   const pool: TonnageCandidate[] = [];
+  // X55.10: the gazetteer decides range membership (X47.E2) — warmed once per
+  // pool build, threaded into every resolvePositionText/toCandidate below. An
+  // unreadable gazetteer degrades to "range unverifiable" per row (kept and
+  // flagged, never artifact-decided), and the note names it.
+  let gaz: GazetteerIndex | null = null;
+  const deepNotes: string[] = [];
+  try {
+    gaz = await loadGazetteer(db);
+  } catch (e) {
+    deepNotes.push(`the gazetteer read failed (${(e as Error).message.slice(0, 120)}) — range positions stay unverifiable this run, named not artifact-decided (X55.10)`);
+  }
   for (const r of openRows ?? []) {
     const sk = typeof r.subject_key === "string" && r.subject_key.startsWith("name:") ? r.subject_key : null;
     const nameKey = r.imo == null && sk ? nameOf(sk) : null;
@@ -205,7 +217,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
         ? ((latestPayloadByName.get(nameKey) ?? null) as { load_port?: string | null; subject?: string | null; laycan_from?: string | null } | null)
         : null;
     const row = nameKey && r.vessel_name == null ? { ...r, vessel_name: nameKey } : r;
-    const c = toCandidate(row as OpenTonnageRow, latest, registry.get(r.imo as number) ?? null);
+    const c = toCandidate(row as OpenTonnageRow, latest, registry.get(r.imo as number) ?? null, gaz);
     // X42.19(b): the alias lane's desk-stated dwt fills an unverified hull
     // BEFORE the class-typical assumption would (vessel-find's read order)
     if (c.dwt == null) {
@@ -222,7 +234,6 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
   // X42.33(n): the gazetteer deep-resolves what the artifact's 178 names
   // miss — pre-resolve the market rows' free-text positions the sync matcher
   // refuses, once per distinct text
-  const deepNotes: string[] = [];
   const deepPositions = new Map<string, { code: string; lat: number | null; lon: number | null }>();
   // X44.13(c): CONCURRENT over the distinct set — this loop awaited each
   // resolvePlace serially, and ~500 unresolvable market texts at a few
@@ -239,7 +250,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     const deepTexts = [...new Set(
       (marketRows ?? [])
         .map((r) => (typeof r.open_port === "string" ? r.open_port.trim() : ""))
-        .filter((t) => t && !resolvePositionText(t, matchPortCode)), // the artifact knows the rest
+        .filter((t) => t && !resolvePositionText(t, matchPortCode, gaz)), // the gazetteer grammar knows the rest
     )];
     const res = await resolveDestinations(db, deepTexts, { tenantId });
     deepNotes.push(res.summary, ...res.notes.slice(0, 5));
@@ -256,7 +267,9 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
     // X2/X2.6: the market plane carries FREE TEXT positions ("SANTOS",
     // "ECSA") — resolve them like the own path does, or the whole market
     // pool lands at score 0 "unverifiable" (bug-bounty HIGH).
-    let position = resolvePositionText(r.open_port as string | null, matchPortCode);
+    let position = resolvePositionText(r.open_port as string | null, matchPortCode, gaz);
+    // X55.10: the range rung's anti-shrink note rides the pool's audit notes
+    if (position?.kind === "range" && position.note) deepNotes.push(position.note);
     // X42.33(n): the gazetteer fallback from the pre-resolve pass
     let deepCoords: { lat: number; lon: number } | null = null;
     if (!position && typeof r.open_port === "string") {
@@ -279,6 +292,7 @@ export async function buildTonnagePool(db: SupabaseClient, tenantId: string): Pr
       grain_fitted: (reg?.grain_fitted as boolean | undefined) ?? undefined,
       open_port: position?.kind === "port" ? position.code : undefined,
       open_ports: position?.kind === "range" ? position.codes : undefined,
+      ...(position?.kind === "range" ? { open_member_coords: position.memberCoords } : {}), // X55.10: gazetteer member coords for the snap
       open_position_kind: position?.kind,
       ...(deepCoords ? { open_coords: deepCoords } : {}), // X42.33(n): the funnel snaps to these
       open_date: r.open_date ?? undefined,

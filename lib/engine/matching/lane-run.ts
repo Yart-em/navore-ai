@@ -17,7 +17,8 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { withHeartbeat } from "@/lib/ops/heartbeat";
-import { routeBetween, knownPorts, type PortRef } from "@/lib/engine/routing";
+import { routeBetween, type PortRef } from "@/lib/engine/routing";
+import { loadGazetteer, gazetteerCached, coordsForCode } from "./gazetteer";
 import { vendorSeaRouteNm, routeCacheKey } from "@/lib/ais/sea-route";
 import { runCommissionedSweep, POSITION_SLA_MS } from "@/lib/ais/sweep";
 import { readBasinBoard, boardCaptureRows, type BasinBoard } from "@/lib/ais/basin-board";
@@ -839,10 +840,10 @@ import { principalDischPort } from "@/lib/engine/matching/principal-ports";
 import { bunkerQuote } from "@/lib/engine/bunker";
 import { runTonnageLane, sizeClassFor, type LaneFleetRow, type LaneOrder, type LaneEnv } from "@/lib/engine/matching/x40-lane";
 import { synthesizeCancelling, basinKeyForPoint } from "@/lib/engine/matching/laycan-inference";
-import { x40Config } from "@/lib/engine/matching/x40-config";
+import { x40Config, reEntrantBasinAt } from "@/lib/engine/matching/x40-config";
 import { type FindCandidate } from "@/lib/pipeline/vessel-find";
 import { DatalasticProvider, AisNotConfigured, defaultProvider } from "@/lib/ais/provider";
-import { nearestPort } from "@/lib/ais/port-calls";
+import { nearestPort, warmPortCallIndex } from "@/lib/ais/port-calls";
 import { RISK_AREAS, WAYPOINT_PORTS } from "@/lib/engine/matching/x40-config";
 import { loadRiskAreas } from "@/lib/engine/matching/risk-gates";
 import { pool } from "@/lib/concurrency";
@@ -1228,8 +1229,10 @@ export async function runLaneForOrder(
         needs_geared: terms.needs_geared === true ? true : undefined,
         max_age_y: (terms.max_age_years as number | null) ?? null,
         // X42.33(i): a ranged load's member set — the funnel prices her
-        // nearest member, never the desk's hand-pick
+        // nearest member, never the desk's hand-pick. X55.10: the members are
+        // gazetteer-keyed; their coordinates ride for the coordinate-snap.
         load_members: ((terms.load_range as { members?: string[] } | null)?.members?.length ? (terms.load_range as { members: string[] }).members : null),
+        load_member_coords: ((terms.load_range as { member_coords?: Record<string, { lat: number; lon: number }> } | null)?.member_coords ?? null),
         freight_idea_usd_mt: args.freight_idea_usd_mt ?? (terms.freight_idea_usd_mt as number | null) ?? null,
       };
       if (!(order.qty_mt > 0)) {
@@ -1352,6 +1355,7 @@ export async function runLaneForOrder(
           load_text: (terms.load_text as string | null) ?? null,
           disch_text: (terms.disch_text as string | null) ?? null,
           countryPorts,
+          gaz: gazetteerCached(), // X55.10: the range rung's membership is the gazetteer's (warmed at entry)
           order_nm: ladenNm,
           order_qty_mt: order.qty_mt,
           segment: order.vessel_class ?? null,
@@ -1447,6 +1451,19 @@ export async function runLaneForOrder(
         } };
       }
       const circleCenter = { lat: co.load_lat as number, lon: co.load_lon as number };
+      // (a2) X55.10 — the gazetteer is the lane's port-identity plane now:
+      //      range membership (the pool), the POL-coords fallbacks, the
+      //      re-entrant basin, and the port-call attribution index all read
+      //      it. Warmed ONCE here; a failed read is named and each consumer
+      //      degrades loudly — never back to the demoted routing artifact.
+      let gazOk = true;
+      try {
+        await loadGazetteer(db);
+        await warmPortCallIndex(db);
+      } catch (e) {
+        gazOk = false;
+        resliceLog.push(`gazetteer warm failed (${(e as Error).message.slice(0, 120)}) — range membership, port attribution and the POL-coords fallback run degraded this run, named (X55.10)`);
+      }
       // (b) the cancelling the reach budget tests against: the row's
       //     laycan_to, else the X49.3 SYNTHESIZED window for a spot/prompt
       //     stem — pulled to entry so the geometry can stand (the lane-time
@@ -2383,7 +2400,11 @@ export async function runLaneForOrder(
                   // X44.13(c): bbox short-circuit — nearestPort walks the
                   // whole gazetteer per call; at basin scale (19k hulls) that
                   // alone is minutes of CPU for a flag that is false for
-                  // every hull not already sitting at the load port
+                  // every hull not already sitting at the load port.
+                  // X55.10: the attribution index is the gazetteer's — a
+                  // failed entry warm (named in resliceLog) skips the flag,
+                  // never a cold throw mid-loop
+                  if (!gazOk) return false;
                   if (greatCircleNm([circleCenter.lat, circleCenter.lon], [fix.lat, fix.lon]) > 40) return false;
                   const np = nearestPort(fix.lat, fix.lon);
                   return np != null && np.code === order.load_port && np.nm <= 25;
@@ -2409,6 +2430,7 @@ export async function runLaneForOrder(
           open_date_source: c.open_date_source ?? "assumed",
           open_port_code: c.open_port ?? null,
           open_ports: c.open_ports,
+          open_member_coords: c.open_member_coords, // X55.10: gazetteer member coords ride with the range
           open_position_kind: c.open_position_kind,
           heard: (c.pool_source ?? "own") === "own", // market/ais_inferred rows are NOT heard (bounty #7)
           confidence: c.confidence,
@@ -2614,11 +2636,24 @@ export async function runLaneForOrder(
           return { usd: cfg.port_costs_fallback_usd, basis: `fallback $${cfg.port_costs_fallback_usd} flat (the cargo-funnel convention; da_estimate_usd missing for ${portCodes.filter((c) => ctxByPort.get(c)?.da_estimate_usd == null).join(", ") || "none"})` };
         },
         riskZone: () => ({ level: maxRisk, note: riskNote }),
-        // X40.5b.4: the load port's basin for the re-entrant heading check
-        basinFor: (code) => knownPorts().find((p) => p.code === code)?.basin ?? null,
+        // X40.5b.4: the load port's basin for the re-entrant heading check.
+        // X55.10: the basin is derived from the port's GAZETEER coordinates
+        // (the index warmed at entry; the demoted baseline covers
+        // artifact-era codes) classified in the check's own vocabulary
+        // (reEntrantBasinAt) — the artifact's PortSnap.basin answered graph
+        // components ("ocean"/"caspian"), a vocabulary the check never
+        // matched; this wiring makes the check real, and it never reads the
+        // routing artifact for identity again.
+        basinFor: (code) => {
+          const coords = coordsForCode(gazetteerCached(), code);
+          return coords ? reEntrantBasinAt(coords.lat, coords.lon) : null;
+        },
         // golden-QA R2 loop 3: the port-proximity read for status-less fixes
-        // (inradius carries no status; a bare fix inside an anchorage reads idle)
+        // (inradius carries no status; a bare fix inside an anchorage reads idle).
+        // X55.10: gazetteer attribution index; a failed entry warm (named in
+        // resliceLog) turns the read off rather than throwing mid-lane
         nearPortFor: (lat, lon) => {
+          if (!gazOk) return null;
           const np = nearestPort(lat, lon);
           return np != null && np.nm <= 15 ? { code: np.code, nm: np.nm } : null;
         },

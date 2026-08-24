@@ -1,6 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { reconstructCalls, runHistoryBackfill, HISTORY_WINDOW_TIERS } from "../lib/ais/history";
+import { __primeGazetteerCache } from "../lib/engine/matching/gazetteer";
 import { fakeSupabase } from "./fake-supabase";
 
 /**
@@ -8,8 +9,14 @@ import { fakeSupabase } from "./fake-supabase";
  * stream (stationary gaps EXTEND a segment; movement closes it), the 30-day
  * vendor cap chunked, overlap dedup against live-observed calls, the
  * backfilled flag on every insert. Ports: ROCND (44.15, 28.7), BGVAR
- * (43.18, 27.95) from the routing artifact.
+ * (43.18, 27.95) — primed into the gazetteer index (X55.10: the attribution
+ * index is the gazetteer's; the primed rows carry the demoted baseline's
+ * positions).
  */
+__primeGazetteerCache([
+  { code: "ROCND", name: "Constanta", lat: 44.15, lon: 28.7 },
+  { code: "BGVAR", name: "Varna", lat: 43.18, lon: 27.95 },
+]);
 
 const REAL_FETCH = globalThis.fetch;
 const KEY = "DATALASTIC_API_KEY";

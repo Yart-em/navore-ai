@@ -1,11 +1,12 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
-import { routeBetween, RoutingError, knownPorts } from "@/lib/engine/routing";
+import { routeBetween, RoutingError } from "@/lib/engine/routing";
 import { greatCircleNm } from "@/lib/engine/routing";
-import { matchPortCode } from "@/lib/engine/matching/candidates";
+import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
+import { coordsForCode, gazetteerCached } from "@/lib/engine/matching/gazetteer";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { AisNotConfigured, defaultProvider, type AisProvider, type PositionFix } from "./provider";
-import { inferCall, shouldCloseCall } from "./port-calls";
+import { inferCall, shouldCloseCall, warmPortCallIndex } from "./port-calls";
 import { assessBallast } from "./ballast";
 
 /**
@@ -34,16 +35,23 @@ export interface PositionCheck {
   note?: string;
 }
 
-/** Distance from a fix to a claimed port — routing engine first, great-circle floor. */
+/** Distance from a fix to a claimed port — routing engine first, great-circle
+ *  floor. X55.10: the port's COORDINATES are the gazetteer's (warm index; the
+ *  demoted baseline covers artifact-era codes) — the artifact answers only
+ *  routability now. A gazetteer-only claimed code routes by coordinate-snap
+ *  (X42.33n) instead of throwing "unknown to the artifact". */
 export function distanceFixToPort(fix: { lat: number; lon: number }, claimedPortCode: string): number {
-  const port = knownPorts().find((p) => p.code === claimedPortCode);
-  if (!port) throw new Error(`claimed port ${claimedPortCode} unknown to the routing artifact`);
+  const coords = coordsForCode(gazetteerCached(), claimedPortCode);
+  if (!coords) throw new Error(`claimed port ${claimedPortCode} unknown to the gazetteer and the alias baseline — no fix-vs-claim distance, never a guessed position (X55.10)`);
   try {
-    return routeBetween({ lat: fix.lat, lon: fix.lon }, claimedPortCode).distance_nm;
+    return routeBetween(
+      { lat: fix.lat, lon: fix.lon },
+      isRoutingPortCode(claimedPortCode) ? claimedPortCode : { ...coords, code: claimedPortCode },
+    ).distance_nm;
   } catch (e) {
     if (e instanceof RoutingError) {
       // fix far offshore or snap-capped: the great circle is the honest floor
-      return greatCircleNm([fix.lat, fix.lon], [port.lat, port.lon]);
+      return greatCircleNm([fix.lat, fix.lon], [coords.lat, coords.lon]);
     }
     throw e;
   }
@@ -226,6 +234,20 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
     throw e;
   }
   stats.fixes = fixes.length;
+  // X55.10: fix↔port identity is the gazetteer's — warmed once per batch (the
+  // claimed-port distance's coordinates and the port-call attribution index
+  // both read it). A failed warm is named ONCE and the call inference sits
+  // the batch out (claimed-port distances degrade to unverifiable per fix,
+  // never "contradicts").
+  let portIdxOk = true;
+  if (fixes.length) {
+    try {
+      await warmPortCallIndex(db);
+    } catch (e) {
+      portIdxOk = false;
+      stats.errors.push(`gazetteer warm failed (${(e as Error).message.slice(0, 120)}) — no port-call inference this batch; gazetteer-only claimed ports get no distance (unverifiable, named per fix) (X55.10)`);
+    }
+  }
   // golden-QA loop-3 residual #1 (live: "668 still unasked" flat across 5
   // slices): name the pro-tier answers that landed WITHOUT the pro-carried
   // fields. Their stored fix keeps lacking draught/destination, so the next
@@ -320,10 +342,12 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
       }
     }
 
-    // F4 port-call inference: slow + near a routing port = calling at it.
+    // F4 port-call inference: slow + near a port = calling at it.
     // Open calls close when the vessel moves on — history accumulates, the
     // exotic-destination answer becomes queryable over time.
-    const call = inferCall(fix);
+    // X55.10: the attribution index is the gazetteer's — a failed warm skips
+    // the inference for the batch (named above), never a cold throw per fix.
+    const call = portIdxOk ? inferCall(fix) : null;
     if (call) {
       const { data: openCall } = await db
         .from("port_calls")
@@ -343,7 +367,7 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
         });
         stats.port_calls++;
       }
-    } else {
+    } else if (portIdxOk) {
       // close any open call this vessel has elsewhere
       const { data: openCalls } = await db.from("port_calls").select("id, port").eq("imo", fix.imo).is("departed_at", null);
       for (const oc of openCalls ?? []) {

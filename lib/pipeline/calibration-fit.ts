@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { resolveRegion } from "@/lib/market-cells";
-import { knownPorts } from "@/lib/engine/routing";
+import { gazetteerCached, loadGazetteer, nameForCode } from "@/lib/engine/matching/gazetteer";
 
 /**
  * Rolling calibration bias (SOW F6): realized voyage results close the loop.
@@ -23,7 +23,9 @@ const median = (xs: number[]): number => {
 /**
  * Port text → basin, accepting BOTH vocabularies the ledger carries: free
  * broker names ("Santos") via market-cells, and UN/LOCODEs ("BRSSZ") via the
- * routing artifact's port table. Anything else stays null — never a guess.
+ * gazetteer's code→name (X55.10 — warmed by runCalibrationFit; the demoted
+ * artifact baseline covers artifact-era codes when cold, never the live
+ * routing artifact). Anything else stays null — never a guess.
  */
 export function toRegion(portText: string | null | undefined): string | null {
   if (!portText) return null;
@@ -31,8 +33,8 @@ export function toRegion(portText: string | null | undefined): string | null {
   if (direct) return direct;
   const upper = portText.toUpperCase().trim();
   if (/^[A-Z]{5}$/.test(upper)) {
-    const port = knownPorts().find((p) => p.code === upper);
-    if (port) return resolveRegion(port.name);
+    const name = nameForCode(gazetteerCached(), upper);
+    if (name) return resolveRegion(name);
   }
   return null;
 }
@@ -94,6 +96,13 @@ export interface CalibrationStats {
 export async function runCalibrationFit(): Promise<CalibrationStats> {
   const db = supabaseAdmin();
   const stats: CalibrationStats = { estimates_seen: 0, fixtures_seen: 0, pairs: 0, lanes_fitted: 0, lanes_below_floor: 0, errors: [] };
+  // X55.10: the code→name rung of toRegion is the gazetteer's — warm it for
+  // the run; a failed read degrades to the frozen alias baseline, named
+  try {
+    await loadGazetteer(db);
+  } catch (e) {
+    stats.errors.push(`gazetteer warm failed (${(e as Error).message.slice(0, 120)}) — UN/LOCODE→basin rides the frozen alias baseline this run (X55.10)`);
+  }
   const cutoff = new Date(Date.now() - WINDOW_DAYS * 86400_000).toISOString();
 
   const { data: estimates } = await db.from("estimates").select("engine_version, outputs, created_at").gte("created_at", cutoff).order("created_at", { ascending: false }).limit(2000);

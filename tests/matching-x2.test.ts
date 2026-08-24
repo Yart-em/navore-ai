@@ -9,8 +9,19 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runMatchingFunnel, type CargoRequirement, type TonnageCandidate } from "../lib/engine/matching/funnel";
 import { toCandidate, type OpenTonnageRow } from "../lib/engine/matching/candidates";
-import { matchRange, rangeMemberPorts, resolvePositionText, PORT_RANGES } from "../lib/engine/matching/ranges";
+import { matchRange, rangeMembershipOf, resolvePositionText, PORT_RANGES } from "../lib/engine/matching/ranges";
+import { gazetteerIndexOf, type GazetteerRow } from "../lib/engine/matching/gazetteer";
+import { ARTIFACT_PORT_BASELINE } from "../lib/engine/matching/artifact-port-baseline";
 import { matchPortCode } from "../lib/engine/matching/candidates";
+
+/** X55.10: a fake gazetteer for the range pins — Rotterdam + Le Havre stand
+ *  in for the ports table (the baseline's own coordinates). */
+const gazRows = (rows: GazetteerRow[]) => gazetteerIndexOf(rows);
+const GAZ_SKAW = gazRows([
+  { code: "NLRTM", name: "Rotterdam", lat: 51.95, lon: 4.1 },
+  { code: "BEANR", name: "Antwerp", lat: 51.44, lon: 3.58 },
+]);
+const GAZ_ECSA = gazRows([{ code: "BRSSZ", name: "Santos", lat: -23.99, lon: -46.3 }]);
 
 const NOW = new Date("2026-07-26T00:00:00Z");
 const REQ: CargoRequirement = {
@@ -103,22 +114,29 @@ test("laycan_to is END-OF-DAY: an ETA ON the cancelling date survives (the self-
 test("X2.6: 'Skaw-Passero' resolves as a RANGE containing Rotterdam (the acceptance pin)", () => {
   const range = matchRange("open Skaw–Passero".replace(/^open /, "")) ?? matchRange("Skaw-Passero");
   assert.ok(range, "alias must resolve");
-  const members = rangeMemberPorts(range);
-  assert.ok(members.includes("NLRTM"), "Rotterdam is in Skaw–Passero");
+  // X55.10: membership is the gazetteer's — the members carry coordinates
+  const m = rangeMembershipOf(range, GAZ_SKAW);
+  assert.ok(m.codes.includes("NLRTM"), "Rotterdam is in Skaw–Passero");
+  assert.ok(m.memberCoords["NLRTM"], "the member's coordinates ride (the coordinate-snap prices her)");
 });
 
-test("X2.6: the curated ranges each have members in the artifact (a curation bug is loud)", () => {
+test("X2.6/X55.10: the curated ranges each classify baseline members (a curation bug is loud)", () => {
+  // the baseline AS the gazetteer: every baked member is known under its own
+  // code — the anti-shrink audit must come back clean and non-empty
+  const baselineAsGaz = gazetteerIndexOf(ARTIFACT_PORT_BASELINE.map((p) => ({ code: p.code, name: p.name, lat: p.lat, lon: p.lon })));
   for (const r of PORT_RANGES) {
-    assert.ok(rangeMemberPorts(r).length > 0, `${r.key} matches zero ports — curate or delete`);
+    const m = rangeMembershipOf(r, baselineAsGaz);
+    assert.ok(m.codes.length > 0, `${r.key} matches zero ports — curate or delete`);
+    assert.equal(m.unknown.length, 0, `${r.key}: no unknowns when the gazetteer knows every baseline member`);
   }
 });
 
 test("X2.6: a range position is priced from the nearest member and flagged, never guessed to a point", () => {
-  const resolved = resolvePositionText("Skaw-Passero", matchPortCode);
+  const resolved = resolvePositionText("Skaw-Passero", matchPortCode, GAZ_SKAW);
   assert.ok(resolved && resolved.kind === "range");
   const r = runMatchingFunnel(
     REQ,
-    [cand({ open_port: undefined, open_ports: resolved.codes, open_position_kind: "range", open_date: "2026-08-05" })],
+    [cand({ open_port: undefined, open_ports: resolved.codes, open_member_coords: resolved.memberCoords, open_position_kind: "range", open_date: "2026-08-05" })],
     { now: NOW },
   );
   assert.equal(r.survivors.length, 1);
@@ -128,15 +146,16 @@ test("X2.6: a range position is priced from the nearest member and flagged, neve
 
 test("X2.6: toCandidate routes area text to open_ports, port text to open_port, junk to neither", () => {
   const row: OpenTonnageRow = { imo: 1, vessel_name: "MV X", dwt: 50000, vessel_class: null, current_score: 0.5, last_seen_at: "2026-07-24T10:00:00Z" };
-  const ranged = toCandidate(row, { load_port: "ECSA", laycan_from: "2026-08-01" }, null);
+  const ranged = toCandidate(row, { load_port: "ECSA", laycan_from: "2026-08-01" }, null, GAZ_ECSA);
   assert.equal(ranged.open_position_kind, "range");
   assert.ok((ranged.open_ports ?? []).includes("BRSSZ"), "ECSA contains Santos");
+  assert.ok(ranged.open_member_coords?.["BRSSZ"], "the gazetteer member's coordinates ride the candidate (X55.10)");
 
   const ported = toCandidate(row, { load_port: "Santos" }, null);
   assert.equal(ported.open_position_kind, "port");
   assert.equal(ported.open_port, "BRSSZ");
 
-  const junk = toCandidate(row, { load_port: "somewhere warm" }, null);
+  const junk = toCandidate(row, { load_port: "somewhere warm" }, null, GAZ_ECSA);
   assert.equal(junk.open_port, undefined);
   assert.equal(junk.open_ports, undefined);
 });

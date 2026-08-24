@@ -152,6 +152,10 @@ test("gate drops an undeliverable email with a landline; keeps it with a mobile 
 });
 
 test("tri-point at anchorage width: 8 nm off Reni records UAREN (a real anchorage), 8 off Galați records ROGAL (never UA)", async () => {
+  // X55.10: the attribution index is the gazetteer's — primed (Constanța
+  // stands in for the ports table; the tri-point sets are static doctrine)
+  const { __primeGazetteerCache } = await import("../lib/engine/matching/gazetteer");
+  __primeGazetteerCache([{ code: "ROCND", name: "Constanta", lat: 44.15, lon: 28.7 }]);
   const { nearestPort } = await import("../lib/ais/port-calls");
   assert.equal(nearestPort(45.57, 28.35)?.code, "UAREN");
   assert.equal(nearestPort(45.36, 28.08)?.code, "ROGAL");

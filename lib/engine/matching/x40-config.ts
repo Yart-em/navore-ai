@@ -145,6 +145,29 @@ export const RE_ENTRANT_HEADINGS: Record<string, { toward: string[]; courses: [n
   dardanelles: { toward: ["bsea"], courses: [[135, 225]] },
 };
 
+/**
+ * X55.10 — the re-entrant check's basin vocabulary, answered from COORDS.
+ * The artifact's PortSnap.basin answered graph components ("ocean"/"caspian")
+ * — a vocabulary the `toward` lists above never matched, so the production
+ * check was inert while the artifact owned identity. The gazetteer owns the
+ * port's coordinates now (lane-run warms the index); these boxes classify
+ * them in the check's own vocabulary. Deliberately coarse (the ranges.ts
+ * doctrine: boxes classify, they are not a geography engine); "bsea" first —
+ * its box clips the N Marmara corner of the Med box.
+ */
+export const RE_ENTRANT_BASIN_BOXES: Record<string, { latMin: number; latMax: number; lonMin: number; lonMax: number }[]> = {
+  bsea: [{ latMin: 40.9, latMax: 47.4, lonMin: 27.3, lonMax: 41.8 }], // the ranges.ts black_sea box
+  med: [{ latMin: 30.2, latMax: 45.9, lonMin: -6, lonMax: 37.5 }],    // the whole Mediterranean basin
+};
+
+/** lat/lon → the re-entrant basin key ("bsea"/"med"), or null off both. */
+export function reEntrantBasinAt(lat: number, lon: number): string | null {
+  for (const [key, boxes] of Object.entries(RE_ENTRANT_BASIN_BOXES)) {
+    if (boxes.some((b) => lat >= b.latMin && lat <= b.latMax && lon >= b.lonMin && lon <= b.lonMax)) return key;
+  }
+  return null;
+}
+
 /** A course in a sector, wrap-safe (the 315–45 sector crosses north). */
 export function courseInSector(course: number, [lo, hi]: [number, number]): boolean {
   const c = ((course % 360) + 360) % 360;

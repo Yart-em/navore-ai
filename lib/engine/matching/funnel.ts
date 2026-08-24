@@ -19,6 +19,9 @@ export interface CargoRequirement {
    *  candidate's ballast prices to her NEAREST member, the member named.
    *  load_port stays the anchor (laden leg, war, port costs). */
   load_ports?: string[];
+  /** X55.10: the members are gazetteer-keyed now — their coordinates ride so
+   *  a member the baked graph never heard still prices by coordinate-snap. */
+  load_member_coords?: Record<string, { lat: number; lon: number }> | null;
   /** The load port's coordinates, when the baked routing artifact does not
    *  know its code. Same identity-vs-routability split as the candidate's
    *  `open_coords`: UAORL, RUNVS-side river berths and other gazetteer-only
@@ -64,6 +67,9 @@ export interface TonnageCandidate {
   open_port?: string;
   /** Range grammar (X2.6): member port codes when the position is an area. */
   open_ports?: string[];
+  /** X55.10: the members are gazetteer-keyed now — coordinates per member so
+   *  the router's coordinate-snap prices a member the baked graph never heard. */
+  open_member_coords?: Record<string, { lat: number; lon: number }>;
   open_position_kind?: "port" | "range";
   open_date?: string; // ISO date
   /** X2.2: "sourced" = extracted open/ETA date; "assumed" = last-heard fallback. */
@@ -245,7 +251,9 @@ export function runMatchingFunnel(
       ? [c.open_coords ? { ...c.open_coords, code: c.open_port } : c.open_port]
       : c.open_coords
       ? [{ ...c.open_coords }]
-      : (c.open_ports ?? []);
+      : // X55.10: gazetteer members ride their coordinates — a member the baked
+        // graph never heard prices by coordinate-snap, never a routing failure
+        (c.open_ports ?? []).map((code) => (c.open_member_coords?.[code] ? { ...c.open_member_coords[code], code } : code));
     if (positionRefs.length === 0) {
       flags.push("no open position — laycan unverifiable, kept");
       layOut.push({ ...c, score: 0, flags });
@@ -298,9 +306,11 @@ export function runMatchingFunnel(
       const loadMembers = req.load_ports?.length ? req.load_ports : [req.load_port];
       // the load end snaps to coordinates too when the graph never heard its code
       const memberRef = (member: string): string | { lat: number; lon: number; code: string } =>
-        member === req.load_port && req.load_coords
-          ? { ...req.load_coords, code: member }
-          : member;
+        req.load_member_coords?.[member]
+          ? { ...req.load_member_coords[member], code: member } // X55.10: gazetteer member coords
+          : member === req.load_port && req.load_coords
+            ? { ...req.load_coords, code: member }
+            : member;
       for (const ref of positionRefs) {
         // golden-QA loop R2.2: 2dp labels are unique per hull and the memo
         // never hit — the router snaps to a ~0.25° cell regardless, so the

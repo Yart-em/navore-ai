@@ -18,7 +18,8 @@ import { inferLaycanFromTerms } from "@/lib/engine/matching/laycan-inference";
 import { resolvePlace } from "@/lib/engine/matching/resolve-place";
 import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, loadCountryPorts, geoTargetOf } from "@/lib/engine/matching/geo-match";
-import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
+import { loadGazetteer } from "@/lib/engine/matching/gazetteer";
+import { matchRange, rangeMembership } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { evaluateGuardrails } from "@/lib/outreach/guardrails";
 import { groupFamilyOf } from "@/lib/companies/groups";
@@ -685,24 +686,29 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       // set — never a hand-picked member moving the ballast math. The anchor
       // member grounds the laden leg and the FK; the member set drives each
       // candidate's ballast (her NEAREST member prices the leg, named).
+      // X55.10: the set is the GAZETTEER's (coordinates ride for the snap);
+      // the anchor is the first member — they are all ports-table rows by
+      // construction, the FK check is no longer a question.
       const rangeMatch = matchRange(q.load_text ?? "");
       let loadRangeMembers: string[] | null = null;
+      let loadRangeMemberCoords: Record<string, { lat: number; lon: number }> | null = null;
       if (rangeMatch) {
-        const members = rangeMemberPorts(rangeMatch);
+        const membership = await rangeMembership(db, rangeMatch);
+        const members = membership.codes;
         if (members.length > 0) {
           loadRangeMembers = members;
+          loadRangeMemberCoords = membership.memberCoords;
           if (load.code == null) {
             // the range term itself didn't resolve as one port — the anchor is
-            // the first member PRESENT in the ports table (FK clean), the set
-            // rides terms; the anchor is arithmetic's, never the desk's choice
-            for (const m of members) {
-              const { data: portRow } = await db.from("ports").select("unlocode").eq("unlocode", m).maybeSingle();
-              if (portRow) { load.code = m; break; }
-            }
-            load.note = load.code
-              ? `load range "${q.load_text}" → ${members.length} member ports (X2.6); anchor ${load.code} grounds the laden leg — every candidate prices her NEAREST member (X42.33i), never a hand-pick`
-              : `load range "${q.load_text}" → ${members.length} artifact members but NONE in the ports table — carried as free text, never a guess`;
+            // the first member (sorted, deterministic — arithmetic's, never
+            // the desk's choice); the set rides terms
+            load.code = members[0];
+            load.note =
+              `load range "${q.load_text}" → ${members.length} member ports (X2.6, gazetteer-decided — X55.10); anchor ${load.code} grounds the laden leg — every candidate prices her NEAREST member (X42.33i), never a hand-pick` +
+              (membership.note ? ` · ${membership.note}` : "");
           }
+        } else if (load.code == null) {
+          load.note = `load range "${q.load_text}" → the gazetteer holds NO member with coordinates for ${rangeMatch.key}${membership.note ? ` (${membership.note})` : ""} — carried as free text, never a guess`;
         }
       }
       // X42.27(c): coordinates ON the row — gazetteer/artifact geo at
@@ -732,8 +738,9 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
           load_text: q.load_text ?? null,
           disch_text: q.disch_text ?? null,
           // X42.33(i): the range's member set on the row — the lane prices
-          // each candidate's ballast to her nearest member
-          load_range: loadRangeMembers ? { term: q.load_text, key: rangeMatch!.key, members: loadRangeMembers } : null,
+          // each candidate's ballast to her nearest member; X55.10: gazetteer
+          // codes, coordinates riding for the coordinate-snap
+          load_range: loadRangeMembers ? { term: q.load_text, key: rangeMatch!.key, members: loadRangeMembers, member_coords: loadRangeMemberCoords } : null,
           // X42.33(o): an inferred laycan carries its rule — never looks stated
           laycan_inferred: inferredLaycan ? { rule: inferredLaycan.rule, from: inferredLaycan.from, to: inferredLaycan.to } : null,
           comm_total_pct: q.comm_total_pct ?? null,
@@ -836,7 +843,10 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       // the country gate silently saw an eighth of the world, and a country
       // that resolved to nothing looked exactly like a country with no ports
       const { map: countryPorts } = await loadCountryPorts(db);
-      const loadTarget = loadText ? geoTargetOf(loadText, countryPorts) : null;
+      // X55.10: the range rung's membership is the gazetteer's — warmed here
+      // so geoTargetOf never falls back to the demoted artifact
+      const gaz = await loadGazetteer(db);
+      const loadTarget = loadText ? geoTargetOf(loadText, countryPorts, gaz) : null;
       if (loadText && !loadTarget) {
         return { body: { error: `load_text "${loadText}" resolves to no port/range/country — the gate refuses to guess (name a port, a range in the grammar, or a country)` }, status: 400 };
       }
@@ -853,7 +863,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         // implementation and is now a consumer, so the rule cannot fork.
         const { valid, basis: validBasis } = declaredOpenValidity(row, now);
         const openText = `${row.open_port ?? ""} ${row.open_area ?? ""}`.trim();
-        const openTarget = openText ? geoTargetOf(openText, countryPorts) : null;
+        const openTarget = openText ? geoTargetOf(openText, countryPorts, gaz) : null;
         const area = loadTarget ? areaMatch(loadTarget, openTarget) : (openTarget ? { match: true, basis: "no load side given — area not gated" } : { match: false, basis: "no position — area unverifiable, excluded (X42.21c)" });
         return { ...row, band_ok: band, valid_now: valid, valid_basis: validBasis, area_match: loadTarget ? area.match : null, area_basis: area.basis };
       }).filter((r) => r.valid_now && [r.band_ok, r.area_match].every((v) => v !== false));

@@ -43,7 +43,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { chatJson, MODELS } from "@/lib/openrouter";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
-import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
+import { matchRange, rangeMembership } from "@/lib/engine/matching/ranges";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { resolvePlace, codeCandidate, parseGeo } from "@/lib/engine/matching/resolve-place";
 import { groupsOf, withBinarySplit } from "@/lib/pipeline/extract-batch";
@@ -102,11 +102,22 @@ export async function resolveDestinationDeterministic(
   }
 
   // 2. the X2.6 range grammar — a range is a MEMBERSHIP CLAIM over a port
-  //    set, not a port; named here so it never spends a model call
+  //    set, not a port; named here so it never spends a model call.
+  //    X55.10: the member set is the GAZETTEER's (the artifact is demoted to
+  //    routability); an unreadable gazetteer keeps the range named with its
+  //    membership unknown — never the artifact's answer, never a model call.
   const range = matchRange(raw);
   if (range) {
-    const members = rangeMemberPorts(range).length;
-    return { code: null, lat: null, lon: null, purpose: "unknown", reason: null, resolved_by: "range", note: `"${raw}" is the ${range.key} range — a membership claim over ${members} artifact port(s), not a port (X2.6); no voyage end to time through, and no model call spent` };
+    let note: string;
+    try {
+      const m = await rangeMembership(db, range);
+      note =
+        `"${raw}" is the ${range.key} range — a membership claim over ${m.codes.length} gazetteer port(s), not a port (X2.6; X55.10: membership is the gazetteer's, the artifact keeps routability only); no voyage end to time through, and no model call spent` +
+        (m.note ? ` · ${m.note}` : "");
+    } catch (e) {
+      note = `"${raw}" is the ${range.key} range — a membership claim, not a port (X2.6) — but the gazetteer read failed (${(e as Error).message.slice(0, 100)}); membership unknown, named (X55.10); no model call spent`;
+    }
+    return { code: null, lat: null, lon: null, purpose: "unknown", reason: null, resolved_by: "range", note };
   }
 
   // 3. the X14.2b open-marker dictionary — "TO ORDER"/"FOR ORDERS" is a

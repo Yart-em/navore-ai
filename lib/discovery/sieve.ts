@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
+import { matchRange, rangeMembershipOf } from "@/lib/engine/matching/ranges";
+import { loadGazetteer, type GazetteerIndex } from "@/lib/engine/matching/gazetteer";
 
 /**
  * X18.2a — THE SIEVE: criteria-recheck over deterministic drops. The job is
@@ -81,14 +82,21 @@ export interface SieveSplit {
  * The deterministic pass over typed ledger rows. A row FAILS to the sieve
  * when a typed field contradicts the criteria — OR when the field needed to
  * judge is missing (missing data is not a NO; it is the sieve's input).
+ * X55.10: range membership is the gazetteer's — `gaz` is the warm index
+ * (runSieve loads it); a known range WITHOUT it cannot be judged
+ * deterministically (rows go to the sieve, named — never the demoted
+ * artifact's answer).
  */
-export function deterministicSplit(rows: SieveRow[], c: SieveCriteria): SieveSplit {
+export function deterministicSplit(rows: SieveRow[], c: SieveCriteria, gaz?: GazetteerIndex | null): SieveSplit {
   const fits: SieveRow[] = [];
   const toSieve: SieveRow[] = [];
   const dropReasons = new Map<string, string>();
   const range = c.load_area ? matchRange(c.load_area) : null;
-  const rangePorts = range ? rangeMemberPorts(range) : null;
-
+  // X55.10: gazetteer membership; a zero-member range is null here so the
+  // loop below names it (a curation bug is loud) instead of failing every row
+  // "outside" the area
+  const rangePorts = range ? (gaz ? rangeMembershipOf(range, gaz).matchCodes : null) : null;
+  const rangePortsOrNull = rangePorts?.length ? rangePorts : null;
   for (const r of rows) {
     const reasons: string[] = [];
     if (c.vessel_class) {
@@ -106,9 +114,18 @@ export function deterministicSplit(rows: SieveRow[], c: SieveCriteria): SieveSpl
       if (r.dwt == null) reasons.push("dwt unknown");
       else if (r.dwt < c.dwt_min) reasons.push(`dwt ${r.dwt} < ${c.dwt_min}`);
     }
-    if (rangePorts) {
+    if (rangePortsOrNull) {
       if (r.open_port == null) reasons.push("open_port unknown");
-      else if (!rangePorts.includes(r.open_port.toUpperCase())) reasons.push(`${r.open_port} outside ${c.load_area}`);
+      else if (!rangePortsOrNull.includes(r.open_port.toUpperCase())) reasons.push(`${r.open_port} outside ${c.load_area}`);
+    } else if (range && gaz) {
+      // a KNOWN range with zero gazetteer members is a curation/gazetteer bug —
+      // loud, and every row goes to the sieve rather than all failing "outside"
+      reasons.push(`"${c.load_area}" is the ${range.key} range but the gazetteer holds NO member with coordinates — membership unjudgeable deterministically (X55.10)`);
+    } else if (range && !gaz) {
+      // a KNOWN range with a cold gazetteer cannot be judged deterministically —
+      // every row goes to the sieve rather than taking the demoted artifact's
+      // answer (X55.10: membership is the gazetteer's, named when unreadable)
+      reasons.push(`"${c.load_area}" is the ${range.key} range but the gazetteer index is not warm — membership unjudgeable deterministically (X55.10)`);
     } else if (c.load_area && !range) {
       // an area the grammar does not know cannot be judged deterministically —
       // every row goes to the sieve rather than pretending a global match
@@ -235,7 +252,19 @@ export async function runSieve(
     timeBudgetMs?: number;
   },
 ): Promise<SieveStats> {
-  const split = deterministicSplit(rows, criteria);
+  // X55.10: the area grammar's membership is the gazetteer's — load it once
+  // for the deterministic pass; a failed read is named, and the rows go to
+  // the sieve (never judged against the demoted artifact)
+  let gaz: GazetteerIndex | null = null;
+  let gazErr: string | null = null;
+  if (criteria.load_area) {
+    try {
+      gaz = await loadGazetteer(db);
+    } catch (e) {
+      gazErr = `gazetteer read failed (${(e as Error).message.slice(0, 120)}) — "${criteria.load_area}" membership is unjudgeable deterministically, every row goes to the sieve (X55.10)`;
+    }
+  }
+  const split = deterministicSplit(rows, criteria, gaz);
   const cHash = criteriaHash(criteria);
   const judged = opts.judgedHashes ?? new Set<string>();
   const delta = split.to_sieve.filter((r) => !judged.has(`${rowHash(r)}:${cHash}`));
@@ -248,6 +277,7 @@ export async function runSieve(
     errors: [], model_id: null, report_line: "", nominations: [], cannot_tell_rows: [],
     rejudged_vessel_keys: [],
   };
+  if (gazErr) stats.errors.push(gazErr);
 
   const verdictRows: { row: SieveRow; v: SieveVerdict; modelId: string }[] = [];
   const startedAt = Date.now();

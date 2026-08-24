@@ -26,6 +26,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { geoTargetOf } from "@/lib/engine/matching/geo-match";
+import type { GazetteerIndex } from "@/lib/engine/matching/gazetteer";
 import { coordDeltas, coordsOf, decayStatus, retrieve, type Coords, type VaultRow } from "@/lib/market/vault";
 
 /** Quotes older than this stop informing the price of money at all. */
@@ -72,6 +73,9 @@ export interface ImpliedIdeaArgs {
   disch_text?: string | null;
   /** lowercase country → port codes, built once by the caller from `ports` */
   countryPorts: Map<string, string[]>;
+  /** X55.10: the warm gazetteer index — the range rung's membership is the
+   *  gazetteer's; absent, a range text falls through, never to the artifact. */
+  gaz?: GazetteerIndex | null;
   /** the order's laden distance — enables distance scaling when known */
   order_nm?: number | null;
   /** the order's pricing stem — enables class/parcel scaling when known */
@@ -253,8 +257,8 @@ async function fromQuotes(
   if (!data?.length) return null;
 
   const cp = args.countryPorts;
-  const orderLoad = geoTargetOf(args.load_text ?? args.load_port ?? null, cp);
-  const orderDisch = geoTargetOf(args.disch_text ?? args.disch_port ?? null, cp);
+  const orderLoad = geoTargetOf(args.load_text ?? args.load_port ?? null, cp, args.gaz);
+  const orderDisch = geoTargetOf(args.disch_text ?? args.disch_port ?? null, cp, args.gaz);
   // the order's own codes always count as their own area
   const loadSet = new Set(orderLoad?.codes ?? []);
   if (args.load_port) loadSet.add(args.load_port);
@@ -268,7 +272,7 @@ async function fromQuotes(
     if (!t?.trim()) return false;
     const up = t.trim().toUpperCase();
     if (want.has(up)) return true; // already a code
-    const g = geoTargetOf(t, cp);
+    const g = geoTargetOf(t, cp, args.gaz);
     if (!g) return false;
     for (const c of g.codes) if (want.has(c)) return true;
     return false;
@@ -280,7 +284,7 @@ async function fromQuotes(
     const one = (x: unknown): string | null => {
       const t = typeof x === "string" ? x.trim() : "";
       if (!t) return null;
-      const g = geoTargetOf(t, cp);
+      const g = geoTargetOf(t, cp, args.gaz);
       if (!g || g.via !== "port") return null; // a country is not a route end
       const codes = [...g.codes];
       return codes.length === 1 ? codes[0] : null;
@@ -426,7 +430,7 @@ export async function marketImpliedIdea(
   // when it resolved a country/range, else unspecified (a wildcard, never a
   // guess). The vault's basins are desk vocabulary — a code is not a basin.
   const basinOf = (side: "load" | "disch"): string => {
-    const g = geoTargetOf(side === "load" ? (args.load_text ?? args.load_port ?? null) : (args.disch_text ?? args.disch_port ?? null), cp);
+    const g = geoTargetOf(side === "load" ? (args.load_text ?? args.load_port ?? null) : (args.disch_text ?? args.disch_port ?? null), cp, args.gaz);
     return g && g.via !== "port" ? g.label.toLowerCase() : "unspecified";
   };
 

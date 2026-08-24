@@ -18,7 +18,7 @@ import { CLASS_PRESET } from "./cargo-funnel";
 import { threeWayTrim } from "./behavior-facts";
 import { intakeAtDraft, draftPlausible, expectedSummerDraftM, cubicFullMt, ladenDraftAtLoadM } from "./cargo-spec";
 import { pool } from "@/lib/concurrency";
-import { knownPorts } from "@/lib/engine/routing";
+import { gazetteerCached, coordsForCode } from "./gazetteer";
 import { seaGateVerdict, fmtDay, isoDay, type SeaGateLeg } from "./sea-gate";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
@@ -53,6 +53,9 @@ export interface LaneOrder {
   /** X42.33(i): a ranged load's member set — the funnel prices each
    *  candidate's ballast to her NEAREST member and names the member. */
   load_members?: string[] | null;
+  /** X55.10: the members are gazetteer-keyed — their coordinates ride so a
+   *  member the baked graph never heard still prices by coordinate-snap. */
+  load_member_coords?: Record<string, { lat: number; lon: number }> | null;
   disch_port?: string;
   /** The laden leg in nm, ALREADY ROUTED by the caller.
    *
@@ -156,6 +159,8 @@ export interface LaneFleetRow {
    *  (X2.6); truncating to the first member fabricates ballast (bounty). */
   open_port_code?: string | null;
   open_ports?: string[];
+  /** X55.10: gazetteer coordinates per range member (rides with open_ports) */
+  open_member_coords?: Record<string, { lat: number; lon: number }>;
   open_position_kind?: "port" | "range";
   /** true when the row comes from the desk's own heard evidence (own pool) —
    *  a vendor-swept row with no fix is NOT "heard" and gets no readiness
@@ -1141,7 +1146,7 @@ export async function runTonnageLane(
         ...(openCoords ? { open_coords: openCoords } : {}), // X42.33(n)
         // a heard RANGE rides whole — the funnel prices the nearest member
         // and flags the assumption (X2.6); first-member truncation is dead
-        ...(openPort == null && row.open_ports?.length ? { open_ports: row.open_ports } : {}),
+        ...(openPort == null && row.open_ports?.length ? { open_ports: row.open_ports, open_member_coords: row.open_member_coords } : {}),
         open_position_kind: openPort == null ? row.open_position_kind : "port",
         open_date: openDate ?? undefined,
         open_date_source: row.open_date_source ?? (row.open_date ? "sourced" : "assumed"),
@@ -1198,6 +1203,7 @@ export async function runTonnageLane(
       qty_mt: order.qty_mt,
       load_port: order.load_port,
       load_ports: order.load_members ?? undefined, // X42.33(i): the range's member set
+      load_member_coords: order.load_member_coords ?? undefined, // X55.10: gazetteer member coords for the snap
       load_coords: order.load_coords ?? null,
       disch_coords: order.disch_coords ?? null,
       laden_nm: ladenNm,
@@ -1459,8 +1465,10 @@ export async function runTonnageLane(
   if (env.seaRouteCacheNm) {
     const polEnd: { lat: number; lon: number } | { unlocode: string } =
       order.load_coords ? { lat: order.load_coords.lat, lon: order.load_coords.lon } : { unlocode: order.load_port };
-    const polCoords = order.load_coords
-      ?? (() => { const p = knownPorts().find((x) => x.code === order.load_port); return p ? { lat: p.lat, lon: p.lon } : null; })();
+    // X55.10: the fallback's coordinates come from the GAZETTEER (warmed by
+    // lane-run; the demoted baseline covers artifact-era codes) — the routing
+    // artifact is never an identity source anymore.
+    const polCoords = order.load_coords ?? coordsForCode(gazetteerCached(), order.load_port);
     const seaKept: LaneCandidate[] = [];
     for (const c of candidates) {
       const inp = seaInputs.get(c);

@@ -11,7 +11,7 @@
  */
 
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
-import { loadArtifact } from "@/lib/engine/routing";
+import { artifactBaselineByCode } from "@/lib/engine/matching/artifact-port-baseline";
 
 /** Loading/ops time the ballast leg must leave room for (days). */
 export const REACH_OPS_BUFFER_DAYS = 2;
@@ -65,22 +65,26 @@ export function reachabilityRadiusNm(input: {
   return { radius_nm: Math.round(radius), ballast_days: Math.round(ballastDays * 10) / 10, speed_kn: speed, notes };
 }
 
-/** The order's circle center — the load port's coordinates from the routing
- *  artifact (178 baked ports), never a guessed position. */
+/** The order's circle center — the load port's coordinates from the demoted
+ *  artifact baseline (X55.10: the frozen code-alias map, NOT a live artifact
+ *  read — the gazetteer is canonical and portCoordsAny below consults it
+ *  first), never a guessed position. */
 export function portCoords(code: string): { lat: number; lon: number } | null {
-  const p = loadArtifact().ports.find((x) => x.code === code);
+  const p = artifactBaselineByCode(code);
   return p ? { lat: p.lat, lon: p.lon } : null;
 }
 
-/** X42.27(c): the artifact first (in-memory, curated), then the UNECE
- *  gazetteer in `ports` — a center for any seaport on earth. */
+/** X42.27(c), re-ordered by X55.10 (X47.E2): the gazetteer is CANONICAL — the
+ *  `ports` row's geo answers first; the frozen artifact baseline is the alias
+ *  fallback for codes the gazetteer lacks (or carries geo-less). A center for
+ *  any seaport on earth, never a guessed one. */
 export async function portCoordsAny(db: { from: (t: string) => any }, code: string): Promise<{ lat: number; lon: number } | null> {
-  const baked = portCoords(code);
-  if (baked) return baked;
   const { data, error } = await db.from("ports").select("geo").eq("unlocode", code).maybeSingle();
-  if (error || !data) return null;
-  const m = typeof data.geo === "string" ? data.geo.match(/^\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/) : null;
-  return m ? { lon: Number(m[1]), lat: Number(m[2]) } : null;
+  if (!error && data) {
+    const m = typeof data.geo === "string" ? data.geo.match(/^\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/) : null;
+    if (m) return { lon: Number(m[1]), lat: Number(m[2]) };
+  }
+  return portCoords(code);
 }
 
 /** The inputs a stored radius was computed from — a mismatch means recompute. */

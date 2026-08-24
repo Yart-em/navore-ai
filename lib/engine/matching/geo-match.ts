@@ -4,8 +4,9 @@
  * hulls sitting 50 nm from the load port (CASABLANCA vs "Jorf Lasfar",
  * "MOROCCO" vs its own country). The resolution ladder, both sides:
  *
- *   1. the routing artifact (matchPortCode — a port is its code);
- *   2. the X2.6 range grammar (matchRange → member ports);
+ *   1. the demoted artifact alias index (matchPortCode — a port is its code;
+ *      X55.10: the data is artifact-port-baseline.ts, never a live artifact read);
+ *   2. the X2.6 range grammar (matchRange → gazetteer member ports, X55.10);
  *   3. the ports table's country sets ("MOROCCO" → every MA port);
  *   4. coastal proximity: any open code within PROXIMITY_NM of a load code
  *      (CASABLANCA → Jorf Lasfar is ~50 nm — same coast, not the same port).
@@ -15,8 +16,9 @@
  */
 
 import { matchPortCode } from "./candidates";
-import { matchRange, rangeMemberPorts } from "./ranges";
-import { loadArtifact } from "@/lib/engine/routing";
+import { matchRange, rangeMembershipOf } from "./ranges";
+import { artifactBaselineByCode } from "./artifact-port-baseline";
+import { gazetteerCached, type GazetteerIndex } from "./gazetteer";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 
 /** Two hulls' open ports this close to the load side are the same coast. */
@@ -60,30 +62,36 @@ export interface GeoTarget {
   label: string;
 }
 
-const coordByCode = new Map<string, { lat: number; lon: number }>();
+/** X55.10: coordinates are the gazetteer's — the warm index first (the async
+ *  callers warm it via loadGazetteer), the demoted artifact baseline as the
+ *  alias fallback for artifact-era codes. Never the live routing artifact. */
 function coordsOf(code: string): { lat: number; lon: number } | null {
-  if (coordByCode.size === 0) {
-    for (const p of loadArtifact().ports) coordByCode.set(p.code, { lat: p.lat, lon: p.lon });
-  }
-  return coordByCode.get(code) ?? null;
+  const row = gazetteerCached()?.byCode.get(code);
+  if (row && row.lat != null && row.lon != null) return { lat: row.lat, lon: row.lon };
+  const baked = artifactBaselineByCode(code);
+  return baked ? { lat: baked.lat, lon: baked.lon } : null;
 }
 
 /**
  * Free position text → a code set. `countryPorts` maps lowercase country →
- * port codes (the caller builds it once from the ports table). Returns null
+ *  port codes (the caller builds it once from the ports table). Returns null
  * when nothing resolves — the caller decides what an unresolvable means.
+ * X55.10: the range rung's member set is the gazetteer's — `gaz` is the warm
+ * gazetteer index (loadGazetteer); without it a range falls through, never
+ * to the demoted artifact.
  */
-export function geoTargetOf(text: string | null | undefined, countryPorts: Map<string, string[]>): GeoTarget | null {
+export function geoTargetOf(text: string | null | undefined, countryPorts: Map<string, string[]>, gaz?: GazetteerIndex | null): GeoTarget | null {
   const cleaned = (text ?? "").replace(FILLER, " ").replace(/\s+/g, " ").trim();
   if (!cleaned) return null;
   // 1. a port
   const code = matchPortCode(cleaned);
   if (code) return { codes: new Set([code]), via: "port", label: cleaned };
-  // 2. the range grammar
+  // 2. the range grammar — gazetteer membership, stored artifact-era codes
+  //    matched through the alias keys (matchCodes)
   const range = matchRange(cleaned.toLowerCase());
-  if (range) {
-    const members = rangeMemberPorts(range);
-    if (members.length) return { codes: new Set(members), via: "range", label: cleaned };
+  if (range && gaz) {
+    const m = rangeMembershipOf(range, gaz);
+    if (m.matchCodes.length) return { codes: new Set(m.matchCodes), via: "range", label: cleaned };
   }
   // 3. a country (name → ISO-2 → the ports table's country column)
   const lower = cleaned.toLowerCase();

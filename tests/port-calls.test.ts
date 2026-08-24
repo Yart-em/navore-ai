@@ -5,7 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { inferCall, nearestPort, shouldCloseCall, NEAR_NM } from "../lib/ais/port-calls";
+import { __primeGazetteerCache } from "../lib/engine/matching/gazetteer";
 import type { PositionFix } from "../lib/ais/provider";
+
+// X55.10: the attribution index is the gazetteer's — primed (Santos stands
+// in for the ports table)
+__primeGazetteerCache([{ code: "BRSSZ", name: "Santos", lat: -23.99, lon: -46.3 }]);
 
 const fix = (lat: number, lon: number, speedKn?: number, status?: PositionFix["status"]): PositionFix => ({
   imo: 9123456, lat, lon, speedKn, status, observedAt: "2026-07-26T10:00:00Z", source: "fixture",

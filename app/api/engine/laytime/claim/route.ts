@@ -7,7 +7,7 @@ import { assembleClaim, fetchWeatherRecords } from "@/lib/engine/laytime/claim";
 import { LaytimeError } from "@/lib/engine/laytime";
 import { reconcileReads, type SoFEventWithRegion } from "@/lib/pipeline/sof";
 import { buildClaimPdf } from "@/lib/pdf/claim-pdf";
-import { knownPorts } from "@/lib/engine/routing";
+import { ARTIFACT_PORT_BASELINE } from "@/lib/engine/matching/artifact-port-baseline";
 import { hasExplicitOffset, interpretInZone } from "@/lib/engine/laytime/tz";
 
 export const runtime = "nodejs";
@@ -110,7 +110,10 @@ export async function POST(req: NextRequest) {
     // weather corroboration for WWD terms, when the port resolves
     const weather: { interruption: string; records: Awaited<ReturnType<typeof fetchWeatherRecords>> }[] = [];
     if (b.terms.wwd && port) {
-      const portRow = knownPorts().find((p) => p.name.toLowerCase() === port.toLowerCase());
+      // X55.10: the name→coords answer rides the DEMOTED artifact baseline
+      // (the code-alias map), never the live routing artifact — the gazetteer
+      // is canonical identity (resolvePlace carries it on the write paths)
+      const portRow = ARTIFACT_PORT_BASELINE.find((p) => p.name.toLowerCase() === port.toLowerCase());
       if (portRow) {
         // event times are zone-aware like the engine's money: zone-less parses
         // interpret in the port zone, never server-locally (round-2)

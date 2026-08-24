@@ -4,14 +4,19 @@
  * Candidates come from the tenant's corroborated open-tonnage facets (never
  * raw messages), enriched from the reference plane: registry joins for
  * sanctions status and the fixture ledger for our own history with the vessel.
- * Port text is matched against the routing artifact's port table by exact
- * normalized name — no fuzzy guessing; an unmatched position stays
- * unverifiable (the funnel keeps it, flagged).
+ * Port text is matched by exact normalized name against the DEMOTED artifact
+ * port table (artifact-port-baseline.ts — X55.10: the gazetteer `ports` table
+ * is canonical identity, resolvePlace carries it; this sync index is the
+ * code-alias layer for stored artifact-era codes and desk spellings) — no
+ * fuzzy guessing; an unmatched position stays unverifiable (the funnel keeps
+ * it, flagged).
  */
 
 import { knownPorts } from "@/lib/engine/routing";
 import { RIVER_SEGMENTS } from "@/lib/engine/routing/river-segments";
+import { ARTIFACT_PORT_BASELINE } from "./artifact-port-baseline";
 import { resolvePositionText } from "./ranges";
+import type { GazetteerIndex } from "./gazetteer";
 import type { TonnageCandidate } from "./funnel";
 
 export interface OpenTonnageRow {
@@ -59,7 +64,11 @@ function nameIndex(): Map<string, string> {
         if (key && !portByName.has(key)) portByName.set(key, s.code);
       }
     }
-    for (const p of knownPorts()) {
+    // X55.10: the name index rides the DEMOTED baseline (the artifact's port
+    // table as static code-alias data), never the live routing artifact —
+    // identity questions are the gazetteer's; the artifact answers only
+    // routability (isRoutingPortCode below).
+    for (const p of ARTIFACT_PORT_BASELINE) {
       const key = norm(p.name);
       if (poisonedNames.has(key)) continue;
       const prev = portByName.get(key);
@@ -103,14 +112,17 @@ export function matchPortCode(portText: string | null | undefined): string | nul
   return null;
 }
 
-/** Facet row + latest evidence payload → funnel candidate. */
+/** Facet row + latest evidence payload → funnel candidate. The gazetteer
+ *  index (X55.10) resolves RANGE text to its gazetteer member set — without
+ *  it a range stays unverifiable upstream, never decided by the artifact. */
 export function toCandidate(
   row: OpenTonnageRow,
   latest: EvidencePayload | null,
   registry: { built_year?: number | null; draft_m?: number | null; summer_draft_m?: number | null; geared?: boolean | null; grain_fitted?: boolean | null } | null,
+  gaz?: GazetteerIndex | null,
 ): TonnageCandidate {
   // X2.6: the open position may be a port OR an area ("Skaw-Passero", "ECSA").
-  const position = resolvePositionText(latest?.load_port, matchPortCode);
+  const position = resolvePositionText(latest?.load_port, matchPortCode, gaz);
   // X2.2: the open date is the EXTRACTED open/ETA date (laycan_from in the
   // payload — previously declared and unused); last_seen_at is only the
   // fallback and is flagged "assumed" so nobody mistakes the day the email
@@ -133,6 +145,9 @@ export function toCandidate(
     grain_fitted: registry?.grain_fitted ?? undefined,
     open_port: position?.kind === "port" ? position.code : undefined,
     open_ports: position?.kind === "range" ? position.codes : undefined,
+    // X55.10: gazetteer member coordinates ride the range — the funnel's
+    // coordinate-snap prices members the baked graph never heard (X42.33n)
+    ...(position?.kind === "range" ? { open_member_coords: position.memberCoords } : {}),
     open_position_kind: position?.kind,
     open_date: extractedOpen ?? row.last_seen_at?.slice(0, 10),
     open_date_source: extractedOpen ? "sourced" : "assumed",
@@ -162,7 +177,10 @@ export function enrichCandidate(
 
 let codeSet: Set<string> | null = null;
 /** Is this a routing-artifact port CODE (TRISK ✓, garbled text ✗)? The strike
- *  rules ask "did the destination RESOLVE" — a code answer, not a name one. */
+ *  rules ask "did the destination RESOLVE" — a code answer, not a name one.
+ *  X55.10: this is the artifact's ONE surviving job — ROUTABILITY (baked graph
+ *  membership), never identity; names, coordinates and range membership are
+ *  the gazetteer's (resolvePlace, gazetteer.ts, ranges.ts). */
 export function isRoutingPortCode(code: string | null | undefined): boolean {
   if (!code) return false;
   if (!codeSet) codeSet = new Set(knownPorts().map((p) => p.code));

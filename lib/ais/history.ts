@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { nearestPort, SLOW_KN } from "./port-calls";
+import { nearestPort, SLOW_KN, warmPortCallIndex } from "./port-calls";
 import { AisNotConfigured } from "./provider";
 import { vendorFetch } from "./vendor-pool";
 
@@ -196,6 +196,17 @@ export async function runHistoryBackfill(
   if (truncatedNote) stats.errors.push(truncatedNote);
   stats.fixes_read = fixes.length;
   stats.destinations_seen = new Set(fixes.map((f) => f.destinationText).filter(Boolean)).size;
+  // X55.10: call attribution runs over the gazetteer's port set — warm it
+  // once per backfill; a failed warm is named and the reconstruction reports
+  // zero calls rather than crediting the demoted artifact's world
+  if (fixes.length) {
+    try {
+      await warmPortCallIndex(db);
+    } catch (e) {
+      stats.errors.push(`gazetteer warm failed (${(e as Error).message.slice(0, 120)}) — no calls reconstructed this run (X55.10)`);
+      return stats;
+    }
+  }
   const calls = reconstructCalls(imo, fixes);
   stats.calls_reconstructed = calls.length;
   // what the pull ACTUALLY covers — never the tier label on a truncated window

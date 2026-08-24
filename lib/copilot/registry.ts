@@ -98,7 +98,7 @@ const PRIVATE_REFUSAL: CapabilityResult = {
 
 /* ─────────────────────────── READ class ─────────────────────────── */
 
-import { matchRange, rangeMemberPorts, resolvePositionText } from "@/lib/engine/matching/ranges";
+import { matchRange, rangeMembership, type RangeMembership } from "@/lib/engine/matching/ranges";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
 import { willingnessRiskVerdict, isUaCreditPort, UA_CREDIT_PORTS } from "@/lib/engine/matching/willingness";
@@ -139,9 +139,29 @@ const tonnage_search: Capability = {
     const a = tonnage_search.input.parse(args) as {
       area?: string | null; vessel_class?: string | null; dwt_max?: number | null; dwt_min?: number | null; limit: number;
     };
-    const range = a.area ? matchRange(a.area) : null;
-    const rangePorts = range ? rangeMemberPorts(range) : null;
     const gaps: string[] = [];
+    const range = a.area ? matchRange(a.area) : null;
+    // X55.10: range membership is the gazetteer's (the artifact is demoted to
+    // routability) — one warm read per ask; an unreadable gazetteer is a NAMED
+    // gap and the result honestly unscoped, never the artifact's member set.
+    // Baseline members the gazetteer does not know ride the note, named.
+    let rangeM: RangeMembership | null = null;
+    if (range) {
+      try {
+        rangeM = await rangeMembership(ctx.db, range);
+        if (rangeM.note) gaps.push(rangeM.note);
+        if (rangeM.matchCodes.length === 0) {
+          // a known range with zero gazetteer members is a curation/gazetteer
+          // bug — loud, and the result is honestly UNSCOPED rather than
+          // silently empty (the "not in the grammar" discipline below)
+          gaps.push(`"${a.area}" is the ${range.key} range but the gazetteer holds NO member with coordinates — results are UNFILTERED, not area-scoped (X55.10)`);
+          rangeM = null;
+        }
+      } catch (e) {
+        gaps.push(`the gazetteer read failed (${(e as Error).message.slice(0, 120)}) — "${a.area}" membership is unknown, results are UNFILTERED, not area-scoped (X55.10)`);
+      }
+    }
+    const rangePorts = rangeM?.matchCodes ?? null;
     // an area the grammar does not know must NOT silently become "unfiltered
     // global results labeled with the area" — that is a constraint claimed
     // applied that was never applied (round-1 HIGH). Named, and the result
@@ -631,13 +651,36 @@ const port_call_history: Capability = {
     const a = port_call_history.input.parse(args) as { port: string; limit: number };
     const code = matchPortCode(a.port) ?? a.port.toUpperCase();
     const range = matchRange(a.port);
-    const ports = range ? rangeMemberPorts(range) : [code];
-    const { data: calls, error } = await ctx.db.from("port_calls")
-      .select("imo, port, first_seen_at, last_seen_at, departed_at, fixes_count, source")
-      .in("port", ports)
-      .order("last_seen_at", { ascending: false })
-      .limit(200);
-    qErr("port_calls", error);
+    // X55.10: the range's member set is the gazetteer's; matchCodes carries
+    // the artifact-era alias keys too, so calls recorded under a baked code
+    // still match their gazetteer member. Baseline members the gazetteer does
+    // not know ride the note — named, never silently absent.
+    let ports: string[];
+    let rangeNote: string | null = null;
+    if (range) {
+      const m = await rangeMembership(ctx.db, range);
+      ports = m.matchCodes;
+      rangeNote = m.note;
+    } else {
+      ports = [code];
+    }
+    // a full-gazetteer range can carry hundreds of members — chunk the `in`
+    // (PostgREST URL ceilings) and merge; never a truncated member list
+    const CHUNK = 150;
+    const chunks: string[][] = [];
+    for (let i = 0; i < ports.length; i += CHUNK) chunks.push(ports.slice(i, i + CHUNK));
+    const merged: Record<string, unknown>[] = [];
+    for (const part of chunks) {
+      const { data: calls, error } = await ctx.db.from("port_calls")
+        .select("imo, port, first_seen_at, last_seen_at, departed_at, fixes_count, source")
+        .in("port", part)
+        .order("last_seen_at", { ascending: false })
+        .limit(200);
+      qErr("port_calls", error);
+      merged.push(...(calls ?? []));
+    }
+    merged.sort((x, y) => String(y.last_seen_at ?? "").localeCompare(String(x.last_seen_at ?? "")));
+    const calls = merged.slice(0, 200);
     // vessel names for the callers
     const imos = [...new Set((calls ?? []).map((c) => c.imo as number))];
     const { data: vessels, error: vErr } = imos.length
@@ -653,7 +696,10 @@ const port_call_history: Capability = {
       open_now: c.departed_at == null,
       fixes: c.fixes_count, source: c.source,
     }));
-    const gaps = history.length === 0 ? [`no AIS port calls on record for "${a.port}" — coverage starts when the AIS worker has seen traffic`] : [];
+    const gaps = [
+      ...(history.length === 0 ? [`no AIS port calls on record for "${a.port}" — coverage starts when the AIS worker has seen traffic`] : []),
+      ...(rangeNote ? [rangeNote] : []),
+    ];
     return {
       summary: history.length
         ? `${history.length} call(s) at ${a.port}: ` + history.map((h) => `${h.vessel ?? `IMO ${h.imo}`}${h.open_now ? " (there now)" : ""}`).join("; ")

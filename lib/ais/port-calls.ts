@@ -1,12 +1,20 @@
-import { knownPorts, greatCircleNm } from "@/lib/engine/routing";
+import { greatCircleNm } from "@/lib/engine/routing";
+import { gazetteerCached, loadGazetteer, type GazetteerPoint, type GazetteerReader } from "@/lib/engine/matching/gazetteer";
 import type { PositionFix } from "./provider";
 
 /**
  * Port-call inference (SOW F4 exotic destinations): a vessel slow or
- * stationary near a routing port is calling at it. Deterministic and honest:
+ * stationary near a port is calling at it. Deterministic and honest:
  * slow = < 1 kn, near = within 15 nm of the port's declared position, and the
  * verdict is a fix-counted, timestamped record — an inference, flagged, never
  * presented as a berth confirmation.
+ *
+ * X55.10: the attribution index is the GAZETTEER's port set (17.5k rows with
+ * coordinates), no longer the routing artifact's 178 — a call at a
+ * gazetteer-only port (the E2 defect class: the artifact held zero Turkish
+ * ports) attributes to the real berth now. The async entry points warm the
+ * index once per run (warmPortCallIndex); a cold read THROWS — a missing
+ * warm is a wiring bug, named, never a silent empty world.
  */
 
 export const SLOW_KN = 1.0;
@@ -15,16 +23,22 @@ export const SLOW_KN = 1.0;
  *  X23 live reconstruction: 3 calls found at ~8–15, 20 at 25). */
 export const NEAR_NM = 25;
 
+/** Warm the attribution index for this run (the gazetteer read is the shared
+ *  canonical one — a re-ask inside the TTL is free). */
+export async function warmPortCallIndex(db: GazetteerReader): Promise<GazetteerPoint[]> {
+  return (await loadGazetteer(db)).withCoords;
+}
+
+function ports(): GazetteerPoint[] {
+  const idx = gazetteerCached();
+  if (!idx) throw new Error("port-calls: the gazetteer attribution index is cold — the run's entry point awaits loadGazetteer/warmPortCallIndex first (X55.10; the artifact's 178-port index is demoted to routability and never answers identity)");
+  return idx.withCoords;
+}
+
 export interface InferredCall {
   imo: number;
   port: string;
   at: string;
-}
-
-let portIndex: { code: string; lat: number; lon: number }[] | null = null;
-function ports(): { code: string; lat: number; lon: number }[] {
-  if (!portIndex) portIndex = knownPorts().map((p) => ({ code: p.code, lat: p.lat, lon: p.lon }));
-  return portIndex;
 }
 
 /**
@@ -56,16 +70,20 @@ export const TRI_POINT_BOUNDARY_PORTS: { code: string; name: string; lat: number
 ];
 export const TRI_POINT_NM = 5;
 
-/** Nearest routing port to a fix, or null beyond NEAR_NM. Tri-point rule
- *  first: within 5 nm, nearest-wins across the UA river ports AND their
- *  non-UA neighbours (the ONLY rule that decides UA-vs-boundary). Beyond the
- *  window the tri sets join the normal index at anchorage width — X23.5's
- *  25 nm doctrine: waiting time off a river berth IS a call, at whatever set
- *  the berth belongs to (a Galați call at 8 nm records Galați — a fact, and
- *  never UA credit — and a Reni anchorage at 8 nm records Reni). */
+/** Nearest gazetteer port to a fix, or null beyond NEAR_NM (X55.10: the
+ *  index is the gazetteer's — warm via the run's entry point, cold throws).
+ *  Tri-point rule first: within 5 nm, nearest-wins across the UA river ports
+ *  AND their non-UA neighbours (the ONLY rule that decides UA-vs-boundary).
+ *  Beyond the window the tri sets join the normal index at anchorage width —
+ *  X23.5's 25 nm doctrine: waiting time off a river berth IS a call, at
+ *  whatever set the berth belongs to (a Galați call at 8 nm records Galați —
+ *  a fact, and never UA credit — and a Reni anchorage at 8 nm records Reni). */
 export function nearestPort(lat: number, lon: number): { code: string; nm: number } | null {
   let best: { code: string; nm: number } | null = null;
+  // bbox prefilter before the haversine — the full gazetteer is ~17.5k rows
+  // (25 nm ≈ 0.42°; 1° of slack keeps every candidate), identical results
   for (const p of ports()) {
+    if (Math.abs(p.lat - lat) > 1 || Math.abs(p.lon - lon) > 1) continue;
     const nm = greatCircleNm([lat, lon], [p.lat, p.lon]);
     if (!best || nm < best.nm) best = { code: p.code, nm };
   }

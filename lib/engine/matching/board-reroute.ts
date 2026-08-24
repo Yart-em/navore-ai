@@ -40,7 +40,7 @@ import { vendorSeaRouteNm } from "@/lib/ais/sea-route";
 import { seaGateVerdict, isoDay, SEA_GATE_BUFFER_D, type SeaGateLeg, type SeaGateSource } from "./sea-gate";
 import { synthesizeCancelling, basinKeyForPoint } from "./laycan-inference";
 import { sizeClassFor } from "./x40-lane";
-import { knownPorts } from "@/lib/engine/routing";
+import { loadGazetteer, coordsForCode } from "./gazetteer";
 import { WAYPOINT_PORTS } from "./x40-config";
 import { resolveDestinationDeterministic, cachedDestResolution, normalizeDestText } from "@/lib/pipeline/dest-resolve";
 import { pool } from "@/lib/concurrency";
@@ -261,7 +261,17 @@ async function rerouteOneBoard(
   const reqLoadCoords = (req.load_coords ?? null) as { lat: number; lon: number } | null;
   const polCoords = reqLoadCoords
     ?? (order.load_lat != null && order.load_lon != null ? { lat: order.load_lat, lon: order.load_lon } : null)
-    ?? (() => { const p = knownPorts().find((x) => x.code === loadPort); return p ? { lat: p.lat, lon: p.lon } : null; })();
+    // X55.10: the last-resort POL coordinates are the gazetteer's (canonical
+    // identity; a read failure is named and the frozen alias baseline covers
+    // artifact-era codes) — the routing artifact is never an identity source
+    ?? (await (async () => {
+      try {
+        return coordsForCode(await loadGazetteer(db), loadPort);
+      } catch (e) {
+        stats.errors.push(`gazetteer read failed (${(e as Error).message.slice(0, 100)}) — the POL-coords fallback rides the frozen alias baseline (X55.10)`);
+        return coordsForCode(null, loadPort);
+      }
+    })());
   // the cache ask's POL end — the gate's own preference: coordinates when
   // held, else the code the vendor places (keys match the prefetch's buys)
   const polEnd: { lat: number; lon: number } | { unlocode: string } = polCoords ?? { unlocode: loadPort };

@@ -1,12 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { nearestPort, TRI_POINT_BOUNDARY_PORTS, NEAR_NM } from "../lib/ais/port-calls";
+import { __primeGazetteerCache } from "../lib/engine/matching/gazetteer";
 
 /**
  * X23.7 — the Danube tri-point trap: Giurgiuleşti (MD) sits 6 nm from Reni,
  * Tulcea (RO) 10 from Izmail. Nearest-wins across UA AND boundary ports at
  * 5 nm — a Romanian berth must never credit as a Ukrainian call.
+ *
+ * X55.10: the attribution index is the gazetteer's — primed here (Constanța
+ * stands in for the ports table; the tri-point sets are static doctrine).
  */
+__primeGazetteerCache([{ code: "ROCND", name: "Constanta", lat: 44.15, lon: 28.7 }]);
 
 test("the trap case: 3 nm off Galați records ROGAL, never a UA port", () => {
   const hit = nearestPort(45.44, 28.06); // ~1.5 nm off Galați
