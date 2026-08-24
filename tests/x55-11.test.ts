@@ -17,8 +17,9 @@
  *   3. CHANNEL: queue_message stores meta.channel but the send worker's
  *      resolveTarget never read it — a WA-queued draft silently went out BY
  *      EMAIL. The channel is now honored or refused loudly (send.ts
- *      resolveQueuedChannel), never substituted. The WA-send flag flip
- *      itself stays X55.3's own item.
+ *      resolveQueuedChannel), never substituted. The flag flip landed in
+ *      X55.3 (default ON) — this file pins the flag-OFF override path;
+ *      tests/x55-3.test.ts owns the flag-ON pins.
  *
  * The end-to-end test drives the REAL queue (lib/mcp/dispatch.ts), the REAL
  * approve handler (lib/outreach/approve.ts — extracted from the route, the
@@ -45,7 +46,9 @@ const ORDER = "00000000-0000-4000-8000-00000000e001";
 
 /* ── env hygiene: the send leg needs Unipile + R2 keys (the fetch stub
  *  answers both); Supabase must be ABSENT so no path can reach a real
- *  client; the WA flag stays OFF (module const, evaluated at import). */
+ *  client; the WA flag is pinned OFF via the env override — X55.3 made ON
+ *  the default and the worker reads the env at call time, so the pin lands
+ *  per test. tests/x55-3.test.ts owns the flag-ON pins. */
 const ENV_KEYS = [
   "INGEST_WEBHOOK_SECRET", "UNIPILE_API_KEY", "UNIPILE_DSN",
   "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY",
@@ -64,7 +67,7 @@ beforeEach(() => {
   process.env.R2_SECRET_ACCESS_KEY = "test";
   delete process.env.SUPABASE_URL;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-  delete process.env.WHATSAPP_OUTBOUND_ENABLED;
+  process.env.WHATSAPP_OUTBOUND_ENABLED = "false";
   savedFetch = globalThis.fetch;
 });
 afterEach(() => {

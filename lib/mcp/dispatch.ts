@@ -22,7 +22,7 @@ import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
 import { evaluateGuardrails } from "@/lib/outreach/guardrails";
 import { groupFamilyOf } from "@/lib/companies/groups";
-import { WHATSAPP_OUTBOUND_ENABLED } from "@/lib/outreach/send";
+import { waOutboundEnabled } from "@/lib/outreach/send";
 import { loopDefaultEnabled } from "@/lib/copilot/loop/entry";
 import { canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
@@ -524,11 +524,12 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         wa_shadow_suggested: shadow,
         ...(guardrailFlags.length > 0 ? { flags: guardrailFlags } : {}),
         // X55.11/X55.3: the channel is HONORED at send time or REFUSED loudly,
-        // never silently substituted — while WHATSAPP_OUTBOUND_ENABLED is off
-        // a WA-queued draft is refused at the send worker (named), it does
-        // NOT go out by email.
-        ...(q.channel === "whatsapp" && !WHATSAPP_OUTBOUND_ENABLED
-          ? { channel_note: "queued for WhatsApp, but outbound WA is disabled (WHATSAPP_OUTBOUND_ENABLED — the X55.3 flag flip is its own item): at send time this draft is REFUSED, never substituted to email" }
+        // never silently substituted. The X55.3 default is ON — a WA-queued
+        // draft sends via the WA account path; only with the env override off
+        // is it refused at the send worker (named) — it NEVER goes out by
+        // email either way.
+        ...(q.channel === "whatsapp" && !waOutboundEnabled()
+          ? { channel_note: "queued for WhatsApp, but outbound WA is disabled (WHATSAPP_OUTBOUND_ENABLED=false — the X55.3 default is ON): at send time this draft is REFUSED, never substituted to email" }
           : {}),
         note: "nothing sends that is not approved by a human (F5) — the review buffer is on the row",
       }, status: 200 };

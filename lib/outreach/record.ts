@@ -49,14 +49,19 @@ export async function recordOutboundMessage(
   db: SupabaseClient,
   input: OutboundRecordInput,
 ): Promise<OutboundRecord> {
-  // Idempotent per (outreach, terminal): the send worker's never-double-send
-  // guard reads meta.provider_message_id, which is written AFTER this — a
-  // crash in between would otherwise record twice.
+  // Idempotent per (outreach, terminal, channel): the send worker's
+  // never-double-send guard reads meta.provider_message_id, which is written
+  // AFTER this — a crash in between would otherwise record twice. Channel is
+  // part of the key since X55.3: with outbound WA live, one outreach row can
+  // produce TWO real sends — the email and its X42.12(b) WA shadow — and each
+  // is a different message that must record; the shadow is not a retry of the
+  // email.
   const { data: existing, error: readErr } = await db
     .from("messages")
     .select("id, raw_ref")
     .eq("outreach_id", input.outreachId)
     .eq("direction", "outbound")
+    .eq("channel", input.channel)
     .limit(1)
     .maybeSingle();
   if (readErr) throw new Error(`outbound record read: ${readErr.message}`);

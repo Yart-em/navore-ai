@@ -571,25 +571,38 @@ test("every Unipile call site resolves the same base URL", () => {
   }
 });
 
-test("outbound WhatsApp is off, and the page's promise is why", () => {
-  // The two halves must not drift apart: if the caution copy is deleted the
-  // gate loses its reason, and if the gate is flipped the copy becomes a lie.
+test("the WhatsApp gate: X55.3 flipped the default ON; the env override and the own-channel wall stand", () => {
+  // The connect page still carries the original caution copy from the
+  // 2026-07-26 gate ("read-and-draft only — never send from it"). X55.3 is
+  // the later product decision (X42.12 wins over X25.3): WhatsApp-primary is
+  // real in the product lane. Rewriting that copy is a product decision of
+  // its own — named here so the copy and the flag are never mistaken for one
+  // mechanism again.
   const view = readFileSync(new URL("../components/ConnectView.tsx", import.meta.url), "utf8");
-  assert.match(view, /read-and-draft only/, "the WhatsApp caution copy is what this gate serves");
+  assert.match(view, /read-and-draft only/);
   assert.match(view, /never send from it/);
 
-  const { WHATSAPP_OUTBOUND_ENABLED, resolveTarget } = require("../lib/outreach/send") as
+  const { waOutboundEnabled, resolveTarget } = require("../lib/outreach/send") as
     typeof import("../lib/outreach/send");
-  assert.equal(WHATSAPP_OUTBOUND_ENABLED, false);
+  assert.equal(waOutboundEnabled(), true, "X55.3: the default flipped ON (X42.12 wins over X25.3)");
+  const prevFlag = process.env.WHATSAPP_OUTBOUND_ENABLED;
+  process.env.WHATSAPP_OUTBOUND_ENABLED = "false";
+  try {
+    assert.equal(waOutboundEnabled(), false, "the deliberate env override still gates — a Vercel var, not a redeploy");
+  } finally {
+    if (prevFlag === undefined) delete process.env.WHATSAPP_OUTBOUND_ENABLED;
+    else process.env.WHATSAPP_OUTBOUND_ENABLED = prevFlag;
+  }
 
   const accounts = [{ provider_account_id: "wa-1", channel: "whatsapp" }];
   assert.equal(
     resolveTarget({ channel_ids: { wa: ["+15550001"] } }, accounts),
     null,
-    "a WhatsApp-only contact is skipped, not sent from a personal number",
+    "an untyped number is never picked, flag either way — WhatsApp sends to re-classified MOBILES only (X24.1/X42.33e)",
   );
   // And the account must match the channel: an email through a WhatsApp account
-  // id is the mismatch that made the promise false in the first place.
+  // id is the mismatch that made the promise false in the first place — the
+  // own-channel wall is unchanged by the flip.
   assert.equal(resolveTarget({ channel_ids: { email: ["ops@owner.com"] } }, accounts), null);
   assert.deepEqual(
     resolveTarget({ channel_ids: { email: ["ops@owner.com"] } }, [

@@ -67,32 +67,34 @@ export interface SendTarget {
 }
 
 /**
- * Outbound WhatsApp is OFF, deliberately (session `eval`, 2026-07-26).
+ * X55.3 — WhatsApp-primary is real in the PRODUCT lane (Artem, 2026-08-24):
+ * X42.12 wins over X25.3's "stays false" gate. The DEFAULT is ON.
  *
- * `/connect` tells a broker, before they scan the QR with their personal
- * phone: "read-and-draft only — Navore will never send from it", because
- * automated activity on a personal number is a ban risk they are accepting on
- * our word. Nothing enforced that: this worker picked whatever active account
- * came back first and `resolveTarget` fell through to `via: "whatsapp"`, so an
- * hourly cron could have sent from a broker's personal number.
+ * The gate's history, kept because the wall it built still stands: the flag
+ * was set deliberately (session `eval`, 2026-07-26) after `/connect` promised
+ * "read-and-draft only — Navore will never send from it" while this worker
+ * picked whatever active account came back first and `resolveTarget` fell
+ * through to `via: "whatsapp"`. The own-channel wall (the account's channel
+ * MUST match the target's — resolveTarget/resolveQueuedChannel) was the
+ * structural fix; it applies unchanged with the flag on, as does the review
+ * buffer (meta.send_after, X42.17(c)).
  *
- * Turning this on is a product decision that needs a per-account "this is a
- * business number" signal and a change to the promise on the connection page —
- * not a flag flip. The path below is kept, gated, rather than deleted, so that
- * decision stays visible.
+ * With the default ON: a WA-queued draft honored per X55.11 sends via the WA
+ * account path, and the X42.12(b) shadow on every email to a WA-known
+ * counterparty SENDS (wa_shadow_sent) instead of parking (wa_shadow_deferred).
+ * `WHATSAPP_OUTBOUND_ENABLED=false` remains the deliberate env override (a
+ * Vercel var — a pause is an ops decision, not a redeploy): while false the
+ * defer is NAMED on the run stats, never a silent park and NEVER an email
+ * substitution.
  *
- * X25 does NOT depend on flipping it: message_read/message_delivered arrive
- * for anything sent from the connected account — including what the broker
- * typed on their own phone — so the chat half of the record has value on day
- * one with sending still off.
- *
- * X42.12(b) — the flag is now ENV-driven (Vercel var
- * WHATSAPP_OUTBOUND_ENABLED=true) so the pilot can enable it deliberately,
- * still as a product decision, without a redeploy: while false, the
- * WA-shadow on every email is counted as DEFERRED (named on the run stats,
- * never silent).
+ * Read at CALL TIME, not import time, so a test pins both states in one
+ * process (and a reused lambda honors the current env). X25's receipts note
+ * still stands: message_read/message_delivered arrive for anything sent from
+ * the connected account, including what the broker typed on their own phone.
  */
-export const WHATSAPP_OUTBOUND_ENABLED = process.env.WHATSAPP_OUTBOUND_ENABLED === "true";
+export function waOutboundEnabled(): boolean {
+  return process.env.WHATSAPP_OUTBOUND_ENABLED !== "false";
+}
 
 /** The WA-shadow target for an email send (X42.12(b)): the desk's PRIMARY
  *  lane is WhatsApp — when the counterparty's number is known, the email
@@ -161,7 +163,7 @@ export function resolveTarget(
   }
 
   const waAccount = on("whatsapp");
-  if (waAccount && WHATSAPP_OUTBOUND_ENABLED) {
+  if (waAccount && waOutboundEnabled()) {
     const pick = selectSendChannel(contact.channel_ids as never, "wa");
     if (pick) return { account_id: waAccount.provider_account_id, to: pick.value, via: "whatsapp" };
   }
@@ -183,9 +185,9 @@ export interface ChannelResolution {
  * queue_message) — and `resolveTarget` never read it, so a WhatsApp-queued
  * draft silently went out BY EMAIL. Channel choice is now honored or refused
  * loudly, NEVER substituted:
- *   - "whatsapp" resolves ONLY a WA account + a re-classified mobile, and
- *     only while WHATSAPP_OUTBOUND_ENABLED (the X55.3 flag flip is its own
- *     item) — otherwise a named refusal, not an email;
+ *   - "whatsapp" resolves ONLY a WA account + a re-classified mobile (the
+ *     X42.33(e) sendable rule), and only while outbound WA is enabled —
+ *     X55.3 made that the default — otherwise a named refusal, not an email;
  *   - "email" resolves ONLY an email account + a deliverable address —
  *     otherwise a named refusal, not a WA send;
  *   - a row WITHOUT meta.channel (every pre-X55.11 proposal, campaign rows)
@@ -195,10 +197,10 @@ export function resolveQueuedChannel(
   contact: { channel_ids?: { email?: (string | { v: string; status?: string })[]; wa?: (string | { v: string; type?: string })[]; tg?: unknown[] } } | null,
   accounts: { provider_account_id: string; channel?: string }[] | { provider_account_id: string; channel?: string } | null,
   channel: "email" | "whatsapp",
-  /** The WA product gate, read from the module const by default — an explicit
-   *  parameter (the authorizeIngest env-param pattern) because the module
-   *  const is fixed at import time and a test cannot flip it otherwise. */
-  waOutboundEnabled: boolean = WHATSAPP_OUTBOUND_ENABLED,
+  /** The WA product gate — read from the env at call time by default (X55.3:
+   *  ON unless WHATSAPP_OUTBOUND_ENABLED=false); an explicit parameter so a
+   *  test pins a state directly (the authorizeIngest env-param pattern). */
+  waEnabled: boolean = waOutboundEnabled(),
 ): ChannelResolution {
   if (!contact || !accounts) return { target: null, refusal: null };
   const list = Array.isArray(accounts) ? accounts : [accounts];
@@ -207,8 +209,8 @@ export function resolveQueuedChannel(
     if (!waAccount) {
       return { target: null, refusal: "queued for WhatsApp but this tenant has no active WhatsApp account — refusing to substitute email" };
     }
-    if (!waOutboundEnabled) {
-      return { target: null, refusal: "queued for WhatsApp but outbound WhatsApp is disabled (WHATSAPP_OUTBOUND_ENABLED — the X55.3 flag flip is its own item) — refusing to substitute email" };
+    if (!waEnabled) {
+      return { target: null, refusal: "queued for WhatsApp but outbound WhatsApp is disabled (WHATSAPP_OUTBOUND_ENABLED=false — the X55.3 default is ON; the override is deliberate) — refusing to substitute email" };
     }
     const pick = selectSendChannel(contact.channel_ids as never, "wa");
     if (!pick) {
@@ -417,7 +419,10 @@ export async function expireStaleProposals(
         await recordOutboundMessage(db, {
           tenantId: p.tenant_id as string, outreachId: p.id as string,
           contactId: (p.contact_id as string | null) ?? null,
-          channel: "email", // proposals are email-first while WhatsApp outbound is off — named, revisited when it flips
+          // X55.3: the expiry record carries the proposal's OWN channel — a
+          // WA-queued draft (meta.channel, X55.11) that expires was never an
+          // email proposal.
+          channel: meta.channel === "whatsapp" ? "whatsapp" : "email",
           proposed: { subject: draft.subject, text: draft.text },
           sent: null, providerIds: null,
           generatedBy: draftGeneratedBy(draft),
@@ -844,15 +849,15 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
        * X42.12(b) — WhatsApp is the desk's PRIMARY lane: an email to a
        * counterparty whose number is known carries a short WA shadow (the
        * email has the quotable terms; the WA is the nudge and the
-       * relationship). While outbound WA is disabled the shadow is counted
-       * as DEFERRED — named, never silent — and an email-only contact is
-       * counted as the harvesting gap it is.
+       * relationship). X55.3 flipped the default ON — the shadow SENDS. With
+       * the env override off it parks as DEFERRED — named, never silent —
+       * and an email-only contact is counted as the harvesting gap it is.
        */
       if (target.via === "email") {
         try {
           const shadow = waShadowTarget(contact, account);
           if (shadow) {
-            if (WHATSAPP_OUTBOUND_ENABLED) {
+            if (waOutboundEnabled()) {
               const shadowText = waShadowText(subject);
               const sIds = await sendViaUnipile(shadow, "", shadowText, null);
               await recordOutboundMessage(db, {

@@ -213,10 +213,11 @@ test("X42.12(b): the shadow target needs a WA account AND a wa channel; the harv
   assert.ok(text.includes("just emailed you the details"));
 });
 
-test("X42.12(b): the flag is env-driven, and the send path counts the deferred shadow", () => {
+test("X42.12(b): the flag is env-driven (X55.3: default ON), and the defer is still counted under the override", () => {
   const src = readFileSync(new URL("../lib/outreach/send.ts", import.meta.url), "utf8");
-  assert.match(src, /WHATSAPP_OUTBOUND_ENABLED = process\.env\.WHATSAPP_OUTBOUND_ENABLED === "true"/, "the pilot flips a Vercel var, not code");
-  assert.match(src, /wa_shadow_deferred/, "the deferred shadow is counted, never silent");
+  assert.match(src, /process\.env\.WHATSAPP_OUTBOUND_ENABLED !== "false"/, "X55.3 flipped the default ON; a pause is a Vercel var (WHATSAPP_OUTBOUND_ENABLED=false), not code");
+  assert.match(src, /wa_shadow_sent/, "the shadow SENDS by default now (X55.3)");
+  assert.match(src, /wa_shadow_deferred/, "the deferred shadow is counted while the override is off, never silent");
   assert.match(src, /waShadowTarget\(contact, account\)/, "the hook rides every email send");
   assert.match(src, /emailOnlyHarvestGap/, "the harvesting gap is counted");
 });

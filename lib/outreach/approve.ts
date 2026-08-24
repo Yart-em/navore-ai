@@ -93,7 +93,9 @@ export async function handleApprove(
           tenantId: current.tenant_id as string,
           outreachId: outreach_id,
           contactId: (current.contact_id as string | null) ?? null,
-          channel: "email",
+          // X55.3: the reject record carries the proposal's OWN channel (a
+          // WA-queued draft, meta.channel per X55.11, was never an email one).
+          channel: meta.channel === "whatsapp" ? "whatsapp" : "email",
           proposed: { subject: draft.subject, text: draft.text },
           sent: null,
           providerIds: null,
