@@ -119,12 +119,15 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
       "Queue an outbound draft for HUMAN approval — nothing sends that a human did not approve (F5). " +
       "Desk rules enforced: the own-identities blocklist hard-refuses the desk's own numbers/addresses; " +
       "a recipient with thread history is refused unless force_reason names why this is not a re-introduction; " +
-      "send_after defaults to the 30-minute review buffer; an email to a contact holding a WhatsApp number carries the WA-shadow suggestion.",
+      "the suppression list and the F5 guardrails (cooldown, duplicate, group one-approach per stem) run at queue time — a refusal lands as a named blocked row; " +
+      "send_after defaults to the 30-minute review buffer; an email to a contact holding a WhatsApp number carries the WA-shadow suggestion. " +
+      "The channel is honored at send time or refused loudly — a WhatsApp draft never goes out by email (X55.11).",
     params: {
       contact_id: z.string().uuid().optional(),
       company_id: z.string().uuid().optional(),
       imo: z.number().int().positive().optional(),
       campaign: z.string().optional(),
+      cargo_order_id: z.string().uuid().optional().describe("the stem this approach belongs to — the X48 group one-approach gate keys on it"),
       channel: z.enum(["email", "whatsapp"]),
       recipient: z.string().min(3).describe("email address or E.164 phone"),
       subject: z.string().optional(),
@@ -155,7 +158,7 @@ export const MCP_TOOLS: Record<string, ToolSpec> = {
   },
   list_queue: {
     tenant: true,
-    description: "What is waiting on a human RIGHT NOW (pending_approval / approved / sending).",
+    description: "What is waiting on a human RIGHT NOW (proposed / approved / sending; pending_approval is the pre-X55.11 stranded state, drained by the outreach-queue-repair pass).",
     params: {},
   },
 

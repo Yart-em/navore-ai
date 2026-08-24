@@ -76,6 +76,15 @@ export interface GuardrailContext {
   }[];
   /** negotiations considered active for the same vessel/stem. */
   activeNegotiations: { id: string; imo: number | null; cargo_order_id: string | null; state: string }[];
+  /**
+   * X55 standing note (Artem, 2026-08-24): sanctions is PARKED — the
+   * send-vs-subs contradiction is deliberately unresolved ("today neither
+   * fires … this stays as-is until Artem reopens it"). The MCP desk path
+   * (X55.11) runs every gate EXCEPT rule 1, exactly the state the sweep
+   * found: the propose route's cached-column check stays the only sanctions
+   * surface. The propose route never sets this flag.
+   */
+  sanctionsParked?: boolean;
   now?: Date;
   cooldownHours?: number;
   duplicateWindowDays?: number;
@@ -102,12 +111,15 @@ export function evaluateGuardrails(p: GuardrailProposal, ctx: GuardrailContext):
   const reasons: string[] = [];
   const flags: string[] = [];
 
-  // 1. sanctions — hard blocks
-  if (ctx.company?.sanctions_status === "flagged") reasons.push("company is sanctions-flagged");
-  if (ctx.contact?.sanctions_status === "flagged") reasons.push("contact is sanctions-flagged");
-  if (ctx.vessel?.sanctions_status === "flagged") reasons.push("vessel is sanctions-flagged");
-  if (ctx.company?.sanctions_status !== "clear") flags.push(`company screening state: ${ctx.company?.sanctions_status ?? "unknown"}`);
-  if (ctx.vessel && ctx.vessel.sanctions_status !== "clear") flags.push(`vessel screening state: ${ctx.vessel?.sanctions_status ?? "unknown"}`);
+  // 1. sanctions — hard blocks (skipped on the X55.11 desk path: parked, see
+  //    GuardrailContext.sanctionsParked)
+  if (!ctx.sanctionsParked) {
+    if (ctx.company?.sanctions_status === "flagged") reasons.push("company is sanctions-flagged");
+    if (ctx.contact?.sanctions_status === "flagged") reasons.push("contact is sanctions-flagged");
+    if (ctx.vessel?.sanctions_status === "flagged") reasons.push("vessel is sanctions-flagged");
+    if (ctx.company?.sanctions_status !== "clear") flags.push(`company screening state: ${ctx.company?.sanctions_status ?? "unknown"}`);
+    if (ctx.vessel && ctx.vessel.sanctions_status !== "clear") flags.push(`vessel screening state: ${ctx.vessel?.sanctions_status ?? "unknown"}`);
+  }
 
   // 2. unconfirmed contact
   if (p.contact_id && ctx.contact && ctx.contact.confirmed_by_user !== true) {

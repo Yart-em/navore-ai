@@ -168,6 +168,65 @@ export function resolveTarget(
   return null;
 }
 
+/** X55.11: the outcome of honoring a queued channel — a target, or the NAMED
+ *  refusal when the channel cannot be honored. `refusal: null` with a null
+ *  target is the plain "no target" case (missing contact/accounts), not a
+ *  channel conflict. */
+export interface ChannelResolution {
+  target: SendTarget | null;
+  refusal: string | null;
+}
+
+/**
+ * X55.11 (the X55.3 defect, fixed here): a desk-queued draft carries its
+ * channel in `meta.channel` ("whatsapp" | "email", written by MCP
+ * queue_message) — and `resolveTarget` never read it, so a WhatsApp-queued
+ * draft silently went out BY EMAIL. Channel choice is now honored or refused
+ * loudly, NEVER substituted:
+ *   - "whatsapp" resolves ONLY a WA account + a re-classified mobile, and
+ *     only while WHATSAPP_OUTBOUND_ENABLED (the X55.3 flag flip is its own
+ *     item) — otherwise a named refusal, not an email;
+ *   - "email" resolves ONLY an email account + a deliverable address —
+ *     otherwise a named refusal, not a WA send;
+ *   - a row WITHOUT meta.channel (every pre-X55.11 proposal, campaign rows)
+ *     resolves channel-agnostically through resolveTarget, unchanged.
+ */
+export function resolveQueuedChannel(
+  contact: { channel_ids?: { email?: (string | { v: string; status?: string })[]; wa?: (string | { v: string; type?: string })[]; tg?: unknown[] } } | null,
+  accounts: { provider_account_id: string; channel?: string }[] | { provider_account_id: string; channel?: string } | null,
+  channel: "email" | "whatsapp",
+  /** The WA product gate, read from the module const by default — an explicit
+   *  parameter (the authorizeIngest env-param pattern) because the module
+   *  const is fixed at import time and a test cannot flip it otherwise. */
+  waOutboundEnabled: boolean = WHATSAPP_OUTBOUND_ENABLED,
+): ChannelResolution {
+  if (!contact || !accounts) return { target: null, refusal: null };
+  const list = Array.isArray(accounts) ? accounts : [accounts];
+  if (channel === "whatsapp") {
+    const waAccount = list.find((a) => a.channel === "whatsapp") ?? null;
+    if (!waAccount) {
+      return { target: null, refusal: "queued for WhatsApp but this tenant has no active WhatsApp account — refusing to substitute email" };
+    }
+    if (!waOutboundEnabled) {
+      return { target: null, refusal: "queued for WhatsApp but outbound WhatsApp is disabled (WHATSAPP_OUTBOUND_ENABLED — the X55.3 flag flip is its own item) — refusing to substitute email" };
+    }
+    const pick = selectSendChannel(contact.channel_ids as never, "wa");
+    if (!pick) {
+      return { target: null, refusal: "queued for WhatsApp but the contact has no re-classified MOBILE number (a landline is not a fallback) — refusing to substitute email" };
+    }
+    return { target: { account_id: waAccount.provider_account_id, to: pick.value, via: "whatsapp" }, refusal: null };
+  }
+  const emailAccount = list.find((a) => a.channel === "email") ?? null;
+  if (!emailAccount) {
+    return { target: null, refusal: "queued for email but this tenant has no active email account — refusing to substitute WhatsApp" };
+  }
+  const pick = selectSendChannel(contact.channel_ids as never, "email");
+  if (!pick) {
+    return { target: null, refusal: "queued for email but the contact has no deliverable address (dead/legacy addresses are a hard stop, X24.1/X48) — refusing to substitute WhatsApp" };
+  }
+  return { target: { account_id: emailAccount.provider_account_id, to: pick.value, via: "email" }, refusal: null };
+}
+
 /** X25.6: the tracking posture for one send. `null` = the tenant turned
  *  tracking off — tracking_options is then omitted ENTIRELY (never
  *  `{opens:false}`; an untracked message must survive at the send-worker
@@ -288,6 +347,9 @@ export interface SendStats {
   already_sent: number;
   /** Skipped because WHATSAPP_OUTBOUND_ENABLED is off, not because of missing data. */
   skipped_whatsapp_gated?: number;
+  /** X55.11: a queued channel (meta.channel) could not be honored and the row
+   *  was REFUSED by name — never substituted to the other channel. */
+  channel_refusals?: number;
   /** X42.12(b): the WA shadow went out (outbound enabled). */
   wa_shadow_sent?: number;
   /** X42.12(b): a WA number was known but outbound is disabled — counted, never silent. */
@@ -683,7 +745,18 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
       else stats.stubs_linked = (stats.stubs_linked ?? 0) + 1;
     }
 
-    const target = resolveTarget(contact, account);
+    /*
+     * X55.11 (the X55.3 channel defect, fixed here): a desk-queued draft
+     * carries its channel in meta.channel. Honor it or refuse loudly — a
+     * WhatsApp-queued draft must NEVER silently go out by email. Rows without
+     * the key (every pre-X55.11 proposal) resolve channel-agnostically,
+     * unchanged.
+     */
+    const queuedChannel = freshMeta.channel === "whatsapp" || freshMeta.channel === "email" ? freshMeta.channel : null;
+    const resolved = queuedChannel
+      ? resolveQueuedChannel(contact, account, queuedChannel)
+      : { target: resolveTarget(contact, account), refusal: null };
+    const target = resolved.target;
     if (!target) {
       // Distinguish the deliberate product gate from a missing contact record:
       // both used to increment one counter, which is what made the wedge above
@@ -691,7 +764,11 @@ export async function runOutreachSend(limit = 10, dbOverride?: SupabaseClient): 
       const waOnly = !contact?.channel_ids?.email?.[0] && Boolean(contact?.channel_ids?.wa?.[0]);
       stats.skipped_no_target++;
       if (waOnly) stats.skipped_whatsapp_gated = (stats.skipped_whatsapp_gated ?? 0) + 1;
-      await unclaim("no_target");
+      if (resolved.refusal) {
+        stats.channel_refusals = (stats.channel_refusals ?? 0) + 1;
+        stats.errors.push(`${row.id}: channel refusal — ${resolved.refusal}`);
+      }
+      await unclaim(resolved.refusal ? `channel_refused: ${resolved.refusal.slice(0, 160)}` : "no_target");
       continue;
     }
     attempted++;

@@ -20,6 +20,9 @@ import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { areaMatch, loadCountryPorts, geoTargetOf } from "@/lib/engine/matching/geo-match";
 import { matchRange, rangeMemberPorts } from "@/lib/engine/matching/ranges";
 import { REVIEW_BUFFER_MINUTES, checkReintroduction, isOwnIdentity, waShadowSuggested } from "@/lib/mcp/rules";
+import { evaluateGuardrails } from "@/lib/outreach/guardrails";
+import { groupFamilyOf } from "@/lib/companies/groups";
+import { WHATSAPP_OUTBOUND_ENABLED } from "@/lib/outreach/send";
 import { loopDefaultEnabled } from "@/lib/copilot/loop/entry";
 import { canonicalChannelEntry, unionChannelEntries } from "@/lib/contacts/channels";
 import { appendAuditLog } from "@/lib/audit";
@@ -344,6 +347,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         company_id: z.string().uuid().optional(),
         imo: z.number().int().positive().optional(),
         campaign: z.string().optional(),
+        cargo_order_id: z.string().uuid().optional(), // X55.11: the X48 group one-approach gate keys on the stem
         channel: z.enum(["email", "whatsapp"]),
         recipient: z.string().min(3),
         subject: z.string().optional(),
@@ -352,7 +356,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         force_reason: z.string().optional(),
       });
       const q = Q.parse(p);
-      // desk rule 1: the own-identities blocklist, hard-refused
+      // desk rule 1: the own-identities blocklist, hard-refused (the own-channel wall)
       if (isOwnIdentity(q.recipient)) {
         return { body: { refused: true, reason: "recipient is one of the desk's own identities (blocklist, hard rule)" }, status: 200 };
       }
@@ -361,7 +365,133 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       const { data: msgs } = await db.from("messages").select("id").eq("tenant_id", t).ilike("sender", q.recipient.includes("@") ? q.recipient : `%${digits}`).limit(5);
       const rein = checkReintroduction((msgs ?? []).length, q.force_reason ?? null);
       if (!rein.ok) return { body: { refused: true, reason: rein.reason }, status: 200 };
-      // desk rule 3: the WA shadow suggestion when the contact holds a number
+
+      const sendAfter = q.send_after ?? new Date(Date.now() + REVIEW_BUFFER_MINUTES * 60_000).toISOString();
+      const baseMeta: Record<string, unknown> = {
+        draft: { subject: q.subject ?? "", text: q.body },
+        channel: q.channel,
+        to: q.recipient,
+        send_after: sendAfter,
+        source: "mcp_desk",
+        ...(q.campaign ? { campaign: q.campaign } : {}),
+      };
+      // X55.11: a gate refusal RIDES THE ROW (status "blocked", the gate and
+      // its reasons in meta) — the ledger shows what we refused and why,
+      // never a silent drop (the propose route's rule, applied to the desk
+      // path). The human gate stands either way: blocked is terminal.
+      const insertBlocked = async (gate: string, reasons: string[], cooldownUntil: string | null) => {
+        const { data: blockedRow, error: bErr } = await db.from("outreach_log").insert({
+          tenant_id: t,
+          counterparty_id: q.company_id ?? null,
+          contact_id: q.contact_id ?? null,
+          imo: q.imo ?? null,
+          cargo_order_id: q.cargo_order_id ?? null,
+          status: "blocked",
+          cooldown_until: cooldownUntil,
+          meta: { ...baseMeta, blocked_gate: gate, blocked_reasons: reasons },
+        }).select("id").single();
+        if (bErr) throw new Error(`queue_message blocked-row insert: ${bErr.message}`);
+        return blockedRow as { id: string };
+      };
+
+      // desk rule 3 (X55.11): the suppression gate — a recipient on
+      // contact_suppression (the X27.3/X30.2 blacklist plane) is refused by
+      // name. Keys exactly as mining builds them: the raw channel lowercased,
+      // plus the digit form for phones.
+      const suppressionKeys = [q.recipient.trim().toLowerCase()];
+      if (digits.length >= 7) suppressionKeys.push(digits);
+      const { data: suppressed, error: supErr } = await db.from("contact_suppression")
+        .select("channel_id, reason").eq("tenant_id", t).in("channel_id", suppressionKeys).is("cleared_at", null).limit(5);
+      if (supErr) throw new Error(`queue_message suppression read: ${supErr.message}`);
+      if ((suppressed ?? []).length > 0) {
+        const reason = `recipient is on the suppression list (${((suppressed ?? [])[0] as { reason?: string }).reason ?? "no reason recorded"})`;
+        const row = await insertBlocked("suppression", [reason], null);
+        return { body: { queued: false, refused: true, id: row.id, status: "blocked", gate: "suppression", reasons: [reason] }, status: 200 };
+      }
+
+      // desk rule 4 (X55.11): the SAME guardrails as /api/outreach/propose —
+      // cooldown, duplicate, the X48 group one-approach per stem, the
+      // active-thread and unconfirmed-contact walls, the X39.4 compose gate
+      // when a vessel is named. Sanctions stays PARKED (the X55 standing
+      // note: the propose-time cached-column check is the only sanctions
+      // surface until Artem reopens it). The counterparty is the company
+      // given, else the contact's company; with neither there is no subject
+      // for the counterparty-scoped gates and they cannot run — named.
+      let contactRow: { id: string; company_id: string | null; confirmed_by_user: boolean | null } | null = null;
+      if (q.contact_id) {
+        const { data: c, error: cErr } = await db.from("contacts").select("id, company_id, confirmed_by_user").eq("id", q.contact_id).eq("tenant_id", t).maybeSingle();
+        if (cErr) throw new Error(`queue_message contact read: ${cErr.message}`);
+        contactRow = (c as { id: string; company_id: string | null; confirmed_by_user: boolean | null } | null) ?? null;
+      }
+      const counterpartyId = q.company_id ?? contactRow?.company_id ?? null;
+      let guardrailFlags: string[] = [];
+      if (counterpartyId) {
+        const [outreach, negotiations, vesselLink, ownership] = await Promise.all([
+          db.from("outreach_log")
+            // EXACTLY the propose route's read and its created_at ← sent_at
+            // mapping: the cooldown measures CONTACTS (sends), never drafts
+            // sitting in the review buffer.
+            .select("status, sent_at, imo, cargo_order_id")
+            .eq("tenant_id", t)
+            .eq("counterparty_id", counterpartyId)
+            .order("sent_at", { ascending: false, nullsFirst: false })
+            .limit(50),
+          db.from("negotiations")
+            .select("id, imo, cargo_order_id, state")
+            .eq("tenant_id", t)
+            .limit(200),
+          q.imo != null
+            ? db.from("vessel_contacts")
+                .select("relation, access_kind, source_tier, as_of, sign, disputed")
+                .eq("tenant_id", t)
+                .eq("imo", q.imo)
+                .eq("company_id", counterpartyId)
+                .order("as_of", { ascending: false, nullsFirst: false })
+                .limit(1)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+          q.imo != null
+            ? db.from("vessel_ownership").select("fetched_at").eq("imo", q.imo).maybeSingle()
+            : Promise.resolve({ data: null }),
+        ]);
+        // X48 — the group one-approach rule needs the OTHER members' live
+        // approaches on THIS stem; solo companies and stem-less drafts skip
+        // the read (the rule has no subject without a cargo_order_id).
+        const family = q.cargo_order_id != null ? await groupFamilyOf(db, t, counterpartyId) : null;
+        const sisterIds = (family?.companyIds ?? []).filter((id) => id !== counterpartyId);
+        const groupRecentOutreach =
+          family?.headId != null && sisterIds.length > 0 && q.cargo_order_id != null
+            ? await db.from("outreach_log")
+                .select("counterparty_id, status, sent_at, cargo_order_id")
+                .eq("tenant_id", t)
+                .in("counterparty_id", sisterIds)
+                .eq("cargo_order_id", q.cargo_order_id)
+                .limit(50)
+                .then((r) => {
+                  if (r.error) throw new Error(`group outreach read: ${r.error.message}`);
+                  return r.data ?? [];
+                })
+            : [];
+        const verdict = evaluateGuardrails(
+          { counterparty_id: counterpartyId, contact_id: q.contact_id, imo: q.imo, cargo_order_id: q.cargo_order_id },
+          {
+            contact: contactRow,
+            vesselLink: q.imo != null ? (vesselLink.data ?? null) : undefined,
+            registryRecheck: ownership.data ?? null,
+            recentOutreach: (outreach.data ?? []).map((o) => ({ ...o, created_at: o.sent_at })),
+            group: family?.headId != null ? { head_id: family.headId, member_ids: family.memberIds } : null,
+            groupRecentOutreach,
+            activeNegotiations: negotiations.data ?? [],
+            sanctionsParked: true,
+          },
+        );
+        if (verdict.verdict === "block") {
+          const row = await insertBlocked("guardrails", verdict.reasons, verdict.cooldown_until);
+          return { body: { queued: false, refused: true, id: row.id, status: "blocked", gate: "guardrails", reasons: verdict.reasons, flags: verdict.flags, cooldown_until: verdict.cooldown_until }, status: 200 };
+        }
+        guardrailFlags = verdict.flags;
+      }
+      // desk rule 5: the WA shadow suggestion when the contact holds a number
       let shadow = false;
       if (q.channel === "email") {
         const { data: contacts } = await db.from("contacts").select("channel_ids").eq("tenant_id", t).limit(3000);
@@ -372,30 +502,44 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
         });
         shadow = waShadowSuggested((hit?.channel_ids ?? null) as { wa?: unknown[] } | null);
       }
-      const sendAfter = q.send_after ?? new Date(Date.now() + REVIEW_BUFFER_MINUTES * 60_000).toISOString();
       const { data: created, error } = await db.from("outreach_log").insert({
         tenant_id: t,
         counterparty_id: q.company_id ?? null,
         contact_id: q.contact_id ?? null,
         imo: q.imo ?? null,
-        status: "pending_approval",
+        cargo_order_id: q.cargo_order_id ?? null,
+        // X55.11: ONE status vocabulary — the row enters at "proposed", the
+        // state /api/outreach/approve accepts (the pre-fix insert was
+        // 'pending_approval', a state NOTHING transitioned: every MCP-queued
+        // draft was a dead row until this fix).
+        status: "proposed",
         meta: {
-          draft: { subject: q.subject ?? "", text: q.body },
-          channel: q.channel,
-          to: q.recipient,
-          send_after: sendAfter,
-          source: "mcp_desk",
-          ...(q.campaign ? { campaign: q.campaign } : {}),
+          ...baseMeta,
           wa_shadow_suggested: shadow,
         },
       }).select("id").single();
       if (error) throw new Error(`queue_message: ${error.message}`);
-      return { body: { queued: true, id: created.id, send_after: sendAfter, status: "pending_approval", wa_shadow_suggested: shadow, note: "nothing sends that is not approved by a human (F5) — the review buffer is on the row" }, status: 200 };
+      return { body: {
+        queued: true, id: created.id, send_after: sendAfter, status: "proposed",
+        wa_shadow_suggested: shadow,
+        ...(guardrailFlags.length > 0 ? { flags: guardrailFlags } : {}),
+        // X55.11/X55.3: the channel is HONORED at send time or REFUSED loudly,
+        // never silently substituted — while WHATSAPP_OUTBOUND_ENABLED is off
+        // a WA-queued draft is refused at the send worker (named), it does
+        // NOT go out by email.
+        ...(q.channel === "whatsapp" && !WHATSAPP_OUTBOUND_ENABLED
+          ? { channel_note: "queued for WhatsApp, but outbound WA is disabled (WHATSAPP_OUTBOUND_ENABLED — the X55.3 flag flip is its own item): at send time this draft is REFUSED, never substituted to email" }
+          : {}),
+        note: "nothing sends that is not approved by a human (F5) — the review buffer is on the row",
+      }, status: 200 };
     }
     case "cancel_message": {
       const t = needTenant();
       const id = String(p.id ?? "");
-      const { data, error } = await db.from("outreach_log").update({ status: "cancelled" }).eq("id", id).eq("tenant_id", t).in("status", ["pending_approval", "approved", "expired"]).select("id");
+      // X55.11: the vocabulary is ONE (proposed → approved → sending);
+      // "pending_approval" is the pre-fix stranded state, kept cancellable
+      // until the outreach-queue-repair pass drains it — then drop the entry.
+      const { data, error } = await db.from("outreach_log").update({ status: "cancelled" }).eq("id", id).eq("tenant_id", t).in("status", ["proposed", "approved", "expired", "pending_approval"]).select("id");
       if (error) throw new Error(`cancel_message: ${error.message}`);
       return { body: { cancelled: (data ?? []).length > 0 }, status: 200 };
     }
@@ -403,7 +547,7 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
       const t = needTenant();
       const campaign = String(p.campaign ?? "");
       if (!campaign) return { body: { error: "campaign required" }, status: 400 };
-      const { data, error } = await db.from("outreach_log").update({ status: "cancelled" }).eq("tenant_id", t).in("status", ["pending_approval", "approved"]).eq("meta->>campaign", campaign).select("id");
+      const { data, error } = await db.from("outreach_log").update({ status: "cancelled" }).eq("tenant_id", t).in("status", ["proposed", "approved", "pending_approval"]).eq("meta->>campaign", campaign).select("id");
       if (error) throw new Error(`cancel_campaign: ${error.message}`);
       return { body: { cancelled: (data ?? []).length }, status: 200 };
     }
@@ -455,7 +599,10 @@ async function dispatch2(ctx: Ctx, action: string, tenantId: string | null, p: R
     }
     case "list_queue": {
       const t = needTenant();
-      const { data, error } = await db.from("outreach_log").select("id, status, imo, counterparty_id, created_at, meta").eq("tenant_id", t).in("status", ["pending_approval", "approved", "sending"]).order("created_at", { ascending: false }).limit(100);
+      // X55.11: ONE vocabulary is proposed → approved → sending;
+      // "pending_approval" is the pre-fix stranded state, still listed until
+      // the outreach-queue-repair pass drains it — then drop the entry.
+      const { data, error } = await db.from("outreach_log").select("id, status, imo, counterparty_id, created_at, meta").eq("tenant_id", t).in("status", ["proposed", "approved", "sending", "pending_approval"]).order("created_at", { ascending: false }).limit(100);
       if (error) throw new Error(`list_queue: ${error.message}`);
       return { body: { queue: data ?? [] }, status: 200 };
     }

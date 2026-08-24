@@ -81,7 +81,11 @@ test("X42.17(c): queue_message wires the desk rules — blocklist, reintroductio
   assert.ok(q.includes("checkReintroduction("), "thread-history check");
   assert.ok(q.includes("REVIEW_BUFFER_MINUTES * 60_000"), "send_after defaults to the review buffer");
   assert.ok(q.includes("waShadowSuggested("), "WA shadow suggestion on email");
-  assert.ok(q.includes('"pending_approval"'), "nothing sends unapproved (F5) — the row waits on a human");
+  // X55.11: ONE status vocabulary — the row enters at "proposed", the state
+  // /api/outreach/approve accepts. This pin used to assert "pending_approval"
+  // — the no-transition state that made every MCP-queued draft a dead row.
+  assert.ok(q.includes('"proposed"'), "nothing sends unapproved (F5) — the row waits on a human");
+  assert.ok(!q.includes('"pending_approval"'), "the dead state is gone from the queue path (X55.11)");
 });
 
 test("X42.17(a): pacing constants are embedded in lane_trigger", () => {
