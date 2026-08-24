@@ -218,7 +218,7 @@ const tonnage_search: Capability = {
       if (declErr) {
         gaps.push(`declared_opens read failed (${declErr.message}) — the desk's declared positions are absent from this read, named not silent`);
       } else {
-        const nowMs = Date.now();
+        const nowMs = ctx.now.getTime(); // the environment clock, never the wall — replayability (X52.9.2's pin caught the drift)
         const expiredRows: string[] = [];
         for (const row of declared ?? []) {
           const r = row as Record<string, unknown>;
