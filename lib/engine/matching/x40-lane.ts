@@ -30,7 +30,8 @@ import { x40Config, GRAB_HINT_COMMODITIES, WAYPOINT_PORTS, waypointCoordsFor, RE
 import type { PlaceResolution } from "./resolve-place";
 import type { DestResolution } from "@/lib/pipeline/dest-resolve";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
-import { orderRiskLegs, runRiskGate, dwellQuarantine, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
+import { orderRiskLegs, runRiskGate, blockedPort, type TrackEvidence, type GateCandidate, type RiskGateVerdict } from "./risk-gates";
+import { willingnessRiskVerdict } from "./willingness";
 
 const DAYS = 86_400_000;
 
@@ -599,25 +600,18 @@ export async function runTonnageLane(
     }
 
     // X40.5d — the trapped fleet runs FIRST: blockaded ports are graveyards,
-    // and dwell past the limit is laid-up, regardless of every other signal
-    const dwell = dwellQuarantine(row.days_stationary ?? null, cfg);
-    if (dwell) {
-      unresolved.push({ name: row.name, reason: dwell });
-      continue;
-    }
-    const sittingBlocked = pos?.lat != null && pos?.lon != null ? blockedPort({ lat: pos.lat, lon: pos.lon }) : null;
-    if (sittingBlocked) {
-      unresolved.push({ name: row.name, reason: `position is ${sittingBlocked} (blocked port) — stuck since 2022, not tonnage; the AIS is a fossil (X40.5d)` });
-      continue;
-    }
-    const destBlocked = blockedPort({ code: pos?.dest_port_code ?? null, text: pos?.destination_text ?? null });
-    if (destBlocked) {
-      unresolved.push({ name: row.name, reason: `destination is ${destBlocked} (blocked port) — the transit-time from it is fiction; stale AIS (X40.5d)` });
-      continue;
-    }
-    const openBlocked = blockedPort({ code: pos?.open_port_code ?? row.open_port_code ?? null });
-    if (openBlocked) {
-      unresolved.push({ name: row.name, reason: `open position is ${openBlocked} (blocked port) — she is not tonnage (X40.5d)` });
+    // and dwell past the limit is laid-up, regardless of every other signal.
+    // X55.9: the checks live ONCE in willingness.ts — the copilot open-tonnage
+    // instrument reads the SAME verdict, so chat never diverges from the board
+    const wv = willingnessRiskVerdict({
+      daysStationary: row.days_stationary ?? null,
+      position: pos?.lat != null && pos?.lon != null ? { lat: pos.lat, lon: pos.lon } : null,
+      destinationCode: pos?.dest_port_code ?? null,
+      destinationText: pos?.destination_text ?? null,
+      openPortCode: pos?.open_port_code ?? row.open_port_code ?? null,
+    }, cfg);
+    if (wv.quarantined) {
+      unresolved.push({ name: row.name, reason: wv.reason! });
       continue;
     }
 

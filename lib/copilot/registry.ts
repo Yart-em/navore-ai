@@ -101,6 +101,7 @@ const PRIVATE_REFUSAL: CapabilityResult = {
 import { matchRange, rangeMemberPorts, resolvePositionText } from "@/lib/engine/matching/ranges";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { inferOpeningStates } from "@/lib/engine/matching/ais-openings";
+import { willingnessRiskVerdict, isUaCreditPort, UA_CREDIT_PORTS } from "@/lib/engine/matching/willingness";
 import { matchOpenMarker } from "@/lib/discovery/open-markers";
 import { assessBallast } from "@/lib/ais/ballast";
 import { resolveRegion } from "@/lib/market-cells";
@@ -289,9 +290,9 @@ const tonnage_search: Capability = {
     const { data: draftRows, error: draftErr } = await ctx.db.from("vessels").select("imo, summer_draft_m, dwt").limit(10000);
     qErr("vessels", draftErr);
     const summerByImo = new Map((draftRows ?? []).map((v) => [v.imo as number, (v.summer_draft_m as number | null) ?? null]));
-    const latestFix = new Map<number, { draught_m: number | null; destination_text: string | null; observed_at: string }>();
+    const latestFix = new Map<number, { draught_m: number | null; destination_text: string | null; observed_at: string; lat: number | null; lon: number | null }>();
     for (const p of posRows ?? []) {
-      if (!latestFix.has(p.imo as number)) latestFix.set(p.imo as number, { draught_m: (p.draught_m as number | null) ?? null, destination_text: (p.destination_text as string | null) ?? null, observed_at: p.observed_at as string });
+      if (!latestFix.has(p.imo as number)) latestFix.set(p.imo as number, { draught_m: (p.draught_m as number | null) ?? null, destination_text: (p.destination_text as string | null) ?? null, observed_at: p.observed_at as string, lat: (p.lat as number | null) ?? null, lon: (p.lon as number | null) ?? null });
     }
     const lastCallAt = new Map<number, string>();
     for (const c of calls ?? []) {
@@ -356,7 +357,10 @@ const tonnage_search: Capability = {
       for (const r of ev ?? []) mailboxByImo.add(r.imo as number);
       // X23.7: UA-CREDIT ports only (Reni/Izmail/Ust-Dunaysk) — Sulina is
       // Romanian territory: a roads anchorage is Danube-system evidence for
-      // the rings, never a Ukrainian call for the willingness credit/gate
+      // the rings, never a Ukrainian call for the willingness credit/gate.
+      // X55.9: the allowlist comes from the ONE shared willingness module,
+      // and is enforced again IN CODE below — a UA port off the list never
+      // earns the credit, whatever the query handed back.
       const { data: riskCalls, error: rcErr } = await ctx.db.from("port_calls")
         .select("imo, port, last_seen_at")
         .in("imo", resultImos)
@@ -365,6 +369,7 @@ const tonnage_search: Capability = {
         .limit(1000);
       qErr("port_calls", rcErr);
       for (const c of riskCalls ?? []) {
+        if (!isUaCreditPort(c.port as string | null)) continue; // the second wall — the allowlist in code (X55.9)
         if (!lastRiskCallByImo.has(c.imo as number)) lastRiskCallByImo.set(c.imo as number, c.last_seen_at as string);
       }
     }
@@ -433,11 +438,29 @@ const tonnage_search: Capability = {
       if (key && imo != null && lastRiskCallByImo.has(imo)) operatorHasCaller.add(key);
     }
     let struckCount = 0;
+    const quarantinedRows: string[] = [];
     const scored: Record<string, unknown>[] = [];
     for (const v of out) {
       const imo = v.imo as number | null;
       const state = v.opening_state as string | undefined;
       const dest = state === "departed_ballast" ? (v.open_port as string | null) : null;
+      // X55.9 — the SAME willingness risk verdict the x40 lane applies (one
+      // shared module): a lane-quarantined hull (dwell >45d, a blocked-port
+      // fossil position) never ranks cohort-A in chat. The verdict is NAMED
+      // per hull in the gaps — never a silent divergence from the board.
+      const fix = imo != null ? latestFix.get(imo) : undefined;
+      const wv = willingnessRiskVerdict({
+        daysStationary: typeof v.idle_hours === "number" ? (v.idle_hours as number) / 24 : null,
+        position: fix?.lat != null && fix?.lon != null ? { lat: fix.lat, lon: fix.lon } : null,
+        // a departed_ballast row's open_port IS her destination (open-on-arrival)
+        destinationCode: dest,
+        destinationText: fix?.destination_text ?? null,
+        openPortCode: dest == null ? ((v.open_port as string | null) ?? null) : null,
+      });
+      if (wv.quarantined) {
+        quarantinedRows.push(`${(v.vessel as string | null) ?? `IMO ${imo}`} — ${wv.reasons.join("; ")}`);
+        continue;
+      }
       const destCode = danubeCode(dest);
       // X23.2's C1 is IDLE and ballast — a moving ballaster is trajectory,
       // not C1; an idle vessel earns C1 only on draught evidence (recomputed
@@ -495,6 +518,10 @@ const tonnage_search: Capability = {
       scored.push(v);
     }
     if (struckCount > 0) gaps.push(`${struckCount} candidate(s) struck: in ballast heading AWAY from the region (X23.2 — a ballaster with a fixed destination elsewhere is not a candidate here)`);
+    if (quarantinedRows.length > 0) gaps.push(
+      `${quarantinedRows.length} candidate(s) quarantined by the X40.5d willingness risk verdict — the lane's own checks over one shared module, so chat reads what the board reads (X55.9): ` +
+      quarantinedRows.slice(0, 8).join("; ") + (quarantinedRows.length > 8 ? `; … +${quarantinedRows.length - 8} more` : ""),
+    );
     // the sort: cohort A first (score desc), then B (score desc); X23.4 —
     // never look past rank 200 for a willing vessel
     scored.sort((x, y) =>
@@ -1265,7 +1292,7 @@ import { mailboxXref } from "@/lib/discovery/mailbox-xref";
 import { syncOwnershipLive } from "@/lib/discovery/ownership";
 import { runSieve, judgedHashesFor, storedFitsFor, criteriaHash, sieveStoreLive, type SieveCriteria, type SieveRow } from "@/lib/discovery/sieve";
 import { chatJson, MODELS } from "@/lib/openrouter";
-import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, UA_CREDIT_PORTS, BLACK_SEA_MARMARA_PORTS, DANUBE_CORRIDOR_PORTS, danubeCode } from "@/lib/discovery/rings";
+import { assignRing, riskDestinationGate, uaCallRecencyTier, DANUBE_SYSTEM_PORTS, BLACK_SEA_MARMARA_PORTS, DANUBE_CORRIDOR_PORTS, danubeCode } from "@/lib/discovery/rings";
 import { riverSegment } from "@/lib/engine/routing/river-segments";
 import { scoreWillingness } from "@/lib/discovery/willingness";
 import { evaluateReachability, RULE_PACKS } from "@/lib/reachability/rule-packs";
