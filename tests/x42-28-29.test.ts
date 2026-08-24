@@ -151,7 +151,13 @@ test("X42.28(e) post-fire: the repair is raw-first — tracking reclassifies, ma
 
 test("X42.28(b) post-fire: tracking events can no longer land as inbound messages", () => {
   const ingestSrc = readFileSync(new URL("../app/api/ingest/unipile/route.ts", import.meta.url), "utf8");
-  assert.ok(ingestSrc.includes("mail_(opened|link_clicked|clicked|opened_pixel)"), "the tracking split at the ingest edge");
+  // X55.12: the split rides the receipt parser's FULL vocabulary
+  // (isReceiptEventName — opens, clicks, bounces, delivery failures,
+  // messaging read/delivered/failed). The pin used to grep the
+  // mail_(opened|link_clicked|clicked|opened_pixel) regex — exactly the
+  // opens/clicks-only gate that let bounce/fail events fall through to
+  // message-ingest, the defect X55.12 closed.
+  assert.ok(ingestSrc.includes("isReceiptEventName"), "the tracking split at the ingest edge rides the full receipt vocabulary (X55.12)");
   assert.ok(ingestSrc.includes("/api/webhooks/unipile/tracking"), "forwarded to the receipts route");
   assert.ok(ingestSrc.includes('rerouted: "tracking"'), "the response says what happened");
   // and the fall-through is forbidden: a failed forward must NOT ingest

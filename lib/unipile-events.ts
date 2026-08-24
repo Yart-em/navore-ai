@@ -123,6 +123,42 @@ export interface ReceiptEvent {
 }
 
 /**
+ * The NAME-level receipt vocabulary (X55.12) — the ingest edge's reroute gate.
+ *
+ * Exactly the event-name families `parseReceipt` below can turn into a
+ * receipt: the mail_tracking feed (opens, clicks, bounces, delivery failures)
+ * and the messaging feed's read/delivered/failed. An event whose name is in
+ * this vocabulary is a RECEIPT and must reach the tracking handler even when
+ * its payload is too thin to parse there — a bounce without a tracking_id is
+ * still delivery truth, and it is NEVER a message-ingest row. (The X55.12
+ * defect: the ingest route rerouted opens/clicks only, so bounce/fail events
+ * fell through to `ingestEvent` and landed as sender-null inbound messages.)
+ *
+ * This mirrors parseReceipt's family gates, and the x55-12 test pins the two
+ * in agreement over the enumerated vocabulary: if one moves without the
+ * other, the reroute and the parser disagree — precisely the defect class
+ * this split exists to close.
+ */
+export function isReceiptEventName(raw: unknown): boolean {
+  if (typeof raw !== "string" || raw.length === 0) return false;
+  const s = raw.toLowerCase();
+  // The messaging feed: read/delivered/failed are receipts. message_received
+  // is the ingest route's OWN event (pointing the messaging source at this
+  // handler delivers it here too — double-processing it would write phantom
+  // receipts), and reactions/edits/deletes are not receipts either.
+  if (s.startsWith("message_")) {
+    return s === "message_read" || s === "message_delivered" || s === "message_failed";
+  }
+  // The mail feed — exactly the shapes parseReceipt maps to a kind. A bare
+  // "open"-containing name is NOT enough ("open_rate_report",
+  // "conversation_reopened" are not receipts — the L2c guard): the mail_
+  // prefix anchors the family.
+  if (s.includes("click") || s.includes("bounce") || s.includes("fail")) return true;
+  if (s === "opened") return true;
+  return s.startsWith("mail_") && s.includes("open");
+}
+
+/**
  * Parse a receipt from EITHER Unipile feed this route serves (docs-verified
  * 2026-07-30, docs/tracking-email + docs/new-messages-webhook):
  *

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authorizeIngest } from "@/lib/secret-compare";
 import { ingestEvent } from "@/lib/ingest/store";
 import { normalizeUnipileEvent } from "@/lib/unipile";
+import { isReceiptEventName } from "@/lib/unipile-events";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -37,8 +38,15 @@ export async function POST(req: NextRequest) {
   // lane. lib/unipile-events.ts's own docstring warned: these must not share
   // this endpoint. They get forwarded to their own handler; dedup rides the
   // receipts ledger there.
+  //
+  // X55.12: the gate is the receipt parser's FULL event vocabulary, not the
+  // opens/clicks subset — a bounce or delivery failure is delivery truth and
+  // must land a message_receipts row, NEVER a message-ingest one. The old
+  // mail_(opened|…)-only regex let exactly those fall through. The
+  // tracking_id shape-heuristic stays as the catch for receipt payloads
+  // whose event name we do not know yet.
   const evName = String(event.event ?? event.type ?? "").toLowerCase();
-  const isTracking = /^mail_(opened|link_clicked|clicked|opened_pixel)$/.test(evName) ||
+  const isTracking = isReceiptEventName(evName) ||
     (event.tracking_id != null && event.message == null && event.email == null);
   if (isTracking) {
     const secret = process.env.INGEST_WEBHOOK_SECRET;
