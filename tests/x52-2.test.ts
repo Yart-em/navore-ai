@@ -6,6 +6,13 @@
  * identity-completeness (the /ops pool_identity metric reads
  * evidence_facets.imo + vessels.dwt).
  *
+ * X55.2 amended the scope (2026-08-23, Artem): the worker's DEFAULT cohort is
+ * circle members on demand (the board read plane's names), {scope:"pool"} is
+ * the explicit wide instrument; the facet write-back keys the NORMALIZED name
+ * (the 98%-null key-divergence fix); and the /ops metric targets board
+ * members with the pool-wide number as a labeled context line. The ladder's
+ * own behavior pins below are untouched by that amendment.
+ *
  * The ladder itself is exercised on in-memory planes with an injected verify
  * (no DB, no model); the verification rung's REAL model call is fetch-stubbed
  * (the x35 envelope pattern); the write set and the backfill worker run
@@ -297,23 +304,29 @@ const cohortFixture = () => ({
     { imo: 9500001, name: "ELIAS", dwt: 34800, built_year: 2002, flag: "MT", vessel_class: "supramax" },
     { imo: 9500002, name: "MYSTERY", dwt: 33000, built_year: 2011, flag: "PA", vessel_class: "supramax" },
   ],
+  // X55.2: the circle cohort reads the BOARD plane — fresh window_to so the
+  // open_tonnage_current gates (heard ≤10d, window unexpired) admit the name.
+  // ORIOLE deliberately has NO current facet: she is heard but on no live
+  // board, so the default cohort never works her (the demand narrowing).
   evidence_facets: [
-    { id: "f1", fact_type: "open_tonnage", subject_key: "name:elias", imo: null },
-    { id: "f2", fact_type: "open_tonnage", subject_key: "name:mystery", imo: null },
+    { id: "f1", fact_type: "open_tonnage", subject_key: "name:elias", imo: null, window_to: new Date().toISOString() },
+    { id: "f2", fact_type: "open_tonnage", subject_key: "name:mystery", imo: null, window_to: new Date().toISOString() },
   ],
 });
 
-test("X52.2 backfill: a dry run walks the full ladder (rung 3's model included) and writes NOTHING", async () => {
+test("X52.2 backfill (X55.2 scope): the DEFAULT cohort is circle members on demand — a dry run walks the full ladder over the board names and writes NOTHING", async () => {
   let modelCalls = 0;
   stubModels({ tonnage_circular_identity: { imo: 9500002, reason: "the class and area cohere" } }, () => modelCalls++);
   const db = fakeSupabase(cohortFixture());
   const stats = await runTonnageIdentityBackfill({ dryRun: true, batchSize: 10 }, db.db);
   assert.equal(stats.dry_run, true);
-  assert.equal(stats.cohort_rows, 4, "the cohort is null-imo open_tonnage only — the quote and the identified row stay out");
-  assert.equal(stats.subjects, 3);
+  assert.equal(stats.scope, "circle", "X55.2: the default cohort is the circle, not the pool");
+  assert.equal(stats.circle_names, 2, "the live board names: elias + mystery (ORIOLE rides no current facet)");
+  assert.equal(stats.cohort_rows, 4, "the scan still reads null-imo open_tonnage only — the quote and the identified row stay out");
+  assert.equal(stats.subjects, 2, "ORIOLE is heard but on NO live board — the demand-driven cohort never works her");
   assert.equal(stats.resolved_alias, 1, "ELIAS rides the curated alias — no model");
   assert.equal(stats.resolved_llm, 1, "MYSTERY is verified against the registry hull");
-  assert.equal(stats.unresolved, 1, "ORIOLE has no local candidate — the vendor lane's queue, not a guess");
+  assert.equal(stats.unresolved, 0, "no circle name is unresolved here");
   assert.equal(stats.model_calls, 1);
   assert.equal(modelCalls, 1, "the dry run's report is real — the model judged, the write did not land");
   assert.equal(stats.evidence_stamped, 3, "the would-link count (2 ELIAS + 1 MYSTERY)");
@@ -322,18 +335,37 @@ test("X52.2 backfill: a dry run walks the full ladder (rung 3's model included) 
   assert.equal(stats.deadline_hit, false);
 });
 
+test("X52.2 backfill (X55.2 scope): {scope:'pool'} runs the WIDE cohort — the cancelled-in-scope pass survives as the explicit instrument", async () => {
+  stubModels({ tonnage_circular_identity: { imo: 9500002, reason: "the class and area cohere" } });
+  const db = fakeSupabase(cohortFixture());
+  const stats = await runTonnageIdentityBackfill({ dryRun: true, batchSize: 10, scope: "pool" }, db.db);
+  assert.equal(stats.scope, "pool");
+  assert.equal(stats.circle_names, 0, "no circle narrowing on the wide pass");
+  assert.equal(stats.subjects, 3, "the pool cohort works every heard name — ORIOLE included");
+  assert.equal(stats.resolved_alias + stats.resolved_llm, 2);
+  assert.equal(stats.unresolved, 1, "ORIOLE has no local candidate — the vendor lane's queue, not a guess");
+  assert.equal(stats.queue_empty, true);
+});
+
 test("X52.2 backfill: an apply stamps the cohort, and the honest re-run resolves ZERO (idempotent)", async () => {
   stubModels({ tonnage_circular_identity: { imo: 9500002, reason: "cohere" } });
   const db = fakeSupabase(cohortFixture());
   const stats = await runTonnageIdentityBackfill({ dryRun: false, batchSize: 10 }, db.db);
   assert.deepEqual(stats.errors, []);
+  assert.equal(stats.scope, "circle");
   assert.equal(stats.resolved_alias + stats.resolved_llm, 2);
-  assert.equal(stats.find_queue_fed, 1, "ORIOLE's pending alias was created for the X35 vendor lane");
+  assert.equal(stats.find_queue_fed, 0, "the circle cohort holds no no-candidate name — ORIOLE is nobody's job until she boards");
 
   const stamps = db.to("evidence").filter((w) => w.op === "update").map((w) => (w.row as Record<string, unknown>).imo);
   assert.ok(stamps.includes(9500001) && stamps.includes(9500002), "both resolutions reached the evidence rows");
   const facetStamps = db.to("evidence_facets").filter((w) => w.op === "update");
   assert.equal(facetStamps.length, 2, "both name-keyed facets learned the imo");
+
+  // the pool-wide instrument still feeds the X35 vendor queue for its
+  // no-candidate names — the demand-driven default simply never asks about them
+  const wideDb = fakeSupabase(cohortFixture());
+  const wide = await runTonnageIdentityBackfill({ dryRun: false, batchSize: 10, scope: "pool" }, wideDb.db);
+  assert.equal(wide.find_queue_fed, 1, "scope:pool — ORIOLE's pending alias was created for the X35 vendor lane");
 
   // the re-run sees the post-apply state: rows carry imo, the cohort is empty
   let fired = 0;
@@ -362,8 +394,8 @@ test("X52.2 backfill: batch + deadline honesty — queue_empty and deadline_hit 
   const db = fakeSupabase(cohortFixture());
   const one = await runTonnageIdentityBackfill({ dryRun: true, batchSize: 1 }, db.db);
   assert.equal(one.batch_subjects, 1, "the batch cap binds");
-  assert.equal(one.subjects, 3);
-  assert.equal(one.queue_empty, false, "two subjects remain — not a drained queue");
+  assert.equal(one.subjects, 2, "the circle cohort: the two board names (X55.2)");
+  assert.equal(one.queue_empty, false, "one subject remains — not a drained queue");
   assert.equal(one.deadline_hit, false);
 
   const killed = await runTonnageIdentityBackfill({ dryRun: true, batchSize: 10, deadlineMs: 0 }, fakeSupabase(cohortFixture()).db);
@@ -371,14 +403,18 @@ test("X52.2 backfill: batch + deadline honesty — queue_empty and deadline_hit 
   assert.equal(killed.queue_empty, false, "a deadline-killed run is NOT a drained queue");
 });
 
-test("X52.2 backfill chain: fires only when work remains AND the run moved work AND the depth wall stands — hops are APPLY hops", async () => {
+test("X52.2 backfill chain: fires only when work remains AND the run moved work AND the depth wall stands — hops are APPLY hops carrying the run's scope", async () => {
   const base = { resolved_alias: 1, resolved_registry: 0, resolved_llm: 0, find_queue_fed: 0 };
   const body = tonnageIdentityChainBody({ ...base, queue_empty: false }, { tenantId: TENANT, batchSize: 200 }, 0);
   assert.ok(body, "work remains and the run moved — the chain fires");
   assert.equal(body!.dry_run, false, "EXPLICIT — the route's default is a dry run, a chain hop must not flip back");
+  assert.equal(body!.scope, "circle", "X55.2: the hop keeps the run's scope — the default circle cohort chains circle-scoped");
   assert.equal(body!.chain_depth, 1);
   assert.equal(body!.tenant_id, TENANT);
   assert.equal(body!.batch_size, 200);
+
+  const wide = tonnageIdentityChainBody({ ...base, queue_empty: false }, { scope: "pool" }, 0);
+  assert.equal(wide!.scope, "pool", "a pool-wide instrument pass chains pool-wide");
 
   assert.equal(tonnageIdentityChainBody({ ...base, queue_empty: true }, {}, 0), null, "drained → no chain");
   assert.equal(
@@ -408,10 +444,12 @@ test("X52.2 wiring: new open_tonnage evidence is verified in the resolve pass th
   assert.doesNotMatch(resolveSrc, /Fully deterministic — NO LLM/, "the header no longer claims what 1c deliberately excepts (X47.D.30)");
 });
 
-test("X52.2 route: secret-gated, dry-run by default, heartbeat under its own name, NO cron shape — the email-repair/contact-dedup precedent", () => {
+test("X52.2 route: secret-gated, dry-run by default, heartbeat under its own name, NO cron shape — the email-repair/contact-dedup precedent; X55.2 scope param", () => {
   assert.match(routeSrc, /x-ingest-secret/, "the ingest-secret gate");
   assert.match(routeSrc, /dry_run: z\.boolean\(\)\.optional\(\)/);
   assert.match(routeSrc, /dry_run \?\? true/, "DEFAULT DRY RUN — an apply is an explicit choice");
+  assert.match(routeSrc, /scope: z\.enum\(\["circle", "pool"\]\)\.optional\(\)/, "X55.2: the cohort scope is a param");
+  assert.match(routeSrc, /parsed\.data\.scope \?\? "circle"/, "X55.2: the DEFAULT cohort is circle members on demand — the wide pass is explicit-only");
   assert.match(routeSrc, /withHeartbeat\("tonnage-identity"/, "the heartbeat lands under the worker's own name");
   assert.match(routeSrc, /dryRun \? null : tonnageIdentityChainBody/, "a DRY RUN never chains — one report");
   assert.doesNotMatch(routeSrc, /export\s+async\s+function\s+GET/, "no cron-shaped GET — nothing for vercel.json to call");
@@ -426,9 +464,11 @@ test("X52.2 route: secret-gated, dry-run by default, heartbeat under its own nam
   assert.ok(!registered.includes("tonnage-identity"), "not in WORKERS — the registry IS vercel.json's cron list");
 });
 
-test("X52.2 metric: the /ops pool_identity read is the before/after — facets' typed imo + the registry dwt", () => {
+test("X52.2 metric: the /ops pool_identity read — X55.2 re-targeted to BOARD members, the pool-wide number a labeled context line", () => {
   const anomaliesSrc = readFileSync(new URL("../app/api/ops/anomalies/route.ts", import.meta.url), "utf8");
   assert.ok(anomaliesSrc.includes("detectPoolIdentity"), "the X42.22 acceptance metric exists");
-  assert.ok(anomaliesSrc.includes('from("evidence_facets")'), "the metric reads the facet plane the backfill stamps");
-  assert.ok(anomaliesSrc.includes('fact_type", "open_tonnage"'), "scoped to the pool this item fills");
+  assert.ok(anomaliesSrc.includes('from("open_tonnage_current")'), "X55.2: the target reads the BOARD plane — the rows a live order's circle can serve");
+  assert.ok(anomaliesSrc.includes('from("evidence_facets")'), "the pool-wide context line still reads the facet plane the backfill stamps");
+  assert.ok(anomaliesSrc.includes('fact_type", "open_tonnage"'), "the pool-wide line stays scoped to open tonnage");
+  assert.ok(anomaliesSrc.includes("pool-wide context"), "the old scope is a clearly-labeled second line, never the target");
 });

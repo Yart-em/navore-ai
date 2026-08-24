@@ -120,6 +120,15 @@ const UNSCHEDULED_WORKERS: { worker: string; reason: string }[] = [
       "nobody watches. Re-enable = restore the vercel.json entry and drop this row.",
   },
   {
+    worker: "vessel-find",
+    reason:
+      "Cron REMOVED deliberately (X55.2, Artem 2026-08-23): identity resolution went DEMAND-DRIVEN — the " +
+      "hourly queue drain became a hull entering a live order's circle (the lane fires the route with " +
+      "{names}) or the desk/loop asking (lane_trigger). The route stays as the on-demand instrument, the " +
+      "X35.0 7d/30d backoff is now a DEDUP (a same-window re-ask answers from the cache), and the queue " +
+      "depth below still counts pending aliases — it drains on demand, not on a clock.",
+  },
+  {
     worker: "client-profile",
     reason:
       "GET handler is gated on CRON_SECRET like every other cron worker, but there is no vercel.json entry — " +
@@ -732,9 +741,11 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     kind: "claim",
     note:
       "Pending aliases awaiting resolution: vessel_aliases rows with imo null — the X35 lane's exact queue " +
-      "(lib/pipeline/vessel-find.ts). The X35.0 backoff (7d, then 30d) throttles re-attempts, so a deep queue " +
-      "with few DUE rows is normal; the depth that matters is the total, stated here. X38: VESSEL_FIND_POOL=16 " +
-      "(aliases pooled, the ladder serial within each) with latency + observed concurrency in the heartbeat (R8).",
+      "(lib/pipeline/vessel-find.ts). X55.2: the cron is DEAD — the queue drains ON DEMAND (a hull entering " +
+      "a live order's circle fires the instrument; the desk/loop asks via lane_trigger), and the X35.0 " +
+      "backoff (7d, then 30d) is now a DEDUP on the fire, not a metronome — a same-window re-ask answers " +
+      "from the cache. X38: VESSEL_FIND_POOL=16 (aliases pooled, the ladder serial within each) with " +
+      "latency + observed concurrency in the heartbeat (R8).",
     counter: (db) =>
       count(() => db.from("vessel_aliases").select("id", { count: "exact", head: true }).is("imo", null)),
   },

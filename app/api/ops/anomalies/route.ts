@@ -142,9 +142,11 @@ const WORKERS: readonly WorkerReg[] = [
   // queue is per-tenant state, so worker_dry's heartbeat watch is the guard.
   { worker: "mine-mailbox",    cron: "9 * * * *",       intervalMinutes: 60,    queue: null },
   { worker: "graph-update",    cron: "*/15 * * * *",    intervalMinutes: 15,    queue: null },
-  // X35: the name→IMO lane. Drains the pending-alias queue on the X35.0
-  // backoff — its backlog is countable (vessel_aliases imo null).
-  { worker: "vessel-find",     cron: "51 * * * *",      intervalMinutes: 60,    queue: null },
+  // X35's vessel-find is DELIBERATELY absent (X55.2, Artem 2026-08-23): identity
+  // resolution went demand-driven — the cron is dead, the ladder survives as the
+  // on-demand instrument (a circle entry or a desk ask fires it). A registry
+  // entry here would watch a scheduler that never calls — the pipeline tab's
+  // UNSCHEDULED_WORKERS names the gap instead.
   // X37.2: the reply-resolution worker — chips, tombstones, referrals, and
   // the pending→unresponsive decay (never against a thread that ends on
   // THEIR message).
@@ -408,7 +410,40 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
     miss("copilot_degraded", (e as Error).message);
   }
 
-  // ── pool_identity (X42.22): identity completeness of the 30-day own pool ──
+  // ── pool_identity (X42.22, re-scoped by X55.2): identity completeness of
+  //    BOARD members — the open_tonnage_current rows a live order's circle can
+  //    actually serve (heard ≤10 d, declared window unexpired — the view's own
+  //    gates), never every row the pool heard. Demand-driven identity means a
+  //    hull no board can surface is nobody's resolution job. The old 30-day
+  //    pool-wide number survives below as a labeled context line. ──
+  try {
+    const { data: boardRows, error: boardErr } = await db.from("open_tonnage_current")
+      .select("tenant_id, imo, dwt")
+      .limit(5000);
+    if (boardErr) {
+      miss("pool_identity", `open_tonnage_current read failed: ${boardErr.message}`);
+    } else if ((boardRows ?? []).length >= 5000) {
+      miss("pool_identity", "board read hit the 5000-row cap — the completeness rate would be a guess; not evaluated this cycle");
+    } else {
+      const perTenant = new Map<string, { tenant_id: string; total: number; with_identity: number }>();
+      for (const r of boardRows ?? []) {
+        const t = r.tenant_id as string;
+        const acc = perTenant.get(t) ?? { tenant_id: t, total: 0, with_identity: 0 };
+        acc.total++;
+        // the view's vessels join supplies dwt — identity = imo AND a
+        // resolvable dwt, the same typed columns the matcher reads
+        if (r.imo != null && r.dwt != null) acc.with_identity++;
+        perTenant.set(t, acc);
+      }
+      events.push(...detectPoolIdentity([...perTenant.values()].map((r) => ({ ...r, scope: "board" })), now));
+      determined.add("pool_identity");
+    }
+  } catch (e) {
+    miss("pool_identity", (e as Error).message);
+  }
+  // the pool-wide number, kept as a clearly-labeled SECOND line (the pre-X55.2
+  // scope the backfill worker answered to) — context for the board-scoped
+  // target, never the target itself.
   try {
     const { data: facetRows, error: facetErr } = await db.from("evidence_facets")
       .select("tenant_id, imo")
@@ -416,30 +451,31 @@ async function gather(db: SupabaseClient, now: Date, denylist: Set<string>): Pro
       .gte("window_to", new Date(now.getTime() - 30 * 86_400_000).toISOString())
       .limit(5000);
     if (facetErr) {
-      miss("pool_identity", `evidence_facets read failed: ${facetErr.message}`);
+      caveat("pool_identity", `the pool-wide context line could not be computed: evidence_facets read failed: ${facetErr.message}`);
     } else if ((facetRows ?? []).length >= 5000) {
-      miss("pool_identity", "facet read hit the 5000-row cap — the completeness rate would be a guess; not evaluated this cycle");
+      caveat("pool_identity", "the pool-wide context line hit the 5000-row cap — not reported this cycle (the board-scoped target stands)");
     } else {
       const imos = [...new Set((facetRows ?? []).map((r) => r.imo as number | null).filter((x): x is number => x != null))];
       const dwtByImo = new Map<number, number | null>();
+      let vesselsFailed: string | null = null;
       if (imos.length) {
         const { data: vesselRows, error: vErr } = await db.from("vessels").select("imo, dwt").in("imo", imos).limit(5000);
-        if (vErr) { miss("pool_identity", `vessels read failed: ${vErr.message}`); }
+        if (vErr) vesselsFailed = vErr.message;
         else for (const v of vesselRows ?? []) dwtByImo.set(v.imo as number, (v.dwt as number | null) ?? null);
       }
-      const perTenant = new Map<string, { tenant_id: string; total: number; with_identity: number }>();
-      for (const r of facetRows ?? []) {
-        const t = r.tenant_id as string;
-        const acc = perTenant.get(t) ?? { tenant_id: t, total: 0, with_identity: 0 };
-        acc.total++;
-        if (r.imo != null && (dwtByImo.get(r.imo as number) ?? null) != null) acc.with_identity++;
-        perTenant.set(t, acc);
+      if (vesselsFailed) {
+        caveat("pool_identity", `the pool-wide context line could not be computed: vessels read failed: ${vesselsFailed}`);
+      } else {
+        const poolTotal = (facetRows ?? []).length;
+        const poolIdentified = (facetRows ?? []).filter((r) => r.imo != null && (dwtByImo.get(r.imo as number) ?? null) != null).length;
+        caveat("pool_identity",
+          `pool-wide context (the pre-X55.2 scope: every open-tonnage facet heard in 30 d, board-reachable or not): ` +
+          `${poolIdentified}/${poolTotal} identified (${poolTotal ? Math.round((poolIdentified / poolTotal) * 1000) / 10 : 0}%). ` +
+          `The detector's ≥90% target reads BOARD members only (open_tonnage_current) — this line is context, never the target`);
       }
-      events.push(...detectPoolIdentity([...perTenant.values()], now));
-      determined.add("pool_identity");
     }
   } catch (e) {
-    miss("pool_identity", (e as Error).message);
+    caveat("pool_identity", `the pool-wide context line failed: ${(e as Error).message}`);
   }
 
   // ── live_extract_lag (X42.24b): the oldest unextracted LIVE inbound per tenant ──

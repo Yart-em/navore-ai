@@ -1385,11 +1385,16 @@ export function detectPoolConcurrency(inputs: PoolConcurrencyInput[], now: Date)
 
 export interface PoolIdentityInput {
   tenant_id: string;
-  /** open_tonnage facet rows heard in the last 30 days */
+  /** rows in the metric's scope (X55.2: BOARD members — open_tonnage_current;
+   *  pre-X55.2 callers passed the 30-day facet pool) */
   total: number;
   /** of those: rows carrying imo AND a resolvable dwt (the typed columns the
    *  matcher reads) */
   with_identity: number;
+  /** X55.2: "board" = the demand-driven scope (the rows a live order's circle
+   *  can actually serve). Absent = the legacy 30-day pool scope. The title and
+   *  note follow the scope, so an incident never misstates its denominator. */
+  scope?: "board";
 }
 
 /**
@@ -1400,6 +1405,11 @@ export interface PoolIdentityInput {
  * desk actually heard about). Below target this fires; the write-back lane
  * (resolve.ts alias inheritance + vessel-find's facet stamp) is the cure,
  * and this is how the cockpit knows whether it's keeping up.
+ *
+ * X55.2 re-target: the ≥90% bar reads BOARD members (the hulls a live order's
+ * circle can serve — a hull no board surfaces is nobody's resolution job
+ * under demand-driven identity); the pool-wide 30-day number rides the
+ * route's caveats as labeled context.
  */
 export function detectPoolIdentity(rows: PoolIdentityInput[], now: Date): OpsEvent[] {
   const out: OpsEvent[] = [];
@@ -1408,21 +1418,30 @@ export function detectPoolIdentity(rows: PoolIdentityInput[], now: Date): OpsEve
     const completeness = r.with_identity / r.total;
     if (completeness >= POOL_IDENTITY_TARGET) continue;
     const severity: 1 | 2 | 3 = completeness < POOL_IDENTITY_SEVERE ? 3 : 2;
+    const boardScoped = r.scope === "board";
     out.push(opsEvent({
       detector: "pool_identity",
       subject: r.tenant_id,
       kind: "operational",
       severity,
-      title: `Own tonnage pool is ${Math.round(completeness * 100)}% identified (target ${Math.round(POOL_IDENTITY_TARGET * 100)}%)`,
-      note:
-        `${r.with_identity} of ${r.total} open-tonnage rows heard in the last 30 days carry imo+dwt. ` +
-        `Anonymous rows reach the matcher with no AIS lookup (the "no AIS fix" quarantine bucket), no band gate ` +
-        `(the class-typical assumption violates the order instead), and no contact lane — the desk's own heard ` +
-        `tonnage loses to cold vendor hulls. The X42.22 write-back (alias lane → evidence_facets.imo) cures it; ` +
-        `this metric says whether the cure keeps up with the inflow.`,
+      title: boardScoped
+        ? `Board tonnage is ${Math.round(completeness * 100)}% identified (target ${Math.round(POOL_IDENTITY_TARGET * 100)}%)`
+        : `Own tonnage pool is ${Math.round(completeness * 100)}% identified (target ${Math.round(POOL_IDENTITY_TARGET * 100)}%)`,
+      note: boardScoped
+        ? `${r.with_identity} of ${r.total} open-tonnage rows on the board plane (open_tonnage_current — heard ≤10 days, ` +
+          `declared window unexpired) carry imo+dwt. Anonymous board members reach the matcher with no AIS lookup (the "no AIS ` +
+          `fix" quarantine bucket), no band gate (the class-typical assumption violates the order instead), and no contact lane — ` +
+          `the desk's own heard tonnage loses to cold vendor hulls. The demand-driven cure (X55.2: the circle-entry fire runs the ` +
+          `vessel-find instrument, the facet write-back lands at resolution) is measured HERE; the pool-wide 30-day number rides ` +
+          `the route's caveats as context, never as this target.`
+        : `${r.with_identity} of ${r.total} open-tonnage rows heard in the last 30 days carry imo+dwt. ` +
+          `Anonymous rows reach the matcher with no AIS lookup (the "no AIS fix" quarantine bucket), no band gate ` +
+          `(the class-typical assumption violates the order instead), and no contact lane — the desk's own heard ` +
+          `tonnage loses to cold vendor hulls. The X42.22 write-back (alias lane → evidence_facets.imo) cures it; ` +
+          `this metric says whether the cure keeps up with the inflow.`,
       observedAt: now.toISOString(),
-      facts: { total_30d: r.total, with_identity: r.with_identity, completeness: Math.round(completeness * 1000) / 1000, target: POOL_IDENTITY_TARGET },
-      sourceRefs: { table: "evidence_facets", fact_type: "open_tonnage" },
+      facts: { total_30d: r.total, with_identity: r.with_identity, completeness: Math.round(completeness * 1000) / 1000, target: POOL_IDENTITY_TARGET, ...(boardScoped ? { scope: "board" } : {}) },
+      sourceRefs: boardScoped ? { view: "open_tonnage_current" } : { table: "evidence_facets", fact_type: "open_tonnage" },
     }));
   }
   return out;

@@ -40,6 +40,17 @@ import { pool } from "@/lib/concurrency";
  *
  * What remains unresolved feeds the X35 vessel_find lane's queue (a pending
  * alias, its stated_dwt hint intact) instead of being guessed at.
+ *
+ * X55.2 (Artem, 2026-08-23 — identity goes DEMAND-DRIVEN): the pool-wide
+ * 19.6k retro pass is CANCELLED in scope. The worker's DEFAULT cohort is
+ * circle members on demand — the names the boards can actually serve NOW
+ * (the open_tonnage_current gates: heard ≤10d, declared window unexpired),
+ * imo still null — and the wide pass survives only as an explicit
+ * {scope:"pool"} (the instrument, not the default). Two more X55.2 facts
+ * live here: the facet write-back keys `name:${normalizeName(alias)}` (the
+ * un-normalized key is why evidence.imo sat at 98% null despite the
+ * write-back shipping), and the on-demand fire itself is the X35 lane's
+ * resolveVesselIdentityOnDemand, fired by a circle entry or a desk ask.
  */
 
 /** The LLM-verified link lands exactly AT the merge bar — never below it
@@ -297,7 +308,13 @@ export async function applyTonnageIdentity(
   args: { alias: string; evidenceIds: string[]; verdict: IdentityVerdict; dryRun: boolean },
 ): Promise<ApplyResult> {
   const out: ApplyResult = { evidence_stamped: 0, facets_stamped: 0, alias_written: "none", errors: [] };
-  const { alias, evidenceIds, verdict, dryRun } = args;
+  const { evidenceIds, verdict, dryRun } = args;
+  // X55.2 (the 98%-null key divergence): ONE normalizer at the door. The
+  // alias plane here, the facet plane below, the facet builder (resolve.ts's
+  // subjectKey) and vessel-find's stamp ALL key by the X39.6 normalizeName.
+  // normalizeName is idempotent — the resolve lane's and the backfill's
+  // already-normalized aliases pass through untouched.
+  const alias = normalizeName(args.alias);
   if (verdict.imo == null) return out;
   if (verdict.confidence < MERGE_CONFIDENCE) {
     out.errors.push(`refused: confidence ${verdict.confidence} is below the ${MERGE_CONFIDENCE} bar — a below-bar name NEVER links`);
@@ -363,10 +380,14 @@ export async function applyTonnageIdentity(
 
   // the facet write-back (the vessel-find pattern): the name-keyed facet's
   // typed column fills; open_tonnage_current's vessels join supplies the rest.
+  // The key is the SAME formula as the facet builder's and vessel-find's —
+  // `name:${normalizeName(...)}` (X39.6, idempotent here: the door above
+  // already normalized); the pre-X55.2 code keyed the RAW alias and the
+  // update silently matched nothing.
   const { data: facets, error: fErr } = await db.from("evidence_facets")
     .update({ imo: verdict.imo })
     .eq("fact_type", "open_tonnage")
-    .eq("subject_key", `name:${alias}`)
+    .eq("subject_key", `name:${normalizeName(alias)}`)
     .is("imo", null)
     .select("id");
   if (fErr) out.errors.push(`facet write-back ${alias}: ${fErr.message}`);
@@ -379,6 +400,12 @@ export async function applyTonnageIdentity(
 
 export interface TonnageIdentityStats {
   dry_run: boolean;
+  /** X55.2: which cohort ran — "circle" (DEFAULT: the names the boards can
+   *  serve now) or "pool" (the wide 19.6k retro pass, explicit only). */
+  scope: TonnageIdentityScope;
+  /** circle scope: the live board-name set the cohort narrowed to (0 on a
+   *  pool-wide pass). */
+  circle_names: number;
   cohort_rows: number;
   subjects: number;
   batch_subjects: number;
@@ -398,6 +425,12 @@ export interface TonnageIdentityStats {
   errors: string[];
 }
 
+/** X55.2: the worker's cohort scope. "circle" (the DEFAULT) = circle members
+ *  on demand — hulls in live orders' circles needing an IMO; "pool" = the
+ *  cancelled-in-scope wide retro pass over every null-imo open_tonnage row,
+ *  kept as the instrument's explicit mode. */
+export type TonnageIdentityScope = "circle" | "pool";
+
 /** Cohort page size (keyset-paged by id — a shrinking filter never shifts the cursor). */
 export const TONNAGE_IDENTITY_PAGE = 1000;
 /** X38 pattern: subjects process 8-wide; the ladder stays serial WITHIN a name. */
@@ -415,7 +448,11 @@ interface CohortGroup {
 }
 
 /**
- * The one retroactive pass over the null-imo open_tonnage cohort. Distinct
+ * The retroactive pass over the null-imo open_tonnage cohort — X55.2: by
+ * DEFAULT scoped to CIRCLE MEMBERS ON DEMAND (the names a live order's board
+ * can serve now — the open_tonnage_current gates — with imo still null);
+ * {scope:"pool"} runs the wide 19.6k pass, the cancelled-in-scope cohort kept
+ * as the explicit instrument. Distinct
  * vessel names are the unit of work (one resolution stamps every circular of
  * that name), biggest groups first — ELIAS's 91 circulars before a one-row
  * tail. DRY-RUN by default: the ladder runs (rung 3's model calls included, so
@@ -424,15 +461,16 @@ interface CohortGroup {
  * the honest re-run result is zero.
  */
 export async function runTonnageIdentityBackfill(
-  opts: { dryRun?: boolean; batchSize?: number; deadlineMs?: number; tenantId?: string } = {},
+  opts: { dryRun?: boolean; batchSize?: number; deadlineMs?: number; tenantId?: string; scope?: TonnageIdentityScope } = {},
   dbOverride?: SupabaseClient,
 ): Promise<TonnageIdentityStats> {
   const db = dbOverride ?? supabaseAdmin();
   const dryRun = opts.dryRun ?? true;
+  const scope: TonnageIdentityScope = opts.scope ?? "circle";
   const batchSize = Math.max(1, opts.batchSize ?? 200);
   const deadline = Date.now() + (opts.deadlineMs ?? 240_000);
   const stats: TonnageIdentityStats = {
-    dry_run: dryRun, cohort_rows: 0, subjects: 0, batch_subjects: 0,
+    dry_run: dryRun, scope, circle_names: 0, cohort_rows: 0, subjects: 0, batch_subjects: 0,
     resolved_alias: 0, resolved_registry: 0, resolved_llm: 0,
     unresolved: 0, recently_skipped: 0, junk_rows: 0,
     evidence_stamped: 0, facets_stamped: 0, aliases_written: 0, find_queue_fed: 0,
@@ -440,6 +478,17 @@ export async function runTonnageIdentityBackfill(
   };
 
   const planes = await loadTonnagePlanes(db);
+
+  // X55.2: the circle scope's name set — the open_tonnage_current read
+  // plane's null-imo, name-keyed rows. A hull no live board can surface is
+  // nobody's resolution job today; her alias row waits as a passive claim at
+  // zero standing cost (junk never enters a circle, so the junk-alias
+  // problem dissolves unasked).
+  let circleNames: Set<string> | null = null;
+  if (scope === "circle") {
+    circleNames = await loadCircleNames(db, Date.now());
+    stats.circle_names = circleNames.size;
+  }
 
   // the cohort scan — keyset-paged by id. Only what the resolve lane's own
   // doctrine would graph: not quarantined, not own-origin, a string subject.
@@ -469,6 +518,9 @@ export async function runTonnageIdentityBackfill(
       if (!subject) continue;
       const alias = aliasForVesselSubject(subject);
       if (!alias) { stats.junk_rows++; continue; }
+      // X55.2 circle scope: only names a live board can serve are the cohort —
+      // the pool-wide pass is the explicit {scope:"pool"} instrument
+      if (circleNames && !circleNames.has(alias)) continue;
       const g = groups.get(alias) ?? { alias, subject, ids: [], tenantId: r.tenant_id, dwt: null, contexts: [] };
       g.ids.push(r.id);
       if (g.dwt == null) {
@@ -611,6 +663,42 @@ export async function loadTonnagePlanes(db: SupabaseClient): Promise<TonnagePlan
 }
 
 /**
+ * X55.2's circle cohort: the normalized names on the BOARD read plane
+ * (open_tonnage_current) that still carry no IMO. The view's own gates are
+ * re-checked here (heard ≤10d, declared window unexpired) — a lenient or
+ * truncated store never widens the cohort. Paged past the server row cap,
+ * like loadTonnagePlanes: a half-read name set turns the exclusion into a
+ * silent pool-wide pass, which is exactly the scope this function exists to
+ * narrow.
+ */
+export async function loadCircleNames(db: SupabaseClient, nowMs: number): Promise<Set<string>> {
+  const PAGE = 1000;
+  const names = new Set<string>();
+  const windowFloor = new Date(nowMs - 10 * 86_400_000).toISOString();
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await db.from("evidence_facets")
+      .select("subject_key, window_to, valid_until")
+      .eq("fact_type", "open_tonnage")
+      .is("imo", null)
+      .like("subject_key", "name:%")
+      .gt("window_to", windowFloor)
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(`circle-name scan page ${from}: ${error.message}`);
+    for (const r of data ?? []) {
+      const key = typeof r.subject_key === "string" ? r.subject_key : "";
+      if (!key.startsWith("name:")) continue;
+      const windowTo = Date.parse(String(r.window_to));
+      if (!Number.isFinite(windowTo) || windowTo <= nowMs - 10 * 86_400_000) continue;
+      const validUntil = r.valid_until == null ? null : Date.parse(String(r.valid_until));
+      if (validUntil != null && validUntil <= nowMs) continue; // an expired declared position feeds no board (X42.4)
+      names.add(key.slice("name:".length));
+    }
+    if ((data ?? []).length < PAGE) break;
+  }
+  return names;
+}
+
+/**
  * The self-chain decision (the signature-mine precedent): a hop fires only
  * when the queue is NOT drained, the run actually moved work (a zero-work run
  * fires nothing — X42.35), and the depth wall stands. The hop is an APPLY
@@ -620,13 +708,16 @@ export async function loadTonnagePlanes(db: SupabaseClient): Promise<TonnagePlan
  */
 export function tonnageIdentityChainBody(
   stats: Pick<TonnageIdentityStats, "queue_empty" | "resolved_alias" | "resolved_registry" | "resolved_llm" | "find_queue_fed">,
-  aim: { tenantId?: string; batchSize?: number },
+  aim: { tenantId?: string; batchSize?: number; scope?: TonnageIdentityScope },
   chainDepth: number,
 ): Record<string, unknown> | null {
   const moved = stats.resolved_alias + stats.resolved_registry + stats.resolved_llm + stats.find_queue_fed;
   if (stats.queue_empty || moved === 0 || chainDepth >= TONNAGE_IDENTITY_MAX_CHAIN_DEPTH) return null;
   return {
     dry_run: false,
+    // X55.2: the hop keeps the run's scope — a pool-wide instrument pass
+    // chains pool-wide, the default circle cohort chains circle-scoped
+    scope: aim.scope ?? "circle",
     ...(aim.tenantId ? { tenant_id: aim.tenantId } : {}),
     ...(aim.batchSize ? { batch_size: aim.batchSize } : {}),
     chain_depth: chainDepth + 1,

@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { appendAuditLog } from "@/lib/audit";
 import { chatJson, MODELS } from "@/lib/openrouter";
 import { normalizeName } from "@/lib/pipeline/normalize-name";
+import { aliasForVesselSubject, upsertVesselAlias } from "@/lib/pipeline/vessel-alias-upsert";
 import { vendorFetch } from "@/lib/ais/vendor-pool";
 import { keepsForDryCargo } from "@/lib/ais/vendor-filters";
 import { perplexitySearch } from "@/lib/discovery/operator-resolve";
@@ -633,6 +634,13 @@ export function findBackoffDue(attempts: number, attemptedAt: string | null, now
  * what survives. Uncapped against unresolved names only (X35.0): the queue
  * is imo-null rows past their backoff, and a vessel already in the database
  * is never re-searched.
+ *
+ * X55.2 (Artem, 2026-08-23): identity resolution is DEMAND-DRIVEN — the
+ * hourly cron is dead; this drain survives as the on-demand instrument's
+ * batch mode (the desk/loop ask). The 7d/30d backoff is a DEDUP on the fire,
+ * not a metronome: the due-selection below now guards WHO gets asked, and a
+ * hull re-asked inside the window answers from the cache
+ * (resolveVesselIdentityOnDemand, bottom of this file).
  */
 export async function runVesselFind(
   limit = 200,
@@ -664,34 +672,22 @@ export async function runVesselFind(
   stats.pending = pending.length;
 
   // bounty #10: the route's ceiling is 300s — stop CLAIMING new aliases
-  // inside it; completed work is already stamped, and the cron drains the
-  // rest next hour. find_note is capped per write (a full journey, bounded).
-  // (opts.deadlineMs: test injection only — production always computes it)
+  // inside it; completed work is already stamped, and the on-demand lane's
+  // dedup carries the rest. find_note is capped per write (a full journey,
+  // bounded). (opts.deadlineMs: test injection only — production always
+  // computes it)
   const deadline = opts?.deadlineMs ?? (Date.now() + 240_000);
-  const capNote = (s: string) => (s.length > 2000 ? `${s.slice(0, 2000)}…` : s);
 
-  /*
-   * X38 R3 — the claim BEFORE the work, atomic per row: an alias is claimed
-   * by stamping its attempt under the values WE READ, so two invocations of
-   * this worker (the cron GET and a manual POST, or two crons a minute
-   * apart) can never process the same alias — the loser's conditional update
-   * matches 0 rows. The queue's per-item state row (find_attempts /
-   * find_attempted_at, R4) is the claim itself.
-   */
+  // X38 R3 — the claim BEFORE the work, atomic per row (claimAliasAttempt):
+  // an alias is claimed by stamping its attempt under the values WE READ, so
+  // two invocations of this lane (a batch drain and an X55.2 on-demand fire,
+  // or two of either) can never process the same alias — the loser's
+  // conditional update matches 0 rows.
   const claimed: typeof pending = [];
   const claimPool = await pool(pending, VESSEL_FIND_POOL, async (a) => {
-    const attempts = ((a.find_attempts as number | null) ?? 0) + 1;
-    const claimQuery = db
-      .from("vessel_aliases")
-      .update({ find_attempted_at: new Date(now).toISOString(), find_attempts: attempts })
-      .eq("id", a.id)
-      .is("imo", null);
-    const { data: won, error: cErr } = await (a.find_attempted_at == null
-      ? claimQuery.is("find_attempted_at", null)
-      : claimQuery.eq("find_attempted_at", a.find_attempted_at)
-    ).select("id");
-    if (cErr) { stats.errors.push(`${a.id}: claim failed — ${cErr.message}`); return; }
-    if ((won ?? []).length) claimed.push(a);
+    const claim = await claimAliasAttempt(db, a, now);
+    if (claim.error) { stats.errors.push(`${a.id}: claim failed — ${claim.error}`); return; }
+    if (claim.won) claimed.push(a);
   });
   // verify #2: a fetch-class claim rejection settles as a pool rejection —
   // drain it like every other pool (it was silently swallowed), and the
@@ -725,7 +721,67 @@ export async function runVesselFind(
       deferred++;
       return;
     }
-    const alias = a.alias as string;
+    await processClaimedAlias(db, a, stats, opts);
+  };
+  // X38 R2/R3: claimed aliases process 16-wide; per-alias failures settle
+  // into stats.errors, never stalling the lane
+  const pooled = await pool(claimed, VESSEL_FIND_POOL, processAlias);
+  stats.latency = mergeMetrics([claimPool.metrics, pooled.metrics]);
+  for (const r of pooled.results) {
+    if (r.status === "rejected") stats.errors.push(`alias: ${(r.reason as Error).message}`);
+  }
+  if (deferred > 0) {
+    stats.errors.push(`soft deadline — ${deferred} due alias(es) left for the next run (counted once, not per alias)`);
+  }
+
+  await appendAuditLog(db, "worker:vessel-find", { stats });
+  return stats;
+}
+
+/** find_note is capped per write (a full journey, bounded). */
+const capNote = (s: string) => (s.length > 2000 ? `${s.slice(0, 2000)}…` : s);
+
+/*
+ * X38 R3 — the claim BEFORE the work, atomic per row: an alias is claimed
+ * by stamping its attempt under the values WE READ, so two invocations of
+ * this lane (the batch drain and an X55.2 on-demand fire, or two of either)
+ * can never process the same alias — the loser's conditional update matches
+ * 0 rows. The queue's per-item state row (find_attempts / find_attempted_at,
+ * R4) is the claim itself.
+ */
+async function claimAliasAttempt(
+  db: SupabaseClient,
+  a: { id: unknown; find_attempted_at: string | null; find_attempts: number | null },
+  nowMs: number,
+): Promise<{ won: boolean; error: string | null }> {
+  const attempts = (a.find_attempts ?? 0) + 1;
+  const claimQuery = db
+    .from("vessel_aliases")
+    .update({ find_attempted_at: new Date(nowMs).toISOString(), find_attempts: attempts })
+    .eq("id", a.id as string)
+    .is("imo", null);
+  const { data: won, error: cErr } = await (a.find_attempted_at == null
+    ? claimQuery.is("find_attempted_at", null)
+    : claimQuery.eq("find_attempted_at", a.find_attempted_at)
+  ).select("id");
+  if (cErr) return { won: false, error: cErr.message };
+  return { won: (won ?? []).length > 0, error: null };
+}
+
+/**
+ * One claimed alias through the X35 ladder — the lane's per-hull unit, shared
+ * by the batch drain (runVesselFind) and the X55.2 on-demand fire
+ * (resolveVesselIdentityOnDemand). Returns the merged IMO when a gated verdict
+ * links, null otherwise; per-alias failures settle into stats.errors, never a
+ * throw past the caller's pool boundary.
+ */
+async function processClaimedAlias(
+  db: SupabaseClient,
+  a: { id: string; alias: string; find_attempted_at: string | null; find_attempts: number | null; stated_dwt: number | null },
+  stats: FindStats,
+  opts: { fetchImpl?: typeof fetch; search?: typeof perplexitySearch } | undefined,
+): Promise<{ imo: number | null }> {
+    const alias = a.alias;
     const attempts = ((a.find_attempts as number | null) ?? 0) + 1;
     const notes: string[] = [];
     /*
@@ -867,7 +923,7 @@ export async function runVesselFind(
     } catch (e) {
       // a vendor outage is retried, not recorded as "no such ship" — NO stamp
       stats.errors.push(`find "${alias}": ${(e as Error).message}`);
-      return;
+      return { imo: null };
     }
 
     const stamp = new Date().toISOString();
@@ -894,7 +950,7 @@ export async function runVesselFind(
             find_note: capNote(`quality gate VETO (${gate.modelId}): ${gate.reason}`),
             find_candidates: verdict.shortlist, find_verified_by: gate.modelId,
           }).eq("id", a.id);
-          return;
+          return { imo: null };
         }
         notes.push(`gate confirmed (${gate.modelId}): ${gate.reason}`);
         verifiedBy = gate.modelId;
@@ -905,7 +961,7 @@ export async function runVesselFind(
         // attempts, or a mergeable alias burns vendor credits every 7d/30d
         // forever just to die at the gate again
         stats.errors.push(`gate "${alias}": ${(e as Error).message}`);
-        return;
+        return { imo: null };
       }
 
       // registry stub first — vessel_aliases.imo references vessels(imo), so
@@ -923,7 +979,7 @@ export async function runVesselFind(
           identity_confidence: webPath ? "web_sourced" : "inbox_corroborated",
           updated_at: stamp,
         }, { onConflict: "imo", ignoreDuplicates: true });
-        if (vErr) { stats.errors.push(`registry insert : `); return; }
+        if (vErr) { stats.errors.push(`registry insert ${alias}: ${vErr.message}`); return { imo: null }; }
         stats.registry_inserted++;
       }
       const { error: aErr } = await db.from("vessel_aliases")
@@ -932,7 +988,7 @@ export async function runVesselFind(
                   find_attempted_at: stamp, find_attempts: attempts,
                   find_note: capNote([verdict.reason, ...notes].join(" | ")), find_verified_by: verifiedBy })
         .eq("id", a.id);
-      if (aErr) { stats.errors.push(`alias link : `); return; }
+      if (aErr) { stats.errors.push(`alias link ${alias}: ${aErr.message}`); return { imo: null }; }
       stats.merged++;
       if (webPath) stats.web_resolved++;
 
@@ -955,6 +1011,7 @@ export async function runVesselFind(
         if (eErr) stats.errors.push(`evidence backfill ${alias}: ${eErr.message}`);
         else stats.evidence_linked += ids.length;
       }
+      return { imo: verdict.imo };
     } else {
       // keep the shortlist and the WHOLE journey: a human opening the merge
       // queue sees what was considered, what was tried, and why it was
@@ -968,19 +1025,141 @@ export async function runVesselFind(
       if (verdict.decision === "ambiguous") stats.queued_ambiguous++;
       else stats.not_found++;
     }
+    return { imo: null };
+}
+
+/* ─────────────────── X55.2 — the demand-driven instrument ─────────────────── */
+
+/**
+ * One ask's answer. `cache_hit` marks an answer that spent NOTHING: the
+ * identity plane already holds the link ("identified"), or the X35.0 backoff
+ * window answered as a DEDUP ("cached") — a hull asked twice inside the
+ * window never re-buys a vendor or model call. That dedup is what replaced
+ * the hourly metronome (X55.2, Artem 2026-08-23).
+ */
+export interface OnDemandFind {
+  alias: string | null;
+  state: "identified" | "resolved" | "queued" | "cached" | "refused";
+  imo: number | null;
+  cache_hit: boolean;
+  credits_spent: number;
+  model_calls: number;
+  note: string;
+  errors: string[];
+}
+
+/**
+ * The on-demand fire (X55.2): ONE name, resolved through the same ladder the
+ * batch drain climbs, fired only when (a) a hull enters a live order's circle
+ * needing an IMO for the fresh fix + statics (the lane's fire), or (b) the
+ * desk/loop asks (the route's {names} mode). Semantics:
+ *   - the name-shape gate (X42.32a) stands in front — junk is refused, never
+ *     queued;
+ *   - an already-linked alias answers from the plane, zero spend;
+ *   - a pending alias INSIDE the 7d/30d backoff answers from the cache — the
+ *     backoff is the dedup, and the last attempt's note stands;
+ *   - DUE means the atomic claim (a concurrent ask loses and reads the cache)
+ *     then the full ladder — vendor search, rewrites, web identity, the
+ *     X35.5 gate — with the same stamps and the same facet write-back the
+ *     batch lane writes.
+ */
+export async function resolveVesselIdentityOnDemand(
+  db: SupabaseClient,
+  name: string,
+  opts: { fetchImpl?: typeof fetch; search?: typeof perplexitySearch; nowMs?: number } = {},
+): Promise<OnDemandFind> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const none = (state: OnDemandFind["state"], note: string, over: Partial<OnDemandFind> = {}): OnDemandFind =>
+    ({ alias: null, state, imo: null, cache_hit: false, credits_spent: 0, model_calls: 0, note, errors: [], ...over });
+
+  const alias = aliasForVesselSubject(name);
+  if (!alias) {
+    return none("refused", `"${String(name).slice(0, 80)}" failed the X42.32(a) name-shape gate — junk never enters the identity plane`);
+  }
+
+  type AliasRow = {
+    id: string; alias: string; imo: number | null; confidence: number;
+    find_attempted_at: string | null; find_attempts: number | null; stated_dwt: number | null;
   };
+  const readRows = async (): Promise<AliasRow[]> => {
+    const { data, error } = await db.from("vessel_aliases")
+      .select("id, alias, imo, confidence, find_attempted_at, find_attempts, stated_dwt")
+      .eq("alias", alias);
+    if (error) throw new Error(`alias read ${alias}: ${error.message}`);
+    return (data ?? []) as AliasRow[];
+  };
+  const identifiedOf = (rs: AliasRow[]): AliasRow | null =>
+    rs.filter((r) => r.imo != null).sort((a, b) => (b.confidence ?? 0) - (a.confidence ?? 0))[0] ?? null;
 
-  // X38 R2/R3: claimed aliases process 16-wide; per-alias failures settle
-  // into stats.errors, never stalling the lane
-  const pooled = await pool(claimed, VESSEL_FIND_POOL, processAlias);
-  stats.latency = mergeMetrics([claimPool.metrics, pooled.metrics]);
-  for (const r of pooled.results) {
-    if (r.status === "rejected") stats.errors.push(`alias: ${(r.reason as Error).message}`);
-  }
-  if (deferred > 0) {
-    stats.errors.push(`soft deadline — ${deferred} due alias(es) left for the next run (counted once, not per alias)`);
+  let rows = await readRows();
+  const held = identifiedOf(rows);
+  if (held) {
+    return none("identified", `${alias} already resolves to imo ${held.imo} (confidence ${held.confidence}) — the identity plane answers, no ladder run`,
+      { alias, imo: held.imo, cache_hit: true });
   }
 
-  await appendAuditLog(db, "worker:vessel-find", { stats });
-  return stats;
+  let pending = rows.find((r) => r.imo == null) ?? null;
+  if (!pending) {
+    // never heard: the alias row IS the passive claim (X55.2 — alias rows
+    // accumulate at zero standing cost) — create it, then it is due at once.
+    try {
+      await upsertVesselAlias(db, alias, null);
+    } catch (e) {
+      return none("queued", `the pending-alias write failed — nothing ran`, { alias, errors: [`alias upsert: ${(e as Error).message.slice(0, 160)}`] });
+    }
+    rows = await readRows();
+    const won = identifiedOf(rows);
+    if (won) {
+      return none("identified", `${alias} resolved to imo ${won.imo} between the ask and the write — a concurrent lane won`, { alias, imo: won.imo, cache_hit: true });
+    }
+    pending = rows.find((r) => r.imo == null) ?? null;
+    if (!pending) {
+      return none("queued", `the pending alias for ${alias} was created but a re-read finds none — a concurrent lane holds it; the next ask runs it`, { alias });
+    }
+  }
+
+  // the dedup: a hull asked twice inside the backoff window answers from the
+  // cache — the last attempt's note and shortlist stand, nothing re-bought.
+  const attempts = pending.find_attempts ?? 0;
+  if (!findBackoffDue(attempts, pending.find_attempted_at ?? null, nowMs)) {
+    const days = attempts <= 1 ? FIND_BACKOFF_DAYS[0] : FIND_BACKOFF_DAYS[1];
+    const nextAt = pending.find_attempted_at
+      ? new Date(Date.parse(pending.find_attempted_at) + days * 86_400_000).toISOString().slice(0, 10)
+      : "now";
+    return none("cached",
+      `${alias} was attempted at ${pending.find_attempted_at} (attempt ${attempts}) — inside the ${days}d dedup window (X55.2: the backoff is a dedup, not a metronome); the last attempt's note stands, next eligible ${nextAt}`,
+      { alias, cache_hit: true });
+  }
+
+  // due: the atomic claim, then the ladder. A lost claim means a concurrent
+  // ask owns this attempt — the loser's answer reads the cache.
+  const claim = await claimAliasAttempt(db, pending, nowMs);
+  if (claim.error) {
+    return none("queued", `the claim write failed — nothing ran`, { alias, errors: [`claim: ${claim.error}`] });
+  }
+  if (!claim.won) {
+    const after = await readRows();
+    const won = identifiedOf(after);
+    if (won) {
+      return none("identified", `${alias} → imo ${won.imo} — resolved by a concurrent ask; the identity plane answers`, { alias, imo: won.imo, cache_hit: true });
+    }
+    return none("cached", `a concurrent ask claimed ${alias} — the spend happens once; this answer rides the cache`, { alias, cache_hit: true });
+  }
+
+  const stats: FindStats = {
+    pending: 1, searched: 0, merged: 0, queued_ambiguous: 0, not_found: 0,
+    registry_inserted: 0, evidence_linked: 0, gate_vetoed: 0, rewrites: 0,
+    web_resolved: 0, model_calls: 0, credits_spent: 0, errors: [],
+  };
+  const outcome = await processClaimedAlias(db, pending, stats, opts);
+  if (outcome.imo != null) {
+    return none("resolved",
+      `the ladder resolved ${alias} → imo ${outcome.imo} (${stats.credits_spent} vendor credit(s), ${stats.model_calls} model call(s)) — the facet write-back landed at resolution`,
+      { alias, imo: outcome.imo, credits_spent: stats.credits_spent, model_calls: stats.model_calls, errors: stats.errors.slice(0, 5) });
+  }
+  return none("queued",
+    stats.errors.length
+      ? `the ladder threw for ${alias} — the attempt stamp stands, the error is named: ${stats.errors[0]}`
+      : `the ladder ran ${alias} and could not identify her — the attempt is stamped (the dedup window holds), the shortlist and the journey ride the alias row`,
+    { alias, credits_spent: stats.credits_spent, model_calls: stats.model_calls, errors: stats.errors.slice(0, 5) });
 }

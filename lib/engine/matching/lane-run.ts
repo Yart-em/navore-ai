@@ -62,6 +62,12 @@ export const CIRCLE_READ_WINDOW_H = 336;
  *  gets a slice, nothing is cut. */
 export const LANE_INPUT_FOLD = 700;
 
+/** X55.2: the on-demand identity fire's per-run cap — name-only board members
+ *  asked per circle hit. The route's backoff dedup makes the re-ask free; the
+ *  cap bounds ONE run's dispatch, and the pool's score order takes the most
+ *  relevant names first. */
+export const LANE_IDENTITY_ASK_CAP = 12;
+
 /** The row shape the window partition needs — LaneFleetRow satisfies it
  *  structurally. */
 export interface LaneSliceRow {
@@ -2254,6 +2260,37 @@ export async function runLaneForOrder(
           heard: (c.pool_source ?? "own") === "own", // market/ais_inferred rows are NOT heard (bounty #7)
           confidence: c.confidence,
         });
+      }
+
+      // X55.2 — demand-driven identity, fire point (a): a NAME-ONLY pool row
+      // rides this live order's board name-only with the X42.11(c)
+      // pending-identity marker (c.resolution — "pending_alias"/"unresolved"),
+      // and a fix + statics can never key on her until an IMO lands. The
+      // vessel-find cron is dead; the circle hit IS the trigger — the
+      // instrument fires for these names HERE, out-of-band (the route's
+      // {names} mode), and the X35.0 backoff rides as a DEDUP: the next slice
+      // or run re-asking the same hull inside the window answers from the
+      // cache, never a re-bought call. Capped per run, never fatal.
+      const identityAskNames = [...new Set(
+        tonnagePool
+          .filter((c) => c.imo == null && typeof c.name === "string" && c.name !== "unknown")
+          .map((c) => c.name),
+      )].slice(0, LANE_IDENTITY_ASK_CAP);
+      if (identityAskNames.length > 0) {
+        const origin = process.env.APP_ORIGIN ?? args.origin;
+        if (!origin) {
+          resliceLog.push(`X55.2: ${identityAskNames.length} name-only board member(s) need identity, but no dispatch origin exists (APP_ORIGIN unset, none passed) — the ask is SKIPPED this run (named, never silent)`);
+        } else {
+          try {
+            await fetch(`${origin}/api/workers/vessel-find`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-ingest-secret": secret },
+              body: JSON.stringify({ names: identityAskNames }),
+              signal: AbortSignal.timeout(5_000),
+            });
+            resliceLog.push(`X55.2: fired the on-demand identity instrument for ${identityAskNames.length} name-only board member(s) (${identityAskNames.slice(0, 5).join(", ")}${identityAskNames.length > 5 ? " …" : ""}) — same-window re-asks are cache hits (the backoff is the dedup, not a metronome)`);
+          } catch { /* a timeout IS the dispatch confirmation — the instrument runs untethered */ }
+        }
       }
 
       // golden-QA loop 4: THE PARTITION. The compose fold (X44.13c) and the
