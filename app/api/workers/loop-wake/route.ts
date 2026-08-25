@@ -26,7 +26,10 @@ export const maxDuration = 60;
  * A tick with nothing due does nothing and writes no noise. The sweep flips
  * each loop to `running` BEFORE dispatching, so two dispatcher passes cannot
  * race the same run; a failed dispatch is put back on a one-minute timer
- * rather than lost.
+ * rather than lost. X55.4: the same pass also resurrects a `running` loop
+ * whose last hop ended >STALE_RUNNING_MS ago — the platform-kill-mid-hop
+ * case, which is what the retired chain-watch cron used to cover for the
+ * chain.
  */
 const Body = z.object({
   event: z.string().min(1).max(64).optional(),
@@ -44,7 +47,7 @@ async function sweep(event?: string | null, ref?: string | null): Promise<WakeSw
   const origin = process.env.APP_ORIGIN;
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!origin || !secret) {
-    return { scanned: 0, woken: 0, failed: 0, results: [], errors: ["APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured — parked loops cannot be woken from here"] };
+    return { scanned: 0, woken: 0, failed: 0, stalled: 0, results: [], errors: ["APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured — parked loops cannot be woken from here"] };
   }
   return runWakeSweep(supabaseAdmin(), { origin, secret }, { event: event ?? null, ref: ref ?? null });
 }

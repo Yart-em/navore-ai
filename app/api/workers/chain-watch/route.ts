@@ -6,10 +6,13 @@ import { withHeartbeat } from "@/lib/ops/heartbeat";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-// X44.13 chain resurrection — its OWN 5-minute cron (the watch batch is
-// hourly, which would price a lost dispatch at up to an hour). Does nothing
-// but re-fire recorded handoffs with no successor and quiet sweep circles
-// with tiles remaining; a tick with nothing due writes no audit row.
+// X55.4: THE CRON IS DEAD — the X44 chain relay this worker resurrected is
+// retired (the lane's phases no longer self-dispatch; the resolution loop
+// drives them). The resurrection job moved to the loop-wake sweep's
+// stalled-running resurrection (lib/copilot/loop/wake.ts). This route stays
+// as the MANUAL door (the X55.2/X55.6 precedent: declared in
+// UNSCHEDULED_WORKERS on the pipeline tab): a pre-retirement stranded intent
+// or a quiet sweep circle can still be refired by hand.
 const chainMap = (s: WatchStats) => ({ processed: s.warnings.length, errors: s.errors });
 
 export async function POST(req: NextRequest) {

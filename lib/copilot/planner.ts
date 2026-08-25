@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { chatJson, type ModelUsage, MODELS } from "@/lib/openrouter";
 import { backboneModelForAttempt } from "@/lib/llm/backbone";
-import { ASK_TYPES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } from "@/lib/copilot/plans";
+import { ASK_TYPES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS } from "@/lib/copilot/plans";
 import { P_PLAN, COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
 
 /**
@@ -115,7 +115,8 @@ export interface PlanInput {
 /**
  * One planner call. Throws PlannerError on any failure — the runner maps
  * that to the memory-only degrade (labeled, never silent). One re-plan max
- * is enforced by the RUNNER calling this at most MAX_REPLANS+1 times.
+ * is enforced by the RUNNER never recursing with a fresh plan (the
+ * `!input.plan` guard — X55.4: the MAX_REPLANS counter died with the chain).
  */
 export async function planRetrieval(input: PlanInput): Promise<{ plan: RetrievalPlanT; modelId: string; provider: string | null; usage: ModelUsage | null; prompt: { system: string; user: string } }> {
   const system =
@@ -125,7 +126,7 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
     "every inference declared in inferences; not_fetching lists what you deliberately skip; " +
     "if the ask is ambiguous beyond what a plan can absorb, set clarify to ONE question and leave calls empty; " +
     "a recall ask (thread_recall) or a capability_question needs NO calls. " +
-    `Never more than ${MAX_CAPABILITY_CALLS} calls or ${MAX_ENGINE_RUNS} engine runs; at most ${MAX_REPLANS} re-plan happens after you — spend it well.`;
+    `Never more than ${MAX_CAPABILITY_CALLS} calls or ${MAX_ENGINE_RUNS} engine runs; at most ONE re-plan happens after you — spend it well.`;
   const user =
     // TODAY, stated first. The first live turn-trace showed the planner
     // writing laycan dates in 2025 for an August-2026 cargo — a model with no
@@ -170,4 +171,4 @@ export async function planRetrieval(input: PlanInput): Promise<{ plan: Retrieval
   }
 }
 
-export { MAX_REPLANS, COPILOT_PROMPTS_VERSION };
+export { COPILOT_PROMPTS_VERSION };

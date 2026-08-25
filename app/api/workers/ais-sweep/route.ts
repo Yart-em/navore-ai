@@ -19,10 +19,11 @@ const sweepMap = (s: SweepStats) => ({ claimed: s.basins_swept.length, processed
  * the standing run tiles the sweep_geometry circles (credit-capped, rotating
  * by day). POST {order_id} commissions the order's OWN sweep (X42.20b): the
  * order's reachability circle, fresh-coverage-skip, per-run cap with
- * rotation — then the tonnage lane re-fires so the run's candidates include
- * what the order just saw. The cron run also fires due T-5/T-2 re-sweeps.
- * Distinct from /api/workers/ais (the per-IMO verifier) by design. Without
- * DATALASTIC_API_KEY it fails closed loudly.
+ * rotation — then, at full coverage, a RESOLUTION LOOP owns the follow-up
+ * (X55.4: the lane's chain relay is retired; the loop drives the phases, so
+ * the run's candidates include what the order just saw). The cron run also
+ * fires due T-5/T-2 re-sweeps. Distinct from /api/workers/ais (the per-IMO
+ * verifier) by design. Without DATALASTIC_API_KEY it fails closed loudly.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -101,25 +102,32 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // then the lane re-runs — the matching run's candidates include hulls
-      // discovered MINUTES earlier (the acceptance criterion), dispatched with
-      // the 5s doctrine: a timeout means it runs untethered. Only at full
-      // coverage (X42.33c) — or when the chain itself failed to dispatch.
+      // then the resolution continues — X55.4: the lane's phase relay is
+      // retired, so this cascade no longer fires the bare worker (a start
+      // phase with nobody driving the follow-ons). A live loop over the order
+      // is woken by the sweep_complete event below and drives the lane itself;
+      // a completed circle with NO live loop starts one here, so the freshly
+      // tiled circle still becomes a board. Only at full coverage (X42.33c) —
+      // or when the chain itself failed to dispatch.
       let lane: { dispatched: boolean; detail: string } = { dispatched: false, detail: result.remaining > 0 && chain?.dispatched ? "deferred — the chain is still tiling the circle" : "not attempted" };
       if (result.remaining === 0 || chain?.dispatched === false) {
         try {
-          const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
-            method: "POST",
-            headers: { "content-type": "application/json", "x-ingest-secret": secret },
-            body: JSON.stringify({ tenant_id: order.tenant_id, cargo_order_id: order.id }),
-            signal: AbortSignal.timeout(5_000),
-          });
-          lane = { dispatched: true, detail: `http ${res.status}` };
+          const { data: live } = await db
+            .from("resolution_loops")
+            .select("id")
+            .eq("tenant_id", order.tenant_id)
+            .eq("cargo_order_id", order.id)
+            .in("status", ["running", "parked"])
+            .limit(1);
+          if ((live ?? []).length > 0) {
+            lane = { dispatched: true, detail: `a live resolution loop (${String(live![0].id).slice(0, 8)}) owns this order — the sweep_complete wake below hands it the completed circle, and it drives the lane's phases (X55.4)` };
+          } else {
+            const { startResolutionLoop } = await import("@/lib/copilot/loop/run");
+            const started = await startResolutionLoop({ db, tenant_id: order.tenant_id as string, cargo_order_id: order.id as string });
+            lane = { dispatched: started.dispatched, detail: `resolution loop ${started.loop_id.slice(0, 8)} ${started.dispatched ? "dispatched" : "queued for the wake dispatcher"} — the circle is complete; the loop drives the lane (X55.4). ${started.detail}` };
+          }
         } catch (e) {
-          const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
-          lane = timeout
-            ? { dispatched: true, detail: "dispatch confirmed by timeout — the lane runs untethered" }
-            : { dispatched: false, detail: (e as Error).message.slice(0, 200) };
+          lane = { dispatched: false, detail: `loop start failed: ${(e as Error).message.slice(0, 160)}` };
         }
       }
       // X51.2: a loop parked on this circle wakes when the circle is DONE —

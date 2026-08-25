@@ -31,8 +31,13 @@ import { makeNarrator, closeFeed } from "@/lib/copilot/loop/narration";
 import { suggestPattern } from "@/lib/copilot/loop/patterns";
 import type { LoopCall, LoopOutcome, LoopRecord, Seat } from "@/lib/copilot/loop/types";
 
-/** Vercel's ceiling for this route, minus what a step needs to land. */
-export const LOOP_HOP_MS = 280_000;
+/** Vercel's ceiling for this route, minus what a step needs to land.
+ *  X55.4: sized against the loop's synchronous LANE PHASE-DRIVE — the loop
+ *  now awaits a tonnage-lane phase as one instrument execution
+ *  (LANE_PHASE_SYNC_MS inside run_matching), so a hop must host a seat plan
+ *  turn plus that await plus the persist. The route carries Fluid's 800 s;
+ *  this is that budget minus the margin. */
+export const LOOP_HOP_MS = 680_000;
 
 /* ────────────────────────── dispatch (X51.5b) ────────────────────────── */
 
@@ -146,9 +151,20 @@ export async function startResolutionLoop(input: StartLoopInput): Promise<StartL
   const origin = process.env.APP_ORIGIN;
   const secret = process.env.INGEST_WEBHOOK_SECRET;
   if (!origin || !secret) {
-    return { loop_id: loop.id, thread_id: threadId, pattern: shape.suggested, dispatched: false, detail: "APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured — the loop exists and can be fired by the wake cron" };
+    // X55.4: a created-but-never-dispatched loop is `running` with no hop —
+    // the one state nothing used to pick up. Park it on a one-minute timer so
+    // the wake sweep owns the retry (the chain-watch lesson, applied to the
+    // loop's own dispatcher).
+    await parkLoop(db, loop.id, { after_minutes: 1, why: "the initial dispatch was never attempted (APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured) — the wake cron re-fires this run" }, now);
+    return { loop_id: loop.id, thread_id: threadId, pattern: shape.suggested, dispatched: false, detail: "APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured — the loop is parked on a one-minute timer and the wake cron re-fires it" };
   }
   const fired = await fireWorker(origin, secret, "/api/workers/loop-run", { loop_id: loop.id });
+  if (!fired.dispatched) {
+    // same shape as the hop-time failure path in runLoopHop: never leave a
+    // running loop with nothing coming — park on a short timer, the wake
+    // dispatcher owns the retry.
+    await parkLoop(db, loop.id, { after_minutes: 1, why: `the initial dispatch failed (${fired.detail}) — the wake cron resumes this run` }, now);
+  }
   return { loop_id: loop.id, thread_id: threadId, pattern: shape.suggested, dispatched: fired.dispatched, detail: fired.detail };
 }
 

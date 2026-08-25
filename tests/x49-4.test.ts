@@ -402,12 +402,14 @@ test("X49.4 + loop-3 residual #1 wiring pins: the worker's shape, the cache-only
   assert.ok(core.includes('worker: "board-reroute"'), "the stamp names its author");
   assert.ok(core.includes("enrichment: { ...enr, sea_eta: stamp }"), "the merge never clobbers the enrichment's other keys");
 
-  // the stall fix: the exclusion rides the chain like the depth cursor
+  // the stall fix: the exclusion rides the phase calls like the depth cursor
   assert.ok(worker.includes("answered_empty_imos"), "the ais worker names the empty pro answers");
   assert.ok(worker.includes("if (opts.pro)"), "pro batches only — the cron path never carries it");
   assert.ok(lane.includes("proPollAskSet(cohort"), "the ask set excludes them");
-  assert.ok(lane.includes("answered_empty: answeredEmpty.slice(0, 2000)"), "the exclusion rides the dispatch payload");
-  assert.ok(lane.includes("dispatchPhase(\"enrich\", 0)"), "the start phase carries NO set — a fresh run re-asks (per-run only)");
+  // X55.4: the dispatch payload is retired with the relay — the exclusion now
+  // rides the RESPONSE's `next` spec, which the driving loop passes back
+  assert.ok(lane.includes("answered_empty: answeredEmptyUnion.slice(0, 2000)"), "the exclusion rides the drive-forward `next` spec");
+  assert.ok(lane.includes('next: { phase: "enrich", depth: 0, lane_slice: 0 }'), "the start phase's `next` carries NO set — a fresh run re-asks (per-run only)");
   assert.ok(lane.includes("answered_empty EXCLUDED") || lane.includes("answered_empty this slice"), "the note counts it — the stall is visible, never silent");
-  assert.match(tonnageRoute, /answered_empty: z\.array\(z\.number\(\)\.int\(\)\.positive\(\)\)\.max\(2000\)\.optional\(\)/, "the chain hop's schema admits the set");
+  assert.match(tonnageRoute, /answered_empty: z\.array\(z\.number\(\)\.int\(\)\.positive\(\)\)\.max\(2000\)\.optional\(\)/, "the route's schema admits the set");
 });

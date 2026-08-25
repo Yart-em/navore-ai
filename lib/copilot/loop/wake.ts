@@ -63,6 +63,40 @@ export async function dueTimerWakes(db: SupabaseClient, now = new Date(), limit 
   return (data ?? []) as WakeCandidate[];
 }
 
+/* ── X55.4: the chain-watch's job, moved ───────────────────────────────────
+ * Chain-watch existed because the X44 relay could lose a hop: a phase whose
+ * dispatch died left the chain dead with 202s in the log. The loop's own
+ * equivalent is a loop in `running` with no live hop — a platform kill
+ * mid-hop (or a failed re-fire that could not even park) leaves exactly
+ * that. `resolution_loops.updated_at` is stamped when a hop ENDS, so a
+ * running row older than this threshold has outlived any hop it could still
+ * be inside (LOOP_HOP_MS plus dispatch slack) and is resurrected: flipped
+ * through the same wake path and re-fired. This is the sweep that makes
+ * "the loop never loses a lane the way the chain lost hops" true. */
+export const STALE_RUNNING_MS = 20 * 60_000;
+
+/** Pure row test, so the resurrection rule is exercisable without a db. */
+export function staleRunningDue(r: { status: string; updated_at: string | null }, now: Date): boolean {
+  if (r.status !== "running") return false;
+  const at = r.updated_at ? Date.parse(r.updated_at) : NaN;
+  if (!Number.isFinite(at)) return false;
+  return now.getTime() - at > STALE_RUNNING_MS;
+}
+
+export async function staleRunningLoops(db: SupabaseClient, now = new Date(), limit = 10): Promise<WakeCandidate[]> {
+  const { data, error } = await db
+    .from("resolution_loops")
+    .select("id, tenant_id, parked_reason, wake_at, wake_event, wake_ref, status, updated_at")
+    .eq("status", "running")
+    .lt("updated_at", new Date(now.getTime() - STALE_RUNNING_MS).toISOString())
+    .order("updated_at", { ascending: true })
+    .limit(limit);
+  if (error) throw new Error(`staleRunningLoops: ${error.message}`);
+  return ((data ?? []) as (WakeCandidate & { status: string; updated_at: string | null })[])
+    .filter((r) => staleRunningDue(r, now))
+    .map((r) => ({ id: r.id, tenant_id: r.tenant_id, parked_reason: r.parked_reason, wake_at: r.wake_at, wake_event: r.wake_event, wake_ref: r.wake_ref }));
+}
+
 /**
  * Event wakes: every parked loop waiting on this event.
  *
@@ -106,10 +140,10 @@ export interface WakeResult {
  * double-fire it) and hand it to the loop worker.
  *
  * Order matters. The status flip happens FIRST: a dispatch that fails leaves
- * a `running` loop with no hop, which the chain-watch-style sweep can
- * resurrect, whereas a fire-then-flip leaves a window in which two hops race
- * the same loop — and the step constraint would then be the only thing
- * between the desk and duplicated vendor spend.
+ * a `running` loop with no hop, which the stalled-running sweep resurrects
+ * (X55.4 — the chain-watch job, moved here), whereas a fire-then-flip leaves
+ * a window in which two hops race the same loop — and the step constraint
+ * would then be the only thing between the desk and duplicated vendor spend.
  */
 export async function wakeLoop(
   db: SupabaseClient,
@@ -138,11 +172,15 @@ export interface WakeSweepStats {
   scanned: number;
   woken: number;
   failed: number;
+  /** X55.4: stalled RUNNING loops resurrected in this pass (the chain-watch job, moved) */
+  stalled: number;
   results: WakeResult[];
   errors: string[];
 }
 
-/** One dispatcher pass: timers now, plus an event if one was posted. */
+/** One dispatcher pass: timers now, an event if one was posted, and the
+ *  stalled-running resurrection (X55.4 — a `running` loop with no live hop
+ *  is the loop's version of the chain's lost dispatch). */
 export async function runWakeSweep(
   db: SupabaseClient,
   env: { origin: string; secret: string },
@@ -151,6 +189,7 @@ export async function runWakeSweep(
   const errors: string[] = [];
   const results: WakeResult[] = [];
   let scanned = 0;
+  let stalled = 0;
 
   const candidates: WakeCandidate[] = [];
   try {
@@ -175,10 +214,35 @@ export async function runWakeSweep(
       errors.push(`wake ${c.id}: ${(e as Error).message}`);
     }
   }
+
+  // X55.4: the stalled-running resurrection. wakeLoop's flip is a no-op on
+  // an already-running row and the re-fire is what the row is missing; the
+  // step constraint (0119) stops a doubly-fired hop that was actually alive.
+  let stalledCandidates: WakeCandidate[] = [];
+  try {
+    stalledCandidates = await staleRunningLoops(db, opts?.now ?? new Date());
+  } catch (e) {
+    errors.push(`stalled scan: ${(e as Error).message}`);
+  }
+  for (const c of stalledCandidates) {
+    if (candidates.some((x) => x.id === c.id)) continue; // already woken above
+    try {
+      const r = await wakeLoop(db, env, {
+        ...c,
+        parked_reason: `stalled-running resurrection (X55.4): no hop ended for >${Math.round(STALE_RUNNING_MS / 60_000)} min — re-fired`,
+      });
+      results.push(r);
+      if (r.dispatched) stalled++;
+    } catch (e) {
+      errors.push(`stalled wake ${c.id}: ${(e as Error).message}`);
+    }
+  }
+
   return {
     scanned,
     woken: results.filter((r) => r.dispatched).length,
     failed: results.filter((r) => !r.dispatched).length,
+    stalled,
     results,
     errors,
   };

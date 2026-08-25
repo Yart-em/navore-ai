@@ -1,13 +1,20 @@
 /**
- * X51.5(c) — THE PARITY GATE.
+ * X51.5(c) — THE PARITY MEASUREMENT (filed as "the parity gate"; re-scoped by
+ * X55.4, Artem 2026-08-24).
  *
- * "The golden set gates parity — the loop must meet or beat the chain's
- * recall on the 71-hull truth AND the risk-gate/willingness outcomes before
- * anything retires."
+ * X51.5(c) said: "the loop must meet or beat the chain's recall on the
+ * 71-hull truth AND the risk-gate/willingness outcomes before anything
+ * retires." X55.4 retired the chain WITHOUT the gate ever having fired — the
+ * gate is measurement, not precondition (X51's own note), and the harness sat
+ * with zero callers while the loop became the desk's default path. So this is
+ * no longer a gate: it is the RECORDED measurement of the switchover, run
+ * ONCE against golden-71 while the chain's last board still exists to compare
+ * against. The report persists (tools/eval/runs artifact + the audit log via
+ * `recordParityReport`) and its verdict lands in the HANDOFF note; nothing
+ * blocks on it, and a NOT MET is a finding with the hulls named, never a
+ * rollback switch.
  *
- * This is that gate, written as code rather than as an intention, because the
- * failure mode it exists to prevent is a cutover justified by a run that
- * looked fine. Two boards, one golden truth, three comparisons:
+ * Two boards, one golden truth, three comparisons:
  *
  *   RECALL      — how many golden hulls each board holds. The primary test.
  *   REACHABLE   — of the golden hulls held, how many carry a contact lane the
@@ -111,8 +118,8 @@ export function compareParity(
       ? `PARITY MET on every axis (${axes.map((a) => `${a.axis} ${a.loop}≥${a.chain}`).join(", ")})` +
         (chainOnly.length === 0
           ? " — the loop holds every golden hull the chain does."
-          : ` — but ${chainOnly.length} golden hull(s) the chain holds are absent from the loop's board; parity on counts is not parity on hulls, and the retirement decision should read the names.`)
-      : `PARITY NOT MET: ${axes.filter((a) => !a.passed).map((a) => a.axis).join(", ")} regressed. The X44 chain STAYS the resolution path (X51.5c) — a cutover here would trade a check for a count.`,
+          : ` — but ${chainOnly.length} golden hull(s) the chain holds are absent from the loop's board; parity on counts is not parity on hulls, and the record should read the names.`)
+      : `PARITY NOT MET: ${axes.filter((a) => !a.passed).map((a) => a.axis).join(", ")} regressed. X55.4: the chain is retired and this is a MEASUREMENT, not a rollback switch — the regressed axes and the hull names below are the finding the desk reads.`,
   };
 }
 
@@ -151,11 +158,11 @@ export async function readBoard(db: SupabaseClient, runId: string, label: string
 }
 
 /**
- * The gate as the desk runs it: two run ids and the golden truth in, a verdict
- * out. `loop_run_id` is the run the loop's `compose_board` read — the loop
- * does not mint its own candidate table, it composes over the same persisted
- * plane, which is exactly why this comparison is meaningful rather than
- * apples-to-oranges.
+ * The measurement as the desk runs it: two run ids and the golden truth in, a
+ * verdict out. `loop_run_id` is the run the loop's `compose_board` read — the
+ * loop does not mint its own candidate table, it composes over the same
+ * persisted plane, which is exactly why this comparison is meaningful rather
+ * than apples-to-oranges.
  */
 export async function runParityGate(
   db: SupabaseClient,
@@ -166,4 +173,34 @@ export async function runParityGate(
     readBoard(db, input.loop_run_id, "loop"),
   ]);
   return compareParity(input.golden, chain, loop);
+}
+
+/**
+ * X55.4: the measurement is a RECORDED artifact. One append to the immutable
+ * audit log carries the whole report — the run ids under comparison, the
+ * three axes, both deltas and the verdict — so the switchover's evidence
+ * survives the boards it measured. Never throws into the caller's report: a
+ * measurement that happened with its record lost is reported, not hidden.
+ */
+export async function recordParityReport(
+  db: SupabaseClient,
+  report: ParityReport,
+  refs: { chain_run_id: string; loop_run_id: string; golden: string },
+): Promise<{ recorded: boolean; detail: string }> {
+  try {
+    const { appendAuditLog } = await import("@/lib/audit");
+    await appendAuditLog(db, "eval:parity", {
+      kind: "x51-switchover-measurement",
+      refs,
+      golden_total: report.golden_total,
+      axes: report.axes,
+      loop_only: report.loop_only,
+      chain_only: report.chain_only,
+      passed: report.passed,
+      verdict: report.verdict,
+    });
+    return { recorded: true, detail: "audit_log eval:parity" };
+  } catch (e) {
+    return { recorded: false, detail: (e as Error).message.slice(0, 200) };
+  }
 }

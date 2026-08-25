@@ -30,6 +30,11 @@ export interface CapabilityContext {
   threadIsPrivate: boolean;
   /** deal linkage for reuse lookups (chat_threads.linked_refs) */
   linkedRefs?: { vessel_imo?: number | null; negotiation_id?: string | null; cargo_order_id?: string | null; fixture_id?: string | null; estimate_id?: string | null } | null;
+  /** X55.4: whose execution this is. The loop's env stamps `loop:<id>` — the
+   *  lane capability runs its long synchronous phase-drive branch ONLY for
+   *  that caller (the loop-run route carries the 800 s ceiling that branch
+   *  needs); every other caller keeps the short fire-and-confirm shape. */
+  turnId?: string | null;
 }
 
 export interface CapabilityResult {
@@ -1927,12 +1932,29 @@ const run_estimate: Capability = {
   },
 };
 
+/** X55.4: how long the loop's synchronous phase-drive waits on a lane phase.
+ *  Sized against the loop hop (LOOP_HOP_MS): a seat plan turn (~≤75 s worst)
+ *  plus this await plus the step's persistence must fit the hop with margin.
+ *  A phase that outlives it keeps running untethered — the outcome says so
+ *  and names the re-issue; the lane's cursors make that re-entry cheap. */
+export const LANE_PHASE_SYNC_MS = 540_000;
+
 const run_matching: Capability = {
   name: "run_matching",
   class: "engine",
+  // the loop's phase-drive branch awaits a phase for up to LANE_PHASE_SYNC_MS —
+  // the race ceiling must sit above it (the loop-run route carries the 800 s
+  // platform ceiling that makes this safe; every other caller's branch returns
+  // in seconds and never approaches it)
+  timeoutMs: 585_000,
   freshnessHours: 6,
   description:
     "cargo → ranked vessels: the X2 funnel over the market-wide pool (own ∪ released ∪ AIS-inferred), TCE-ranked, every drop with stage + reason. " +
+    "THE LANE RUNS IN PHASES AND YOU DRIVE THEM (X55.4): call with no phase to START a run; each answer is that phase's " +
+    "own outcome and carries a `next` block — call again with the same cargo args PLUS `next` exactly as returned, until " +
+    "the answer is the completed board (then compose_board assembles it). A phase answer lands when the phase completes " +
+    "(minutes; the call waits). If an answer says the phase outlived the wait, park ~5 min and RE-ISSUE the same call — " +
+    "the lane's cursors make the re-entry cheap; never start a rival run. " +
     "Explicit candidates accepted for what-ifs; the pool is built when absent.",
   input: z.object({
     qty_mt: z.number().positive(),
@@ -1959,6 +1981,14 @@ const run_matching: Capability = {
     cargo_order_id: z.string().uuid().nullish(),
     /** the desk's freight idea ($/mt) — overrides the order's terms copy */
     freight_idea_usd_mt: z.number().positive().nullish(),
+    /* ── X55.4: the drive cursor. The phase the lane executes (omitted =
+     *  "start"); the rest threads the response's `next` block back verbatim —
+     *  the lane does one phase per call and NEVER advances itself. ── */
+    phase: z.enum(["start", "enrich", "price"]).nullish(),
+    depth: z.number().int().min(0).max(12).nullish(),
+    lane_slice: z.number().int().min(0).max(12).nullish(),
+    run_id: z.string().uuid().nullish(),
+    answered_empty: z.array(z.number().int().positive()).max(2000).nullish(),
   }),
   handler: async (args, ctx) => {
     const a = run_matching.input.parse(args) as {
@@ -1967,6 +1997,8 @@ const run_matching: Capability = {
       dwt_min?: number | null; dwt_max?: number | null; tolerance?: number | null;
       option_direction?: "owners" | "charterers" | null; stowage_factor?: number | null;
       cargo_order_id?: string | null; freight_idea_usd_mt?: number | null;
+      phase?: "start" | "enrich" | "price" | null; depth?: number | null; lane_slice?: number | null;
+      run_id?: string | null; answered_empty?: number[] | null;
     };
     const load = matchPortCode(a.load_port) ?? a.load_port.toUpperCase();
     const disch = a.disch_port ? (matchPortCode(a.disch_port) ?? a.disch_port.toUpperCase()) : undefined;
@@ -2030,34 +2062,141 @@ const run_matching: Capability = {
         ],
       };
     }
-    // DISPATCHED, never executed in-process. The start phase's inline fresh
-    // sweep alone takes ~50 s and the capability budget is 45 s — the first
-    // live turn-trace with valid args promptly hit "capability timed out at
-    // 45s". The phase chain runs untethered on its own 300 s per phase; this
-    // capability's job is to START it and hand back the CURRENT board so the
-    // seat judges real rows while the fresh run composes.
+    // ── X55.4: THE LOOP DRIVES THE PHASES ─────────────────────────────────
+    // The lane executes ONE phase per call and returns the drive-forward
+    // state (`next`); the self-dispatching relay (and its watchdog) is
+    // retired. For the LOOP caller (the execute env is stamped `loop:<id>`)
+    // this call AWAITS the phase — the loop-run route's 800 s ceiling is
+    // sized for it — and the phase's own response IS the outcome, so the
+    // seat's next call is decided from evidence, not a timer guess. Every
+    // other caller keeps the old shape: a 5 s dispatch confirmation plus the
+    // CURRENT persisted board.
     const origin = process.env.APP_ORIGIN ?? "";
+    const laneBody = {
+      tenant_id: ctx.tenantId, cargo_order_id: orderId,
+      phase: a.phase ?? "start",
+      ...(a.depth != null ? { depth: a.depth } : {}),
+      ...(a.lane_slice != null ? { lane_slice: a.lane_slice } : {}),
+      ...(a.run_id ? { run_id: a.run_id } : {}),
+      ...(a.answered_empty?.length ? { answered_empty: a.answered_empty.slice(0, 2000) } : {}),
+      ...(a.freight_idea_usd_mt != null ? { freight_idea_usd_mt: a.freight_idea_usd_mt } : {}),
+    };
+    if (ctx.turnId?.startsWith("loop:")) {
+      if (!origin || !process.env.INGEST_WEBHOOK_SECRET) {
+        return {
+          summary: `lane phase ${laneBody.phase} NOT called — APP_ORIGIN/INGEST_WEBHOOK_SECRET not configured`,
+          payload: { phase: laneBody.phase, dispatched: false },
+          evidence_refs: [String(orderId)],
+          gaps: ["the lane could not be reached — the phase never ran and nothing was bought"],
+        };
+      }
+      try {
+        const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-ingest-secret": process.env.INGEST_WEBHOOK_SECRET },
+          body: JSON.stringify(laneBody),
+          signal: AbortSignal.timeout(LANE_PHASE_SYNC_MS),
+        });
+        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status === 409) {
+          // the pacing claim: another run owns the window. One trigger = one
+          // run stands (X42.33f) — the claimed run is the winner.
+          return {
+            summary: `the lane REFUSED the ${laneBody.phase} phase — ${String(body.reason ?? "a run is already claimed in the pacing window").slice(0, 200)}`,
+            payload: { phase: laneBody.phase, http_status: 409, refused: true, ...body },
+            evidence_refs: [String(orderId)],
+            gaps: ["one trigger = one run: the claimed run is the one that stands — read the board it produces (board_read) rather than starting a rival"],
+          };
+        }
+        if (res.status >= 400) {
+          return {
+            summary: `lane phase ${laneBody.phase} FAILED (http ${res.status}): ${String(body.error ?? "").slice(0, 200)}`,
+            payload: { phase: laneBody.phase, http_status: res.status, ...body },
+            evidence_refs: [String(orderId)],
+            gaps: ["the phase did not complete — re-issue the SAME call; the lane's cursors (checked markers, the persisted slicing state) make the re-entry pick up where it died"],
+          };
+        }
+        const next = (body.next ?? null) as Record<string, unknown> | null;
+        const terminal = res.status === 200;
+        // the terminal body carries the WHOLE composed board — hundreds of
+        // rows with their enrichment blobs. That is the persisted plane's
+        // content, not transcript content: hand the seat the counters and the
+        // top slice, and let board_read / compose_board read the full board.
+        const trimmed: Record<string, unknown> = { ...body };
+        delete trimmed.stages; delete trimmed.reslices; delete trimmed.config;
+        delete trimmed.unpriced; delete trimmed.dropped; delete trimmed.unresolved;
+        if (Array.isArray(trimmed.candidates)) {
+          const all = trimmed.candidates as Record<string, unknown>[];
+          trimmed.candidates_total = all.length;
+          trimmed.candidates = all.slice(0, 10).map((c) => ({
+            imo: c.imo ?? null, name: c.name, be_freight_usd_mt: c.be_freight_usd_mt ?? null,
+            eta_date: c.eta_date ?? null, lane_status: c.lane_status ?? null,
+          }));
+        }
+        return {
+          summary: terminal
+            ? `lane run COMPLETE — the board is persisted (run ${String(body.run_id ?? "?").slice(0, 8)}, ${String(trimmed.candidates_total ?? "?")} candidate(s)); compose_board assembles the deliverable`
+            : `lane phase ${String(body.phase_completed ?? laneBody.phase)} done` +
+              (next ? ` — next: ${String(next.phase)}${next.phase === "price" ? ` slice ${String(next.lane_slice ?? 0)}` : ""}` : ""),
+          payload: { phase: laneBody.phase, http_status: res.status, ...trimmed },
+          evidence_refs: [String(body.run_id ?? orderId)],
+          gaps: terminal
+            ? ["the full board reads through board_read / compose_board — this outcome carries the counters and the top slice, not the rows"]
+            : [`the run is mid-drive — call run_matching again with the same cargo args PLUS the \`next\` block exactly as returned${next ? ` (${JSON.stringify(next)})` : ""}; the lane does one phase per call and never advances itself (X55.4)`],
+        };
+      } catch (e) {
+        const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
+        if (timeout) {
+          // The phase OUTLIVED the synchronous window — it is still running
+          // untethered on the platform. The response (and its `next`) is lost,
+          // so the recovery is a timer park and a RE-ISSUE of the same call:
+          // the lane's cursors (the checked markers, the persisted slicing
+          // state) make the re-entry cheap and idempotent — a slice whose
+          // window already persisted answers from the run row instead of
+          // recomputing.
+          return {
+            summary: `lane phase ${laneBody.phase} outlived the ${Math.round(LANE_PHASE_SYNC_MS / 60_000)}-minute synchronous window — still running untethered; park ~5 min and RE-ISSUE the same call (a persisted slice answers cheaply from the run row)`,
+            payload: { phase: laneBody.phase, dispatched: true, synchronous: false, reissue: laneBody },
+            evidence_refs: [String(orderId)],
+            gaps: ["the phase's outcome is not in hand — park (wake_after_minutes ~5) and re-issue the SAME call; do NOT start a fresh run (the pacing claim refuses one)"],
+          };
+        }
+        return {
+          summary: `lane phase ${laneBody.phase} could not be called: ${(e as Error).message.slice(0, 160)}`,
+          payload: { phase: laneBody.phase, dispatched: false },
+          evidence_refs: [String(orderId)],
+          gaps: ["the phase never ran — nothing was bought; re-issue when the worker route answers"],
+        };
+      }
+    }
+    // NON-LOOP CALLER: DISPATCHED, never executed in-process. The start
+    // phase's inline fresh sweep alone takes ~50 s and this caller's
+    // capability budget does not host a phase — the first live turn-trace
+    // with valid args promptly hit "capability timed out at 45s". The start
+    // phase runs untethered; X55.4 names the driver of the follow-on phases:
+    // the resolution loop that owns this order's run (the desk's explicit
+    // `resolve_loop` starts one when the ask did not ride the loop entry).
     let dispatched = false; let dispatchDetail = "";
     if (origin && process.env.INGEST_WEBHOOK_SECRET) {
       try {
         const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-ingest-secret": process.env.INGEST_WEBHOOK_SECRET },
-          body: JSON.stringify({ tenant_id: ctx.tenantId, cargo_order_id: orderId, ...(a.freight_idea_usd_mt != null ? { freight_idea_usd_mt: a.freight_idea_usd_mt } : {}) }),
+          body: JSON.stringify(laneBody),
           signal: AbortSignal.timeout(5_000),
         });
         dispatched = res.status < 500; dispatchDetail = `http ${res.status}`;
       } catch (e) {
         const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
-        dispatched = timeout; dispatchDetail = timeout ? "dispatch confirmed by timeout — the phases run untethered" : (e as Error).message.slice(0, 120);
+        dispatched = timeout; dispatchDetail = timeout ? "dispatch confirmed by timeout — the phase runs untethered" : (e as Error).message.slice(0, 120);
       }
     } else {
       dispatchDetail = "no APP_ORIGIN/secret — a fresh run could not be started from here";
     }
-    const laneRun = { status: 202, body: { dispatched, detail: dispatchDetail } as Record<string, unknown> };
     {
       // the CURRENT persisted board rides back with the dispatch — the seat
-      // judges real rows now, and the fresh phases refresh them behind it
+      // judges real rows now; the resolution loop that owns the order drives
+      // the follow-on phases and the board refreshes behind them (X55.4)
       const { data: run } = await adminDbForLane()
         .from("matching_runs")
         .select("id, created_at, stages")
@@ -2094,7 +2233,7 @@ const run_matching: Capability = {
       const ageMin = run ? Math.round((Date.now() - Date.parse(String(run.created_at))) / 60_000) : null;
       return {
         summary:
-          `fresh lane run ${dispatched ? "STARTED (phases: start→enrich→price, untethered)" : `NOT started (${dispatchDetail})`}` +
+          `lane run ${dispatched ? `STARTED (phase ${laneBody.phase}, untethered — the resolution loop owning this order drives the follow-on phases; X55.4)` : `NOT started (${dispatchDetail})`}` +
           (run
             ? `; the CURRENT board (run ${String(run.id).slice(0, 8)}, ${ageMin} min old): ${cands.length} candidate(s)` +
               (cands.length ? ` — top: ${cands.slice(0, 5).map((c) => `${c.name ?? `IMO ${c.imo}`}${c.be_freight_usd_mt != null ? ` BE $${c.be_freight_usd_mt}/mt` : ""}`).join("; ")}` : "") +
@@ -2106,7 +2245,8 @@ const run_matching: Capability = {
         } as unknown as Record<string, unknown>,
         evidence_refs: run ? [String(run.id)] : [String(orderId)],
         gaps: [
-          ...(run && ageMin != null && ageMin > 60 ? [`the board is ${ageMin} min old — the fresh phases will refresh it; re-read board_read in a few minutes`] : []),
+          ...(dispatched ? ["the follow-on phases are DRIVEN BY THE RESOLUTION LOOP that owns this order's run (X55.4 — the chain relay is retired); if no loop owns it, `resolve_loop` starts the drive"] : []),
+          ...(run && ageMin != null && ageMin > 60 ? [`the board is ${ageMin} min old — the driven phases will refresh it; re-read board_read in a few minutes`] : []),
           ...(run ? [] : ["no persisted board yet — judge nothing; park on waiting and re-read"]),
           ...(cands.length === 1000 ? ["candidate read hit the 1,000-row transport cap — the tail is unread and SAID so (never a silent slice)"] : []),
           ...assumedBand,

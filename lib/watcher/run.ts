@@ -616,10 +616,12 @@ export async function resurrectStalledChains(db: WatchDb, now: Date, stats: Watc
   }
 }
 
-/** X44.13's own trigger: the watch batch rides an HOURLY cron (17 * * * *),
- *  which would make a lost dispatch cost up to an hour — chain-watch runs
- *  every 5 minutes and does ONLY resurrection, so the real latency is
- *  stall (10 min) + cadence (≤5 min). */
+/** X44.13's own trigger used to ride a 5-minute cron of its own (the watch
+ *  batch is hourly, which would price a lost dispatch at up to an hour).
+ *  X55.4: the cron is DELETED with the chain relay it watched — the lane no
+ *  longer self-dispatches, and the loop-wake sweep's stalled-running
+ *  resurrection covers the equivalent failure for the loop. What remains is
+ *  the manual door: the route POSTs/GETs here by hand. */
 export async function runChainWatch(now = new Date()): Promise<WatchStats> {
   const db = supabaseAdmin();
   const stats: WatchStats = {

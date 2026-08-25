@@ -102,7 +102,7 @@ test("QA3: NO iteration cap — a 3-loop scenario completes 3 reason hops; exhau
       execute: async (calls) => calls.map((c, i) => oc(c.capability, { got: i }, `a${pass}-${i}`)),
     },
   );
-  assert.equal(r.passes, 3, "MAX_REPLANS=1 does not bind this path");
+  assert.equal(r.passes, 3, "the chain-era one-replan cap does not bind this path (X43.3.7; the constant itself died with the chain, X55.4)");
   assert.equal(r.verdicts.length, 3);
   assert.equal(r.exit, "sufficient");
 
@@ -120,10 +120,12 @@ test("QA3: NO iteration cap — a 3-loop scenario completes 3 reason hops; exhau
 test("QA4: chat run_matching STARTS the real lane (phases) and reads the board; no chat path reaches the bare funnel", () => {
   // X44 phases rev: in-process execution died at the 45 s capability budget
   // (the start phase's inline sweep alone is ~50 s, measured in the first
-  // valid-args turn-trace). The capability now dispatches the chain (each
-  // phase its own 300 s) and hands the seat the CURRENT persisted board.
+  // valid-args turn-trace). The capability dispatches the lane worker; X55.4:
+  // the phases are DRIVEN by the resolution loop (the relay is retired) — a
+  // non-loop caller fires the start phase untethered and reads the CURRENT
+  // persisted board, and the loop caller awaits each phase end-to-end.
   assert.ok(!/const laneRun = await runLaneForOrder/.test(registrySrc), "the in-process lane execution is dead");
-  assert.ok(registrySrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "the handler dispatches the phase chain");
+  assert.ok(registrySrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "the handler dispatches the lane worker");
   assert.ok(registrySrc.includes("the CURRENT board"), "and reads the persisted board for the seat to judge NOW");
   assert.ok(!/const funnel = runMatchingFunnel\(\s*\{\s*qty_mt: a\.qty_mt/.test(registrySrc), "the bare-funnel shortcut is retired from run_matching");
   assert.ok(registrySrc.includes("The old bare-funnel shortcut is retired"), "an ask with no order refuses loudly rather than answering from the weaker instrument");
@@ -381,10 +383,11 @@ test("QA-WIRE: runSourcingLoop runs the reasoning loop on a matching turn, and t
   // the loop is invoked from the runner, before the legacy re-plan
   assert.ok(runnerSrc.includes("runReasoningTurn({"), "the runner calls the loop");
   const loopAt = runnerSrc.indexOf("runReasoningTurn({");
-  const replanAt = runnerSrc.indexOf("if (!reasoning && MAX_REPLANS > 0");
+  const replanAt = runnerSrc.indexOf("if (!reasoning && !input.plan");
   assert.ok(loopAt > 0 && replanAt > loopAt, "the loop runs BEFORE the legacy re-plan");
-  assert.ok(runnerSrc.includes("!reasoning && MAX_REPLANS > 0"),
-    "MAX_REPLANS is repealed only when the seat ran — other ask types keep the thin template (X43.2.2)");
+  assert.ok(runnerSrc.includes("if (!reasoning && !input.plan && plan.calls.length > 0"),
+    "X55.4: the MAX_REPLANS constant is dead — the one-revision doctrine survives on the `!reasoning` gate (never the seat's path) and the `!input.plan` guard (the recursion cannot recurse)");
+  assert.ok(!/MAX_REPLANS/.test(runnerSrc), "the chain-era constant is gone from the runner (X55.4)");
   assert.ok(runnerSrc.includes("results.push(...reasoning.addedResults)"), "what the seat commissioned joins the turn's results");
   assert.ok(runnerSrc.includes("outcomeIds.push(...reasoning.addedOutcomeIds)"), "…and its outcome ids become citable");
   assert.ok(runnerSrc.includes("answering from the plan's own results, unjudged"),
@@ -624,13 +627,17 @@ test("turn-trace enablers: the catalog carries contracts, rejections teach, the 
     "the planner is told the date — the 2025-laycan class dies");
 });
 
-test("trace-4 layer: run_matching dispatches phases + reads the board; the seat survives a replan; board_read exists", async () => {
+test("trace-4 layer: run_matching drives the lane's phases for the loop + reads the board; the seat survives a replan; board_read exists", async () => {
   const regSrc = readFileSync(new URL("../lib/copilot/registry.ts", import.meta.url), "utf8");
   // the capability never runs the lane in-process — the start phase's inline
   // sweep alone (~50 s) exceeds the 45 s capability budget (trace 4, measured)
   assert.ok(!/const laneRun = await runLaneForOrder/.test(regSrc),
     "run_matching does NOT execute the lane in-process");
-  assert.ok(regSrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "it DISPATCHES the phase chain");
+  assert.ok(regSrc.includes('fetch(`${origin}/api/workers/tonnage-lane`'), "it DISPATCHES the lane worker");
+  // X55.4: the loop caller's branch AWAITS the phase and returns its `next`
+  // drive spec — the loop, not a self-chain, advances the phases
+  assert.ok(regSrc.includes('ctx.turnId?.startsWith("loop:")'), "the phase-drive branch keys on the loop's execute-env stamp");
+  assert.ok(regSrc.includes("LANE_PHASE_SYNC_MS"), "the awaited phase is sized against the loop hop, not the 5 s confirm");
   assert.ok(regSrc.includes("the CURRENT board"), "and hands the seat the persisted board to judge NOW");
   const runnerSrc = readFileSync(new URL("../lib/copilot/runner.ts", import.meta.url), "utf8");
   assert.ok(/allowReasoningOnInjectedPlan: true/.test(runnerSrc),

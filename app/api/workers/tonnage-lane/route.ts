@@ -21,22 +21,25 @@ const Body = z.object({
   freight_idea_usd_mt: z.number().positive().optional(),
   /** false → compute and return without persisting matching_runs (dry run) */
   persist: z.boolean().default(true),
-  /** phase-chained execution (SOW background-continuation rule): each phase is
-   *  a separate invocation with its own 300 s. Omitted = "start". */
+  /** phased execution (SOW background-continuation rule): each phase is a
+   *  separate invocation with its own platform budget. Omitted = "start".
+   *  X55.4: the phase is ALWAYS the caller's choice now — the lane does the
+   *  work named and returns the `next` call spec; the resolution loop drives
+   *  (the chain relay is retired). */
   phase: z.enum(["start", "enrich", "price"]).optional(),
   depth: z.number().int().min(0).max(12).optional(),
   /** loop-3 residual #1 / X49.4: the per-run answered-empty pro-poll
-   *  exclusion, threaded by the enrich self-chain (never set by a caller —
-   *  a fresh run starts with the empty set) */
+   *  exclusion, threaded by the caller across the enrich slices (the enrich
+   *  response carries the union in `next.answered_empty`; a fresh run starts
+   *  with the empty set) */
   answered_empty: z.array(z.number().int().positive()).max(2000).optional(),
   /** golden-QA loop 4: the price phase's WINDOW index (0-based) — the fold
-   *  became a slicer; the depth cursor carries it hop-to-hop (the watchdog's
-   *  refire payload has only depth), so a resurrected price hop lands on its
-   *  window. Never set by an outside caller. */
+   *  became a slicer; the response's `next.lane_slice` carries it
+   *  call-to-call, so a driven slice lands on its window. */
   lane_slice: z.number().int().min(0).max(12).optional(),
-  /** golden-QA loop 4: the chain-carried matching_runs id — a chained slice
-   *  attaches its candidates to slice 0's run row. Never set by an outside
-   *  caller (slice 0 with none mints a fresh run). */
+  /** golden-QA loop 4: the run-row id slice 0 minted, threaded call-to-call
+   *  so every slice's candidates FK to the ONE run. Slice 0 with none mints
+   *  a fresh run (a whole new run is the desk's intent then). */
   run_id: z.string().uuid().optional(),
 });
 
@@ -46,6 +49,13 @@ const Body = z.object({
  * X43.1: the lane itself now lives in `lib/engine/matching/lane-run.ts` so
  * chat can execute the SAME path in-process (no fetch, no second
  * implementation). This route is the thin adapter: auth, parse, delegate.
+ *
+ * X55.4: ONE PHASE PER CALL. The route executes exactly the phase named in
+ * the body and returns its outcome (non-terminal answers carry `next` — the
+ * drive-forward call spec); no phase self-dispatches its successor. The
+ * resolution loop is the driver (the X44 chain relay and the chain-watch
+ * cron are retired); a manual caller drives the same way — call, read
+ * `next`, call again.
  */
 export async function POST(req: NextRequest) {
   const secret = process.env.INGEST_WEBHOOK_SECRET;
@@ -60,8 +70,9 @@ export async function POST(req: NextRequest) {
   try {
     const r = await runLaneForOrder(supabaseAdmin(), { ...parsed.data, origin: req.nextUrl.origin });
     // X51.2: a loop parked on this board wakes when the board LANDS. The lane
-    // answers 202 while its phases chain, so only a terminal body fires the
-    // event — a wake on a partial board would hand the seat a half-priced run.
+    // answers 202 while its phases are mid-drive, so only a terminal body
+    // fires the event — a wake on a partial board would hand the seat a
+    // half-priced run.
     const body = r.body as Record<string, unknown>;
     const stillRunning = r.status === 202 || body?.status === "in_progress" || body?.status === "composing";
     let loopWake: { dispatched: boolean; detail: string } | null = null;

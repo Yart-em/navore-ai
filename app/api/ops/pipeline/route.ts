@@ -139,6 +139,17 @@ const UNSCHEDULED_WORKERS: { worker: string; reason: string }[] = [
       "runs, not a removed cron still being invoked.",
   },
   {
+    worker: "chain-watch",
+    reason:
+      "Cron REMOVED deliberately (X55.4, Artem 2026-08-24): the X44 chain relay it resurrected is RETIRED — " +
+      "the lane's phases no longer self-dispatch (the resolution loop drives them as instrument executions " +
+      "through run_matching), so there are no recorded handoffs to refire. The resurrection JOB moved to the " +
+      "loop-wake sweep: a `running` resolution_loops row with no live hop is re-fired there (the " +
+      "stalled-running resurrection, lib/copilot/loop/wake.ts). The route stays as the manual door for " +
+      "pre-retirement stranded intents and quiet sweep circles; its queue depth below can only ever surface " +
+      "one of those, never a live chain.",
+  },
+  {
     worker: "client-profile",
     reason:
       "GET handler is gated on CRON_SECRET like every other cron worker, but there is no vercel.json entry — " +
@@ -838,9 +849,9 @@ const QUEUES: Record<string, { kind: QueueKind; note: string; counter?: Counter 
     kind: "claim",
     note:
       "Recorded lane handoffs past the 10-min stall window with no successor (lane_run_intents: next_phase set and " +
-      "not done, resurrections under the cap). Resurrection consumes a row by bumping last_phase_at, so depth here " +
-      "means dispatches are being lost faster than the 5-min cron re-buys them — or chain-watch itself went silent, " +
-      "which is the X44.13 four-hour failure this worker exists to stop.",
+      "not done, resurrections under the cap). X55.4: the chain relay is RETIRED — the lane no longer writes " +
+      "next_phase, so a depth here can only ever be a PRE-RETIREMENT stranded intent (the window closes 6 h " +
+      "after the last one stalled). The live counterpart is the loop-wake sweep's stalled-running resurrection.",
     counter: (db) =>
       count(() =>
         db

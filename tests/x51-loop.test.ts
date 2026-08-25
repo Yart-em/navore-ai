@@ -369,7 +369,11 @@ test("X51.3: every pattern names its instruments, its budget shape and its kill 
   }
   const text = patternLibraryText();
   for (const p of PATTERNS) assert.ok(text.includes(p.key), `${p.key} missing from the skill text`);
-  assert.match(LOOP_PATTERNS_VERSION, /^x51\.3-/, "the skill text is versioned like the prompts");
+  // X55.4 bumped the version with the text edit (the spot pattern's board_read
+  // line now names the loop-driven phases) — the pin is that the version MOVES
+  // with the text and carries the edit's item, not a frozen prefix.
+  assert.match(LOOP_PATTERNS_VERSION, /^x\d+\.\d+-\d{4}-\d{2}-\d{2}$/, "the skill text is versioned like the prompts — item tag + date");
+  assert.equal(LOOP_PATTERNS_VERSION, "x55.4-2026-08-24", "the version moved with the X55.4 text edit");
 });
 
 test("X51.3: the seat prompt carries the versioned pattern library and the standing broker frame", () => {
@@ -552,7 +556,10 @@ test("X51.5b: register_order dispatches a loop by default, with the switch and t
 
 test("X51.5b: the loop worker is a self-chaining hop, secret-gated, with the wake cron registered", () => {
   assert.match(loopRunRoute, /x-ingest-secret/);
-  assert.match(loopRunRoute, /maxDuration = 300/);
+  // X55.4: 800 s — the loop now awaits a lane phase end-to-end inside a hop
+  // (the chain relay is retired), so the 300 s ceiling would kill every
+  // phase-drive hop mid-await. LOOP_HOP_MS keeps the margin below it.
+  assert.match(loopRunRoute, /maxDuration = 800/);
   assert.match(runSrc, /hopDeadlineAt/, "the hop ceiling returns control to the worker");
   assert.match(runSrc, /fireWorker\([\s\S]*loop-run/, "and it re-fires itself");
   assert.match(loopWakeRoute, /CRON_SECRET/);
@@ -603,25 +610,32 @@ test("default path: no linked cargo order means no loop — it would have nothin
   assert.match(v.reason, /not linked to a cargo order/);
 });
 
-test("default path: X51_LOOP_DEFAULT=0 reverts EVERY ask to the chain, without a deploy", async () => {
+test("default path: X51_LOOP_DEFAULT=0 is an emergency brake on auto-entry — X55.4: there is no chain to revert to", async () => {
   const prev = process.env.X51_LOOP_DEFAULT;
   process.env.X51_LOOP_DEFAULT = "0";
   try {
     const v = await entryOf("find me vessels for this cargo");
     assert.equal(v.loop, false);
     assert.match(v.reason, /X51_LOOP_DEFAULT=0/);
+    assert.match(v.reason, /no chain to revert to/, "the switch is named honestly — auto-entry off, never a cutover reversal (X55.4)");
   } finally {
     if (prev === undefined) delete process.env.X51_LOOP_DEFAULT; else process.env.X51_LOOP_DEFAULT = prev;
   }
 });
 
-test("default path: the chain is the FALLBACK, not a dead branch", () => {
+test("default path: X55.4 — the chain is RETIRED as the resolution path; the loop never loses the ask", () => {
   const chainSrc = readFileSync(new URL("../lib/chat/chain.ts", import.meta.url), "utf8");
   assert.match(chainSrc, /loopEntryVerdict\(\{/, "the plan hop asks whether this ask is a resolution");
   assert.ok(chainSrc.indexOf("loopEntryVerdict({") < chainSrc.indexOf("const attempt = body.plan_attempts + 1"),
     "the handoff happens BEFORE the planner is paid for a plan the loop would re-derive");
-  assert.match(chainSrc, /falling back to the X44 chain for this ask/, "a loop that cannot start does not lose the turn");
-  assert.match(chainSrc, /was created but not dispatched/, "an undispatched loop continues on the chain rather than leaving the desk on a maybe");
+  // the retired-state contract: a resolution ask NEVER continues to the chain
+  // planner — the chain cannot produce a board (the lane relay is gone), so
+  // "answered from the chain" would be the dishonest outcome
+  assert.ok(!chainSrc.includes("falling back to the X44 chain"), "no chain fallback survives for a resolution ask (X55.4)");
+  assert.ok(chainSrc.includes("queued for the wake dispatcher"),
+    "a created-but-undispatched loop parks on the wake cron's timer and the turn ends honestly — the ask is never lost");
+  assert.ok(chainSrc.includes("the chain is retired as a resolution path (X55.4)"),
+    "a loop that cannot even be created fails the turn VISIBLY, re-askable — never silently served by the retired path");
   // registration uses the SAME switch, so the desk cannot be half-cut-over
   assert.match(dispatchSrc, /loopDefaultEnabled\(\) && needsClarification\.length === 0/);
 });
@@ -817,7 +831,7 @@ test("X51.5c: parity means met-or-beaten on EVERY axis", () => {
   assert.deepEqual(r.loop_only.map((x) => x.name), ["GAMMA"]);
 });
 
-test("X51.5c: recall gained by NOT running the gate does not pass — the chain stays", () => {
+test("X51.5c: recall gained by NOT running the gate does not pass — X55.4: a finding, never a rollback switch", () => {
   const r = compareParity(
     golden,
     side("chain", [{ imo: 1, name: "ALPHA", reachable: true, willingness: "proven" }, { imo: 2, name: "BETA", reachable: true, willingness: "proven" }]),
@@ -827,7 +841,12 @@ test("X51.5c: recall gained by NOT running the gate does not pass — the chain 
   );
   assert.equal(r.passed, false);
   assert.match(r.verdict, /willingness/);
-  assert.match(r.verdict, /chain STAYS the resolution path/);
+  // X55.4 re-pinned: the chain is RETIRED — a NOT-MET verdict is the recorded
+  // finding the desk reads (the regressed axes and the hull names), never a
+  // switch that revives the chain.
+  assert.match(r.verdict, /MEASUREMENT, not a rollback switch/);
+  assert.match(r.verdict, /the finding the desk reads/);
+  assert.ok(!/chain STAYS the resolution path/.test(r.verdict), "the gate-era rollback text is dead with the chain");
 });
 
 test("X51.5c: equal counts over DIFFERENT hulls is reported, not hidden", () => {

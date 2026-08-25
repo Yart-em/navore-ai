@@ -105,6 +105,37 @@ export async function runMcpAction(ctx: Ctx, action: string, tenantId: string | 
           return { body: { refused: true, reason: `${lane} ran within the pacing window — the ceiling is the provider, not the invocation count (X42.14). Wait it out.`, since }, status: 200 };
         }
       }
+      // X55.4: a direct desk trigger for the tonnage lane maps to a LOOP run —
+      // the one resolve path (X47.E0). The chain relay is retired, so firing
+      // the worker bare would run phase "start" and stall with nobody driving
+      // the follow-on phases. One trigger = one run stands: a live loop over
+      // the order refuses here, and the lane's own 10-minute intent claim at
+      // phase start is the durable backstop.
+      if (lane === "tonnage-lane") {
+        const t = needTenant();
+        const laneBody = (p.body as Record<string, unknown>) ?? {};
+        const orderId = typeof laneBody.cargo_order_id === "string" ? laneBody.cargo_order_id : null;
+        if (!orderId) {
+          return { body: { error: "lane_trigger tonnage-lane needs body.cargo_order_id — the lane is keyed on a registered order" }, status: 400 };
+        }
+        const { data: live } = await db.from("resolution_loops").select("id").eq("tenant_id", t).eq("cargo_order_id", orderId).in("status", ["running", "parked"]).limit(1);
+        if ((live ?? []).length > 0) {
+          return { body: { refused: true, reason: `a resolution loop already owns this order (${String(live![0].id).slice(0, 8)} — running or parked) — one trigger = one run (X42.33f); loop_status reads it`, loop_id: live![0].id }, status: 200 };
+        }
+        try {
+          const { startResolutionLoop } = await import("@/lib/copilot/loop/run");
+          const started = await startResolutionLoop({
+            db, tenant_id: t, cargo_order_id: orderId,
+            ...(typeof laneBody.goal === "string" ? { goal: laneBody.goal } : {}),
+          });
+          return {
+            body: { lane, dispatched: started.dispatched, detail: started.detail, loop_id: started.loop_id, thread_id: started.thread_id, pattern: started.pattern, note: "X55.4: the trigger maps to a resolution loop — the loop drives the lane's phases as instrument executions (the chain relay is retired)" },
+            status: 200,
+          };
+        } catch (e) {
+          return { body: { lane, dispatched: false, detail: (e as Error).message.slice(0, 200) }, status: 502 };
+        }
+      }
       const fired = await fireWorker(ctx, path, (p.body as Record<string, unknown>) ?? {});
       return { body: { lane, ...fired }, status: fired.dispatched ? 200 : 502 };
     }

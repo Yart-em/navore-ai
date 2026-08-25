@@ -406,21 +406,22 @@ test("mergeSliceStages is refire-safe: the same slice applied twice changes noth
 
 /* ── 1c. the chain wiring (source pins, the qa-loop2/3 doctrine) ─────────── */
 
-test("wiring pins: the route takes lane_slice + run_id; the dispatch threads them; the fires ride the final slice only", () => {
+test("wiring pins: the route takes lane_slice + run_id; the response threads them; the fires ride the final slice only", () => {
   const route = read("../app/api/workers/tonnage-lane/route.ts");
   assert.ok(route.includes("lane_slice: z.number().int().min(0).max(12).optional()"), "the 0-based window, bounded by the MAX guard");
-  assert.ok(route.includes("run_id: z.string().uuid().optional()"), "the chain-carried run id");
+  assert.ok(route.includes("run_id: z.string().uuid().optional()"), "the call-to-call run id");
 
   const lane = read("../lib/engine/matching/lane-run.ts");
-  // the SAME dispatch/intent machinery the enrich chain rides
-  assert.ok(lane.includes('next === "price" && nextDepth > 0 ? { lane_slice: nextDepth }'), "the slice cursor rides the dispatch payload as the depth");
-  assert.ok(lane.includes('next === "price" && runId != null ? { run_id: runId }'), "the run id rides with it — a chained slice always carries one");
-  assert.ok(lane.includes('dispatchPhase("price", laneSlice + 1, undefined, runId)'), "the self-chain, the enrich pattern exactly");
-  // the mid-chain 202 returns BEFORE any end-of-run fire
+  // X55.4: the self-dispatch is retired — the slice cursor and run id ride the
+  // RESPONSE's `next` block, and the resolution loop calls back with them
+  assert.ok(!lane.includes("dispatchPhase("), "the self-chain is retired — no phase fires its successor (X55.4)");
+  assert.ok(lane.includes("next: { phase: \"price\", depth: 0, lane_slice: laneSlice + 1, run_id: runId }"),
+    "the slice cursor + run id ride the drive-forward `next` spec the loop calls back with");
+  // the mid-run 202 returns BEFORE any end-of-run fire
   const chainAt = lane.indexOf("phase_completed: `price[");
-  assert.ok(chainAt > 0, "the mid-chain 202 exists");
-  assert.ok(chainAt < lane.indexOf('"/api/workers/ais"'), "the ais-verify fire is unreachable from a mid-chain slice");
-  assert.ok(chainAt < lane.indexOf('recordHandoff("done", 0)'), "a mid-chain slice never marks the chain done");
+  assert.ok(chainAt > 0, "the mid-run 202 exists");
+  assert.ok(chainAt < lane.indexOf('"/api/workers/ais"'), "the ais-verify fire is unreachable from a mid-run slice");
+  assert.ok(!lane.includes("recordHandoff("), "the watchdog's handoff stamps died with the relay (X55.4)");
   assert.ok(chainAt < lane.indexOf('fireSignatureMineAims('), "the X48.2 aims ride the final slice only");
   assert.ok(lane.includes("persist && isFinalSlice && runId"), "the fires gate on the final slice");
   // the partition feeds the evidence tail — the spend bound is the window

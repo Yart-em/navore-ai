@@ -514,10 +514,10 @@ test("wiring pins: cache-only at price, prefetch + drain + loop-back in the enri
   assert.ok(lane.includes("routePrefetchBudgeted(legs"), "the enrich phase's route prefetch");
   assert.ok(/ROUTE_PREFETCH_BUDGET_MS = 60_000/.test(lane), "the 60 s slice budget");
   assert.ok(lane.includes("route_prefetch: routePrefetchNote"), "the counts ride the phase response");
-  assert.ok(lane.indexOf("routePrefetchBudgeted(legs") < lane.indexOf("dispatchPhase(next, next === \"enrich\""),
-    "the prefetch drains before the chain cursor is read");
+  assert.ok(lane.indexOf("routePrefetchBudgeted(legs") < lane.indexOf("const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred"),
+    "the prefetch drains before the next-phase decision is read");
   // the deferral cursor counts the prefetch's backlog too
-  assert.ok(lane.includes("staticsDeferred + proPollDeferred + routePrefetchDeferred"), "either backlog re-fires the slice");
+  assert.ok(lane.includes("staticsDeferred + proPollDeferred + routePrefetchDeferred"), "either backlog means another enrich slice (X55.4: the loop re-calls, nothing self-fires)");
 
   // the loop-back: price persists the residue, enrich drains it FIRST
   assert.ok(lane.includes("queueableDestResidue(text)"), "the price-side residue predicate");

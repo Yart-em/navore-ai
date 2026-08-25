@@ -29,6 +29,11 @@
  * stale-marker window — "plan done · matching 2/3 · composing" instead of
  * silence. A total turn deadline (~15 min) bounds the chain; hitting it is a
  * VISIBLE failure in the thread, never a silent stall.
+ *
+ * X55.4: this chained turn is the NON-resolution path now — questions, reads,
+ * drafting asks. A resolution ask (the entry verdict in the PLAN hop) goes to
+ * the resolution loop and never reaches the planner below; the X44 lane chain
+ * this turn used to kick off is retired.
  */
 
 import { z } from "zod";
@@ -264,17 +269,21 @@ export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknow
         return go({ ...carried, hop: "compose", sourcing_off: true }, "prep done — sourcing off, composing from memory");
       }
 
-      // ══ X51.5(b): RESOLUTION GOES THROUGH THE LOOP (Artem, 2026-08-16) ══
-      // A tonnage resolution against a linked cargo order is the loop's job
-      // now — the desk's default path. The ask is already persisted by
+      // ══ X51.5(b)/X55.4: RESOLUTION GOES THROUGH THE LOOP — ONLY the loop ══
+      // A tonnage resolution against a linked cargo order is the loop's job —
+      // the one resolve path (X47.E0). The ask is already persisted by
       // prepareTurn, so handing off here costs nothing and skips paying a
       // planner whose plan the loop would immediately re-derive.
       //
-      // The chain stays the FALLBACK, not a dead branch: if the loop cannot be
-      // started (dispatch down, order gone, table missing), this falls through
-      // to the planner below and the turn answers exactly as it did before.
-      // Losing a resolution because the new path was unavailable is the one
-      // outcome that would be worse than the old path's slowness.
+      // X55.4 retired the chain as a RESOLUTION path: a resolution ask never
+      // continues to the planner below, even when the loop cannot start. The
+      // old fallback answered from a path that can no longer produce a board
+      // (the lane's phase relay is gone), so "the desk got an answer" would
+      // have been the dishonest outcome. Instead: a loop that was created but
+      // not dispatched is parked on a one-minute timer (startResolutionLoop
+      // does this itself) and the wake sweep re-fires it; a loop that could
+      // not even be created fails the turn VISIBLY, so the ask is re-askable
+      // rather than silently served by the retired path.
       const entry = loopEntryVerdict({
         message: body.user_message,
         linkedRefs: (prep.thread.linked_refs ?? null) as { cargo_order_id?: string | null } | null,
@@ -300,9 +309,19 @@ export async function runChainHop(db: SupabaseClient, env: ChainEnv, raw: unknow
               warnings,
             };
           }
-          warnings.push(`the resolution loop was created but not dispatched (${started.detail}) — the wake cron will pick it up; this turn continues on the chain so the desk is not left waiting on a maybe`);
+          // X55.4: queued, not answered. The loop row exists and is parked on
+          // the wake dispatcher's short timer — the turn ends here honestly
+          // rather than resolving on the retired chain.
+          await setMarker(db, body, { status: "running", started_at: now.toISOString(), hop: "plan", hop_index: hopIndex, label: "resolution loop queued — the wake dispatcher re-fires it within a minute", turn_id: turnId, deadline_at: deadlineAt });
+          warnings.push(`the resolution loop was created but not dispatched (${started.detail}) — it is parked on the wake cron's one-minute timer; X55.4: the chain no longer resolves, so this turn ends here instead of falling back`);
+          return {
+            hop: body.hop, label: `resolution loop ${started.loop_id.slice(0, 8)} queued for the wake dispatcher`,
+            next: false,
+            terminal: { ok: true, degraded: true, detail: `resolution loop queued, not dispatched: ${started.detail}` },
+            warnings,
+          };
         } catch (e) {
-          warnings.push(`the resolution loop could not start (${(e as Error).message.slice(0, 160)}) — falling back to the X44 chain for this ask`);
+          return failVisibly(db, body, `the resolution loop could not start (${(e as Error).message.slice(0, 160)}) — the chain is retired as a resolution path (X55.4), so this fails visibly rather than answering from it. Re-ask to retry.`, warnings);
         }
       }
 

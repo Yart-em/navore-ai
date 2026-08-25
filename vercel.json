@@ -21,10 +21,6 @@
       "schedule": "17 * * * *"
     },
     {
-      "path": "/api/workers/chain-watch",
-      "schedule": "*/5 * * * *"
-    },
-    {
       "path": "/api/workers/signals-fit",
       "schedule": "47 3 * * 0"
     },

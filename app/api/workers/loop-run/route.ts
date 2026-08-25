@@ -7,15 +7,22 @@ import { withHeartbeat } from "@/lib/ops/heartbeat";
 import { runLoopHop, LOOP_HOP_MS, type HopResult } from "@/lib/copilot/loop/run";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+// X55.4: 800 s (Fluid compute's ceiling, the same the tonnage-lane route
+// carries) — the loop now AWAITS a lane phase as one instrument execution
+// inside a hop (the chain relay is retired), so the 300 s ceiling would kill
+// every phase-drive hop mid-await. LOOP_HOP_MS stays below this with the
+// margin a step needs to land.
+export const maxDuration = 800;
 
 /**
  * /api/workers/loop-run — X51.1: ONE HOP of a resolution loop.
  *
  * The route is deliberately thin. It owns exactly one thing the library
- * cannot: the platform's 300 s ceiling. Everything else — planning, executing,
- * budget checks, parking, composing — lives in `lib/copilot/loop/*` where it
- * is testable without a live model or a live platform.
+ * cannot: the platform's 800 s ceiling (X55.4 — raised from 300 s because a
+ * hop now awaits a lane phase end-to-end). Everything else — planning,
+ * executing, budget checks, parking, composing — lives in
+ * `lib/copilot/loop/*` where it is testable without a live model or a live
+ * platform.
  *
  * The hop pattern is X42.18a's, applied to a loop instead of a fixed plan:
  * work until the ceiling nears, then re-fire itself with the state in the

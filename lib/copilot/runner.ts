@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { recordOutcome } from "@/lib/chat/store";
 import type { StageOutcome } from "@/lib/chat/types";
 import { getCapability, catalogText, shadowScore, type CapabilityContext, type CapabilityResult } from "@/lib/copilot/registry";
-import { PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS, MAX_REPLANS } from "@/lib/copilot/plans";
+import { PLAN_TEMPLATES, MAX_CAPABILITY_CALLS, MAX_ENGINE_RUNS } from "@/lib/copilot/plans";
 import { runReasoningTurn, isMatchingTurn } from "@/lib/copilot/reasoning-turn";
 import { planRetrieval, PlannerError, type RetrievalPlanT } from "@/lib/copilot/planner";
 import { COPILOT_PROMPTS_VERSION } from "@/lib/copilot/prompts";
@@ -345,6 +345,7 @@ export async function executeCapabilityCall(env: ExecuteCallEnv, p: PreparedCall
     deskId: env.deskId,
     threadIsPrivate: env.threadIsPrivate,
     linkedRefs: env.linkedRefs ?? null,
+    turnId: env.turnId ?? null, // X55.4: the lane capability keys its phase-drive branch on the loop's `loop:<id>` stamp
   };
   let hash: string;
   try {
@@ -638,7 +639,9 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
   // turn no longer ends at one blind re-plan fed a flat status list — the
   // reasoning seat reads the ACTUAL payloads, judges count and coverage, and
   // commissions more instruments until it judges the goal served or the
-  // budget is spent. MAX_REPLANS is repealed on THIS path only; every other
+  // budget is spent. The chain-era re-plan cap never bound THIS path
+  // (X43.3.7), and with X55.4 the constant itself is dead: the resolution
+  // path is the X51 loop, bounded by budgets — never step counts. Every other
   // ask type keeps the thin template and the single revision below (X43.2.2).
   let reasoning: Awaited<ReturnType<typeof runReasoningTurn>> = null;
   if ((!input.plan || input.allowReasoningOnInjectedPlan === true) && isMatchingTurn(results)) {
@@ -669,7 +672,12 @@ export async function runSourcingLoop(input: SourcingLoopInput): Promise<Sourcin
     }
   }
 
-  if (!reasoning && MAX_REPLANS > 0 && !input.plan && plan.calls.length > 0 && (errored.length > 0 || (usable.length === 0 && results.length > 0))) {
+  // X55.4: the chain-era re-plan counter is dead with the chain — the
+  // one-revision doctrine here survives on the `!input.plan` guard (the
+  // recursion below sets it, so a revision can never earn a revision), and
+  // the `!reasoning` gate keeps it off the resolution path, which is the X51
+  // loop now.
+  if (!reasoning && !input.plan && plan.calls.length > 0 && (errored.length > 0 || (usable.length === 0 && results.length > 0))) {
     try {
       const revision = await planRetrieval({
         message: input.userMessage,

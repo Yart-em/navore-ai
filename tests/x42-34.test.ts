@@ -224,16 +224,20 @@ test("the lane runs in PHASES — each a separate invocation with its own 300 s 
   // with a separate 300-sec limit." The monolith ran discovery, enrichment
   // and pricing in ONE invocation, died at the ceiling twice, and wrote
   // nothing — a board that never appears is indistinguishable from an empty
-  // market. Now: start (intent + fresh discovery) → enrich (self-chaining
-  // statics slices) → price (compose + persist), cascade-dispatched.
+  // market. Now: start (intent + fresh discovery) → enrich (sliced statics)
+  // → price (compose + persist). X55.4: the phases no longer SELF-DISPATCH —
+  // the resolution loop drives them, and every non-terminal answer carries
+  // the `next` call spec.
   assert.ok(/phase\?: "start" \| "enrich" \| "price";/.test(laneRouteSrc), "the phase contract exists");
   assert.ok(/if \(phase === "start"\) \{\s*\n\s*const windowStart/.test(laneRouteSrc),
-    "the intent is claimed at START only — chained phases are the same run continuing, not new claims");
-  assert.ok(laneRouteSrc.includes('await dispatchPhase("enrich", 0)'), "start hands off to enrich and returns");
+    "the intent is claimed at START only — the follow-on phases are the same run continuing, not new claims");
+  assert.ok(!laneRouteSrc.includes("dispatchPhase("), "X55.4: the self-dispatch relay is retired — no phase fires its successor");
+  assert.ok(laneRouteSrc.includes('next: { phase: "enrich", depth: 0, lane_slice: 0 }'),
+    "start RETURNS the drive-forward call spec — the loop drives (X55.4)");
   assert.ok(/deferredCount > 0 && depth < 8 \? "enrich" : "price"/.test(laneRouteSrc),
-    "enrich SELF-CHAINS until nothing is deferred — every slice its own 300 s");
+    "enrich SLICES until nothing is deferred — every slice its own invocation, the decision returned to the caller");
   assert.ok(laneRouteSrc.includes("const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred;"),
-    "the chain decision reads the STRUCTURED counts (statics + the golden-QA loop 2 cohort pro-poll + the loop 3 route prefetch), never parsed back out of a prose note");
+    "the next-phase decision reads the STRUCTURED counts (statics + the golden-QA loop 2 cohort pro-poll + the loop 3 route prefetch), never parsed back out of a prose note");
   assert.ok(/status: 202, body: \{\s*\n\s*status: "in_progress"/.test(laneRouteSrc),
     "a non-final phase answers 202 in_progress — never a fabricated board, never a silent death");
   assert.ok(laneRouteSrc.includes('phase: z.enum(["start", "enrich", "price"]).optional()'),

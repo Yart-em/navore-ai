@@ -614,20 +614,22 @@ const market_density: Capability = {
 
 /* ── board_read ───────────────────────────────────────────────────────── */
 
-/** The read door to the lane's PERSISTED board. run_matching now runs in
- *  PHASES (start→enrich→price, each its own 300 s) and answers 202 — so
- *  without this read the seat literally could not see any board: the first
- *  live turn-trace judged air. The lane writes matching_runs; this reads the
- *  latest one for the order, candidate_set shaped for candidateRows so the
- *  behaviour verdicts can judge the REAL rows. */
+/** The read door to the lane's PERSISTED board. run_matching runs in PHASES
+ *  (start→enrich→price, each its own invocation) that the LOOP drives call by
+ *  call (X55.4 — the chain relay is retired) — so without this read the seat
+ *  literally could not see any board: the first live turn-trace judged air.
+ *  The lane writes matching_runs; this reads the latest one for the order,
+ *  candidate_set shaped for candidateRows so the behaviour verdicts can judge
+ *  the REAL rows. */
 const board_read: Capability = {
   name: "board_read",
   class: "read",
   freshnessHours: 1,
   description:
     "the CURRENT candidate board for a cargo order — the latest persisted matching run: ranked candidates with " +
-    "breakevens, the band with its notes, the headlines. run_matching STARTS a run (phases, answers in_progress); " +
-    "this is how you SEE the board it produces. order_id resolves from the thread's linked refs when omitted.",
+    "breakevens, the band with its notes, the headlines. run_matching DRIVES a run phase by phase (its answers carry " +
+    "`next` until the board completes); this is how you SEE the persisted board between and after those calls. " +
+    "order_id resolves from the thread's linked refs when omitted.",
   input: z.object({
     order_id: z.string().uuid().nullish(),
     limit: z.number().int().min(1).max(60).default(40),

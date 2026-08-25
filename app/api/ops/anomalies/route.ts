@@ -119,9 +119,12 @@ const WORKERS: readonly WorkerReg[] = [
   { worker: "anonymize",       cron: "57 * * * *",      intervalMinutes: 60,    queue: null },
   { worker: "detect-fixtures", cron: "11 * * * *",      intervalMinutes: 60,    queue: null },
   { worker: "watch",           cron: "17 * * * *",      intervalMinutes: 60,    queue: null },
-  // X44.13: chain resurrection — a silent chain-watch means lost dispatches
-  // go back to costing hours, which is exactly the failure it exists to stop
-  { worker: "chain-watch",     cron: "*/5 * * * *",     intervalMinutes: 5,     queue: null },
+  // X55.4: chain-watch is DELIBERATELY absent — the X44 chain relay it
+  // resurrected is RETIRED (the loop drives the lane's phases; the loop-wake
+  // sweep's stalled-running resurrection covers the platform-kill case). The
+  // route stays as the manual door and is declared in the pipeline tab's
+  // UNSCHEDULED_WORKERS (the X55.2/X55.6 precedent). A registry entry here
+  // would watch a scheduler that never calls.
   { worker: "signals-fit",     cron: "47 3 * * 0",      intervalMinutes: 10080, queue: null },
   { worker: "calibration-fit", cron: "53 3 1 * *",      intervalMinutes: 43200, queue: null },
   { worker: "backtest-eval",   cron: "59 4 * * *",      intervalMinutes: 1440,  queue: null },

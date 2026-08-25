@@ -21,7 +21,7 @@
  */
 
 /** Bump on ANY edit to the pattern text below. Persisted on every loop row. */
-export const LOOP_PATTERNS_VERSION = "x51.3-2026-08-15";
+export const LOOP_PATTERNS_VERSION = "x55.4-2026-08-24";
 
 export type PatternKey = "spot" | "forward_laycan" | "open_claims" | "discharge_inference";
 
@@ -52,7 +52,7 @@ export const PATTERNS: CandidatePattern[] = [
     instruments: [
       "reachability_readout (read the cone BEFORE buying geography)",
       "commission_sweep mode=monitoring (the working ring), census only when a laycan window is unserved",
-      "board_read (the lane's persisted board — run_matching answers in phases)",
+      "board_read (the lane's persisted board — run_matching DRIVES the phases, each answer carrying `next`; X55.4)",
       "ais_repoll (trim/state ambiguity on named hulls only)",
     ],
     budget_shape:

@@ -191,7 +191,7 @@ export function mergeSliceStages(
 export interface LaneSlicePersistInput {
   tenant_id: string;
   cargo_order_id: string;
-  /** 0-based slice index (the chain's depth cursor) */
+  /** 0-based slice index (the run's slice cursor) */
   lane_slice: number;
   total_slices: number;
   /** rows per window — LANE_INPUT_FOLD */
@@ -200,8 +200,9 @@ export interface LaneSlicePersistInput {
   fleet_rows: number;
   positioned: number;
   riders: number;
-  /** the chain-carried run id — a CHAINED slice always carries one; slice 0
-   *  with none MINTS a fresh run (a whole new run is the desk's intent then) */
+  /** the run id threaded call-to-call — a slice past 0 always carries one;
+   *  slice 0 with none MINTS a fresh run (a whole new run is the desk's
+   *  intent then) */
   run_id: string | null;
   /** a FRESH run row's payload (slice 0 mints/rewrites with it) */
   mint: { requirement: Record<string, unknown>; stages: Record<string, unknown>; graph_version: string };
@@ -229,7 +230,7 @@ export interface LaneSlicePersistOutcome {
   run_id: string;
   action: "minted" | "rewrote" | "attached";
   /** true when the slice's summary was already on the run row — a refire is
-   *  a no-op for the ledger (the chain re-dispatch still happens outside) */
+   *  a no-op for the ledger (the caller still drives the next slice, X55.4) */
   already: boolean;
   completed: number;
   /** the composed completion line on the final slice, else null */
@@ -310,12 +311,12 @@ export async function persistLaneSlice(
     }
   } else {
     if (!runId) {
-      throw new Error(`price slice ${input.lane_slice} carries no run_id — a chained slice always carries one (the caller adopts on a watchdog refire); refusing to orphan its candidates`);
+      throw new Error(`price slice ${input.lane_slice} carries no run_id — a slice past 0 always carries one (the lane adopts the in-progress run when the call lost it); refusing to orphan its candidates`);
     }
     const { data: existing, error: rErr } = await db.from("matching_runs").select("id, stages").eq("id", runId).maybeSingle();
     if (rErr) throw new Error(`run read: ${rErr.message}`);
     if (!existing) {
-      throw new Error(`price slice ${input.lane_slice} carries run ${runId} but the row is gone — the chain's root insert is missing (loud, never silent)`);
+      throw new Error(`price slice ${input.lane_slice} carries run ${runId} but the row is gone — the run's root insert is missing (loud, never silent)`);
     }
     prevStages = ((existing as { stages?: Record<string, unknown> }).stages ?? {}) as Record<string, unknown>;
     action = "attached";
@@ -862,38 +863,46 @@ export interface LaneRunArgs {
    *  regardless of our wishes, so an uncapped-time task must continue as a
    *  background job past the turn boundary... A task is done when the goal is
    *  served, never when a platform timer fires"). Each phase is a SEPARATE
-   *  invocation with its own 300 s, chained by the cascade doctrine:
-   *    start  — claim the intent, buy the fresh discovery slice, chain enrich
+   *  invocation with its own platform budget:
+   *    start  — claim the intent, buy the fresh discovery slice
    *    enrich — statics + the lane-cohort pro-poll (golden-QA loop 2), in
-   *             budgeted slices, self-chaining until nothing is deferred
+   *             budgeted slices, until nothing is deferred
    *    price  — resolution, funnel, pricing, compose, persist the board
    *  Omitted = "start". The monolith that ran all of it in one invocation —
-   *  and died at the ceiling writing nothing, twice — is dead. */
+   *  and died at the ceiling writing nothing, twice — is dead.
+   *  X55.4: the phases no longer self-dispatch. The resolution LOOP (X51)
+   *  drives them as instrument executions — every non-terminal phase RETURN
+   *  carries the `next` call spec, and the caller (the loop's lane
+   *  capability) passes it back verbatim. The mechanics (cursors, slice
+   *  windows, budgets) are exactly as built; what retired is the
+   *  orchestration. */
   phase?: "start" | "enrich" | "price";
-  /** chain-depth runaway guard for the self-chaining enrich phase */
+  /** runaway guard for the sliced enrich phase (the caller threads it) */
   depth?: number;
   /** golden-QA loop-3 residual #1 / X49.4 — the per-RUN answered-empty
-   *  exclusion, threaded hop-to-hop exactly like the depth cursor: imos the
+   *  exclusion, threaded call-to-call exactly like the depth cursor: imos the
    *  pro-poll asked THIS run whose answer landed WITHOUT draught/
    *  destination. Their stored fix keeps missing the fields, so without the
    *  exclusion the nearest-first ask set re-asks the SAME hulls every slice
    *  while hundreds never get asked (live: "668 still unasked" flat across
    *  5 slices, one chunk 183 s of vendor contention). Per-run ONLY: a fresh
    *  RUN (phase "start") carries no set — the vendor's answer can change, a
-   *  later run may re-ask. A watchdog-refired hop loses the set with the
-   *  rest of the dispatch payload: that slice re-asks once, the set
+   *  later run may re-ask. The enrich phase response carries the union in
+   *  `next.answered_empty`; a caller that drops it re-asks once, the set
    *  rebuilds, and the note's count keeps it visible — never silent. */
   answered_empty?: number[];
   /** golden-QA loop 4: the price phase's WINDOW index (0-based) — the fold
-   *  became a slicer. Slice 0 mints the run row and chains; every chained
-   *  slice recomputes the SAME deterministic partition (laneSliceWindows)
-   *  and composes only its own window. Omitted = slice 0 (and `depth`
-   *  carries it hop-to-hop — the watchdog's refire payload has only depth,
-   *  so a resurrected price hop lands on its window by construction). */
+   *  became a slicer. Slice 0 mints the run row; every further slice
+   *  recomputes the SAME deterministic partition (laneSliceWindows) and
+   *  composes only its own window. Omitted = slice 0 (the slice 0 response
+   *  carries the next window in `next.lane_slice`). A re-entered slice whose
+   *  window already persisted answers from the run row's slicing state
+   *  instead of recomputing (X55.4 — the loop's overrun re-issue must be
+   *  cheap and correct). */
   lane_slice?: number;
   /** golden-QA loop 4: the matching_runs row slice 0 minted, carried
-   *  hop-to-hop so a chained slice's candidates FK to the ONE run. Never set
-   *  by an outside caller: slice 0 with no run_id always mints a fresh run
+   *  call-to-call so a later slice's candidates FK to the ONE run. Never set
+   *  for slice 0: slice 0 with no run_id always mints a fresh run
    *  (a whole new run is the desk's intent then). */
   run_id?: string;
 }
@@ -985,111 +994,28 @@ export async function runLaneForOrder(
   const phase: "start" | "enrich" | "price" = args.phase ?? "start";
   const depth = args.depth ?? 0;
   // golden-QA loop 4: the price phase's slice cursor. `lane_slice` wins; the
-  // depth cursor carries it hop-to-hop (the watchdog's refire payload has
-  // only depth, so a resurrected price hop lands on its window). The depth
-  // cap for the price chain is the computed total_slices, still bounded by
-  // the route's MAX guard.
+  // depth cursor still reads as a fallback for callers that carry only it
+  // (X55.4: the loop's `next` spec carries both). The slice cap for the price
+  // phase is the computed total_slices, still bounded by the route's MAX guard.
   let laneSlice = phase === "price" ? Math.max(0, args.lane_slice ?? depth) : 0;
   let carriedRunId = phase === "price" ? (args.run_id ?? null) : null;
   const secret = process.env.INGEST_WEBHOOK_SECRET ?? "";
-  /** cascade doctrine (X42.33c): fire the next phase untethered — an awaited
-   *  5 s timeout IS the dispatch confirmation; a real failure is returned to
-   *  the caller, named, so a broken chain never dies silently.
-   *  X46.1(d): the fire rides Next's after() when a request scope exists —
-   *  the PLATFORM holds the invocation until the downstream ack lands, even
-   *  if the client disconnected (the 4/10 coin flip). The ack stamps
-   *  dispatch_confirmed_at on the intent; the watchdog refires a
-   *  never-confirmed hop at 2 min and reserves the 16-min stall for a
-   *  successor that started and died. */
-  const dispatchPhase = async (next: "enrich" | "price", nextDepth: number, answeredEmpty?: number[], runId?: string | null): Promise<{ dispatched: boolean; detail: string }> => {
-    const origin = process.env.APP_ORIGIN ?? args.origin;
-    if (!origin) return { dispatched: false, detail: "no origin for the phase dispatch (APP_ORIGIN unset and the caller passed none)" };
-    // X44.13: record the handoff BEFORE firing it. The abort below is a coin
-    // flip — a client disconnect can kill the spawned invocation before it
-    // starts (Orlivka lost its 4th hop this way, 2026-08-10 07:17, and sat
-    // dead for four hours with 202s in the log). The watch cron re-fires any
-    // recorded handoff that has no successor.
-    await recordHandoff(next, nextDepth);
-    const fireAndConfirm = async (): Promise<{ dispatched: boolean; detail: string }> => {
-      let outcome: { dispatched: boolean; detail: string };
-      try {
-        const res = await fetch(`${origin}/api/workers/tonnage-lane`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-ingest-secret": secret },
-          body: JSON.stringify({ tenant_id, cargo_order_id, phase: next, depth: nextDepth, ...(args.freight_idea_usd_mt != null ? { freight_idea_usd_mt: args.freight_idea_usd_mt } : {}), persist: args.persist !== false,
-            // the answered-empty exclusion rides the chain hop exactly like
-            // the depth cursor (loop-3 residual #1 / X49.4) — per-RUN: the
-            // start phase never carries it, a fresh run re-asks
-            ...(answeredEmpty?.length ? { answered_empty: answeredEmpty.slice(0, 2000) } : {}),
-            // golden-QA loop 4: the price chain's slice cursor + run id ride
-            // the hop too — a chained slice always carries its run_id; the
-            // watchdog's refire reconstructs the window from next_depth
-            ...(next === "price" && nextDepth > 0 ? { lane_slice: nextDepth } : {}),
-            ...(next === "price" && runId != null ? { run_id: runId } : {}) }),
-          signal: AbortSignal.timeout(5_000),
-        });
-        outcome = { dispatched: true, detail: `http ${res.status}` };
-      } catch (e) {
-        const timeout = /abort|timeout/i.test((e as Error).name + " " + (e as Error).message);
-        outcome = timeout
-          ? { dispatched: true, detail: "dispatch confirmed by timeout — the next phase runs untethered" }
-          : { dispatched: false, detail: (e as Error).message.slice(0, 160) };
-      }
-      // X46.1(d): the ack is ON THE RECORD — a next_phase with no
-      // confirmation past 2 min is a never-fired hop and the watchdog
-      // refires it fast; the 16-min stall becomes the rare fallback
-      if (outcome.dispatched) {
-        try {
-          const { data: intent } = await db
-            .from("lane_run_intents")
-            .select("id")
-            .eq("tenant_id", tenant_id)
-            .eq("cargo_order_id", cargo_order_id)
-            .order("window_start", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          if (intent?.id) {
-            await db.from("lane_run_intents")
-              .update({ dispatch_confirmed_at: new Date().toISOString() })
-              .eq("id", intent.id);
-          }
-        } catch { /* the stamp is a nicety — the watchdog's slow path still sees the hop */ }
-      }
-      return outcome;
-    };
-    // platform-held when a request scope exists; direct in tests/tools
-    try {
-      const { after } = await import("next/server");
-      let held: { dispatched: boolean; detail: string } | null = null;
-      after(async () => { held = await fireAndConfirm(); });
-      void held; // the outcome lands on the intent row; the response reports the hold, not the flip
-      return { dispatched: true, detail: "dispatch platform-held via after() — a client disconnect cannot kill it (X46.1d); the ack stamps the intent" };
-    } catch {
-      return fireAndConfirm(); // no request scope (tests, tools) — the direct fire
-    }
-  };
+  /* X55.4 — THE CHAIN RELAY IS RETIRED. This lane used to self-dispatch its
+   * next phase (`dispatchPhase`: the start→enrich→price relay and the
+   * enrich/price slice self-chains), stamped the handoff on
+   * `lane_run_intents` (next_phase/next_depth/last_phase_at +
+   * dispatch_confirmed_at) for the chain-watch cron to resurrect, and marked
+   * it `done` at the terminal. All of that is gone: the resolution LOOP
+   * (X51) drives the phases now — each invocation does exactly the phase it
+   * was called with and RETURNS the drive-forward state (`next`), and the
+   * loop's own run record (resolution_loops + loop_steps) is the durable
+   * state. The 10-min intent claim below stays — one trigger = one run
+   * (X42.33f), and the winner of it is a loop run, not a chain run. What
+   * the chain-watch resurrection used to cover is the loop-wake sweep's
+   * stalled-running resurrection now (lib/copilot/loop/wake.ts). */
   const tenant_id = args.tenant_id;
   const cargo_order_id = args.cargo_order_id;
   const persist = args.persist ?? true;
-  /** X44.13: stamp the chain's durable state on the order's latest intent.
-   *  A failure here never blocks the phase — it only blinds the watchdog to
-   *  this one hop, and the stamp write says so in its own error. */
-  const recordHandoff = async (next: "enrich" | "price" | "done", nextDepth: number): Promise<void> => {
-    try {
-      const { data: intent } = await db
-        .from("lane_run_intents")
-        .select("id")
-        .eq("tenant_id", tenant_id)
-        .eq("cargo_order_id", cargo_order_id)
-        .order("window_start", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (!intent?.id) return;
-      await db.from("lane_run_intents")
-        .update({ next_phase: next, next_depth: nextDepth, last_phase_at: new Date().toISOString(), dispatch_confirmed_at: null })
-        .eq("id", intent.id);
-    } catch { /* stamp only — the dispatch itself still fires */ }
-  };
   return await withHeartbeat("tonnage-lane", async (): Promise<LaneRunResult> => {
       // ---- the order
       const { data: co, error: coErr } = await db
@@ -1101,15 +1027,47 @@ export async function runLaneForOrder(
       if (coErr) throw new Error(`cargo_order read: ${coErr.message}`);
       if (!co) return { status: 404, body: { error: "no such cargo order for this tenant" } };
 
+      /* X55.4: PRICE-SLICE RE-ENTRY. The loop drives the slices now, and the
+       * drive contract is "call again with `next`" — a call that arrives for a
+       * slice whose window ALREADY persisted (the overrun re-issue: the
+       * synchronous answer timed out caller-side, the slice completed
+       * untethered, the loop parked on a timer and re-issued the same call)
+       * must not recompute a persisted window. The run row's slicing cursor
+       * answers cheaply: skip ahead to the first unpersisted slice. The FINAL
+       * slice never short-circuits — its end-of-run fires (the verifier poll,
+       * the ladder enqueue, the signature-mine aims) are why it runs. */
+      if (phase === "price" && carriedRunId != null) {
+        try {
+          const { data: runRow } = await db
+            .from("matching_runs")
+            .select("stages")
+            .eq("id", carriedRunId).eq("tenant_id", tenant_id)
+            .maybeSingle();
+          const slicing = ((runRow?.stages ?? {}) as Record<string, unknown>).slicing as { total_slices?: number; completed?: number } | undefined;
+          const completed = typeof slicing?.completed === "number" ? slicing.completed : null;
+          const totalSlicesKnown = typeof slicing?.total_slices === "number" ? slicing.total_slices : null;
+          if (completed != null && totalSlicesKnown != null && completed > laneSlice && laneSlice < totalSlicesKnown - 1) {
+            return { status: 202, body: {
+              status: "in_progress", phase_completed: `price[${laneSlice}]`,
+              run_id: carriedRunId,
+              next_phase: "price",
+              next: { phase: "price", depth: 0, lane_slice: Math.min(completed, totalSlicesKnown - 1), run_id: carriedRunId },
+              slicing: { window: LANE_INPUT_FOLD, total_slices: totalSlicesKnown, completed },
+              detail: `price slice ${laneSlice} already persisted against run ${carriedRunId} (${completed}/${totalSlicesKnown} complete) — the re-entry skipped the recompute (X55.4); call again with \`next\``,
+            } };
+          }
+        } catch { /* a blind re-entry read never blocks the phase — the slice recomputes, idempotent by delete-before-insert */ }
+      }
+
       // X42.33(f): ONE TRIGGER = ONE RUN — claimed at phase "start" ONLY.
-      // The chained enrich/price invocations ARE the claimed run continuing
-      // (each with its own 300 s per the SOW's background-continuation rule);
-      // making them re-claim would deadlock the chain against its own intent.
+      // The follow-on enrich/price invocations ARE the claimed run continuing
+      // (driven by the resolution loop now, X55.4 — each with its own platform
+      // budget per the SOW's background-continuation rule); making them
+      // re-claim would deadlock the run against its own intent.
       /** X44.13(e): a start that FAILS VALIDATION after claiming must RELEASE
        *  the claim — the live case (Novo/Bizerte, no reachability circle) held
-       *  the window for 10 minutes with next_phase null: re-triggers refused,
-       *  and the watchdog blind because no handoff was ever recorded. A run
-       *  that never started never consumed the window. */
+       *  the window for 10 minutes with re-triggers refused. A run that never
+       *  started never consumed the window. */
       let releaseClaim: (() => Promise<void>) | null = null;
       if (phase === "start") {
         const windowStart = new Date(Math.floor(Date.now() / (10 * 60_000)) * (10 * 60_000)).toISOString();
@@ -1511,11 +1469,11 @@ export async function runLaneForOrder(
       } catch (e) {
         resliceLog.push(`entry geometry ensure failed (${(e as Error).message.slice(0, 120)}) — the lane still enters on what the order carries (named, never silent; X55.5)`);
       }
-      // golden-QA loop 4: a chained price slice ALWAYS carries its run_id.
-      // The watchdog's refire payload has only the depth cursor — a
-      // resurrected slice ≥ 1 lands here with no run_id and must ADOPT the
-      // order's in-progress sliced run (never mint a second board); with no
-      // adoptable run the honest recovery is a fresh chain from slice 0.
+      // golden-QA loop 4: a price slice past 0 should ALWAYS carry its run_id
+      // (the loop's drive contract threads it through `next`, X55.4). A call
+      // that lost it still must NOT mint a second board — adopt the order's
+      // in-progress sliced run; with no adoptable run the honest recovery is
+      // a fresh run from slice 0.
       if (phase === "price" && persist && laneSlice > 0 && carriedRunId == null) {
         const { data: latest } = await db
           .from("matching_runs")
@@ -1528,9 +1486,9 @@ export async function runLaneForOrder(
         const sl = ((latest as { stages?: { slicing?: { completed?: number; total_slices?: number } } } | null)?.stages)?.slicing;
         if (latest?.id && sl?.total_slices != null && (sl.completed ?? 0) < sl.total_slices) {
           carriedRunId = latest.id as string;
-          resliceLog.push(`price slice ${laneSlice}: no run_id on the dispatch (a watchdog refire carries only the depth) — adopted the order's in-progress sliced run ${latest.id} (${sl.completed ?? 0}/${sl.total_slices} slices done); the window's delete-before-insert keeps the overlap idempotent`);
+          resliceLog.push(`price slice ${laneSlice}: no run_id on the call (the drive contract threads it through \`next\`, X55.4) — adopted the order's in-progress sliced run ${latest.id} (${sl.completed ?? 0}/${sl.total_slices} slices done); the window's delete-before-insert keeps the overlap idempotent`);
         } else {
-          resliceLog.push(`price slice ${laneSlice}: no run_id and no in-progress sliced run to adopt — restarting the chain from slice 0 (a fresh run; the orphaned dispatch is named, never silent)`);
+          resliceLog.push(`price slice ${laneSlice}: no run_id and no in-progress sliced run to adopt — restarting from slice 0 (a fresh run; the orphaned call is named, never silent)`);
           laneSlice = 0;
         }
       }
@@ -1620,13 +1578,15 @@ export async function runLaneForOrder(
           resliceLog.push(`S1 fresh discovery FAILED (${(e as Error).message.slice(0, 120)}) — composing from stored positions, and saying so (X44.5a: a degraded open is named, never silent)`);
         }
         // phase start ENDS here — discovery bought, the enrich phase gets its
-        // own 300 s. The board is not composed in this invocation at all.
-        const handoff = await dispatchPhase("enrich", 0);
+        // own invocation. The board is not composed in this invocation at all.
+        // X55.4: no self-dispatch — the resolution loop reads `next` off this
+        // response and calls the lane again with exactly those args.
         return { status: 202, body: {
           status: "in_progress", phase_completed: "start",
-          next_phase: "enrich", dispatch: handoff,
+          next_phase: "enrich",
+          next: { phase: "enrich", depth: 0, lane_slice: 0 },
           notes: resliceLog,
-          detail: "fresh discovery bought (X44.5a); the enrich phase self-chains statics, then price composes and persists the board to matching_runs — read it there, or let the seat park on waiting (X44.11)",
+          detail: "fresh discovery bought (X44.5a); the caller drives the phases now (X55.4 — the chain relay is retired): call again with `next` — enrich drains statics/the pro-poll/the route prefetch in slices, then price composes and persists the board to matching_runs",
         } };
         }
 
@@ -2095,7 +2055,7 @@ export async function runLaneForOrder(
       let proPollNote: string | null = null;
       let proPollDeferred = 0;
       // golden-QA loop-3 residual #1 / X49.4: the per-RUN answered-empty
-      // exclusion rides the self-chain exactly like the depth cursor — a
+      // exclusion rides the `next` call spec exactly like the depth cursor — a
       // hull asked THIS run whose answer landed without draught/destination
       // is never re-asked this run (a LATER run may: the answer can change)
       const answeredEmptyPrior = new Set(args.answered_empty ?? []);
@@ -2147,8 +2107,9 @@ export async function runLaneForOrder(
             });
             answeredEmptyUnion = [...new Set([...answeredEmptyPrior, ...newlyEmpty])];
             // a dead vendor layer is NOT a backlog: budget deferrals re-queue
-            // (the next slice buys them on a fresh 300 s), but an unconfigured
-            // provider answers nothing no matter how often the chain re-fires
+            // (the next slice buys them on a fresh invocation), but an
+            // unconfigured provider answers nothing no matter how often the
+            // slice is re-called
             proPollDeferred = pp.not_configured ? 0 : pp.deferred;
             proPollNote =
               `pro-poll: ${cohort.length} lane-cohort hulls (band survivors, positioned, swept — the lane cohort's own set), ${ask.length} missing draught/destination nearest-first` +
@@ -2261,24 +2222,31 @@ export async function runLaneForOrder(
         }
       }
       if (phase === "enrich") {
-        // self-chain until nothing is deferred — every slice its OWN 300 s
+        // slices until nothing is deferred — every slice its OWN invocation
         // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
         // IS the cursor). Depth-capped against a vendor that never answers.
         // Statics, the cohort pro-poll and the route prefetch share the
-        // cursor: ANY backlog re-fires the slice, and all drain before price
-        // composes.
+        // cursor: ANY backlog means another enrich slice, and all drain before
+        // price composes. X55.4: the DECISION is returned, never self-fired —
+        // the loop reads `next` and calls the lane again with those args.
         const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred;
         const next: "enrich" | "price" = deferredCount > 0 && depth < 8 ? "enrich" : "price";
-        // the answered-empty exclusion rides ONLY the enrich hops — price
+        // the answered-empty exclusion rides ONLY the enrich calls — price
         // never pro-polls, and a fresh RUN starts with the empty set
-        const handoff = await dispatchPhase(next, next === "enrich" ? depth + 1 : 0, next === "enrich" ? (answeredEmptyUnion ?? undefined) : undefined);
         return { status: 202, body: {
           status: "in_progress", phase_completed: `enrich[${depth}]`,
-          next_phase: next, dispatch: handoff,
+          next_phase: next,
+          next: {
+            phase: next,
+            depth: next === "enrich" ? depth + 1 : 0,
+            lane_slice: 0,
+            ...(next === "enrich" && answeredEmptyUnion?.length ? { answered_empty: answeredEmptyUnion.slice(0, 2000) } : {}),
+          },
+          deferred: { statics: staticsDeferred, pro_poll: proPollDeferred, route_prefetch: routePrefetchDeferred, total: deferredCount },
           statics: staticsNote, pro_poll: proPollNote, route_prefetch: routePrefetchNote, notes: resliceLog.slice(-5),
           detail: next === "enrich"
-            ? `${deferredCount} hull(s) still unasked — the next enrich slice buys them on a fresh 300 s`
-            : "statics + the cohort pro-poll + the route prefetch drained — the price phase composes and persists the board",
+            ? `${deferredCount} hull(s) still unasked — the next enrich slice buys them on a fresh invocation; call again with \`next\``
+            : "statics + the cohort pro-poll + the route prefetch drained — the price phase composes and persists the board; call again with `next`",
         } };
       }
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.
@@ -2830,10 +2798,11 @@ export async function runLaneForOrder(
       // price). A single-window run persists exactly as before; a fleet
       // bigger than the window composes in SLICES — slice 0 mints the run
       // row FIRST (the candidates FK to it, 0014) with `slicing:
-      // {window, total_slices, completed: 0}`, every chained slice recomputes
+      // {window, total_slices, completed: 0}`, every further slice recomputes
       // the SAME deterministic partition, persists its own window against the
       // carried run_id (delete-before-insert — a refire never doubles), and
-      // self-dispatches until the final slice finalizes the board. The depth
+      // RETURNS the next slice's call spec until the final slice finalizes
+      // the board (X55.4: the loop drives; nothing self-dispatches). The slice
       // cap is the computed total_slices (bounded by the route's MAX guard).
       const isFinalSlice = laneSlice >= totalSlices - 1;
       const slicedRun = totalSlices > 1 || carriedRunId != null;
@@ -2947,19 +2916,21 @@ export async function runLaneForOrder(
         slicingMeta = { window: LANE_INPUT_FOLD, total_slices: totalSlices, completed: 0 };
       }
 
-      // a mid-chain slice persists its window and CHAINS — the end-of-run
-      // fires below ride the FINAL slice only (never per-slice duplicates)
+      // a mid-run slice persists its window and RETURNS the drive-forward
+      // state — the end-of-run fires below ride the FINAL slice only (never
+      // per-slice duplicates). X55.4: the next slice is the CALLER's move
+      // (the loop), never a self-dispatch.
       if (!isFinalSlice) {
         if (persist && runId) {
-          const handoff = await dispatchPhase("price", laneSlice + 1, undefined, runId);
           return { status: 202, body: {
             status: "in_progress", phase_completed: `price[${laneSlice}]`,
             run_id: runId,
-            next_phase: "price", dispatch: handoff,
+            next_phase: "price",
+            next: { phase: "price", depth: 0, lane_slice: laneSlice + 1, run_id: runId },
             slicing: slicingMeta,
             candidates: lane.candidates.length, unresolved: lane.unresolved.length,
             notes: resliceLog.slice(-5),
-            detail: `price slice ${laneSlice} of ${totalSlices} persisted (${lane.candidates.length} candidate(s) against run ${runId}) — slice ${laneSlice + 1} composes the next window on a fresh 800 s (golden-QA loop 4)`,
+            detail: `price slice ${laneSlice} of ${totalSlices} persisted (${lane.candidates.length} candidate(s) against run ${runId}) — call again with \`next\`: slice ${laneSlice + 1} composes the next window on a fresh 800 s (golden-QA loop 4; the chain relay is retired, X55.4)`,
           } };
         }
         // a dry run does not chain — it reports its window and the partition
@@ -3017,9 +2988,9 @@ export async function runLaneForOrder(
         }
       }
 
-      // X44.13: the chain reached its terminal — tell the watchdog to stand
-      // down (a chain marked done is never resurrected).
-      await recordHandoff("done", 0);
+      // X55.4: the terminal needs no chain stand-down stamp — there is no
+      // chain. The route fires `board_ready` on this 200, which is what a
+      // parked loop waits on; the run row IS the durable state.
 
       // X42.20(e): zero-lane candidates enqueue to the operator ladder
       // AUTOMATICALLY, tagged with the run id — the named trigger is the

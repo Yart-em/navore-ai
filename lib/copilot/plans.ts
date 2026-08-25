@@ -113,7 +113,14 @@ export const PLAN_TEMPLATES: Record<AskType, PlanTemplate> = {
 /** The runner's hard caps (X12.2 step 2). */
 export const MAX_CAPABILITY_CALLS = 8;
 export const MAX_ENGINE_RUNS = 2;
-export const MAX_REPLANS = 1;
+/* X55.4: MAX_REPLANS is DEAD. The chain-era "one re-plan" constant bounded the
+ * resolution path's thinking by step count; the resolution path is the X51
+ * loop now, bounded by BUDGETS (tokens / vendor calls / wall-clock), and the
+ * constant died with the chain. The ONE-REVISION doctrine survives for exactly
+ * one place — the legacy non-resolution monolith turn (lib/copilot/runner.ts),
+ * where the `!input.plan` guard (not a counter) is what stops the recursion —
+ * and the chat chain's own `replanned` flag. The boundary: resolution = loop,
+ * everything else = the single-revision chat turn. */
 
 /** Template integrity is asserted in tests: every capability named here must
  *  exist in the registry, and engineRuns must match the registry's class. */
