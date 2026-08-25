@@ -6574,3 +6574,23 @@ Six standing items, one commit apiece of them small, gathered so they stop scatt
 
 Suite 2600 pass / 0 fail / 1 skip, tsc clean, build green. HEAD: 1b48984.
 Session: kimi
+
+## 2026-08-25 · [kimi] X55 program built + the golden QA on the X55.4 world — the honest ledger
+
+**X55 built in its own build order (each gated):** the doc stamping pass (X55.0+55.1 — 16 edits, eleven contradictions killed on paper) · `ca0c41e` X55.12 (bounce/fail events reroute to the receipts handler — the full parseReceipt vocabulary) · `ff9a458` X55.11 (the desk-outreach dead-letter cluster: one status vocabulary, guardrails on queue_message, channel honored-or-refused, the stranded-row repair worker) · `97b8a8c` X55.2 (vessel-find cron KILLED; the ladder on-demand; the tonnage-identity facet key now normalized — the 98%-null divergence's root) · `e6e47f4` X55.5 (basins are the control flow — ensure-geometry-on-entry, 482 stranded orders freed, the backfill worker) · `233fc82` X55.3 (WHATSAPP_OUTBOUND_ENABLED default ON; shadows send; channel honored or loudly refused) · `6064633`+`92c7401` X55.8/55.9 (ledger-first ladder; one willingness read path shared by lane+copilot) · `f8bd3c3` X55.7 (declared_opens legitimacy — ONE validity helper for all four readers + its migration 0127 + the parity measure) · `93f2f75` X55.10 (gazetteer canonical; the artifact keeps routability ONLY; side effect: the X40.5b.4 re-entrant read is live for the first time) · `8529aae` X55.6 (match_opens thinned, mine-mailbox folded into email-sync event-fired, the legacy anonymized plane on named life-support with 4 consumers repointed) · `d83ea95` X55.4 (the chain RETIRED — the loop drives lane phases as instruments; chain-watch cron deleted; MAX_REPLANS dead; entry broadened to every resolution ask; parity is a measurement — tools/eval/parity-run.ts, never fired by me).
+
+**The golden QA (Novo→Bizerte SPOT wheat, fresh order 2495ce57 after the original's laycan went past — its own finding):** 3 fix loops, per the cap:
+1. `705b491` — capture topology (basin extents re-measured to anchor→own-shore spans; new central_med basin + legs — the Malta-channel hole killed 32 goldens' visibility) + the SOFT synthesized-cancelling gate (stated cancels hard-drop; synthesized keep+flag+demote, recorded soft:true — REK GRACE-class one-day misses stay aboard).
+2. `441304b` — the dark-hull RELIGHT (700-hull in-capture stale/never-positioned cohort polled through the pro machinery; vendor-dark answers named and not re-asked; the slide rule: fresh fixes serve the NEXT run).
+3. Final measurement (run eacae5f3): **19/55 aboard (reconstructed golden — the original file died with its session; 55 of 71 IMOs evidence-certain), 325 candidates, 183 soft-kept aboard that would have hard-dropped.** Baseline for honesty: the pre-program peak was 27/71 (7a50ffcf, chain-era).
+
+**FLAGGED RESIDUALS (the cap says name them, never claim):**
+1. **The dominant remaining class is data reality, not a bug**: 33 of 36 missing goldens are hulls DARK since ~Aug 4 — the vendor holds nothing fresher; the relight polled and got no fresh transmission. A hull silent 20 days can't honestly rank on a SPOT cargo. The machinery to catch them the MOMENT they transmit now exists.
+2. Pro-poll vendor throughput remains the binding constraint (255 s/32-hull chunk under contention); the chain walks deferrals down but a full 700-cohort drain takes ~20 slices.
+3. Contact lanes at 1/19 aboard — the producers all exist and run; coverage deepens as the nightly signature-mine chain + the deduped book compound. Not a ranking bug.
+4. The golden needs its authoritative restore (the reconstructed 55/71 is named in tools/qa-golden-novo.json) — Artem, re-drop RANKED-WITH-CONTACTS.md if you have it.
+
+**→ Artem, pending SQL + env:** apply-chunks 0120-0127 (0120 revoke-definer-exec · 0121 partition runway · 0122 domain ratchet — guarded, lands when merge-domain-backlog hits zero · 0123 hygiene · 0124 draught view · 0125 people_search_results · 0126 desks defaults · 0127 declared_opens) + `SUPABASE_JWT_SECRET` into Vercel (X52.3's scoped worker turns fail closed without it). + the X55.12 dashboard checks (Unipile mail_tracking subscription; tenants.tracking_enabled=true) — receipts stay dark until those are confirmed.
+
+Suite 2739 pass / 0 fail / 1 skip, tsc clean, build green. HEAD: 441304b.
+Session: kimi
