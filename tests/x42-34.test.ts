@@ -236,8 +236,8 @@ test("the lane runs in PHASES — each a separate invocation with its own 300 s 
     "start RETURNS the drive-forward call spec — the loop drives (X55.4)");
   assert.ok(/deferredCount > 0 && depth < 8 \? "enrich" : "price"/.test(laneRouteSrc),
     "enrich SLICES until nothing is deferred — every slice its own invocation, the decision returned to the caller");
-  assert.ok(laneRouteSrc.includes("const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred;"),
-    "the next-phase decision reads the STRUCTURED counts (statics + the golden-QA loop 2 cohort pro-poll + the loop 3 route prefetch), never parsed back out of a prose note");
+  assert.ok(laneRouteSrc.includes("const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred + relightDeferred;"),
+    "the next-phase decision reads the STRUCTURED counts (statics + the golden-QA loop 2 cohort pro-poll + the loop 3 route prefetch + the loop-3-final dark-hull relight), never parsed back out of a prose note");
   assert.ok(/status: 202, body: \{\s*\n\s*status: "in_progress"/.test(laneRouteSrc),
     "a non-final phase answers 202 in_progress — never a fabricated board, never a silent death");
   assert.ok(laneRouteSrc.includes('phase: z.enum(["start", "enrich", "price"]).optional()'),

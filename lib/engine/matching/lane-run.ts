@@ -536,9 +536,14 @@ export function proPollAskSet(
  *  finishes), and the per-chunk elapsed is now MEASURED and reported so the
  *  throughput is visible on the phase response instead of inferred from the
  *  deferral count. When the vendor answers fast a slice drains ~10× more;
- *  under 429 contention it degrades to one slow chunk, as today. */
+ *  under 429 contention it degrades to one slow chunk, as today.
+ *
+ *  golden-QA loop 3 final: the DARK-HULL RELIGHT cohort rides this same
+ *  driver (the `ask` shape widens to the imo/name minimum — the driver only
+ *  ever read those two fields) on the SHARED window's remainder; its
+ *  no-transmission misses return through the same `answered_empty` seam. */
 export async function proPollBudgeted(
-  ask: ProPollCohortEntry[],
+  ask: Pick<ProPollCohortEntry, "imo" | "name">[],
   opts: {
     budgetMs: number;
     chunk?: number;
@@ -571,6 +576,132 @@ export async function proPollBudgeted(
   stats.deferred = rest.length;
   stats.deferredNames = rest.map((x) => x.name).slice(0, 40);
   return stats;
+}
+
+/* ───────────── golden-QA loop 3, FINAL (run b2a70106, order 2495ce57
+   Novo→Bizerte, 2026-08-25): THE DARK-HULL RELIGHT — freshness recovery ───
+   35 of 37 missing golden hulls were NOWHERE in the run — not in the fleet
+   at all. Their newest vessel_positions fixes sat 20+ days old (the golden
+   was ranked 2026-08-11/13 on then-fresh data; those hulls stopped
+   broadcasting or were never re-polled), outside the circle read's 14-day
+   window (CIRCLE_READ_WINDOW_H), and the blindness is CIRCULAR: a hull that
+   is never a candidate is never re-polled by the ais verifier (it fires on
+   the run's candidates), so a dark hull stayed dark FOREVER — RAZONI-class
+   hulls the desk ranked sat invisible. The doctrine is the loop-2 window
+   widening's own, applied to staleness: discovery is not judgment — a dark
+   hull is not dropped, she is RE-ILLUMINATED. The cohort is registry-known
+   ONLY (a hull is never invented): her last known fix in-capture regardless
+   of age but older than the window, or the registry knows her and no
+   position row exists at all. The poll rides the SAME pro-poll machinery
+   (runAisBatch at pro tier — current position/draught/status/destination —
+   and the answer writes vessel_positions fresh through the worker's own
+   write path). And THE SLIDE RULE, named: a hull relit past the run stays
+   OUT of THIS board — her fix lands fresh for the NEXT run's circle read; a
+   fresh position is never faked into the current compose. */
+
+/** A dark-hull cohort entry: the registry-known hull the relight asks the
+ *  vendor to see again. */
+export interface RelightCohortEntry {
+  imo: number;
+  name: string;
+  /** great-circle nm from the load on the last known position — the cohort's
+   *  own ordering; Infinity when she has no position row at all */
+  nm: number;
+  /** why she is dark: the newest stored fix is older than the circle window,
+   *  or the registry knows her but no position row exists */
+  dark: "stale_fix" | "no_position";
+  /** hours since the newest stored fix — null when never positioned */
+  fixAgeH: number | null;
+  /** dwt inside the band's admission ceiling — the PRIORITY key, never the
+   *  gate (band-fit first; an out-of-band dark hull still enters, last) */
+  bandFit: boolean;
+}
+
+/** THE STALE COHORT, pure: registry-known dark hulls that WOULD be in the
+ *  circle's capture set on their last known position. `staleFixes` is the
+ *  caller's newest-stale-fix-per-hull read (rows older than the window,
+ *  in-box); `registry` is the vessels rows the caller read (the universe —
+ *  NEVER invent a hull). A hull is dark when her newest fix is older than
+ *  the circle window (the caller's read is already window-excluded; the age
+ *  is re-judged here so the predicate is pinnable) — or when no position
+ *  row exists at all. A hull in `liveImos` (this run's swept, in-window
+ *  set) NEVER enters: the window still sees her, she is on this board.
+ *  Prioritized band-fit dwt first, then nearest to the load port on the
+ *  last known position; capped at the pro-poll cohort's own fold. Pure, so
+ *  the selection is pinnable without the vendor. */
+export function selectRelightCohort(
+  staleFixes: ReadonlyMap<number, { lat: number; lon: number; observed_at: string }>,
+  registry: ReadonlyMap<number, { name: string | null; dwt: number | null }>,
+  opts: {
+    /** the load port — the "nearest" ordering's origin */
+    center: { lat: number; lon: number };
+    /** the capture union — the SAME authority the circle read answers to */
+    circles: CaptureCircle[];
+    bandMinDwt: number;
+    /** the EDGE admission ceiling (part_loader_max_dwt ?? max_dwt) — the band-fit key */
+    edgeCeilingDwt: number;
+    /** this run's swept in-window hulls — never dark, never enter */
+    liveImos?: ReadonlySet<number>;
+    /** own-book/heard imos — already heard, never polled (the pro-poll's own skip) */
+    skipImos?: ReadonlySet<number>;
+    windowH?: number;
+    now?: number;
+    fold?: number;
+  },
+): RelightCohortEntry[] {
+  const windowMs = (opts.windowH ?? CIRCLE_READ_WINDOW_H) * 3600_000;
+  const now = opts.now ?? Date.now();
+  const out: RelightCohortEntry[] = [];
+  for (const [imo, reg] of registry) { // the REGISTRY is the universe — a hull the registry doesn't know NEVER enters (never invent)
+    if (opts.skipImos?.has(imo)) continue;
+    if (opts.liveImos?.has(imo)) continue; // in-window — she is ON this board already
+    const dwt = reg.dwt ?? null;
+    const bandFit = dwt != null && dwt >= opts.bandMinDwt && dwt <= opts.edgeCeilingDwt;
+    const fix = staleFixes.get(imo);
+    if (fix == null) {
+      // the registry knows her and no position row exists — the never re-polled hull
+      out.push({ imo, name: reg.name ?? `IMO ${imo}`, nm: Number.POSITIVE_INFINITY, dark: "no_position", fixAgeH: null, bandFit });
+      continue;
+    }
+    const ageMs = now - Date.parse(fix.observed_at);
+    if (!Number.isFinite(ageMs) || ageMs <= windowMs) continue; // the window still sees her — not dark
+    if (!inCaptureSet(opts.circles, fix.lat, fix.lon)) continue; // her last known water is outside the capture set — she WOULD not be in it
+    out.push({
+      imo, name: reg.name ?? `IMO ${imo}`,
+      nm: greatCircleNm([opts.center.lat, opts.center.lon], [fix.lat, fix.lon]),
+      dark: "stale_fix", fixAgeH: ageMs / 3600_000, bandFit,
+    });
+  }
+  out.sort((a, b) =>
+    a.bandFit !== b.bandFit ? (a.bandFit ? -1 : 1) // band-fit dwt FIRST
+    : a.nm !== b.nm ? a.nm - b.nm // then nearest to the load on the last known position (never-positioned sort last)
+    : a.imo - b.imo); // stable
+  return out.slice(0, opts.fold ?? LANE_INPUT_FOLD);
+}
+
+/** The chain's vendor-dark exclusion — the pro-poll's answered_empty
+ *  doctrine exact: a hull asked THIS run the vendor could not see (no
+ *  current transmission) is never re-asked this run — re-asking re-buys the
+ *  SAME darkness. Per-run ONLY: the set starts empty at phase "start"; she
+ *  may have come back on, and a LATER run re-asks her. The excluded are
+ *  returned for the count, never silently skipped. */
+export function relightAskSet(
+  cohort: RelightCohortEntry[],
+  vendorDark: ReadonlySet<number>,
+): { ask: RelightCohortEntry[]; excluded: RelightCohortEntry[] } {
+  const ask: RelightCohortEntry[] = [];
+  const excluded: RelightCohortEntry[] = [];
+  for (const c of cohort) (vendorDark.has(c.imo) ? excluded : ask).push(c);
+  return { ask, excluded };
+}
+
+/** The vendor-dark miss set, pure: asked imos the vendor returned NO fix
+ *  for (no current transmission). The relight poll's wrapper computes them
+ *  here and returns them through proPollBudgeted's `answered_empty` seam —
+ *  the chain set's doctrine applies (named, counted, never re-asked this
+ *  run; a later run may re-ask — she may have come back on). */
+export function vendorDarkMisses(asked: number[], answeredImos: ReadonlySet<number>): number[] {
+  return asked.filter((i) => !answeredImos.has(i));
 }
 
 /* ───────────── golden-QA loop 3 (run 4a4f32ac): the discharge-ETA ROUTE-LEG
@@ -833,7 +964,7 @@ import { marketImpliedIdea, deskIdea } from "@/lib/engine/matching/implied-idea"
 import { loadCountryPorts } from "@/lib/engine/matching/geo-match";
 import { greatCircleNm } from "@/lib/engine/routing/geodesy";
 import { circleToBox } from "@/lib/ais/stream";
-import { ensureReachBasins, inCaptureSet, orderCaptureCircles, type IsochroneRouteFn, type ReachBasinsDoc } from "@/lib/ais/isochrone";
+import { ensureReachBasins, inCaptureSet, orderCaptureCircles, type CaptureCircle, type IsochroneRouteFn, type ReachBasinsDoc } from "@/lib/ais/isochrone";
 import { matchPortCode, isRoutingPortCode } from "@/lib/engine/matching/candidates";
 import { buildTonnagePool } from "@/lib/engine/matching/pool";
 import { CLASS_PRESET } from "@/lib/engine/matching/cargo-funnel";
@@ -867,8 +998,9 @@ export interface LaneRunArgs {
    *  served, never when a platform timer fires"). Each phase is a SEPARATE
    *  invocation with its own platform budget:
    *    start  — claim the intent, buy the fresh discovery slice
-   *    enrich — statics + the lane-cohort pro-poll (golden-QA loop 2), in
-   *             budgeted slices, until nothing is deferred
+   *    enrich — statics + the lane-cohort pro-poll (golden-QA loop 2) + the
+   *             dark-hull relight (golden-QA loop 3 final) + the route
+   *             prefetch, in budgeted slices, until nothing is deferred
    *    price  — resolution, funnel, pricing, compose, persist the board
    *  Omitted = "start". The monolith that ran all of it in one invocation —
    *  and died at the ceiling writing nothing, twice — is dead.
@@ -891,7 +1023,11 @@ export interface LaneRunArgs {
    *  RUN (phase "start") carries no set — the vendor's answer can change, a
    *  later run may re-ask. The enrich phase response carries the union in
    *  `next.answered_empty`; a caller that drops it re-asks once, the set
-   *  rebuilds, and the note's count keeps it visible — never silent. */
+   *  rebuilds, and the note's count keeps it visible — never silent.
+   *  Golden-QA loop 3 final: the dark-hull RELIGHT's vendor-dark misses
+   *  (asked, no current transmission) ride the SAME set — a no-transmission
+   *  answer IS the empty answer; never re-asked this run, a later run may
+   *  re-ask (she may have come back on). */
   answered_empty?: number[];
   /** golden-QA loop 4: the price phase's WINDOW index (0-based) — the fold
    *  became a slicer. Slice 0 mints the run row; every further slice
@@ -1588,7 +1724,7 @@ export async function runLaneForOrder(
           next_phase: "enrich",
           next: { phase: "enrich", depth: 0, lane_slice: 0 },
           notes: resliceLog,
-          detail: "fresh discovery bought (X44.5a); the caller drives the phases now (X55.4 — the chain relay is retired): call again with `next` — enrich drains statics/the pro-poll/the route prefetch in slices, then price composes and persists the board to matching_runs",
+          detail: "fresh discovery bought (X44.5a); the caller drives the phases now (X55.4 — the chain relay is retired): call again with `next` — enrich drains statics/the pro-poll/the dark-hull relight/the route prefetch in slices, then price composes and persists the board to matching_runs",
         } };
         }
 
@@ -2056,6 +2192,15 @@ export async function runLaneForOrder(
       // cohort price composes, so the fields exist before the board does.
       let proPollNote: string | null = null;
       let proPollDeferred = 0;
+      // golden-QA loop 3 final (the dark-hull relight): the relight rides the
+      // pro-poll window's REMAINDER — the SHARED budget, so the enrich slice's
+      // wall-clock is exactly as built; a thin visible market (the defect's
+      // own shape) leaves the window nearly whole
+      let proPollSpentMs = 0;
+      let relightNote: string | null = null;
+      let relightDeferred = 0;
+      let relightCohortSize = 0;
+      let relightTop: string[] = [];
       // golden-QA loop-3 residual #1 / X49.4: the per-RUN answered-empty
       // exclusion rides the `next` call spec exactly like the depth cursor — a
       // hull asked THIS run whose answer landed without draught/destination
@@ -2107,6 +2252,7 @@ export async function runLaneForOrder(
                 return { fixes: st.fixes, errors: st.errors, not_configured: st.not_configured, answered_empty: st.answered_empty_imos };
               },
             });
+            proPollSpentMs = pp.spentMs; // the relight's shared-window remainder reads this
             answeredEmptyUnion = [...new Set([...answeredEmptyPrior, ...newlyEmpty])];
             // a dead vendor layer is NOT a backlog: budget deferrals re-queue
             // (the next slice buys them on a fresh invocation), but an
@@ -2133,6 +2279,186 @@ export async function runLaneForOrder(
           }
         } catch (e) {
           resliceLog.push(`pro-poll pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (golden-QA loop 2)`);
+        }
+      }
+      // ---- golden-QA loop 3, FINAL (run b2a70106, order 2495ce57, Novo→
+      // Bizerte, 2026-08-25): THE DARK-HULL RELIGHT. 35 of 37 missing golden
+      // hulls were NOWHERE in the run — their newest fixes 20+ days old,
+      // outside the circle read's 14 d window, and the blindness CIRCULAR
+      // (never a candidate → never re-polled by the ais verifier → dark
+      // forever). Discovery is not judgment, applied to staleness: a dark
+      // hull is not dropped, she is RE-ILLUMINATED. The cohort is
+      // registry-known ONLY (never invent a hull): last known fix in-capture
+      // regardless of age but older than the window, PLUS registry-known
+      // in-band hulls with no position row at all. The poll rides the SAME
+      // pro-poll machinery (runAisBatch at pro tier, the worker's own
+      // vessel_positions write path) on the pro-poll window's REMAINDER — the
+      // shared budget leaves the slice's wall-clock exactly as built, and a
+      // THIN visible market (the defect's own shape) leaves the window
+      // nearly whole. Deferrals are named and re-queued through the chain's
+      // `next` (the cohort is re-derived every slice — an unasked dark hull
+      // is still dark, still in-capture, so she re-enters); a vendor-dark
+      // hull (no current transmission) is a NAMED miss, counted into the
+      // answered_empty union, never re-asked this run. THE SLIDE RULE: a
+      // relit hull stays OUT of THIS board — sweptPos is never touched here;
+      // her fix lands fresh for the NEXT run's circle read, never faked into
+      // the current compose.
+      if (phase === "enrich") {
+        if (!persist) {
+          // a dry run never mutates the position layer (the statics doctrine)
+          relightNote = "relight skipped on a dry run (persist=false) — the dark cohort is never priced against the vendor and nothing is written (golden-QA loop 3)";
+          resliceLog.push(relightNote);
+        } else if (captureCircles.length === 0) {
+          // no circle is ever invented (X55.5) — and no stale box is read against one
+          relightNote = "relight: capture is EMPTY this run (nothing stated, nothing synthesized — X49.3) — no stale-fix read, no cohort; a dark hull is re-illuminated against a circle that exists (named)";
+          resliceLog.push(relightNote);
+        } else try {
+          // one cheap read, never the full pool build: the own-book imos —
+          // heard rows are already heard, the poll skips them (the pro-poll's
+          // own skip)
+          const { data: ownRows } = await db
+            .from("open_tonnage_current")
+            .select("imo")
+            .eq("tenant_id", tenant_id)
+            .not("imo", "is", null)
+            .limit(500);
+          const ownBookImos = new Set((ownRows ?? []).map((r) => r.imo as number).filter((i): i is number => i != null));
+          // THE STALE-FIX READ: in-box history OLDER than the circle window,
+          // newest-first, first row per hull wins (her newest stale fix).
+          // Every capture box rides — cold AND warm: a warm basin board's
+          // positions layer is window-bounded too (X50.1), it tells the run
+          // nothing about a hull that went dark 20 days ago. Paged past the
+          // server row cap; the hard cap is a loud truncation, never a quiet
+          // fact about the sea (X46.1g).
+          const staleBefore = new Date(Date.now() - CIRCLE_READ_WINDOW_H * 3600_000).toISOString();
+          const staleFixes = new Map<number, { lat: number; lon: number; observed_at: string }>();
+          const STALE_READ_HARD_CAP = 20_000;
+          for (const c of captureCircles) {
+            const box = circleToBox(c.lat, c.lon, c.radius_nm);
+            for (let from = 0; from < STALE_READ_HARD_CAP; from += 1_000) {
+              const { data: sRows, error: sErr } = await db
+                .from("vessel_positions")
+                .select("imo, lat, lon, observed_at")
+                .gte("lat", box.latMin).lte("lat", box.latMax)
+                .gte("lon", box.lonMin).lte("lon", box.lonMax)
+                .lt("observed_at", staleBefore)
+                .order("observed_at", { ascending: false })
+                .range(from, from + 999);
+              if (sErr) throw new Error(`relight stale-fix read (${c.basin ?? "legacy radial"}, page ${from / 1000}): ${sErr.message}`);
+              const page = (sRows ?? []) as Record<string, unknown>[];
+              for (const p of page) {
+                const imo = p.imo as number | null;
+                if (imo == null || p.lat == null || p.lon == null) continue;
+                if (staleFixes.has(imo)) continue; // newest-first — the first row per hull is her newest stale fix
+                staleFixes.set(imo, { lat: p.lat as number, lon: p.lon as number, observed_at: String(p.observed_at) });
+              }
+              if (page.length < 1_000) break;
+              if (from + 1_000 >= STALE_READ_HARD_CAP) {
+                resliceLog.push(`relight stale-fix read TRUNCATED at the ${STALE_READ_HARD_CAP.toLocaleString()}-row hard cap (${c.basin ?? "legacy radial"}) — named, never a quiet fact about the sea (X46.1g)`);
+              }
+            }
+          }
+          // THE REGISTRY, the cohort's ONLY universe (never invent a hull):
+          // the stale hulls' own rows, PLUS the in-band fleet — the
+          // never-positioned branch's universe (dwt is the only signal a
+          // positionless hull carries; the band-fit priority key rides it)
+          const registry = new Map<number, { name: string | null; dwt: number | null }>();
+          const staleImos = [...staleFixes.keys()];
+          for (let i = 0; i < staleImos.length; i += 200) {
+            const { data: vs } = await db.from("vessels").select("imo, name, dwt").in("imo", staleImos.slice(i, i + 200));
+            for (const v of vs ?? []) registry.set(v.imo as number, { name: (v.name as string | null) ?? null, dwt: (v.dwt as number | null) ?? null });
+          }
+          const relightEdgeCeiling = band.part_loader_max_dwt ?? band.max_dwt;
+          const REGISTRY_READ_HARD_CAP = 10_000;
+          for (let from = 0; from < REGISTRY_READ_HARD_CAP; from += 1_000) {
+            const { data: vs, error: vErr } = await db
+              .from("vessels")
+              .select("imo, name, dwt")
+              .gte("dwt", band.min_dwt).lte("dwt", relightEdgeCeiling)
+              .order("imo", { ascending: true })
+              .range(from, from + 999);
+            if (vErr) {
+              resliceLog.push(`relight registry read failed: ${vErr.message.slice(0, 80)} — the never-positioned branch is OFF this slice (named)`);
+              break;
+            }
+            for (const v of vs ?? []) {
+              if (registry.has(v.imo as number)) continue;
+              registry.set(v.imo as number, { name: (v.name as string | null) ?? null, dwt: (v.dwt as number | null) ?? null });
+            }
+            if ((vs ?? []).length < 1_000) break;
+            if (from + 1_000 >= REGISTRY_READ_HARD_CAP) {
+              resliceLog.push(`relight registry read TRUNCATED at the ${REGISTRY_READ_HARD_CAP.toLocaleString()}-row hard cap — named, never a quiet truncation (X46.1g)`);
+            }
+          }
+          const cohort = selectRelightCohort(staleFixes, registry, {
+            center: circleCenter,
+            circles: captureCircles,
+            bandMinDwt: band.min_dwt,
+            edgeCeilingDwt: relightEdgeCeiling,
+            liveImos: new Set(sweptPos.keys()),
+            skipImos: ownBookImos,
+          });
+          relightCohortSize = cohort.length;
+          relightTop = cohort.map((c) => c.name).slice(0, 40);
+          // the vendor-dark exclusion rides the SAME chain set as the
+          // pro-poll's answered_empty (a no-transmission answer IS the empty
+          // answer) — never re-asked this run, a later run may re-ask
+          const { ask, excluded: vendorDarkExcluded } = relightAskSet(cohort, answeredEmptyPrior);
+          if (ask.length === 0) {
+            relightNote = cohort.length === 0
+              ? `relight: no dark hulls — every in-capture registry-known hull carries a fix inside the ${CIRCLE_READ_WINDOW_H / 24} d window (the circular blindness has nothing to heal this slice; golden-QA loop 3)`
+              : `relight: the ${cohort.length}-hull dark cohort is ALL vendor-dark-excluded this run (${vendorDarkExcluded.length} — no transmission when asked earlier; the answered_empty doctrine) — no vendor spend this slice; a LATER run may re-ask, she may have come back on`;
+            resliceLog.push(relightNote);
+          } else {
+            const newlyDark: number[] = [];
+            const aisProvider = await defaultProvider();
+            // the SHARED window: the pro-poll's 60 s minus what it spent — a
+            // thin visible market (the defect's shape) leaves it nearly whole
+            const relightBudgetMs = Math.max(0, PRO_POLL_BUDGET_MS - proPollSpentMs);
+            const rl = await proPollBudgeted(ask, {
+              budgetMs: relightBudgetMs,
+              poll: async (imos) => {
+                // THE worker path — runAisBatch polls exactly this fleet at
+                // pro tier and writes through the SAME vessel_positions
+                // upsert the ais worker uses (the vendor's own observed_at
+                // freshness stamps — the NEXT run's circle read sees her).
+                // The answer's shape decides the miss: a fix BACK (any fields)
+                // relights her; NO fix back is the vendor-dark miss — no
+                // current transmission — named, counted into the run's
+                // answered_empty union, never re-asked this chain.
+                const st = await runAisBatch(aisProvider, imos.length, { imos, pro: true });
+                if (st.not_configured) return { fixes: st.fixes, errors: st.errors, not_configured: st.not_configured };
+                const dark = vendorDarkMisses(imos, new Set(st.answered_imos ?? []));
+                newlyDark.push(...dark);
+                return { fixes: st.fixes, errors: st.errors, not_configured: st.not_configured, answered_empty: dark };
+              },
+            });
+            answeredEmptyUnion = [...new Set([...(answeredEmptyUnion ?? []), ...newlyDark])];
+            // a dead vendor layer is NOT a backlog (the pro-poll doctrine)
+            relightDeferred = rl.not_configured ? 0 : rl.deferred;
+            const darkNames = cohort.filter((c) => newlyDark.includes(c.imo)).map((c) => c.name).slice(0, 40);
+            relightNote =
+              `relight (golden-QA loop 3 final — the dark-hull recovery): ${cohort.length} registry-known dark hull(s) in-capture on the last known fix or never positioned (${cohort.filter((c) => c.dark === "stale_fix").length} stale-fix / ${cohort.filter((c) => c.dark === "no_position").length} never-positioned — fixes older than the ${CIRCLE_READ_WINDOW_H / 24} d circle window are INVISIBLE to this run; discovery is not judgment, a dark hull is re-illuminated, not dropped), ${ask.length} to ask band-fit-first/nearest-first` +
+              (vendorDarkExcluded.length
+                ? ` (${vendorDarkExcluded.length} vendor-dark EXCLUDED — no transmission when asked earlier this run; the answered_empty doctrine, never silently re-asked)`
+                : "") +
+              ` → ${rl.asked} asked (pro tier, ${rl.chunks}× ${PRO_POLL_CHUNK}-imo slices through the ais worker's own batch, ${Math.round(rl.spentMs / 1000)} s of the ${Math.round(relightBudgetMs / 1000)} s shared-window remainder), ${rl.answered} RELIT` +
+              (rl.answered > 0
+                ? ` — the SLIDE RULE: a relit hull stays OUT of THIS board (her fix landed fresh through the worker's own write path and the NEXT run's circle read sees her; never fake a fresh position into the current compose)`
+                : "") +
+              (rl.answered_empty
+                ? `, ${rl.answered_empty} vendor-dark (no current transmission — named misses${darkNames.length ? `: ${darkNames.join(", ")}${newlyDark.length > darkNames.length ? " …" : ""}` : ""}; counted into answered_empty, ${answeredEmptyUnion.length} this run — never re-asked this chain)`
+                : "") +
+              `, ` +
+              (rl.not_configured
+                ? `${rl.deferred} unasked — AIS provider NOT CONFIGURED: no re-queue (a dead vendor layer answers nothing), named, never hidden`
+                : `${rl.deferred} DEFERRED (the shared window ran out — never asked, re-queued next slice through \`next\`)` +
+                  `${rl.deferredNames.length ? ` — deferred named (first ${rl.deferredNames.length}): ${rl.deferredNames.join(", ")}${rl.deferred > rl.deferredNames.length ? " …" : ""}` : ""}`);
+            resliceLog.push(relightNote);
+            resliceLog.push(...rl.errors.slice(0, 5));
+          }
+        } catch (e) {
+          resliceLog.push(`relight pass failed: ${(e as Error).message.slice(0, 120)} — the enrich chain continues; named, never fatal (golden-QA loop 3)`);
         }
       }
       // ---- golden-QA loop 3 (run 4a4f32ac): THE ROUTE-LEG PREFETCH. Price
@@ -2227,11 +2553,15 @@ export async function runLaneForOrder(
         // slices until nothing is deferred — every slice its OWN invocation
         // (the SOW's bounded-slices-own-cursor pattern; 0094's checked marker
         // IS the cursor). Depth-capped against a vendor that never answers.
-        // Statics, the cohort pro-poll and the route prefetch share the
-        // cursor: ANY backlog means another enrich slice, and all drain before
-        // price composes. X55.4: the DECISION is returned, never self-fired —
-        // the loop reads `next` and calls the lane again with those args.
-        const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred;
+        // Statics, the cohort pro-poll, the dark-hull relight and the route
+        // prefetch share the cursor: ANY backlog means another enrich slice,
+        // and all drain before price composes. X55.4: the DECISION is
+        // returned, never self-fired — the loop reads `next` and calls the
+        // lane again with those args. The relight's deferral state needs no
+        // carriage: the cohort is RE-DERIVED every slice (an unasked dark
+        // hull is still dark, still in-capture — she re-enters), and its
+        // vendor-dark misses ride `next.answered_empty` with the pro-poll's.
+        const deferredCount = staticsDeferred + proPollDeferred + routePrefetchDeferred + relightDeferred;
         const next: "enrich" | "price" = deferredCount > 0 && depth < 8 ? "enrich" : "price";
         // the answered-empty exclusion rides ONLY the enrich calls — price
         // never pro-polls, and a fresh RUN starts with the empty set
@@ -2244,11 +2574,13 @@ export async function runLaneForOrder(
             lane_slice: 0,
             ...(next === "enrich" && answeredEmptyUnion?.length ? { answered_empty: answeredEmptyUnion.slice(0, 2000) } : {}),
           },
-          deferred: { statics: staticsDeferred, pro_poll: proPollDeferred, route_prefetch: routePrefetchDeferred, total: deferredCount },
-          statics: staticsNote, pro_poll: proPollNote, route_prefetch: routePrefetchNote, notes: resliceLog.slice(-5),
+          deferred: { statics: staticsDeferred, pro_poll: proPollDeferred, route_prefetch: routePrefetchDeferred, relight: relightDeferred, total: deferredCount },
+          statics: staticsNote, pro_poll: proPollNote, route_prefetch: routePrefetchNote, relight: relightNote,
+          relight_cohort: relightCohortSize, relight_top: relightTop,
+          notes: resliceLog.slice(-5),
           detail: next === "enrich"
             ? `${deferredCount} hull(s) still unasked — the next enrich slice buys them on a fresh invocation; call again with \`next\``
-            : "statics + the cohort pro-poll + the route prefetch drained — the price phase composes and persists the board; call again with `next`",
+            : "statics + the cohort pro-poll + the dark-hull relight + the route prefetch drained — the price phase composes and persists the board; call again with `next`",
         } };
       }
       // ---- X42.34 S3: THE BAND FILTERS THE SIZED POOL — zero vendor calls.

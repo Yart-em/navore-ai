@@ -80,6 +80,13 @@ export interface AisStats {
    *  pro-carried fields would otherwise stay "missing draught" forever and
    *  be re-asked every slice while hundreds never get asked. */
   answered_empty_imos?: number[];
+  /** golden-QA loop 3 final (the dark-hull relight) — set ONLY on a pro-tier
+   *  batch, same doctrine as answered_empty_imos: WHO answered (a fix back,
+   *  any fields). The lane's relight cohort counts asked-minus-answered as
+   *  vendor-dark misses (no current transmission) — named, counted into the
+   *  run's answered_empty set, never re-asked this chain. The cron's
+   *  claim-derived path never carries it. */
+  answered_imos?: number[];
 }
 
 /** X42.35(d): which fleet a batch polls. An explicit set (a pricing run's
@@ -256,6 +263,9 @@ export async function runAisBatch(provider?: AisProvider, limitImos = 200, opts:
   // cron's claim-derived path never carries it (200-hull lists in every
   // audit entry are noise, and basic tier never carries draught at all).
   if (opts.pro) {
+    // golden-QA loop 3 final: WHO answered rides with the empty-answer list —
+    // the relight cohort's vendor-dark misses are asked-minus-answered
+    stats.answered_imos = fixes.map((f) => f.imo);
     const empty = fixes
       .filter((f) => f.draughtM == null && (f.destinationText == null || f.destinationText.trim() === ""))
       .map((f) => f.imo);
