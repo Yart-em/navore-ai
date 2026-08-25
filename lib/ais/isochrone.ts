@@ -56,6 +56,18 @@
  * the order's inputs move (dates, ports, class) or when a previous pass
  * was cut incomplete; time-decay within unchanged inputs is the same
  * over-capture the radius always had (sound direction for capture).
+ *
+ * golden-QA loop 7 (2026-08-25, the live autopsy of run bc4560f0, order
+ * 2495ce57 — Novo→Bizerte wheat SPOT, 32 golden hulls NOWHERE): the basin
+ * EXTENTS are re-measured as the anchor-to-basin-edge max span (the basis
+ * rides per basin below) — the live run's east_med circle (420 nm) could
+ * not paint its own basin's eastern shore (the Crete-side anchor alone
+ * stands 498 nm off the Beirut roads), and the central Mediterranean had
+ * NO basin at all: a hull in the Malta channel (33.03, 16.99) stood 435 nm
+ * off the east_med anchor and 674 nm off the west_med one — outside both
+ * circles, captured by nothing. An extent too small to cover its own basin
+ * is a topology bug, named as such; the cap's purpose stands — a fat
+ * budget paints the sea, never the land behind it.
  */
 
 import { CHOKEPOINT_TOLLS, chokepointCrossings } from "@/lib/engine/matching/sea-gate";
@@ -94,31 +106,46 @@ export const ISOCHRONE_CHOKEPOINTS: IsoChokepoint[] = [
 /** The basin anchors — the named sea areas the desk sweeps, in the repo's
  *  own basin vocabulary (ranges.ts keys, sweep_geometry/basin_fleets
  *  labels). extentNm caps a basin's circle at the basin's own size: a fat
- *  remaining budget paints the sea, never the land behind it. */
+ *  remaining budget paints the sea, never the land behind it.
+ *
+ *  golden-QA loop 7: every extent is re-measured as the anchor-to-basin-edge
+ *  MAX SPAN in great-circle nm (the capture membership test's own
+ *  arithmetic — routing/geodesy); the basis rides per basin. An extent
+ *  below its own basin's span is a topology bug (east_med/west_med grew;
+ *  central_med was missing outright). Where a far shore exceeds the cap
+ *  that stands, the cap is a named bound — gate-approach water the corridor
+ *  chain owns, or a coast no one circle honestly paints — never a silent
+ *  under-reach of the basin's own sea. */
 export interface IsoBasin { key: string; label: string; lat: number; lon: number; extentNm: number }
 
 export const ISOCHRONE_BASINS: IsoBasin[] = [
+  // anchor → own edges: Batumi bight 356 · Odessa 221 · Bosphorus exit 266 — 600 covers every shore (over-capture at the home sea is the sound direction)
   { key: "black_sea", label: "Black Sea", lat: 43.50, lon: 34.00, extentNm: 600 },
-  { key: "azov", label: "Sea of Azov", lat: 46.00, lon: 37.00, extentNm: 160 },
-  { key: "marmara", label: "Sea of Marmara", lat: 40.85, lon: 28.40, extentNm: 90 },
-  { key: "aegean", label: "Aegean", lat: 38.20, lon: 25.00, extentNm: 220 },
-  { key: "adriatic", label: "Adriatic", lat: 42.50, lon: 17.00, extentNm: 360 },
-  { key: "east_med", label: "East Mediterranean", lat: 34.60, lon: 25.50, extentNm: 420 },
-  { key: "west_med", label: "West Mediterranean", lat: 37.80, lon: 4.50, extentNm: 450 },
+  { key: "azov", label: "Sea of Azov", lat: 46.00, lon: 37.00, extentNm: 160 }, // Taganrog 106 — covered with margin
+  { key: "marmara", label: "Sea of Marmara", lat: 40.85, lon: 28.40, extentNm: 90 }, // Gallipoli (W end) 82 — covered
+  { key: "aegean", label: "Aegean", lat: 38.20, lon: 25.00, extentNm: 220 }, // Rhodes corner 191 — covered
+  { key: "adriatic", label: "Adriatic", lat: 42.50, lon: 17.00, extentNm: 360 }, // Trieste 235 — covered
+  // 420 → 540 (loop 7): the Crete-side anchor to its OWN eastern shore — Beirut 498, Mersin 463, Latakia 514, Iskenderun 531. The old cap sat BELOW the basin's own span: a topology bug, the golden hulls' NOWHERE
+  { key: "east_med", label: "East Mediterranean", lat: 34.60, lon: 25.50, extentNm: 540 },
+  // the loop-7 MISSING basin — the Malta channel / Sicily south sat in NO circle (435 nm off the east_med anchor, 674 off the west_med one). Anchor → own edges: the channel point (33.03, 16.99) 204 · the Ionian mouth 200 · the Sicily-channel mouth 186 · the Tripoli shore 171
+  { key: "central_med", label: "Central Mediterranean (Malta channel / Sicily south)", lat: 35.60, lon: 14.30, extentNm: 210 },
+  // 450 → 500 (loop 7): the anchor to its own western gate water — Gibraltar 497, the Alboran mouth 469; the old cap stopped short of the basin's own edge
+  { key: "west_med", label: "West Mediterranean", lat: 37.80, lon: 4.50, extentNm: 500 },
+  // anchor mid-sea → the Suez roads 495 — the canal end the budget enters through, covered with margin. The Bab el Mandeb end (707) is the far gate's approach: no hull there makes a cancelling whose budget walked IN through Suez
   { key: "red_sea", label: "Red Sea", lat: 23.00, lon: 37.50, extentNm: 550 },
-  { key: "arabian_sea", label: "Arabian Sea", lat: 18.00, lon: 63.00, extentNm: 600 },
-  { key: "gulf", label: "The Gulf", lat: 26.50, lon: 52.00, extentNm: 420 },
-  { key: "n_europe", label: "N Europe / Channel / North Sea", lat: 53.50, lon: 2.00, extentNm: 500 },
-  { key: "baltic", label: "Baltic", lat: 57.00, lon: 19.50, extentNm: 420 },
-  { key: "w_africa", label: "West Africa", lat: 12.50, lon: -17.50, extentNm: 600 },
-  { key: "bay_of_bengal", label: "Bay of Bengal", lat: 15.00, lon: 88.00, extentNm: 550 },
+  { key: "arabian_sea", label: "Arabian Sea", lat: 18.00, lon: 63.00, extentNm: 600 }, // Karachi 471 · the Oman elbow 417 — covered; the Horn-side approach (774) is the corridor's water
+  { key: "gulf", label: "The Gulf", lat: 26.50, lon: 52.00, extentNm: 420 }, // Kuwait 274 — covered
+  { key: "n_europe", label: "N Europe / Channel / North Sea", lat: 53.50, lon: 2.00, extentNm: 500 }, // Shetland 410 · the Skaw 385 — covered
+  { key: "baltic", label: "Baltic", lat: 57.00, lon: 19.50, extentNm: 420 }, // Danish straits 290 · Gdansk 158 — covered; the Bothnian Bay's far north (511) is the one-circle bound on a 700 nm gulf, named
+  { key: "w_africa", label: "West Africa", lat: 12.50, lon: -17.50, extentNm: 600 }, // the Senegal-bulge anchor: Conakry 283 — covered; the Canaries approach (944) is the inter-basin Atlantic, not this basin's shore
+  { key: "bay_of_bengal", label: "Bay of Bengal", lat: 15.00, lon: 88.00, extentNm: 550 }, // Hugli 408 · the Bay's south boundary (8°N) 436 — covered
   // X52.9.4: the Americas — the basin gap that kept Americas-load boards
   // unsound. US Gulf, US East, N Brazil, and W Coast S.A. (the Pacific
   // side, reachable only through Panama from the Atlantic graph).
-  { key: "us_gulf", label: "US Gulf", lat: 27.50, lon: -90.00, extentNm: 450 },
-  { key: "us_east", label: "US East Coast", lat: 34.00, lon: -73.00, extentNm: 500 },
-  { key: "n_brazil", label: "North Brazil", lat: -1.00, lon: -44.00, extentNm: 550 },
-  { key: "w_s_america", label: "West Coast South America", lat: -12.00, lon: -77.50, extentNm: 600 },
+  { key: "us_gulf", label: "US Gulf", lat: 27.50, lon: -90.00, extentNm: 450 }, // Brownsville 398 · Tampa 383 — covered; the Keys (483) are the gate's approach
+  { key: "us_east", label: "US East Coast", lat: 34.00, lon: -73.00, extentNm: 500 }, // Norfolk 228 covered; the coast's ends (Miami 615 · Nova Scotia 771) are the one-circle-per-basin bound, named
+  { key: "n_brazil", label: "North Brazil", lat: -1.00, lon: -44.00, extentNm: 550 }, // Amazon mouth 248 covered; the Recife end (691) the same named bound
+  { key: "w_s_america", label: "West Coast South America", lat: -12.00, lon: -77.50, extentNm: 600 }, // the Chilean wall (Valparaíso 1,301) is a 3,000 nm coast no single circle honestly paints — the corridor chain paints the rest
 ];
 
 /** The static corridor edges (node keys). Each is ONE cached vendor route,
@@ -136,6 +163,14 @@ export const ISOCHRONE_STATIC_EDGES: [string, string][] = [
   ["east_med", "otranto"],
   ["otranto", "adriatic"],
   ["east_med", "sicily"],
+  // golden-QA loop 7: the central Med's corridors — the Malta-channel basin
+  // hangs between the east basin, the Sicily divider and the west basin
+  // (the module's redundant-by-design shape: a leg the vendor cannot place
+  // leaves the chain path standing). Zero-toll open water — the X49.1
+  // tolled set (bosphorus/kerch/suez) is unchanged in kind.
+  ["east_med", "central_med"],
+  ["central_med", "sicily"],
+  ["central_med", "west_med"],
   ["sicily", "west_med"],
   ["west_med", "gibraltar"],
   ["gibraltar", "w_africa"],
@@ -167,7 +202,7 @@ export const ISOCHRONE_STATIC_EDGES: [string, string][] = [
 export const ISOCHRONE_POL_BASIN_SPOKES = 2;
 
 /** The buy budget per walk: a hard cap on NEW vendor legs in one pass
- *  (≥ the whole graph's 41 legs — 29 corridors + 10 chokepoint spokes + 2
+ *  (≥ the whole graph's 44 legs — 32 corridors + 10 chokepoint spokes + 2
  *  basin spokes — so a first-ever pass completes) plus a
  *  wall-clock bound. A cut pass persists complete:false and the NEXT
  *  commission finishes the field — the cache makes the walk resumable. */

@@ -11,6 +11,7 @@
 import { routeBetween, riverSegment, RoutingError } from "@/lib/engine/routing";
 import { buildMiniEstimateInput, miniEstimate } from "./tce";
 import { restrictiveDraft, liftableIntake, classTypicalDwt, RIVER_WATER_DENSITY, SULINA_BAR_DRAFT_M, SEA_RIVER_CLASSES, BALLAST_DRAFT_RATIO } from "./intake";
+import { cancellingGateFor } from "./sea-gate";
 
 export interface CargoRequirement {
   qty_mt: number;
@@ -104,6 +105,11 @@ export interface ScoredCandidate extends TonnageCandidate {
    *  verdict, not a rejection; the binding constraint rides intake_constraint */
   part_fit_mt?: number;
   intake_constraint?: string;
+  /** golden-QA loop 7: she is past the window only on a SYNTHESIZED basis
+   *  (X49.3 — a stated cancelling would have dropped her at the laycan
+   *  stage). She survives, flagged; the lane demotes her below every
+   *  in-window candidate, and the would-be drop rides `dropped` soft:true. */
+  outside_synthesized_window?: boolean;
   flags: string[];
 }
 
@@ -111,6 +117,10 @@ export interface DroppedCandidate {
   candidate: TonnageCandidate;
   stage: "spec" | "laycan" | "intake";
   reason: string;
+  /** golden-QA loop 7: what WOULD have dropped on a stated cancelling but
+   *  survived on a synthesized one — the audit trail keeps the truth (the
+   *  candidate is ALSO in survivors, flagged and demoted). Absent = hard. */
+  soft?: boolean;
 }
 
 export interface FunnelResult {
@@ -145,6 +155,15 @@ export interface MatchOptions {
    *  candidate, because an off-raster LOAD port (Rosario, 132 nm from water
    *  the 0.25° grid believes in) fails every candidate's ballast leg at once. */
   vendorBallastNm?: (c: TonnageCandidate) => { nm: number; basis: string } | null;
+  /** golden-QA loop 7: the window's PROVENANCE — the X49.3 ladder's
+   *  cancellingSource threaded in by the caller, never recomputed here.
+   *  "stated" (or absent, the pre-loop-7 callers' default) → a past-window
+   *  ETA hard-drops at the laycan stage exactly as it always has.
+   *  "synthesized" (a SPOT/prompt doctrine window — "try vessels dates") →
+   *  the window BENDS: she survives flagged and demoted, and the would-be
+   *  drop is recorded with soft: true. The rule's home is the sea-gate
+   *  module's cancellingGateFor — the same law the X49.1 gate reads. */
+  laycan_source?: "stated" | "synthesized" | null;
 }
 
 const DAYS = 86400_000;
@@ -377,12 +396,30 @@ export function runMatchingFunnel(
       const days = ballastNm / (speed * 24) + bufferDays;
       const eta = openFrom + days * DAYS;
       etaDate = new Date(eta).toISOString().slice(0, 10);
+      // deterministic score: confidence × recency of position × ballast shortness
+      // (X2.5 replaces this as the PRIMARY rank with a TCE metric; this survives
+      // as the tiebreaker). Computed BEFORE the window test so a synthesized-
+      // window soft survivor (golden-QA loop 7) prices and ranks like any other.
+      const ageDays = c.open_date ? Math.max(0, (now.getTime() - openFrom) / DAYS) : 30;
+      const freshness = 1 / (1 + ageDays / 7);
+      const proximity = 1 / (1 + ballastNm / 3000);
+      const score = round3(c.confidence * freshness * proximity);
       if (eta > laycanTo) {
-        dropped.push({
-          candidate: c,
-          stage: "laycan",
-          reason: `ETA ${etaDate} past laycan ${req.laycan_to} (${Math.round(ballastNm)} nm ballast at ${speed} kn + ${bufferDays} d buffer)`,
-        });
+        const reason = `ETA ${etaDate} past laycan ${req.laycan_to} (${Math.round(ballastNm)} nm ballast at ${speed} kn + ${bufferDays} d buffer)`;
+        if (cancellingGateFor(opts.laycan_source ?? null) === "soft") {
+          // golden-QA loop 7 (2026-08-25, run bc4560f0): REK GRACE hard-dropped
+          // here missing the INFERRED cancelling by ONE day — on a stated
+          // cancelling that drop is right; on a synthesized one (X49.3, "try
+          // vessels dates") the window bends to the tonnage. She SURVIVES,
+          // flagged and demoted below in-window candidates on the lane's
+          // board; the would-be drop is recorded soft:true — the audit trail
+          // keeps the truth.
+          dropped.push({ candidate: c, stage: "laycan", reason, soft: true });
+          flags.push(`${reason} — outside the prompt window (synthesized basis — the desk decides): kept, demoted below in-window candidates (golden-QA loop 7)`);
+          layOut.push({ ...c, score, eta_date: etaDate, ballast_nm: ballastNm, ballast_from_port: ballastFromPort, outside_synthesized_window: true, flags });
+          continue;
+        }
+        dropped.push({ candidate: c, stage: "laycan", reason });
         continue;
       }
       // X2.3: BOTH laycan edges — arrival before laycan_from is not "best",
@@ -399,6 +436,7 @@ export function runMatchingFunnel(
         }
         flags.push(`arrives ${idleDays} d before laycan_from — idle priced, not dropped (X2.3)`);
       }
+      layOut.push({ ...c, score, eta_date: etaDate, ballast_nm: ballastNm, ballast_from_port: ballastFromPort, idle_days: idleDays, flags });
     } catch (e) {
       if (e instanceof RoutingError) {
         flags.push(`position unverifiable in routing graph (${e.message.slice(0, 80)}) — kept, needs manual check`);
@@ -407,14 +445,6 @@ export function runMatchingFunnel(
       }
       throw e;
     }
-    // deterministic score: confidence × recency of position × ballast shortness
-    // (X2.5 replaces this as the PRIMARY rank with a TCE metric; this survives
-    // as the tiebreaker.)
-    const ageDays = c.open_date ? Math.max(0, (now.getTime() - openFrom) / DAYS) : 30;
-    const freshness = 1 / (1 + ageDays / 7);
-    const proximity = ballastNm != null ? 1 / (1 + ballastNm / 3000) : 0.3;
-    const score = round3(c.confidence * freshness * proximity);
-    layOut.push({ ...c, score, eta_date: etaDate, ballast_nm: ballastNm, ballast_from_port: ballastFromPort, idle_days: idleDays, flags });
   }
 
   // ---- stage 3 (X2.4/X2.5/X19): intake binding + required-freight ranking.

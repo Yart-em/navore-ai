@@ -80,6 +80,11 @@ const LEG_NM: Record<string, { nm: number; wp?: [number, number][] }> = {
   "east_med|otranto": { nm: 500 },
   "otranto|adriatic": { nm: 180 },
   "east_med|sicily": { nm: 790 },
+  // golden-QA loop 7: the central Med's corridors (the Malta-channel basin's
+  // legs) — the strict table covers every leg the walk can ask for
+  "east_med|central_med": { nm: 620 },
+  "central_med|sicily": { nm: 190 },
+  "central_med|west_med": { nm: 500 },
   "sicily|west_med": { nm: 340 },
   "west_med|gibraltar": { nm: 540 },
   "gibraltar|w_africa": { nm: 1650 },

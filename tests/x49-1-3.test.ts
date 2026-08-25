@@ -19,6 +19,14 @@
  *     with neither a stated nor a synthesizable cancelling runs the gate
  *     INERT — counted (gates_inert on the run stats), never a silent pass.
  *
+ * golden-QA loop 7 (2026-08-25, run bc4560f0) amends the DROP law: the gate
+ * still VERDICTS against the synthesized cancelling exactly as pinned here,
+ * but a past-window verdict hard-drops only on a STATED cancelling — on a
+ * synthesized one ("try vessels dates") the hull SURVIVES, flagged and
+ * demoted, the would-be drop recorded soft:true. The acceptance below pins
+ * the amended law; qa-loop7 pins the whole rule (stated hard, synthesized
+ * soft, inert counted).
+ *
  * Construction note for the lane-level pins: the funnel's grid leg is held
  * SMALL and IDENTICAL across variants (the hull opens off Novorossiysk, a
  * 75 nm grid hop to Tuapse), while the sea-route cache is the stubbed
@@ -99,7 +107,7 @@ const TIRYANDAFIL: LaneFleetRow = {
 
 /* ── X49.1 — the acceptance: the sea number gates, not the circle ─────── */
 
-test("X49.1 acceptance: 5,286 sea-nm from the load on a spot stem → EXCLUDED, the reason naming the sea ETA vs the synthesized cancelling", async () => {
+test("X49.1 acceptance: 5,286 sea-nm from the load on a spot stem → the sea number gates — SOFT on the synthesized cancelling (golden-QA loop 7)", async () => {
   const asks: { from: unknown; to: unknown }[] = [];
   const env = testEnv({
     seaRouteCacheNm: async (from, to) => {
@@ -109,13 +117,26 @@ test("X49.1 acceptance: 5,286 sea-nm from the load on a spot stem → EXCLUDED, 
     },
   });
   const r = await runTonnageLane(SPOT_ORDER, [TIRYANDAFIL], env);
+  // golden-QA loop 7 (run bc4560f0): this order's cancelling is X49.3-
+  // SYNTHESIZED (SPOT → the doctrine window). The pre-loop-7 law hard-dropped
+  // her here — that was the autopsy's own defect (MJ MASSA / DS MYKONOS /
+  // ASTORIA, dropped on an inferred window). Now the would-be drop rides the
+  // ledger soft:true and she SURVIVES, flagged and demoted.
   const drop = r.dropped.find((d) => d.name === "TIRYANDAFIL");
-  assert.ok(drop, "she is dropped — the sea verdict, not the grid's 75 nm hop");
+  assert.ok(drop, "the would-be drop is recorded — the sea verdict, not the grid's 75 nm hop");
   assert.equal(drop.stage, "sea_feasibility", "the drop is the sea gate's, not the funnel's laycan stage");
+  assert.equal(drop.soft, true, "a SYNTHESIZED cancelling never hard-drops — the entry says what WOULD have dropped (the audit trail keeps the truth)");
   assert.match(drop.reason, /sea ETA ~6 Sep vs synthesized cancelling 30 Aug/, "the numbers ride the reason");
   assert.ok(drop.reason.includes("5,286"), "the sea distance is named");
   assert.ok(drop.reason.includes("Suez convoy +1 d"), "the chokepoint toll is named");
-  assert.ok(![...r.candidates, ...r.unpriced].some((c) => c.name === "TIRYANDAFIL"), "she is nowhere on the board");
+  const c = r.candidates.find((x) => x.name === "TIRYANDAFIL");
+  assert.ok(c, "she SURVIVES on the board — a synthesized window bends to the tonnage");
+  assert.equal(c.window_soft, true, "marked for the demotion below in-window candidates");
+  assert.ok(
+    c.flags.some((f) => f.includes("sea ETA ~6 Sep vs synthesized cancelling 30 Aug") && f.includes("outside the prompt window (synthesized basis — the desk decides)")),
+    "the flag carries her sea ETA, the synthesized cancelling, and who decides",
+  );
+  assert.equal(c.eta_date, "2026-09-06", "the cache-sourced sea ETA still stamps the message surface (X49.1) — soft is not hidden");
   // the gate's ask went from her free position (the discharge port, code-only)
   // to the load port's coordinates — the leg the enrich prefetch buys
   assert.deepEqual(asks[0], { from: { unlocode: "RUNVS" }, to: TUAPSE });

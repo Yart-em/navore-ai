@@ -19,7 +19,7 @@ import { threeWayTrim } from "./behavior-facts";
 import { intakeAtDraft, draftPlausible, expectedSummerDraftM, cubicFullMt, ladenDraftAtLoadM } from "./cargo-spec";
 import { pool } from "@/lib/concurrency";
 import { gazetteerCached, coordsForCode } from "./gazetteer";
-import { seaGateVerdict, fmtDay, isoDay, type SeaGateLeg } from "./sea-gate";
+import { seaGateVerdict, fmtDay, isoDay, cancellingGateFor, type SeaGateLeg } from "./sea-gate";
 import {
   deadweightBand, trimClassWithContext, dayRates, laycanWell, motivationDiscounts,
   fixabilityScore, intakeFor, PENDING_OPS,
@@ -297,6 +297,12 @@ export interface LaneCandidate {
   /** X40.5c — the behavioural gate's verdict per candidate (null when the
    *  order touches no defined risk area) */
   risk_gate?: { status: string; legs: RiskGateVerdict[]; note: string } | null;
+  /** golden-QA loop 7: she is past the window only on a SYNTHESIZED basis
+   *  (X49.3 — a stated cancelling would have dropped her at laycan or
+   *  sea_feasibility; the soft would-be drop rides the run's dropped ledger
+   *  with soft: true). Demoted below every in-window candidate, stably,
+   *  inside her cohort — never a fabricated score. */
+  window_soft?: boolean;
   /** X42.33(q): a gate-failed row's priced alternative — the Cape around the
    *  failed legs, with extra days and $/mt, and BOTH breakevens so the desk
    *  sees "BE 16.80 vs 13.70". `be_freight_usd_mt` on the row carries the
@@ -327,8 +333,11 @@ export interface LaneResult {
    *  notes can count the pile by cause; undefined on non-timing holds
    *  (dwell, blocked port, the parcel-physics refusal). */
   unresolved: { name: string; reason: string; cause?: string }[];
-  /** the funnel's own dropped contract, preserved */
-  dropped: { name: string; stage: string; reason: string }[];
+  /** the funnel's own dropped contract, preserved. golden-QA loop 7: an entry
+   *  with soft: true is what WOULD have dropped on a stated cancelling — the
+   *  hull SURVIVED on the synthesized basis (flagged, demoted); the ledger
+   *  keeps the truth (QA loop 5's visible drops). */
+  dropped: { name: string; stage: string; reason: string; soft?: boolean }[];
   headlines: string[];
   day_rates: DayRates;
   risk: { level: number | null; note: string };
@@ -1222,6 +1231,10 @@ export async function runTonnageLane(
     enriched.map((e) => e.cand),
     {
       now, service_speed_kn: speed,
+      // golden-QA loop 7: the X49.3 ladder's provenance rides into the
+      // funnel's laycan stage — stated gates hard (unchanged), synthesized
+      // gates SOFT (the window bends to the tonnage; soft:true on the ledger)
+      laycan_source: cancellingSource,
       ...(env.vendorBallastNmByImo?.size
         ? { vendorBallastNm: (c: { imo?: number }) => (c.imo != null ? env.vendorBallastNmByImo!.get(c.imo) ?? null : null) }
         : {}),
@@ -1402,6 +1415,11 @@ export async function runTonnageLane(
       cost_rank: null, // set below
       motivation: motivation.discounts,
       well,
+      // golden-QA loop 7: the funnel's synthesized-window SOFT survivor —
+      // a stated cancelling would have dropped her at the laycan stage; the
+      // sea gate sets the same marker on its own soft keeps, and the
+      // demotion sort below ranks her below every in-window candidate
+      ...(s.outside_synthesized_window === true ? { window_soft: true as const } : {}),
       flags: [...(e?.laneFlags ?? []), ...fixFlags, ...s.flags],
     });
     // X49.1: the sea gate's inputs for exactly this candidate. openFromMs is
@@ -1427,7 +1445,9 @@ export async function runTonnageLane(
 
   // 4a. X40.5c — the behavioural gate stage runs AFTER the free economics
   //    gate (evidence costs money only on ships that could be approached).
-  const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason }));
+  //    golden-QA loop 7: the funnel's synthesized-window soft drops ride with
+  //    soft: true — what WOULD have dropped on a stated cancelling.
+  const dropped = funnel.dropped.map((d) => ({ name: d.candidate.name, stage: d.stage as string, reason: d.reason, ...(d.soft === true ? { soft: true as const } : {}) }));
   const headlines: string[] = [];
 
   // X49.3 — the gate's own honesty, stated up front: what the cancelling IS
@@ -1454,6 +1474,15 @@ export async function runTonnageLane(
   // REPLACES any great-circle feasibility verdict in the lane pass; the
   // grid's routeBetween stays the first-line instrument (calibrated ±7%)
   // and the great-circle fold ordering stays a capture-ordering, untouched.
+  //
+  // golden-QA loop 7 (2026-08-25, run bc4560f0): a past-cancelling verdict
+  // HARD-drops only on a STATED cancelling. On the X49.3-SYNTHESIZED window
+  // ("try vessels dates" — the window bends to the tonnage) she SURVIVES,
+  // flagged with her sea ETA vs the synthesized cancelling named, demoted
+  // below every in-window candidate, and the would-be drop rides the ledger
+  // with soft: true. The live defect: MJ MASSA / DS MYKONOS / ASTORIA
+  // hard-dropped here on an ASSUMED corridor (the cache dark for their legs)
+  // against a synthesized cancelling — the gate was lying on both axes.
   //
   // The sea-routed ETA is the ONLY ETA that may reach a composed message:
   // a cache row stamps eta_date with it; a cache miss OMITS the date (named
@@ -1498,10 +1527,23 @@ export async function runTonnageLane(
           : `sea feasibility INERT — no cancelling to test against (gates_inert counted on the run stats, X49.3); ${v.basis}`,
       );
       if (cancellingEndMs != null && v.etaMs != null && v.etaMs > cancellingEndMs) {
+        const reason = `sea ETA ~${fmtDay(v.etaMs)} vs ${cancellingSource} cancelling ${fmtDay(cancellingMs!)} — ${v.basis}`;
+        if (cancellingGateFor(cancellingSource) === "soft") {
+          // golden-QA loop 7: the window is SYNTHESIZED (X49.3) — "try vessels
+          // dates" bends it to the tonnage. The drop the stated cancelling
+          // WOULD have dealt is recorded soft:true; she survives, flagged with
+          // her sea ETA and the synthesized cancelling named, demoted below
+          // in-window candidates — never a hard kill on an inferred window.
+          dropped.push({ name: c.name, stage: "sea_feasibility", reason: `${reason} — she cannot make the stem (X49.1)`, soft: true });
+          c.window_soft = true;
+          c.flags.push(`${reason} — outside the prompt window (synthesized basis — the desk decides): kept, demoted below in-window candidates (golden-QA loop 7)`);
+          seaKept.push(c);
+          continue;
+        }
         dropped.push({
           name: c.name,
           stage: "sea_feasibility",
-          reason: `sea ETA ~${fmtDay(v.etaMs)} vs ${cancellingSource} cancelling ${fmtDay(cancellingMs!)} — ${v.basis} — she cannot make the stem (X49.1)`,
+          reason: `${reason} — she cannot make the stem (X49.1)`,
         });
         continue;
       }
@@ -1880,6 +1922,16 @@ export async function runTonnageLane(
   } else {
     candidates.sort((a, b) => (a.cost_rank ?? 1e9) - (b.cost_rank ?? 1e9));
   }
+  // golden-QA loop 7 — the synthesized-window SOFT survivors' demotion: a hull
+  // past the X49.3 window's cancelling (a stated cancelling would have dropped
+  // her at laycan or sea_feasibility) ranks BELOW every in-window candidate.
+  // Stable, so the fixability/cost order survives WITHIN each side; the
+  // outermost cohort sort runs next and preserves this order inside each
+  // cohort. A named flag on the row says why — never a fabricated score.
+  candidates.sort((a, b) => {
+    const wa = a.window_soft === true, wb = b.window_soft === true;
+    return wa === wb ? 0 : wa ? 1 : -1;
+  });
   // X44.12a — the OUTERMOST order is the cohort: parcel-fit fronts the board,
   // part-loaders (the edge cases) follow. Stable, so every ranking above
   // survives WITHIN each cohort. This must run after the final sorts, or the

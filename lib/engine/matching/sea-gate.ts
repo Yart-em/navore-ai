@@ -203,6 +203,33 @@ export function isoDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** golden-QA loop 7 (2026-08-25, the live autopsy of run bc4560f0 —
+ *  Novo→Bizerte wheat SPOT): what a past-cancelling verdict MEANS depends
+ *  on the cancelling's PROVENANCE (the X49.3 ladder's cancellingSource,
+ *  threaded in from the lane — never recomputed differently):
+ *
+ *    stated      → she cannot make the stem: the hard drop stands (X49.1);
+ *    synthesized → a SPOT/prompt doctrine window ("try vessels dates")
+ *                  bends to the tonnage: the past-window hull SURVIVES as a
+ *                  flagged candidate, demoted below every in-window
+ *                  candidate on the board, and the would-have-dropped entry
+ *                  rides the run's dropped ledger with soft: true (QA loop
+ *                  5's visible drops keep the truth);
+ *    inert (null) → no cancelling exists at all — the gate counts itself
+ *                  (gates_inert) and drops nobody, unchanged.
+ *
+ *  The live defect the rule answers: REK GRACE hard-dropped at laycan
+ *  missing the INFERRED cancelling by ONE day; MJ MASSA / DS MYKONOS /
+ *  ASTORIA hard-dropped at sea_feasibility on an ASSUMED corridor (the
+ *  cache dark for their legs) vs the synthesized cancelling. On a stated
+ *  cancelling both drops were correct; on a synthesized one the gate was
+ *  lying. ONE doctrine home — the funnel's laycan stage and the lane's sea
+ *  gate both read this. */
+export type CancellingGate = "drop" | "soft";
+export function cancellingGateFor(source: "stated" | "synthesized" | null): CancellingGate {
+  return source === "synthesized" ? "soft" : "drop";
+}
+
 /**
  * One hull's sea verdict. Pure: the caller did the cache read (cacheOnly —
  * a null `leg` is a MISS, never a fetch) and hands the answer in. ETA =

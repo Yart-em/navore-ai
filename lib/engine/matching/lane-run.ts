@@ -149,8 +149,10 @@ export function mergeSliceStages(
     unpriced: { name: string; [k: string]: unknown }[];
     /** the funnel/gate drops — "every drop with stage + reason" must SURVIVE
      *  to the run row, or a hull dying at spec/laycan is invisible (33 golden
-     *  hulls were nowhere-visible on run 6e33d321 until this rode) */
-    dropped: { name: string; stage: string; reason: string }[];
+     *  hulls were nowhere-visible on run 6e33d321 until this rode).
+     *  golden-QA loop 7: soft: true marks what WOULD have dropped on a stated
+     *  cancelling but survived on a synthesized one — the truth, kept. */
+    dropped: { name: string; stage: string; reason: string; soft?: boolean }[];
     reslice_note: string;
     summary: LaneSliceSummary;
     finalize: { headlines: string[]; status: string; note: string } | null;
@@ -166,7 +168,7 @@ export function mergeSliceStages(
   const prevUnpriced = Array.isArray(prev.unpriced) ? (prev.unpriced as { name: string }[]) : [];
   const seenP = new Set(prevUnpriced.map((u) => u.name));
   const unpriced = [...prevUnpriced, ...m.unpriced.filter((u) => !seenP.has(u.name))];
-  const prevDropped = Array.isArray(prev.dropped) ? (prev.dropped as { name: string; stage: string; reason: string }[]) : [];
+  const prevDropped = Array.isArray(prev.dropped) ? (prev.dropped as { name: string; stage: string; reason: string; soft?: boolean }[]) : [];
   const seenD = new Set(prevDropped.map((d) => `${d.name}|${d.stage}|${d.reason}`));
   const dropped = [...prevDropped, ...m.dropped.filter((d) => !seenD.has(`${d.name}|${d.stage}|${d.reason}`))];
   const prevReslices = Array.isArray(prev.reslices) ? (prev.reslices as string[]) : [];
@@ -210,7 +212,7 @@ export interface LaneSlicePersistInput {
   append: {
     unresolved: { name: string; reason: string; cause?: string }[];
     unpriced: { name: string; [k: string]: unknown }[];
-    dropped: { name: string; stage: string; reason: string }[];
+    dropped: { name: string; stage: string; reason: string; soft?: boolean }[];
     reslice_note: string;
     summary: LaneSliceSummary;
   };

@@ -19,8 +19,9 @@
  *   marmara    590 + 162 =   752 → remaining 1,840 → radius  90 (via bosphorus)
  *   aegean     840 + 162 = 1,002 → remaining 1,590 → radius 220
  *   adriatic 1,360 + 162 = 1,522 → remaining 1,070 → radius 360 (via bosphorus→otranto)
- *   east_med 1,080 + 162 = 1,242 → remaining 1,350 → radius 420
- *   west_med 1,860 + 162 = 2,022 → remaining   570 → radius 450 (via sicily)
+ *   east_med 1,080 + 162 = 1,242 → remaining 1,350 → radius 540 (extent — re-measured to the basin's OWN eastern shore, golden-QA loop 7: the 420 cap sat below Beirut's 498)
+ *   central_med 1,700 + 162 = 1,862 → remaining 730 → radius 210 (via bosphorus — the loop-7 basin: the Malta channel's own circle)
+ *   west_med 1,860 + 162 = 2,022 → remaining   570 → radius 500 (via sicily; extent re-measured to the Gibraltar water, loop 7)
  *   red_sea  1,790 + 486 = 2,276 → remaining   316 → radius 348 (via SUEZ — the acceptance)
  *   arabian_sea / gulf / n_europe / baltic / w_africa / bay_of_bengal:
  *   budget exhausted (3,392–5,376 all-in vs 2,592) — China/Bangladesh-class
@@ -88,6 +89,11 @@ const LEG_NM: Record<string, { nm: number; wp?: [number, number][] }> = {
   "east_med|otranto": { nm: 500 },
   "otranto|adriatic": { nm: 180 },
   "east_med|sicily": { nm: 790 },
+  // golden-QA loop 7: the central Med's corridors (the Malta-channel basin's
+  // legs) — sea-nm per the fixture's own scale
+  "east_med|central_med": { nm: 620 },
+  "central_med|sicily": { nm: 190 },
+  "central_med|west_med": { nm: 500 },
   "sicily|west_med": { nm: 340 },
   "west_med|gibraltar": { nm: 540 },
   "gibraltar|w_africa": { nm: 1650 },
@@ -177,9 +183,22 @@ test("X49.2 acceptance: a 10-day-window Tuapse order sweeps THROUGH Suez into th
   assert.equal(doc!.legs.bought, ISOCHRONE_STATIC_EDGES.length + ISOCHRONE_CHOKEPOINTS.length + ISOCHRONE_POL_BASIN_SPOKES, "every graph leg (corridors + chokepoint spokes + basin spokes), each bought ONCE (cached forever after)");
   assert.deepEqual(doc!.legs.failed, []);
 
-  // the swept set, in doctrine order — the budget's own reach
+  // the swept set, in doctrine order — the budget's own reach (golden-QA loop
+  // 7: central_med joins between its east and west neighbors — the Malta
+  // channel was the coverage hole; east_med/west_med radii grew to their own
+  // basins' spans)
   assert.deepEqual(doc!.basins.map((b) => b.basin),
-    ["black_sea", "azov", "marmara", "aegean", "adriatic", "east_med", "west_med", "red_sea"]);
+    ["black_sea", "azov", "marmara", "aegean", "adriatic", "east_med", "central_med", "west_med", "red_sea"]);
+
+  // the loop-7 basin, pinned: cheapest path rides the Bosphorus chain
+  // (540+50+250+240+620 = 1,700 + the 162 toll), never the Sicily spoke
+  // (1,520+190 = 1,710) — and the circle covers the Malta-channel point the
+  // live run missed
+  const central = doc!.basins.find((b) => b.basin === "central_med")!;
+  assert.deepEqual(central.via, ["bosphorus"]);
+  assert.equal(central.dist_nm, 1700);
+  assert.equal(central.remaining_budget_nm, D - 1862);
+  assert.equal(central.radius_nm, 210, "min(730 × 1.1, extent 210) — extent-capped at the channel's own span");
 
   // THE acceptance: the Red Sea basin circle, through Suez, with the provenance
   const red = doc!.basins.find((b) => b.basin === "red_sea")!;
