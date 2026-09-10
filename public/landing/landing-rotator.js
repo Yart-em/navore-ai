@@ -11,9 +11,9 @@
   var words = (rot.getAttribute('data-words') || 'Broker|Charterer').split('|');
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  var PERIOD   = 2400;  // ms per word (bunn: 2200)
+  var PERIOD   = 2800;  // ms per word (bunn: 2200) — the settled word gets ~2 s of reading time
   var STAGGER  = 25;    // ms between letters (bunn: .025 s)
-  var LETTER   = 460;   // ms one letter takes to travel (≈ spring 400/30)
+  var LETTER   = 420;   // ms one letter takes to travel (≈ spring 400/30)
   var WIDTH    = 550;   // ms width tween (bunn: .55 s backOut)
 
   function build(text, startBelow) {
@@ -55,7 +55,7 @@
     var chs = word.querySelectorAll('.rot-ch');
     for (var i = 0; i < chs.length; i++) chs[i].classList.add('above');
     // letters are clipped out of sight well before the ease-out tail ends
-    var exitDone = (n - 1) * STAGGER + Math.round(LETTER * 0.75);
+    var exitDone = (n - 1) * STAGGER + Math.round(LETTER * 0.65);
     setTimeout(function () {
       // 3. mount the new word below the clip line, measure it
       idx = next; n = build(text, true);

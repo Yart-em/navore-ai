@@ -6604,3 +6604,6 @@ Session: landing
 
 **2026-09-10 — [landing] Headline rotator: "Broker." ⇄ "Charterer."** New `public/landing/landing-rotator.js` (vanilla, no deps) reproduces the bunn.world country-chip mechanic read out of their Framer bundle: per-letter spans in a clip-path box, exit up to -120% / enter from +100%, 460 ms ease-out with a hair of overshoot, 25 ms stagger last-letter-first, box width tweens `.55s backOut` so "Intelligent." glides; 2400 ms cadence (bunn 2200); pauses on hidden tab; reduced-motion = crossfade. h1 is `white-space:nowrap` with a `<br class="mb">` forced at ≤640px so the width tween never flips a line break. Words live in `data-words` on `#rot`. Mirrored to `../navore-web/`.
 Session: landing
+
+**2026-09-10 — [landing] Hero restacked as two blocks: claim over signature.** Order is now h1 ("Broker."⇄"Charterer." + "Intelligent.") → 72px hairline → logo → tagline. The claim leads again (`clamp(36px,6.2vw,76px)`), the mark steps down to a signature (`clamp(200px,22vw,340px)`, 230px cap on phones), rule margins 36/38 (28/28 mobile), tagline max 480px under the mark. Rise stagger: h1 d1, rule+mark d2, tagline d3. Rotator retimed: 2800 ms cadence, 420 ms letter travel, exit hand-off at 65% so the blank beat is shorter. Mirrored to `../navore-web/`.
+Session: landing
