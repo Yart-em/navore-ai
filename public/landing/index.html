@@ -96,15 +96,10 @@ body.noanim .rise{opacity:1;animation:none;transform:none}
   text-align:center;padding:0 24px;pointer-events:none;
 }
 .brand{
-  font-family:var(--serif);font-weight:400;font-size:34px;letter-spacing:.01em;
-  color:var(--white);
+  display:block;line-height:0;
   filter:drop-shadow(0 2px 14px rgba(4,4,6,.9)) drop-shadow(0 0 5px rgba(4,4,6,.75));
 }
-.brand i{
-  font-style:normal;
-  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
-  -webkit-background-clip:text;background-clip:text;color:transparent;
-}
+.brand img{display:block;height:64px;width:auto;max-width:min(78vw,320px);margin:0 auto}
 .rule{
   width:56px;height:1px;border:none;margin:26px 0 30px;
   background:radial-gradient(50% 816.76% at 50% 50%,var(--slate) 36.7%,rgba(46,48,56,0) 100%);
@@ -277,12 +272,8 @@ h1 em{
   background:var(--onyx);transition:opacity .9s ease;
 }
 #loader.hidden{opacity:0;pointer-events:none;visibility:hidden;transition:opacity .9s ease,visibility 0s .95s}
-.loader-title{font-family:var(--serif);font-weight:400;font-size:30px;color:var(--white)}
-.loader-title i{
-  font-style:normal;
-  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
-  -webkit-background-clip:text;background-clip:text;color:transparent;
-}
+.loader-title{line-height:0}
+.loader-title img{display:block;height:56px;width:auto;max-width:min(78vw,300px)}
 .loader-title.error{font-family:var(--sans);font-size:18px;color:#b0574d}
 .loader-bar{
   width:168px;height:2px;border-radius:1px;background:var(--graphite);
@@ -301,7 +292,7 @@ h1 em{
 }
 
 @media (max-width:640px){
-  .brand{font-size:27px}
+  .brand img{height:50px}
   h1{font-size:clamp(36px,11vw,48px)}
   .sub{font-size:13.5px}
   .legal{letter-spacing:.14em}
@@ -330,7 +321,12 @@ h1 em{
 </div>
 
 <main class="stage">
-  <div class="brand rise d1">Navore<i>.</i></div>
+  <div class="brand rise d1">
+  <picture>
+    <source srcset="/landing/media/navore-logo.webp" type="image/webp">
+    <img src="/landing/media/navore-logo.png" alt="Navore" width="800" height="257" decoding="async" fetchpriority="high">
+  </picture>
+  </div>
   <hr class="rule rise d2">
   <h1 class="rise d2">Broker. <em>Intelligent.</em></h1>
   <p class="sub rise d3">20 years of shipping experience leveraged with state-of-the-art AI technologies</p>
@@ -407,7 +403,12 @@ h1 em{
 </div>
 
 <div id="loader" role="status">
-  <div class="loader-title" id="loaderTitle">Navore<i>.</i></div>
+  <div class="loader-title" id="loaderTitle">
+  <picture>
+    <source srcset="/landing/media/navore-logo.webp" type="image/webp">
+    <img src="/landing/media/navore-logo.png" alt="Navore" width="800" height="257" decoding="async">
+  </picture>
+  </div>
   <div class="loader-bar" id="loaderBar"><div class="streak"></div></div>
   <p class="loader-status" id="loaderStatus">Initializing renderer…</p>
 </div>

@@ -6594,3 +6594,7 @@ Session: kimi
 
 Suite 2739 pass / 0 fail / 1 skip, tsc clean, build green. HEAD: 441304b.
 Session: kimi
+
+**2026-09-10 — [landing] Front page: the text wordmark is now the Navore logo image.**
+`public/landing/index.html` — the hero `.brand` ("Navore." in serif with the gilded dot) and the loader title are replaced by `<picture>` elements pointing at the new `public/landing/media/navore-logo.{webp,png}` (800×257, cropped + web-sized from Artem's `navore-logo-transparent.png`; the PNG is the fallback). Sizes: hero 64px tall (50px ≤640px), loader 56px; the old drop-shadow filter stays on the container so the mark still separates from the sea. The loader's error path (`landing-ocean.js` sets `textContent` on `#loaderTitle`) is untouched and still replaces the image with the error text. `../navore-web/landing.html` + `media/` mirror the same change. No JS, no app code, no migration. Verified on `npm run dev` at desktop + 375px. This entry is from a one-off session working out of the parent folder on the landing only — `[landing]`/`Session: landing` so nobody else's lane gets this attributed to it.
+Session: landing
