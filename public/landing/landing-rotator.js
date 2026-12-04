@@ -1,85 +1,87 @@
-/* NAVORE · landing — headline rotator
-   "Broker." ⇄ "Charterer." — same mechanic as the bunn.world country chip:
-   per-letter spans inside a clipped box; the old word exits upward (-120%),
-   the new one enters from below (+100%), spring-ish ease-out, 25 ms stagger
-   running from the LAST letter to the first; the box width tweens to the new
-   word with a back-out overshoot so the words after it glide sideways. */
+/* NAVORE · landing: paired rotator
+   Every element with class "rot" and a data-words list rotates on ONE shared
+   clock, so the headline role and the subtitle noun always stay paired:
+     Broker.    / years of brokerage experience
+     Charterer. / years of chartering experience
+     Shipper.   / years of shipping experience
+     Trader.    / years of trading experience
+   Mechanic (bunn.world country chip): per-letter spans in a clipped box; the
+   old word exits upward (-120%), the new one rises from below (+100%), 25 ms
+   stagger running from the LAST letter to the first; the box width tweens
+   with a back-out overshoot so the surrounding words glide.
+   The subtitle slot starts a beat after the headline, so the eye reads the
+   change top to bottom. */
 (function () {
-  var rot = document.getElementById('rot');
-  if (!rot) return;
-  var word = rot.querySelector('.rot-word');
-  var words = (rot.getAttribute('data-words') || 'Broker|Charterer').split('|');
+  var els = document.querySelectorAll('.rot[data-words]');
+  if (!els.length) return;
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  var PERIOD   = 2800;  // ms per word (bunn: 2200) — the settled word gets ~2 s of reading time
-  var STAGGER  = 25;    // ms between letters (bunn: .025 s)
-  var LETTER   = 420;   // ms one letter takes to travel (≈ spring 400/30)
-  var WIDTH    = 550;   // ms width tween (bunn: .55 s backOut)
+  var PERIOD   = 2800;  // ms per pair; the settled pair gets ~2 s of reading time
+  var STAGGER  = 25;    // ms between letters
+  var LETTER   = 420;   // ms one letter takes to travel
+  var WIDTH    = 550;   // ms width tween
+  var FOLLOW   = 90;    // ms the subtitle slot trails the headline
 
-  function build(text, startBelow) {
+  function Slot(el, order) {
+    this.el = el;
+    this.word = el.querySelector('.rot-word');
+    this.words = el.getAttribute('data-words').split('|');
+    this.lag = order * FOLLOW;
+    this.n = this.build(this.word.textContent.trim(), false);
+  }
+  Slot.prototype.build = function (text, startBelow) {
     var frag = document.createDocumentFragment();
     var chars = Array.from(text);
     for (var i = 0; i < chars.length; i++) {
       var s = document.createElement('span');
       s.className = 'rot-ch' + (startBelow ? ' below' : '');
       s.textContent = chars[i];
-      // right-to-left cascade: the last letter moves first
       s.style.transitionDelay = ((chars.length - 1 - i) * STAGGER) + 'ms';
       frag.appendChild(s);
     }
-    word.textContent = '';
-    word.appendChild(frag);
+    this.word.textContent = '';
+    this.word.appendChild(frag);
     return chars.length;
-  }
-
-  var idx = Math.max(0, words.indexOf(word.textContent.trim()));
-  var n = build(words[idx], false);
-  rot.setAttribute('aria-label', words[idx]);
-
-  function swap() {
-    var next = (idx + 1) % words.length;
-    var text = words[next];
-    if (reduce) {                       // fade only, no movement
-      rot.classList.add('fade');
-      setTimeout(function () {
-        idx = next; n = build(text, false);
-        rot.setAttribute('aria-label', text);
-        rot.classList.remove('fade');
-      }, 220);
+  };
+  Slot.prototype.swapTo = function (i) {
+    var self = this, el = this.el, text = this.words[i % this.words.length];
+    if (reduce) {                       // crossfade only, no movement
+      el.classList.add('fade');
+      setTimeout(function () { self.n = self.build(text, false); el.classList.remove('fade'); }, 220);
       return;
     }
-    // 1. freeze the current width so it can tween later
-    rot.style.transition = 'none';
-    rot.style.width = word.getBoundingClientRect().width + 'px';
-    // 2. old letters exit upward, last letter first
-    var chs = word.querySelectorAll('.rot-ch');
-    for (var i = 0; i < chs.length; i++) chs[i].classList.add('above');
-    // letters are clipped out of sight well before the ease-out tail ends
-    var exitDone = (n - 1) * STAGGER + Math.round(LETTER * 0.65);
+    el.style.transition = 'none';
+    el.style.width = self.word.getBoundingClientRect().width + 'px';
+    var chs = self.word.querySelectorAll('.rot-ch');
+    for (var k = 0; k < chs.length; k++) chs[k].classList.add('above');
     setTimeout(function () {
-      // 3. mount the new word below the clip line, measure it
-      idx = next; n = build(text, true);
-      rot.setAttribute('aria-label', text);
-      var w = word.getBoundingClientRect().width;
-      void rot.offsetWidth;                       // commit the "below" state
-      // 4. width tweens (back-out) while the letters rise into place
-      rot.style.transition = '';
-      rot.style.width = w + 'px';
-      var ch2 = word.querySelectorAll('.rot-ch');
+      self.n = self.build(text, true);
+      var w = self.word.getBoundingClientRect().width;
+      void el.offsetWidth;
+      el.style.transition = '';
+      el.style.width = w + 'px';
+      var ch2 = self.word.querySelectorAll('.rot-ch');
       requestAnimationFrame(function () {
         for (var j = 0; j < ch2.length; j++) ch2[j].classList.remove('below');
       });
-      // 5. hand the width back to the browser so resize / font-swap stay honest
-      setTimeout(function () { rot.style.transition = 'none'; rot.style.width = ''; }, WIDTH + 40);
-    }, exitDone);
+      setTimeout(function () { el.style.transition = 'none'; el.style.width = ''; }, WIDTH + 40);
+    }, (self.n - 1) * STAGGER + Math.round(LETTER * 0.65));
+  };
+
+  // headline first, then the subtitle, in document order
+  var slots = [];
+  for (var s = 0; s < els.length; s++) slots.push(new Slot(els[s], s));
+  var idx = Math.max(0, slots[0].words.indexOf(slots[0].word.textContent.trim()));
+
+  function tick() {
+    idx = (idx + 1) % slots[0].words.length;
+    slots.forEach(function (slot) {
+      setTimeout(function () { slot.swapTo(idx); }, slot.lag);
+    });
   }
 
   var timer = null;
-  function start() {
-    if (timer) return;
-    timer = setInterval(swap, PERIOD);
-  }
-  // begin once the loader has lifted; fall back regardless after 4 s
+  function start() { if (!timer) timer = setInterval(tick, PERIOD); }
   if (document.body.classList.contains('loaded')) start();
   else {
     var mo = new MutationObserver(function () {
@@ -88,7 +90,6 @@
     mo.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     setTimeout(start, 4000);
   }
-  // pause the cadence while the tab is hidden so a return never lands mid-swap
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) { clearInterval(timer); timer = null; }
     else start();
