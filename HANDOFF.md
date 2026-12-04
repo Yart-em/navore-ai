@@ -6607,3 +6607,6 @@ Session: landing
 
 **2026-09-10 — [landing] Hero restacked as two blocks: claim over signature.** Order is now h1 ("Broker."⇄"Charterer." + "Intelligent.") → 72px hairline → logo → tagline. The claim leads again (`clamp(36px,6.2vw,76px)`), the mark steps down to a signature (`clamp(200px,22vw,340px)`, 230px cap on phones), rule margins 36/38 (28/28 mobile), tagline max 480px under the mark. Rise stagger: h1 d1, rule+mark d2, tagline d3. Rotator retimed: 2800 ms cadence, 420 ms letter travel, exit hand-off at 65% so the blank beat is shorter. Mirrored to `../navore-web/`.
 Session: landing
+
+**2026-12-04 [landing] Landing trimmed: no Log in / Pricing, four-word rotator, subtitle without "20".** Removed the top-right button bar (Pricing + Log in), the pricing popup markup and its CSS, and the `landing-pricing.js` include (the script binds to `#pricingOpen` and would throw without it; the file itself is left in place, as is `/api/leads`). `/app` is still reachable by URL, just not linked from the landing. Rotator `data-words` is now `Broker|Charterer|Shipper|Trader`. Subtitle reads "Years of shipping experience leveraged with state-of-the-art AI technologies". Verified at 1440 and 375 px, full rotation cycle, no console errors, no horizontal scroll. Mirrored to `../navore-web/`.
+Session: landing
