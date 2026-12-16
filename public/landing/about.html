@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About Navore</title>
+<meta name="description" content="Navore is a dry bulk house in Hong Kong. We trade and broker cargo and freight, and one AI engine reads the market for all four.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="image" href="/landing/media/navore-logo.webp" type="image/webp">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Playfair+Display:ital,wght@0,400;0,500;1,400&display=swap">
+<noscript><style>.rise{opacity:1 !important}#loader{display:none !important}</style></noscript>
+<script>
+/* last-resort watchdog — lives OUTSIDE the ES module so a module/CDN/script
+   failure can never strand the loader. The module's own logic normally beats
+   this; if body.loaded is already set this is a no-op. Starts the 2D sea
+   directly so Safari/Apple failures still get water. */
+window.__landingWatchdog = setTimeout(function () {
+  if (!document.body.classList.contains('loaded')) {
+    document.body.classList.add('fallback', 'loaded');
+    var l = document.getElementById('loader');
+    if (l) l.classList.add('hidden');
+    if (window.SeaVideo && window.SeaVideo.isApple) window.SeaVideo.start();
+    else if (window.Sea2D) window.Sea2D.start();
+  }
+}, 15000);
+</script>
+<style>
+/* ================================================================
+   NAVORE · landing — midnight ocean
+   UI: Slash design system — "midnight vault with gilded ledger lines"
+       serif display-only · Inter body, negative tracking
+       copper accent · gilded strokes · hairlines, no shadows
+   Ocean: Gerstner swell · FBM micro-surface · spectral sky (WebGPU)
+   ================================================================ */
+:root{
+  --onyx:#040406; --obsidian:#08080a; --carbon:#121317;
+  --graphite:#1c1d22; --slate:#2e3038; --smoke:#464853;
+  --ash:#5e616e; --steel:#777a88; --fog:#9194a1; --mist:#acafb9;
+  --silver:#c7c9d1; --bone:#e2e3e9; --white:#ffffff;
+  --copper:#cc9166;
+  --gild-a:rgb(174,147,87); --gild-b:rgb(255,240,204);
+  --serif:"Ivy Presto Display","Playfair Display","Didot","Bodoni 72",Georgia,serif;
+  --sans:"Inter",-apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif;
+  --out:cubic-bezier(0.23,1,0.32,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{color-scheme:dark}
+html,body{height:100%}
+body{
+  background:var(--onyx);color:var(--bone);
+  font-family:var(--sans);font-size:15px;line-height:1.5;letter-spacing:-.004em;
+  min-height:100vh;overflow:hidden;-webkit-font-smoothing:antialiased;
+}
+::selection{background:rgba(204,145,102,.28)}
+
+canvas{position:fixed;inset:0;display:block;z-index:0}
+
+/* the sea, 15% darker — Apple video path only (CSS filter blacks out WebGPU canvases) */
+.seavideo{filter:brightness(.85)}
+video.seavideo, img.seastill{position:fixed;inset:0;z-index:0;width:100%;height:100%;object-fit:cover;display:block}
+
+/* ---- static base paint behind everything; the 2D sea canvas draws over this ---- */
+body.fallback{
+  background:linear-gradient(to bottom, #040406 0%, #05070e 50%, #0a1424 59%, #060b14 66%, #04060b 100%);
+}
+canvas.sea2d{position:fixed;inset:0;z-index:0;display:block}
+
+/* ---- vignette: pulls the sea back so the type carries ---- */
+.vignette{
+  position:fixed;inset:0;z-index:2;pointer-events:none;
+  background:
+    linear-gradient(to top, rgba(4,4,6,.55), transparent 34%),
+    linear-gradient(to bottom, rgba(4,4,6,.42), transparent 30%),
+    radial-gradient(ellipse 120% 90% at 50% 42%, transparent 46%, rgba(4,4,6,.62) 100%);
+}
+
+/* ---- motion: ease-out rise, staggered once — plays after the loader lifts ---- */
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.rise{opacity:0}
+body.loaded .rise{animation:rise .6s var(--out) forwards}
+body.noanim .rise{opacity:1;animation:none;transform:none}
+.d1{animation-delay:.10s}.d2{animation-delay:.24s}.d3{animation-delay:.38s}.d4{animation-delay:.55s}
+@media (prefers-reduced-motion:reduce){
+  body.loaded .rise,body.loaded .brand.rise{animation:fadeonly .2s ease forwards}
+  @keyframes fadeonly{from{opacity:0}to{opacity:1}}
+}
+
+/* ---- centered stage ---- */
+.stage{
+  position:fixed;inset:0;z-index:5;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:0 24px 5vh;pointer-events:none;
+}
+/* two blocks: the claim (h1) on top, then a hairline, then the signature —
+   the mark with its tagline beneath. Widths scale with the viewport so the
+   headline : logo ratio holds from phone to 4K. */
+.brand{
+  display:block;line-height:0;
+  filter:drop-shadow(0 8px 30px rgba(4,4,6,.85)) drop-shadow(0 0 8px rgba(4,4,6,.7));
+}
+.brand img{display:block;width:clamp(200px,22vw,340px);height:auto;margin:0 auto}
+body.loaded .brand.rise{animation:brandrise 1s var(--out) forwards}
+@keyframes brandrise{from{opacity:0;transform:translateY(12px) scale(.985)}to{opacity:1;transform:none}}
+.rule{
+  width:72px;height:1px;border:none;margin:36px 0 38px;
+  background:radial-gradient(50% 816.76% at 50% 50%,var(--slate) 36.7%,rgba(46,48,56,0) 100%);
+}
+h1{
+  font-family:var(--serif);font-weight:400;
+  font-size:clamp(36px,6.2vw,76px);line-height:1.08;letter-spacing:-.005em;
+  color:var(--bone);white-space:nowrap;max-width:100%;
+  filter:drop-shadow(0 3px 22px rgba(4,4,6,.9)) drop-shadow(0 0 7px rgba(4,4,6,.7));
+}
+h1 em{
+  font-style:italic;
+  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+/* ---- rotating word: Broker. ⇄ Charterer. (see landing-rotator.js) ---- */
+.mb{display:none}
+.rot{
+  display:inline-block;white-space:nowrap;vertical-align:baseline;
+  clip-path:inset(-.04em -.06em -.02em -.06em);
+  transition:width .55s cubic-bezier(.175,.885,.32,1.275);
+}
+.rot-word{display:inline-block;white-space:nowrap}
+.rot-sub{clip-path:inset(-.1em -.08em -.25em -.08em)}
+.rot-ch{
+  display:inline-block;transform:translateY(0);
+  transition:transform .42s cubic-bezier(.2,1,.3,1.02);
+}
+.rot-ch.below{transform:translateY(100%)}
+.rot-ch.above{transform:translateY(-120%)}
+.rot.fade .rot-word{opacity:0;transition:opacity .2s ease}
+.rot .rot-word{transition:opacity .2s ease}
+@media (prefers-reduced-motion:reduce){
+  .rot{transition:none}
+  .rot-ch{transition:none}
+}
+.sub{
+  margin-top:22px;max-width:min(620px,100%);text-wrap:balance;
+  font-size:14.5px;font-weight:450;letter-spacing:.002em;line-height:1.65;
+  color:var(--silver);
+  text-shadow:0 1px 14px rgba(4,4,6,.95),0 0 3px rgba(4,4,6,.8);
+}
+
+/* ---- footer ---- */
+.legal{
+  position:fixed;left:0;right:0;bottom:26px;z-index:5;
+  text-align:center;pointer-events:none;
+  font-size:10px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--fog);line-height:1.8;padding:0 20px;
+  text-shadow:0 1px 10px rgba(4,4,6,.9);
+}
+
+/* ---- loader ---- */
+#loader{
+  position:fixed;inset:0;z-index:10;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+  background:var(--onyx);transition:opacity .9s ease;
+}
+#loader.hidden{opacity:0;pointer-events:none;visibility:hidden;transition:opacity .9s ease,visibility 0s .95s}
+.loader-title{line-height:0}
+.loader-title img{display:block;width:clamp(200px,22vw,320px);height:auto}
+.loader-title.error{font-family:var(--sans);font-size:18px;color:#b0574d}
+.loader-bar{
+  width:168px;height:2px;border-radius:1px;background:var(--graphite);
+  overflow:hidden;position:relative;
+}
+.loader-bar .streak{
+  position:absolute;top:0;left:0;width:56px;height:100%;
+  background:linear-gradient(90deg,transparent,var(--copper),transparent);
+  animation:streak 1.4s linear infinite;
+}
+@keyframes streak{from{transform:translateX(-56px)}to{transform:translateX(168px)}}
+.loader-status{
+  max-width:420px;padding:0 24px;text-align:center;
+  font-size:10px;line-height:1.8;letter-spacing:.22em;text-transform:uppercase;
+  color:var(--ash);
+}
+
+@media (max-width:640px){
+  .brand img{width:min(58vw,230px)}
+  .rule{margin:28px 0 28px}
+  .mb{display:block}
+  h1{font-size:clamp(34px,10.5vw,44px);line-height:1.12}
+  .sub{font-size:13.5px}
+  .legal{letter-spacing:.14em}
+}
+
+/* ================================================================
+   NAVORE · about — the front page's first screen, then the company.
+   Same tokens, same type. Sections scroll over the (paused) sea.
+   ================================================================ */
+html,body{height:auto;min-height:100%}
+body{overflow-x:hidden;overflow-y:auto}
+
+/* hero: the front page's stage, now one scrolling screen instead of fixed */
+.stage{position:relative;inset:auto;height:100vh;height:100svh;z-index:5}
+.scroll-cue{
+  position:absolute;left:50%;top:calc(100svh - 64px);z-index:5;transform:translateX(-50%);
+  width:1px;height:40px;overflow:hidden;pointer-events:none;
+  background:linear-gradient(to bottom,rgba(199,201,209,0),rgba(199,201,209,.35));
+}
+.scroll-cue span{
+  position:absolute;left:0;top:-14px;width:1px;height:14px;
+  background:linear-gradient(to bottom,transparent,var(--gild-b));
+  animation:cue 2.2s cubic-bezier(.65,0,.35,1) infinite;
+}
+@keyframes cue{to{transform:translateY(54px)}}
+
+.content{
+  position:relative;z-index:5;
+  background:linear-gradient(180deg,rgba(4,4,6,0) 0,rgba(4,4,6,.82) 120px,var(--onyx) 420px);
+}
+.wrap{max-width:1180px;margin:0 auto;padding:0 32px}
+.sec{padding:132px 0}
+.sec + .sec{border-top:1px solid rgba(46,48,56,.55)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ---- type ---- */
+.eyebrow{
+  font-size:11px;font-weight:600;letter-spacing:.22em;text-transform:uppercase;color:var(--copper);
+  margin-bottom:18px;
+}
+.content h2{
+  font-family:var(--serif);font-weight:400;color:var(--bone);
+  font-size:clamp(32px,4.2vw,54px);line-height:1.1;letter-spacing:-.008em;text-wrap:balance;
+}
+/* body copy = paragraphs directly in a copy block (not tiles, steps or cards) */
+.copy > p:not(.eyebrow),.copy > .reveal > p:not(.eyebrow),.copy-center > p:not(.eyebrow){margin-top:20px;font-size:16.5px;line-height:1.7;color:var(--mist);max-width:34em}
+.copy > p + p:not(.eyebrow),.copy > .reveal > p + p:not(.eyebrow){margin-top:14px}
+.copy-center{text-align:center;margin:0 auto;max-width:760px}
+.copy-center p:not(.eyebrow){margin-left:auto;margin-right:auto}
+
+/* ---- layout ---- */
+.split{display:grid;grid-template-columns:5fr 7fr;gap:72px;align-items:center}
+.split-rev{grid-template-columns:5fr 6fr}
+.split-steps{grid-template-columns:6fr 6fr;align-items:start}
+.split-team{grid-template-columns:7fr 5fr}
+
+/* ---- framed illustration panel (deck card language) ---- */
+.panel{
+  position:relative;border-radius:22px;overflow:hidden;
+  background:
+    radial-gradient(120% 90% at 100% 100%,rgba(204,145,102,.10),transparent 55%),
+    linear-gradient(160deg,#0d0d10,#08080a);
+  box-shadow:inset 0 0 0 1px rgba(174,147,87,.22);
+}
+.panel::before{                 /* gilded top hairline, like the deck cards */
+  content:"";position:absolute;left:8%;right:8%;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(255,240,204,.45),transparent);
+}
+.panel-wide{aspect-ratio:16/9}
+.panel-sticky{aspect-ratio:960/420;position:sticky;top:18vh}
+.lottie{width:100%;height:100%}
+.lottie svg{display:block}
+
+/* ---- matrix: four cards around the engine ---- */
+.matrix{
+  margin-top:72px;display:grid;
+  grid-template-columns:1fr minmax(260px,360px) 1fr;
+  grid-template-rows:auto 1fr 1fr;
+  grid-template-areas:
+    "hl .   hr"
+    "q0 hub q1"
+    "q2 hub q3";
+  gap:20px 28px;align-items:stretch;
+}
+.col-head{
+  font-size:11px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:var(--silver);
+}
+.col-head span{color:var(--ash);font-weight:500;letter-spacing:.12em;text-transform:none;margin-left:8px}
+.col-l{grid-area:hl}.col-r{grid-area:hr;text-align:right}
+.q0{grid-area:q0}.q1{grid-area:q1}.q2{grid-area:q2}.q3{grid-area:q3}
+.hub{grid-area:hub;align-self:center;aspect-ratio:1}
+
+.card{
+  position:relative;border-radius:20px;padding:26px 26px 28px;
+  background:
+    radial-gradient(110% 80% at 100% 100%,rgba(204,145,102,.10),transparent 60%),
+    linear-gradient(160deg,rgba(255,255,255,.035),rgba(255,255,255,.01));
+  box-shadow:inset 0 0 0 1px rgba(174,147,87,.18);
+  transition:box-shadow .5s ease,background-color .5s ease;
+}
+.card::after{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;
+  box-shadow:inset 0 0 0 1px rgba(255,240,204,.55),0 0 40px -12px rgba(204,145,102,.45);
+  transition:opacity .5s ease;
+}
+.card.live::after{opacity:1}
+.q1,.q3{text-align:right}
+.card-k{font-size:11px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:var(--copper)}
+.card h3{margin-top:14px;font-family:var(--serif);font-weight:400;font-size:24px;line-height:1.2;color:var(--white)}
+.card p:last-child{margin-top:10px;font-size:14.5px;line-height:1.65;color:var(--mist)}
+
+/* ---- steps ---- */
+.steps{list-style:none;margin-top:44px;display:grid;gap:4px}
+.steps li{display:grid;grid-template-columns:56px 1fr;gap:6px;padding:22px 0;border-top:1px solid rgba(46,48,56,.7)}
+.steps li:last-child{border-bottom:1px solid rgba(46,48,56,.7)}
+.steps .n{font-family:var(--serif);font-size:20px;line-height:1.3;color:var(--gild-a)}
+.steps h3{font-family:var(--serif);font-weight:400;font-size:22px;line-height:1.25;color:var(--white)}
+.steps p{margin-top:6px;font-size:15px;line-height:1.65;color:var(--mist);max-width:32em}
+
+/* ---- market: ship band + stats ---- */
+.sec-market{padding-top:0;position:relative}
+.ship-band{position:relative;height:clamp(260px,46vw,560px);overflow:hidden;margin-bottom:-120px}
+.ship-band img{width:100%;height:100%;object-fit:cover;object-position:50% 45%;display:block}
+.ship-band::after{
+  content:"";position:absolute;inset:0;
+  background:
+    linear-gradient(to bottom,var(--onyx) 0,rgba(4,4,6,0) 22%,rgba(4,4,6,0) 55%,var(--onyx) 100%),
+    linear-gradient(to right,rgba(4,4,6,.55),rgba(4,4,6,0) 30%,rgba(4,4,6,0) 70%,rgba(4,4,6,.55));
+}
+.sec-market .wrap{position:relative}
+.stats{margin-top:56px;display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.stat,.tile{
+  border-radius:18px;padding:24px 22px 22px;
+  background:
+    radial-gradient(110% 90% at 100% 100%,rgba(204,145,102,.09),transparent 60%),
+    linear-gradient(160deg,rgba(255,255,255,.035),rgba(255,255,255,.01));
+  box-shadow:inset 0 0 0 1px rgba(174,147,87,.18);
+}
+.num{
+  font-family:var(--serif);font-size:clamp(30px,3vw,40px);line-height:1.1;color:var(--white);
+  font-variant-numeric:lining-nums tabular-nums;white-space:nowrap;
+}
+.stat .num,.num.gild{
+  background:linear-gradient(103deg,var(--gild-a),var(--gild-b));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.cap{margin-top:10px;font-size:11px;font-weight:500;letter-spacing:.14em;text-transform:uppercase;line-height:1.6;color:var(--fog)}
+.source{margin-top:22px;font-size:12px;color:var(--ash)}
+
+/* ---- back-to-back ring ---- */
+.ring-fig{position:relative;width:min(100%,400px);aspect-ratio:1;margin:0 auto}
+.ring-l{
+  position:absolute;top:50%;transform:translateY(-50%);
+  font-size:11px;font-weight:600;letter-spacing:.22em;text-transform:uppercase;
+}
+.ring-sell{right:-6px;color:var(--gild-b)}
+.ring-buy{left:-6px;color:var(--silver)}
+
+/* ---- team ---- */
+.tiles{margin-top:40px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.tile .num{font-size:clamp(28px,2.6vw,36px)}
+.live-dot{
+  display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 12px 6px 2px;vertical-align:middle;
+  background:#7fd6a0;box-shadow:0 0 0 0 rgba(127,214,160,.5);animation:live 2.4s ease-out infinite;
+}
+@keyframes live{0%{box-shadow:0 0 0 0 rgba(127,214,160,.45)}70%,100%{box-shadow:0 0 0 10px rgba(127,214,160,0)}}
+.portrait{
+  border-radius:22px;overflow:hidden;aspect-ratio:720/893;
+  box-shadow:inset 0 0 0 1px rgba(174,147,87,.22);background:#0b0b0d;
+}
+.portrait img{width:100%;height:100%;object-fit:cover;display:block}
+
+/* ---- contact ---- */
+.sec-contact{padding:150px 0 120px}
+.sec-contact p{margin-top:20px;font-size:16.5px;line-height:1.7;color:var(--mist)}
+.pill{
+  display:inline-block;margin-top:36px;padding:15px 30px;border-radius:9999px;
+  font-size:15px;font-weight:500;letter-spacing:.01em;color:var(--gild-b);text-decoration:none;
+  background:linear-gradient(160deg,rgba(204,145,102,.22),rgba(204,145,102,.06));
+  box-shadow:inset 0 0 0 1px rgba(255,240,204,.28);
+  transition:transform .16s var(--out),box-shadow .2s ease,color .2s ease;
+}
+.pill:active{transform:scale(.97)}
+@media (hover:hover) and (pointer:fine){
+  .pill:hover{box-shadow:inset 0 0 0 1px rgba(255,240,204,.6),0 0 40px -10px rgba(204,145,102,.6);color:var(--white)}
+}
+.pill:focus-visible{outline:2px solid var(--gild-b);outline-offset:4px}
+
+.foot{
+  padding:56px 32px 64px;text-align:center;border-top:1px solid rgba(46,48,56,.55);
+}
+.foot img{width:150px;height:auto;opacity:.85}
+.foot p{
+  margin-top:18px;font-size:10px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;color:var(--fog);
+}
+
+/* ---- scroll reveal (once) ---- */
+.reveal{opacity:0;transform:translateY(16px);transition:opacity .7s var(--out),transform .7s var(--out);
+  transition-delay:calc(var(--i,0) * 70ms)}
+.reveal.in{opacity:1;transform:none}
+.no-js .reveal{opacity:1;transform:none}
+
+@media (prefers-reduced-motion:reduce){
+  .reveal{transform:none;transition:opacity .3s ease}
+  .scroll-cue span,.live-dot{animation:none}
+}
+
+/* ---- responsive ---- */
+@media (max-width:960px){
+  .split,.split-rev,.split-steps,.split-team{grid-template-columns:1fr;gap:48px}
+  .panel-sticky{position:relative;top:auto}
+  .split-rev .ring-fig{order:2}
+  .matrix{
+    grid-template-columns:1fr 1fr;
+    grid-template-areas:"hub hub" "hl hr" "q0 q1" "q2 q3";
+    grid-template-rows:auto;
+  }
+  .hub{width:min(320px,80vw);justify-self:center}
+  .stats{grid-template-columns:1fr 1fr}
+  .sec{padding:96px 0}
+}
+@media (max-width:640px){
+  .wrap{padding:0 22px}
+  .sec{padding:80px 0}
+  .matrix{grid-template-columns:1fr;grid-template-areas:"hub" "hl" "q0" "q2" "hr" "q1" "q3";gap:14px}
+  .col-r,.q1,.q3{text-align:left}
+  .col-head{margin-top:14px}
+  .card h3{font-size:22px}
+  .stats,.tiles{grid-template-columns:1fr 1fr;gap:12px}
+  .stat,.tile{padding:18px 16px}
+  .num{font-size:26px}
+  .tile .num{font-size:24px}
+  .cap{font-size:10px;letter-spacing:.12em}
+  .steps li{grid-template-columns:44px 1fr}
+  .ship-band{margin-bottom:-60px}
+}
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "/landing/vendor/three/three.webgpu.js",
+    "three/webgpu": "/landing/vendor/three/three.webgpu.js",
+    "three/tsl": "/landing/vendor/three/three.tsl.js",
+    "three/addons/": "/landing/vendor/three/addons/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div class="vignette" aria-hidden="true"></div>
+
+
+<main class="stage">
+  <h1 class="rise d1"><span class="rot" id="rot" data-words="Broker|Charterer|Shipper|Trader"><span class="rot-word">Broker</span></span>.<br class="mb"> <em>Intelligent.</em></h1>
+  <hr class="rule rise d2">
+  <div class="brand rise d2">
+  <picture>
+    <source srcset="/landing/media/navore-logo.webp" type="image/webp">
+    <img src="/landing/media/navore-logo.png" alt="Navore" width="1200" height="386" decoding="async" fetchpriority="high">
+  </picture>
+  </div>
+  <p class="sub rise d3">Years of <span class="rot rot-sub" data-words="brokerage|chartering|shipping|trading"><span class="rot-word">brokerage</span></span> experience leveraged with state-of-the-art AI technologies</p>
+</main>
+
+<div class="scroll-cue rise d4" aria-hidden="true"><span></span></div>
+
+<div class="content">
+
+  <!-- 1 · the problem -->
+  <section class="sec sec-signal" aria-labelledby="h-signal">
+    <div class="wrap split">
+      <div class="copy reveal">
+        <p class="eyebrow">Why Navore</p>
+        <h2 id="h-signal">Dry bulk still runs on a contact book.</h2>
+        <p>Every day thousands of desks email ships and cargoes to each other. A good broker reads maybe one in ten. So the ship that fits your cargo best is often sitting in an email nobody opened.</p>
+        <p>Our engine reads every ship and every cargo that reaches our desk, and puts the two side by side.</p>
+      </div>
+      <figure class="panel panel-wide reveal" style="--i:1">
+        <div class="lottie" data-lottie="/landing/lottie/signal.json" data-rest="90" aria-hidden="true"></div>
+        <figcaption class="sr">Hundreds of email threads converge into a single ranked line.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 2 · what we do -->
+  <section class="sec sec-matrix" aria-labelledby="h-matrix">
+    <div class="wrap">
+      <div class="copy copy-center reveal">
+        <p class="eyebrow">What we do</p>
+        <h2 id="h-matrix">Two markets. Two ways to work in each.</h2>
+        <p>Cargo and freight are separate deals. In each one we either trade on our own book or broker for a client, and the same engine reads the market for all four.</p>
+      </div>
+
+      <div class="matrix">
+        <p class="col-head col-l reveal">Trading <span>our own book</span></p>
+        <p class="col-head col-r reveal">Brokerage <span>for clients</span></p>
+
+        <article class="card q0 reveal" data-q="0">
+          <p class="card-k">Cargo</p>
+          <h3>We buy and sell cargo.</h3>
+          <p>We buy cargo FOB and sell it CFR. The sale is agreed before we buy.</p>
+        </article>
+        <article class="card q1 reveal" data-q="1" style="--i:1">
+          <p class="card-k">Cargo</p>
+          <h3>We broker your cargo.</h3>
+          <p>We find the buyer or the seller. The cargo principal pays our commission when the contract is signed.</p>
+        </article>
+        <article class="card q2 reveal" data-q="2" style="--i:2">
+          <p class="card-k">Freight</p>
+          <h3>We operate ships.</h3>
+          <p>We take ships on period charter and relet them on trips, as disponent owners.</p>
+        </article>
+        <article class="card q3 reveal" data-q="3" style="--i:3">
+          <p class="card-k">Freight</p>
+          <h3>We fix ships and cargoes.</h3>
+          <p>We fix ships for charterers and cargoes for owners. The shipowner pays the commission on each fixture.</p>
+        </article>
+
+        <div class="hub reveal" style="--i:1">
+          <div class="lottie" data-lottie="/landing/lottie/engine.json" data-rest="30" data-sync=".matrix .card" data-phase="45" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 · how the engine works -->
+  <section class="sec sec-steps" aria-labelledby="h-steps">
+    <div class="wrap split split-steps">
+      <div class="copy">
+        <div class="reveal">
+          <p class="eyebrow">How it works</p>
+          <h2 id="h-steps">What happens when a cargo reaches us.</h2>
+          <p>Take a typical one: 40,000&nbsp;mt of grain, emailed by a charterer on a Monday morning.</p>
+        </div>
+        <ol class="steps">
+          <li class="reveal"><span class="n">01</span><div><h3>Read</h3><p>The engine reads the email and pulls out the cargo, the ports, the laycan and the terms. Nobody retypes it.</p></div></li>
+          <li class="reveal"><span class="n">02</span><div><h3>Find</h3><p>It checks the cargo against every open ship we know about, using each ship's live AIS position rather than the one in last week's list.</p></div></li>
+          <li class="reveal"><span class="n">03</span><div><h3>Price</h3><p>For each ship it works out the voyage: days at sea, bunkers and the time-charter equivalent the owner would earn.</p></div></li>
+          <li class="reveal"><span class="n">04</span><div><h3>Rank</h3><p>The desk gets a short list, ranked by how early each ship can reach the load port before the laycan closes.</p></div></li>
+          <li class="reveal"><span class="n">05</span><div><h3>Fix</h3><p>A broker takes it from there. The engine does the reading, and a person makes every commitment.</p></div></li>
+        </ol>
+      </div>
+      <figure class="panel panel-sticky reveal" style="--i:1">
+        <div class="lottie" data-lottie="/landing/lottie/match.json" data-rest="150" aria-hidden="true"></div>
+        <figcaption class="sr">An email is read, a ship and a cargo light up, and they lock into one match.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 4 · market -->
+  <section class="sec sec-market" aria-labelledby="h-market">
+    <div class="ship-band" aria-hidden="true">
+      <picture>
+        <source srcset="/landing/media/about-ship.webp" type="image/webp">
+        <img src="/landing/media/about-ship.jpg" alt="" width="1600" height="678" loading="lazy" decoding="async">
+      </picture>
+    </div>
+    <div class="wrap">
+      <div class="copy reveal">
+        <p class="eyebrow">The market</p>
+        <h2 id="h-market">The market we work in.</h2>
+        <p>We focus on supramax and panamax bulk carriers. Here is the trade around them.</p>
+      </div>
+      <div class="stats">
+        <div class="stat reveal"><p class="num" data-count="5.7" data-dec="1" data-suf="B">5.7B</p><p class="cap">tonnes of dry bulk shipped in 2025</p></div>
+        <div class="stat reveal" style="--i:1"><p class="num" data-count="716.5" data-dec="1" data-suf="M">716.5M</p><p class="cap">tonnes of grain shipped in 2025</p></div>
+        <div class="stat reveal" style="--i:2"><p class="num" data-count="14021" data-dec="0">14,021</p><p class="cap">bulk carriers afloat</p></div>
+        <div class="stat reveal" style="--i:3"><p class="num" data-count="17000" data-dec="0" data-pre="$">$17,000</p><p class="cap">a day for a supramax on a one-year charter</p></div>
+      </div>
+      <p class="source reveal">Sources: AXSMarine, Ursa Shipbrokers, Breakwave Advisors, HandyBulk (November 2026).</p>
+    </div>
+  </section>
+
+  <!-- 5 · risk -->
+  <section class="sec sec-b2b" aria-labelledby="h-b2b">
+    <div class="wrap split split-rev">
+      <figure class="ring-fig reveal">
+        <div class="lottie" data-lottie="/landing/lottie/back-to-back.json" data-rest="100" aria-hidden="true"></div>
+        <span class="ring-l ring-sell">Sell</span>
+        <span class="ring-l ring-buy">Buy</span>
+        <figcaption class="sr">The sale arc closes first, then the purchase completes the ring.</figcaption>
+      </figure>
+      <div class="copy reveal" style="--i:1">
+        <p class="eyebrow">Our own book</p>
+        <h2 id="h-b2b">When we trade, the other side is already there.</h2>
+        <p>Everything on our own book is back-to-back. On cargo, the sale is agreed before we buy, and the buyer pays against a letter of credit. On freight, every relet carries hire protection.</p>
+        <p>We don't hold open positions and wait for the market to move.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6 · team -->
+  <section class="sec sec-team" aria-labelledby="h-team">
+    <div class="wrap split split-team">
+      <div class="copy">
+        <div class="reveal">
+          <p class="eyebrow">Who runs it</p>
+          <h2 id="h-team">Olga has fixed bulk carriers since 2021.</h2>
+          <p>Olga Yakovenko is Navore's chief executive. She fixes supramax and panamax ships, and in 2026 Navore relet its first ship as disponent owners.</p>
+        </div>
+        <div class="tiles">
+          <div class="tile reveal"><p class="num">1 to 5</p><p class="cap">fixtures a month</p></div>
+          <div class="tile reveal" style="--i:1"><p class="num">40,000&nbsp;mt</p><p class="cap">median cargo</p></div>
+          <div class="tile reveal" style="--i:2"><p class="num gild">2026</p><p class="cap">first ship relet as disponent owners</p></div>
+          <div class="tile reveal" style="--i:3"><p class="num"><span class="live-dot" aria-hidden="true"></span>Live</p><p class="cap">the engine runs our desk today</p></div>
+        </div>
+      </div>
+      <figure class="portrait reveal" style="--i:1">
+        <picture>
+          <source srcset="/landing/media/about-olga.webp" type="image/webp">
+          <img src="/landing/media/about-olga.jpg" alt="Olga Yakovenko, chief executive of Navore" width="720" height="893" loading="lazy" decoding="async">
+        </picture>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 7 · contact -->
+  <section class="sec sec-contact" aria-labelledby="h-contact">
+    <div class="wrap copy-center reveal">
+      <h2 id="h-contact">Send us a cargo or an open ship.</h2>
+      <p>Email the details the way you'd send them to any broker. Olga reads them, and so does the engine.</p>
+      <a class="pill" href="mailto:ceo@thenavore.com">ceo@thenavore.com</a>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <picture>
+      <source srcset="/landing/media/navore-logo.webp" type="image/webp">
+      <img src="/landing/media/navore-logo.png" alt="Navore" width="1200" height="386" loading="lazy" decoding="async">
+    </picture>
+    <p>Navore Limited, Hong Kong</p>
+  </footer>
+</div>
+
+
+
+<div id="loader" role="status">
+  <div class="loader-title" id="loaderTitle">
+  <picture>
+    <source srcset="/landing/media/navore-logo.webp" type="image/webp">
+    <img src="/landing/media/navore-logo.png" alt="Navore" width="1200" height="386" decoding="async">
+  </picture>
+  </div>
+  <div class="loader-bar" id="loaderBar"><div class="streak"></div></div>
+  <p class="loader-status" id="loaderStatus">Initializing renderer…</p>
+</div>
+
+<script src="/landing/landing-sea2d.js" defer></script>
+<script src="/landing/landing-seavideo.js" defer></script>
+<script src="/landing/landing-rotator.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie_light.min.js" defer></script>
+<script src="/landing/landing-about.js" defer></script>
+<script type="module" src="/landing/landing-ocean.js"
+        onerror="document.body.classList.add('fallback','loaded');document.getElementById('loader').classList.add('hidden');if(window.SeaVideo&&window.SeaVideo.isApple)window.SeaVideo.start();else if(window.Sea2D)window.Sea2D.start()"></script>
+
+</body>
+</html>

@@ -380,11 +380,22 @@ function frame(nowMs) {
     document.body.classList.remove('fallback');
     if (loaderEl.isConnected) loaderEl.classList.add('hidden');
     document.body.classList.add('loaded');
+    if (!seaInView) renderer.setAnimationLoop(null);   // page loaded already scrolled past the sea
   }
 }
 
+/* Opt-in pause for long pages: a page that scrolls the sea out of view sends
+   window 'navore:sea' {visible:false|true}. The front page never sends it, so
+   its behaviour is unchanged. Never pauses before the first frame, because
+   that frame is what lifts the loader. */
+let seaInView = true;
+window.addEventListener('navore:sea', (e) => {
+  seaInView = !(e.detail && e.detail.visible === false);
+  if (revealed && renderer) onVisibilityChange();
+});
+
 function onVisibilityChange() {
-  if (document.hidden) {
+  if (document.hidden || !seaInView) {
     renderer.setAnimationLoop(null);
   } else {
     prevTime = performance.now();
